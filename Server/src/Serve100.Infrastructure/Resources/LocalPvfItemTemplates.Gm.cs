@@ -108,6 +108,7 @@ public sealed partial class LocalPvfItemTemplates
             result=result with {PetConsumable=true,FirstBagSlot=216,LastBagSlot=271};
         if(script.Fields.Any(f=>f.Name=="stack in account common item inventory"))
             result=result with {AccountCommonInventory=true};
+        result=LocalPvfGiftItemTemplates.AccountMaterialInventory(result,script);
         if(!LocalItemRules.ValidTemplate(result))throw new InvalidDataException("GM acquisition template is invalid");
         return result;
     }

@@ -92,7 +92,8 @@ public static class LocalWeiyangEntryRules
         bool scene=channelEntrance is null
             ?account.Phase==LocalEntryPhase.TownReady&&character.Town==125&&character.Area<=1
             :account.Phase==LocalEntryPhase.Selected&&LocalWeiyangEntryScene.ChannelEntrance(channelEntrance);
-        bool questQualified=character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)8718)>0;
+        bool questQualified=relaxedClient110Admission
+            ||character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)8718)>0;
         if(!scene||character.Level<100||!character.Gameplay.Initialized
             ||character.Gameplay.Progression.Hp==0
             ||!questQualified||body.IsDefault||body.Length!=18)
@@ -113,9 +114,12 @@ public static class LocalWeiyangEntryRules
         if(state.NormalMonsterCount!=normal)throw new InvalidDataException("Compass instance and frozen dungeon differ");
         int power=VirtualOddPower(before,odd);
         if(power<run.Resources.Floor.OddPowerRequired)throw new InvalidDataException("Equipped virtual odd power is below the compass floor requirement");
+        // 110CN private server policy: Weiyang admission is fatigue-free. The saved
+        // fatigue is still rolled over to the current daily boundary, but no entry
+        // cost is charged and the MinimumFatigue admission gate is not applied.
+        // The dungeon's MinimumFatigue/EntryFatigue resources remain read-only facts.
         var progress=LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression,now);
-        if(progress.Fatigue<run.Resources.Dungeon.MinimumFatigue)throw new InvalidDataException("Insufficient minimum fatigue for Weiyang admission");
-        progress=LocalProgressionRules.ChargeFatigue(progress,now,true,cost:run.Resources.Dungeon.EntryFatigue);
+        progress=LocalProgressionRules.ChargeFatigue(progress,now,entry:true,cost:0);
         var nextCharacter=character with {Gameplay=character.Gameplay with {Progression=progress}};
         string key=Key(run.RunId);
         if(before.Receipts.ContainsKey(key))throw new InvalidDataException("Weiyang admission identity was already committed");
@@ -181,8 +185,13 @@ public static class LocalWeiyangEntryRules
             ||input.Body.Length!=36||!input.Body.All(Uri.IsHexDigit))
             throw new InvalidDataException("Weiyang committed admission differs from its owner and full frozen run input");
         var body=Convert.FromHexString(input.Body);
+        // Admission receipts frozen before the fatigue-free policy carry a charged
+        // AfterProgress; both the legacy charge and the current zero cost are
+        // accepted so an in-flight run can still settle after the policy change.
+        var charged=LocalProgressionRules.ChargeFatigue(input.BeforeProgress,input.PlannedAt,true,cost:entry.RunPlan.Resources.Dungeon.EntryFatigue);
+        var waived=LocalProgressionRules.ChargeFatigue(input.BeforeProgress,input.PlannedAt,true,cost:0);
         if(body[13]!=2||BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(14,4))!=input.Compass.Slot
-            ||LocalProgressionRules.ChargeFatigue(input.BeforeProgress,input.PlannedAt,true,cost:entry.RunPlan.Resources.Dungeon.EntryFatigue)!=input.AfterProgress)
+            ||(input.AfterProgress!=waived&&input.AfterProgress!=charged))
             throw new InvalidDataException("Weiyang committed admission has a conflicting request or fatigue proof");
         return input;
     }

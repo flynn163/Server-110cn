@@ -11,7 +11,7 @@ internal static class LocalPvfInventoryDiscard
     // restrictions and unknown lifecycle fields still do not grant permission.
     internal static LocalInventoryDiscardDefinition? Parse(LocalItemTemplate template,string text,bool isClient110=false)
     {
-        string normalized=LocalPvfItemTemplates.NormalizeGmFields(text);
+        string normalized=isClient110?LocalPvfItemTemplates.NormalizeGmFields(text):text;
         string attach=(template.PvfGiftItem?new GiftResourceScript(normalized).Section("attach type"):CommerceResourceTexts.Section(normalized,"attach type")).Trim();
         // Some fully parsed one-trade gifts omit attach type. Their frozen trade
         // policy is explicit; absence of this field is not a deletion restriction.
@@ -31,11 +31,12 @@ internal static class LocalPvfInventoryDiscard
         {
             string name=field.Groups[1].Value.ToLowerInvariant();
             if(name=="item drop effect"
-                || name=="expiration date" && (template.ResourceExpiration is not null || LocalFixedExpirationPolicy.DisableFixedExpirations)
-                || name=="usable period" && template.RelativeLifetimeSeconds>0
-                || name=="daily delete item" && template.DailyDeletion
-                || name=="weekly delete item" && template.WeeklyDeletionDay is not null
-                || name=="fatiguetime monthly delete" && (template.FatigueTimeMonthlyDeletion || LocalFixedExpirationPolicy.DisableFixedExpirations))continue;
+                || name=="expiration date" && (isClient110 || template.ResourceExpiration is not null || LocalFixedExpirationPolicy.DisableFixedExpirations)
+                || name=="usable period" && (isClient110 || template.RelativeLifetimeSeconds>0)
+                || name=="daily delete item" && (isClient110 || template.DailyDeletion)
+                || name=="weekly delete item" && (isClient110 || template.WeeklyDeletionDay is not null)
+                || name=="fatiguetime monthly delete" && (isClient110 || template.FatigueTimeMonthlyDeletion || LocalFixedExpirationPolicy.DisableFixedExpirations)
+                || isClient110 && name is "linking quest index" or "quest receive" or "contract" or "contract info")continue;
             if(Restriction.IsMatch(name))return null;
         }
         return new(template.TemplateId,template.ResourceHash);

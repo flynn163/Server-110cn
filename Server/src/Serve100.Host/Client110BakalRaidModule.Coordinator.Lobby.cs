@@ -379,7 +379,10 @@ public static partial class Client110BakalRaidModule
                                 caller.Gameplay.Progression.GrowType,
                                 caller.Level,
                                 serverGroup,
-                                IsInvite: false);
+                                IsInvite: false)
+                            {
+                                RecruitmentIdentity = LocalPartyModule.CaptureScope(context.Session, context.ChannelId)
+                            };
                             recipientSessionId = raid.LeaderSessionId;
                             pendingKeyUid = caller.Id;
                             targetWireRaidId = raid.WireRaidId;
@@ -1305,6 +1308,55 @@ public static partial class Client110BakalRaidModule
             return new("Client110BakalManagerUpdated", $"action={req.ActionRaw}; member={req.MemberUidRaw}; val={req.ValueRaw}");
         }
 
+        private sealed record RecruitmentPreview(LocalPartyIdentity Identity, BakalRaidInstance Raid);
+
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameSession, RecruitmentPreview> _recruitmentPreviews = new();
+
+        private bool IsRecruitmentScene(RouteContext context)
+            => context.Client110Bridge && context.ChannelId == _options.ChannelId
+                && context.Session.Snapshot.Get<LocalChannelState>() is
+                    { Kind: LocalChannelKind.SpecialLobby, Ready: true, PendingPlacement: false, Position: { Area: 0 or 1 } point }
+                && point.Town == _options.TownId
+                && context.Session.Snapshot.Get<LocalDungeonState>() is not { Phase: not LocalDungeonPhase.Idle };
+
+        private async ValueTask<LocalPartyIdentity?> AuthorizeRecruitmentPreviewAsync(RouteContext context, CancellationToken token)
+        {
+            if (!IsRecruitmentScene(context)) return null;
+            var result = await context.Session.SubmitAsync(new LocalPartyAuthorityCommand(), token);
+            return result.Outcome is LocalPartyAuthorityOutcome { Accepted: true } && IsRecruitmentScene(context)
+                ? LocalPartyModule.CaptureScope(context.Session, context.ChannelId)
+                : null;
+        }
+
+        private async ValueTask CaptureRecruitmentPreviewAsync(RouteContext context, uint raidId, CancellationToken token)
+        {
+            var identity = await AuthorizeRecruitmentPreviewAsync(context, token);
+            lock (_gate)
+            {
+                _recruitmentPreviews.Remove(context.Session);
+                if (identity is not null && identity.IsCurrent() && !TryFindSessionRaidLocked(context.Session.Id, out _)
+                    && _raidsByWireId.GetValueOrDefault(raidId) is { StateRaw: RaidStateRecruiting } raid && raid.Members.Count > 0)
+                    _recruitmentPreviews.Add(context.Session, new(identity, raid));
+            }
+        }
+
+        internal bool CanPreviewRecruitmentApplicant(RouteContext viewer, RouteContext target,
+            LocalPartyIdentity leader, LocalPartyIdentity applicant)
+        {
+            if (!IsRecruitmentScene(viewer) || !IsRecruitmentScene(target)) return false;
+            lock (_gate)
+            {
+                return leader.IsCurrent() && applicant.IsCurrent()
+                    && TryFindSessionRaidLocked(viewer.Session.Id, out var raid)
+                    && raid.StateRaw == RaidStateRecruiting && raid.LeaderSessionId == viewer.Session.Id
+                    && raid.FindMember(viewer.Session.Id) is {} leaderMember
+                    && leaderMember.CharacterId == leader.Character && leaderMember.Account == leader.Account
+                    && raid.PendingApplicants.TryGetValue(applicant.Character, out var pending)
+                    && !pending.IsInvite && pending.RecruitmentIdentity == applicant
+                    && !TryFindSessionRaidLocked(target.Session.Id, out _);
+            }
+        }
+
         public async ValueTask<RouteResult> HandleEntryCostAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             byte requestKind = Client110BakalRaidPackets.ReadEntryCost(packet.Body);
@@ -1318,6 +1370,50 @@ public static partial class Client110BakalRaidModule
                     n585Costs = BuildCostNoticeBodyLocked(raid, context);
                     memberSessions = raid.Members.Select(m => m.SessionId).ToList();
                 }
+            }
+
+            if (n585Costs is null && requestKind == 0
+                && await AuthorizeRecruitmentPreviewAsync(context, token) is {} viewer)
+            {
+                RecruitmentPreview? selectedPreview;
+                bool PreviewCurrent(RecruitmentPreview? candidate)
+                    => candidate is not null && candidate.Identity == viewer
+                        && _recruitmentPreviews.TryGetValue(context.Session, out var current) && current == candidate
+                        && ReferenceEquals(_raidsByWireId.GetValueOrDefault(candidate.Raid.WireRaidId), candidate.Raid)
+                        && candidate.Raid.StateRaw == RaidStateRecruiting && candidate.Raid.Members.Count > 0;
+                bool CanSend()
+                {
+                    lock (_gate)
+                        return viewer.IsCurrent() && IsRecruitmentScene(context)
+                            && !TryFindSessionRaidLocked(context.Session.Id, out _)
+                            && (n585Costs is null || PreviewCurrent(selectedPreview));
+                }
+
+                lock (_gate)
+                {
+                    _recruitmentPreviews.TryGetValue(context.Session, out selectedPreview);
+                    if (viewer.IsCurrent() && !TryFindSessionRaidLocked(context.Session.Id, out _)
+                        && PreviewCurrent(selectedPreview))
+                        n585Costs = Client110BakalRaidPackets.Costs(BuildCostRows(selectedPreview!.Raid, context));
+                    else
+                        _recruitmentPreviews.Remove(context.Session);
+                }
+
+                if (context.TrySendBatch is {} enqueue)
+                {
+                    byte[] ack = EncodeAck(packet.Opcode, packet.Sequence, Client110BakalRaidPackets.AckAccepted());
+                    byte[][] batch = n585Costs is null ? [ack]
+                        : [ack, EncodeNotice(Client110BakalRaidPackets.CostInfoNoticeOpcode, packet.Sequence, n585Costs)];
+                    if (!enqueue(batch, CanSend))
+                        return new("Client110BakalCostsPreviewUnavailable");
+                }
+                else if (CanSend())
+                {
+                    await SendAckAsync(context, packet, Client110BakalRaidPackets.AckAccepted(), token);
+                    if (n585Costs is not null && CanSend())
+                        await SendNoticeAsync(context, Client110BakalRaidPackets.CostInfoNoticeOpcode, packet.Sequence, n585Costs, token);
+                }
+                return new("Client110BakalCostsPreview", $"kind={requestKind}");
             }
 
             if (n585Costs is null)

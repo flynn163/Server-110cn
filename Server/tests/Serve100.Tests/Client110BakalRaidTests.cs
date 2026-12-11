@@ -1224,7 +1224,8 @@ public static partial class Client110BakalRaidTests
             StrictGates: false,
             ItemTemplates: templates,
             MinimalDungeonClearCount: 0,
-            EnableLastBlowTransition: false);
+            EnableLastBlowTransition: false,
+            EnableRetreatPenaltyCooldown: false);
         var coordinator = new Client110BakalRaidModule.Client110BakalRaidCoordinator(options);
         var entryModule = new LocalEntryModule(store, catalog.ChannelScriptFor(true), () => 28019, catalog);
         var dungeonRoutes = Client110DungeonModule.Routes(entryModule.Routes(), quests);
@@ -1464,7 +1465,8 @@ public static partial class Client110BakalRaidTests
             StrictGates: false,
             ItemTemplates: templates,
             MinimalDungeonClearCount: 0,
-            EnableLastBlowTransition: false);
+            EnableLastBlowTransition: false,
+            EnableRetreatPenaltyCooldown: false);
         var coordinator = new Client110BakalRaidModule.Client110BakalRaidCoordinator(options);
         var entryModule = new LocalEntryModule(store, catalog.ChannelScriptFor(true), () => 28019, catalog);
         var dungeonRoutes = Client110DungeonModule.Routes(entryModule.Routes(), quests);
@@ -3819,7 +3821,7 @@ public static partial class Client110BakalRaidTests
             }
 
             // (6b) 多人 C2073 切营地后立即 C2061 在 1500ms 冷却窗内被保护拒绝、过窗后放行
-            clock.AdvanceMilliseconds(2000);
+            clock.AdvanceSeconds(15);
             ClearAll();
             await DispatchAsync(p1, 2073, new PacketWriter(17).Raw(Make13ByteGarbage(0x31)).U32(3).Bytes(), 20);
             Check.Equal((ushort)3, p1.Session.Snapshot.Get<LocalChannelState>()!.Position!.Area);
@@ -3920,7 +3922,7 @@ public static partial class Client110BakalRaidTests
                 "2-player raid leave from active dungeon must broadcast N571 to the sole remaining member");
 
             // (4a 续) 进 100003156（格尔达）传 StartRoomOverride=(0,0) -> 实际落点回退至 (0,1)
-            clock.AdvanceMilliseconds(2000);
+            clock.AdvanceSeconds(30);
             ClearAll();
             var enterGerda = await DispatchAsync(p1, 2061, BuildC2061(100003156, 0, 0), 39);
             Check.Equal("Client110BakalDirectMoveAccepted", enterGerda.Outcome);
@@ -5149,6 +5151,7 @@ public static partial class Client110BakalRaidTests
         Check.Equal(1u, ParseSymbolsN570(sent.Single(f => f.Class == 0 && f.Opcode == 570).Body)[Client110BakalRaidModule.SymbolBakalPhase]);
         Check.True(!sent.Any(f => f.Class == 0 && f.Opcode == LocalServerNoticePackets.Opcode), "Phase-two transition must not emit modal server notice popup");
         await SendAsync(2073, new PacketWriter(17).Raw(Make13ByteGarbage(0x44)).U32(2u).Bytes(), 7);
+        clock.AdvanceSeconds(15);
 
         // 先用龙女100003153测 N583 重生计时与清图后 C45 放行
         sent.Clear();
@@ -5554,6 +5557,7 @@ public static partial class Client110BakalRaidTests
             await p2.Session.SubmitAsync(new LocalDungeonSelectCommand(100003160u) { DirectMoveReplaceActive = true });
             Check.Equal(LocalDungeonPhase.Selecting, p2.Session.Snapshot.Get<LocalDungeonState>()!.Phase);
 
+            clock.AdvanceSeconds(15);
             ClearAll();
             var normalizedEnter = await DispatchAsync(p1Reconnected, 2061, BuildC2061(100003160), 25);
             Check.Equal("Client110BakalDirectMoveAccepted", normalizedEnter.Outcome);
@@ -5588,6 +5592,7 @@ public static partial class Client110BakalRaidTests
                 p3.Session.Snapshot.Get<LocalChannelState>()!,
                 p3.Session.Snapshot.Get<LocalPartyPeerState>()!));
 
+            clock.AdvanceSeconds(30);
             ClearAll();
             await DispatchAsync(p1Reconnected, 2061, BuildC2061(100003161), 27);
             var p3StateAfterFail = p3.Session.Snapshot.Get<LocalDungeonState>();
@@ -6320,6 +6325,8 @@ public static partial class Client110BakalRaidTests
             EntryTicketItemId: Client110EndgameEntryCostHelper.BakalEntryTicketItemId,
             EnforceEntryTicket: true);
         var coordinator = new Client110BakalRaidModule.Client110BakalRaidCoordinator(options);
+        await using var partyWorld = new LocalPartyWorld();
+        var party = new LocalPartyModule(partyWorld, bakalRaid: coordinator);
 
         var ticketTemplate = new LocalItemTemplate(
             Client110EndgameEntryCostHelper.BakalEntryTicketItemId,
@@ -6423,7 +6430,7 @@ public static partial class Client110BakalRaidTests
         var baseProgression = new LocalProgressionState(0, 50, 0, 1, 156, 156, 20261129, 10000, 8000);
         var baseProfile = new LocalGameplayProfile([new LocalLearnedSkill(1, 1, 0)], baseProgression, LocalQuestState.Empty, Initialized: true);
 
-        async Task<RouteContext> SpawnAsync(ushort uid, string name, uint ticketCount, uint peerKey, ushort port)
+        async Task<RouteContext> SpawnAsync(ushort uid, string name, uint ticketCount, uint peerKey, ushort port, ushort area = 1)
         {
             var store = new InMemoryBakalMailStore();
             ICommandExecutor chain = new LocalEntryExecutor(store, new LocalEntryTests.SyntheticTemplates(), towns, quests);
@@ -6441,10 +6448,10 @@ public static partial class Client110BakalRaidTests
             var list = new List<WirePacket>();
             framesBySession[session.Id] = list;
 
-            var ch = new LocalCharacter(uid, 0, name, 0, 110, 1700000000, 1, stats, 152, 1, 480, 240, 0, 0, SampleHash) { Gameplay = baseProfile };
+            var ch = new LocalCharacter(uid, 0, name, 0, 110, 1700000000, 1, stats, 152, area, 480, 240, 0, 0, SampleHash) { Gameplay = baseProfile };
             var assets = BuildAssetsWithTickets(session, ch, ticketCount);
             var account = new LocalAccountSnapshot($"cloud:{uid}", session.Id, 1, LocalEntryPhase.Selected, [ch], ch);
-            var chan = new LocalChannelState(LocalChannelKind.SpecialLobby, Ready: true, Position: new LocalTownPoint(152, 1, 480, 240, 0))
+            var chan = new LocalChannelState(LocalChannelKind.SpecialLobby, Ready: true, Position: new LocalTownPoint(152, area, 480, 240, 0))
             {
                 SpecialChannelId = Client110BakalRaidPackets.ChannelId,
                 PendingPlacement = false
@@ -6466,6 +6473,8 @@ public static partial class Client110BakalRaidTests
                 AuthenticatedAccount = account.Account,
                 ChannelId = Client110BakalRaidPackets.ChannelId,
                 Client110Bridge = true,
+                NativeChannelInformation = true,
+                NativePartyNotices = true,
                 NativePeerKey = peerKey,
                 OnlinePeers = () => allContexts,
                 FindOnlinePeer = id => allContexts.FirstOrDefault(c => c.Session.Id == id),
@@ -6506,7 +6515,7 @@ public static partial class Client110BakalRaidTests
         {
             // [1] 成员 A 持有 2 张不灭之火花意志，成员 B 持有 0 张
             var pA = await SpawnAsync(9201, "TicketLead", ticketCount: 2, peerKey: 5201u, port: 19201);
-            var pB = await SpawnAsync(9202, "TicketMate", ticketCount: 0, peerKey: 5202u, port: 19202);
+            var pB = await SpawnAsync(9202, "TicketMate", ticketCount: 0, peerKey: 5202u, port: 19202, area: 0);
 
             // A 建团 -> 立刻收到真实门票 N585 [(9201, ready=1, owned=2)]
             var createRes = await DispatchAsync(pA, Client110BakalRaidPackets.CreateOpcode, BuildC656(8, "TicketPanelTest"), 1);
@@ -6518,9 +6527,35 @@ public static partial class Client110BakalRaidTests
             Check.Equal((byte)1, createRows[0].ReadyFlag);
             Check.Equal((ushort)2, createRows[0].OwnedCount);
 
+            ClearAll();
+            var unspecificCost = await DispatchAsync(pB, 650, [0], 80);
+            Check.Equal("Client110BakalCostsPreview", unspecificCost.Outcome);
+            Check.True(framesBySession[pB.Session.Id].All(f => f.Opcode != 585));
+            ClearAll();
+            await DispatchAsync(pB, 1353, new PacketWriter(5).U8(1).U32(raidId).Bytes(), 81);
+            Check.True(!framesBySession[pB.Session.Id].Any(f => f.Class == 1 && f.Opcode == 1353));
+            await DispatchAsync(pB, 650, [0], 82);
+            var preview = framesBySession[pB.Session.Id].Where(f => f.Opcode is 650 or 585).ToArray();
+            Check.Equal(2, preview.Length);
+            Check.Equal((ushort)650, preview[0].Opcode);
+            Check.True(preview[0].Body.AsSpan().SequenceEqual(new byte[]{1}));
+            Check.Equal((ushort)585, preview[1].Opcode);
+            Check.Equal(((ushort)9201, (byte)1, (ushort)2), ParseN585Rows(preview[1].Body).Single());
+            Check.True(!framesBySession[pA.Session.Id].Any(f => f.Opcode == 585));
+
+            ValueTask<RouteResult> PreviewApplicant()
+                => party.HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 10, 83,
+                    false, new PacketWriter(13).U16(9202).U8(15).U32(0).U16(0).U32(0).Bytes(), []),
+                    null, pA, CancellationToken.None);
+
+            Check.Equal("LocalNearbyMenuRejected", (await PreviewApplicant()).Outcome);
             // B 申请并由 A 批准入团 -> A 和 B 同时收到全团最新 N585：A(1,2) + B(0,0)
             ClearAll();
             await DispatchAsync(pB, LocalRaidRecruitPackets.ApplyOpcode, BuildC10Apply110(9201), 2);
+            ClearAll();
+            Check.Equal("LocalNearbyMenuQueued", (await PreviewApplicant()).Outcome);
+            Check.True(framesBySession[pA.Session.Id].Any(f => f is { Class: 0, Opcode: 7 } && f.Body[2] == 15));
+            Check.Equal(0, framesBySession[pB.Session.Id].Count);
             ClearAll();
             var approveRes = await DispatchAsync(pA, LocalRaidRecruitPackets.ReplyOpcode, BuildC11Reply(9202, accepted: true), 3);
             Check.Equal("Client110BakalApproved", approveRes.Outcome);
@@ -7482,6 +7517,7 @@ public static partial class Client110BakalRaidTests
                 "Leader in camp must receive follower camp visibility N2 after follower C35");
 
             // 2d) 队长在副本内发 C2073 撤退同样严守帧序（双方保留 LocalTownRecovery，不提前灌 N2/N120）
+            clock.AdvanceSeconds(15);
             await SendAsync(leader, 2061, BuildC2061(100003150u, 0, 1), 14);
             await SendAsync(leader, 37, new byte[8], 15);
             await SendAsync(mate, 37, new byte[8], 16);
@@ -7501,6 +7537,7 @@ public static partial class Client110BakalRaidTests
             await SendAsync(mate, 35, BuildC35TownMove(480, 240), 19);
 
             // 3) 冰龙击破后再次进 100003150 -> 全队落入 (0,0) 安全通行房 (100007445)
+            clock.AdvanceSeconds(30);
             Check.True(await coordinator.CommitDungeonClearAsync(leader, 100003150u, 20, CancellationToken.None),
                 "CommitDungeonClearAsync for ice dragon must succeed");
             var enterIceSafe = await SendAsync(leader, 2061, BuildC2061(100003150u, 0, 1), 21);
@@ -7904,6 +7941,7 @@ public static partial class Client110BakalRaidTests
             await SendAsync(p2, 35, c35Camp, 38);
 
             // 7) 红队进入门将图 100003154，消耗 1 币降至 1 币 -> 击破并经 C2069 切入 (0,0) 安全补给房 -> 再次保底补至 2 币
+            clock.AdvanceSeconds(15);
             await SendAsync(p1, Client110BakalRaidPackets.DungeonDirectMoveOpcode, BuildC2061(100003154u), 39);
             await SendAsync(p1, 37, new byte[8], 40);
             await SendAsync(p2, 37, new byte[8], 41);
@@ -8243,6 +8281,7 @@ public static partial class Client110BakalRaidTests
             await SendAsync(r1, 35, c35Camp, 43);
             await SendAsync(r2, 35, c35Camp, 44);
             await SendAsync(y0, 72, [1, 2, 0], 45);
+            clock.AdvanceSeconds(15);
             await SendAsync(r0, 2061, BuildC2061(100003149u, 2, 1), 46);
             Check.Equal(100007763u, r0.Session.Snapshot.Get<LocalDungeonState>()!.Room!.MapId);
             await SendAsync(r0, 37, new byte[8], 47);
@@ -8488,7 +8527,7 @@ public static partial class Client110BakalRaidTests
             foreach (var m in party) await SendAsync(m, 35, c35Camp, 34);
             var transfer = await SendAsync(p0, LocalPartyPeerPackets.TransferLeaderOpcode, [2], 35);
             Check.Equal("Client110BakalPartyLeaderTransferred", transfer.Outcome);
-            clock.AdvanceSeconds(10);
+            clock.AdvanceSeconds(15);
 
             foreach (var m in party) framesBySession[m.Session.Id].Clear();
             var enterPalace = await SendAsync(p2, 2061, BuildC2061(100003149u, 2, 1), 36);

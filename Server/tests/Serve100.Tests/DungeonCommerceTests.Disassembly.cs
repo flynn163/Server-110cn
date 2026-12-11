@@ -6,6 +6,103 @@ namespace Serve100.Tests;
 
 internal static partial class DungeonCommerceTests
 {
+    private sealed class PetArtifactCommerce : ILocalCommerceCatalog
+    {
+        public void RequireNpc(LocalCharacter character, uint npc)
+        {
+            if (npc != 100001747) throw new InvalidDataException("Wrong synthetic disassembler");
+        }
+
+        public IReadOnlyDictionary<uint, uint> PetArtifactDisassemblyRewards(LocalSpecialTemplate template)
+            => template.TemplateId == 63501 && template.ResourceHash == Hash
+                ? new Dictionary<uint, uint> { [10] = 2 }
+                : throw new InvalidDataException("Missing synthetic pet equipment recipe");
+        public IReadOnlyDictionary<uint, uint> DisassemblyRewards(uint template, Random? random = null) => throw new NotSupportedException();
+        public LocalNpcOffer ResolveNpc(LocalCharacter character, uint npc, uint shop, uint template) => throw new NotSupportedException();
+        public LocalCashOffer ResolveCash(LocalCharacter character, uint commodity) => throw new NotSupportedException();
+        public uint SalePrice(uint template) => throw new NotSupportedException();
+    }
+
+    private static async Task PetArtifactDisassembly()
+    {
+        var f = await Create(settle: false);
+        f.Modules = f.Modules.Remove(typeof(LocalDungeonState))
+            .SetItem(typeof(LocalChannelState), new LocalChannelState(LocalChannelKind.Town, true));
+        f.Commerce = new(f.Store, new PetArtifactCommerce(), new Items(), new FoundationExecutor());
+
+        var specialTemplate = new LocalSpecialTemplate(63501, LocalSpecialItemKind.PetArtifact, 27, 45, 1, ushort.MaxValue, Hash);
+        var grant = new LocalSpecialAssetGrant(specialTemplate, new(1234567, 45),
+            new byte[153].ToImmutableArray(), Artifact: new(Guid.Empty, 27));
+        var petGrants = Enumerable.Repeat(grant, 22).ToImmutableArray();
+        var previous = f.Account.Selected!;
+        var character = previous with { Gameplay = LocalSpecialAssetsRules.PlanGrant(previous.Gameplay, petGrants) };
+        var planned = LocalAssetMutations.PlanChange(f.Account, f.Assets, [], [], new(), nextCharacter: character);
+        using (var write = await f.Store.PrepareGameplayChangeAsync(f.Account, f.Assets, character, planned, default))
+        {
+            write.Commit();
+            f.Modules = f.Modules.SetItem(typeof(LocalAccountSnapshot), write.ProposedAccount)
+                .SetItem(typeof(LocalAssetsSnapshot), write.ProposedAssets);
+        }
+
+        character = f.Account.Selected!;
+        var special = character.Gameplay.SpecialAssets;
+        var locked = special.Items.Single(row => row.Slot == 181);
+        character = character with { Gameplay = character.Gameplay with
+            { SpecialAssets = special with { Items = special.Items.Replace(locked, locked with { Attributes = locked.Attributes with { Locked = true } }) } } };
+        planned = LocalAssetMutations.PlanChange(f.Account, f.Assets, [], [], new(), nextCharacter: character);
+        using (var write = await f.Store.PrepareGameplayChangeAsync(f.Account, f.Assets, character, planned, default))
+        {
+            write.Commit();
+            f.Modules = f.Modules.SetItem(typeof(LocalAccountSnapshot), write.ProposedAccount)
+                .SetItem(typeof(LocalAssetsSnapshot), write.ProposedAssets);
+        }
+
+        var request = new LocalDisassembleCommand(91, 7, ushort.MaxValue, 100001747,
+            Enumerable.Range(160, 21).Select(slot => (ushort)slot).ToImmutableArray()) { AllowClient110PetArtifacts = true };
+        string saved = Facts(f.Database);
+        var original = f.Account.Selected!.Gameplay.SpecialAssets.Items;
+        async Task AssertRejected(LocalDisassembleCommand command)
+        {
+            var failed = await f.Commerce.ExecuteAsync(command, new(f.Account.OwnerGuid, new(true, 0, null, f.Modules)), default);
+            using var prepared = failed.Prepared;
+            Check.True(prepared is null);
+            Check.True(failed.Outcome is LocalCommerceOutcome { Result: LocalCommerceStatus.Rejected });
+            Check.Equal(saved, Facts(f.Database));
+            Check.True(original.SequenceEqual(f.Account.Selected!.Gameplay.SpecialAssets.Items));
+        }
+
+        await AssertRejected(request with { AllowClient110PetArtifacts = false });
+        await AssertRejected(request with { Slots = [160, 160] });
+        await AssertRejected(request with { Slots = [160, 183] });
+        await AssertRejected(request with { Slots = [160, 216] });
+        await AssertRejected(request with { Slots = [160, 181] });
+        await AssertRejected(request with { Npc = 30 });
+        await AssertRejected(request with { Tool = 5 });
+
+        Sql(f.Database, "CREATE TRIGGER reject_pet_disassembly BEFORE INSERT ON local_item_assets BEGIN SELECT RAISE(ABORT,'pet disassembly rollback'); END;");
+        try
+        {
+            var failed = await f.Commerce.ExecuteAsync(request, new(f.Account.OwnerGuid, new(true, 0, null, f.Modules)), default);
+            Check.True(failed.Outcome is LocalCommerceOutcome { Result: LocalCommerceStatus.PersistenceFailure });
+            Check.Equal(saved, Facts(f.Database));
+            Check.True(original.SequenceEqual(f.Account.Selected!.Gameplay.SpecialAssets.Items));
+        }
+        finally
+        {
+            Sql(f.Database, "DROP TRIGGER reject_pet_disassembly");
+        }
+
+        var result = (LocalCommerceOutcome)f.Apply(await f.Commerce.ExecuteAsync(request,
+            new(f.Account.OwnerGuid, new(true, 0, null, f.Modules)), default)).Outcome!;
+        Check.True(result.Result == LocalCommerceStatus.Disassembled, result.Reason ?? "");
+        Check.Equal(original[^1].InstanceId, f.Account.Selected!.Gameplay.SpecialAssets.Items.Single().InstanceId);
+        Check.Equal(42L, result.Grants.Sum(row => (long)row.Granted));
+
+        var replay = (LocalCommerceOutcome)f.Apply(await f.Commerce.ExecuteAsync(request,
+            new(f.Account.OwnerGuid, new(true, 0, null, f.Modules)), default)).Outcome!;
+        Check.Equal(LocalCommerceStatus.Replayed, replay.Result);
+        Check.Equal(42L, LocalItemRules.All(f.Assets).Where(row => row.Template.TemplateId == 10).Sum(row => (long)row.Count));
+    }
     private static async Task DelilahDisassembly()
     {
         foreach(bool shared in new[]{false,true})

@@ -50,6 +50,7 @@ public sealed partial class Client110FameCatalog
         int MinimumLevel,
         string? EquipmentType)
     {
+        public string? EnchantmentTableType { get; init; }
         public IReadOnlyDictionary<byte, int>? EnchantmentKeys { get; init; }
         public IReadOnlyDictionary<byte, int>? EnchantmentAddFame { get; init; }
     }
@@ -498,12 +499,61 @@ public sealed partial class Client110FameCatalog
         => item.Attributes.Enchantment == 0 ? 0
             : ResolveEnchantmentFame(GetStackableMeta(item.Attributes.Enchantment), item.Attributes.EnchantUpgradeCount);
 
+    /// <summary>
+    /// Computes the non-upgrade crafting fame checked by native 110CN [new equipped item] subtype 5
+    /// (DNF.exe 0x143c5536f mode=2: fameA(bSkipOption=1) - upgradeFame(0x1413fefa0) - fameB(bOnlyBase=1,bSkipOption=1)),
+    /// which sums equipment enchantment fame + socketed equipment emblems + fusion/amalgamation fame.
+    /// </summary>
+    public int ReadEquipmentGrowthGuideCraftFame(LocalItemAsset item, LocalAssetsSnapshot? assets = null)
+    {
+        long total = ReadEquipmentEnchantmentFame(item);
+
+        if (item.Raw119.Length >= 69)
+        {
+            int socketCount = item.Raw119[60];
+            if (socketCount is >= 1 and <= 2)
+            {
+                for (int i = 0; i < socketCount; i++)
+                {
+                    uint emblemId = BinaryPrimitives.ReadUInt32LittleEndian(item.Raw119.AsSpan(61 + i * 4, 4));
+                    if (emblemId != 0)
+                        total += ComputeEmblemFame(emblemId);
+                }
+            }
+        }
+
+        if (item.Attributes.Amalgamation is { SourceTemplateId: > 0 } fusion)
+        {
+            HashSet<uint>? wornFusionIds = null;
+            if (assets is not null && !assets.Worn.IsDefaultOrEmpty)
+            {
+                foreach (var worn in assets.Worn)
+                {
+                    if (worn.Attributes.Amalgamation is { SourceTemplateId: > 0 } other)
+                    {
+                        wornFusionIds ??= new HashSet<uint>();
+                        wornFusionIds.Add(other.SourceTemplateId);
+                    }
+                }
+            }
+            total += ComputeAmalgamationFame(fusion, wornFusionIds);
+        }
+
+        return (int)Math.Clamp(total, 0, int.MaxValue);
+    }
+
     private int ResolveEnchantmentFame(ItemFameMeta meta, byte stage)
     {
+        string tableType = meta.EnchantmentTableType ?? "enchant";
         int key = meta.EnchantmentKeys is { } keys ? keys.GetValueOrDefault(stage)
-            : stage == 0 && string.Equals(meta.FameTableType, "enchant", StringComparison.OrdinalIgnoreCase)
+            : stage == 0 && meta.FameTableType is not null
+                && (string.Equals(meta.FameTableType, "enchant", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(meta.FameTableType, "title enchant", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(meta.FameTableType, "creature enchant", StringComparison.OrdinalIgnoreCase))
                 ? meta.FameTableKey.GetValueOrDefault() : 0;
-        int tableFame = key > 0 ? LookupTable("enchant", key) : 0;
+        if (meta.EnchantmentKeys is null && meta.FameTableType is not null)
+            tableType = meta.FameTableType;
+        int tableFame = key > 0 ? LookupTable(tableType, key) : 0;
         int extraFame = meta.EnchantmentAddFame is { } adds ? adds.GetValueOrDefault(stage) : 0;
         return Math.Max(0, tableFame + extraFame);
     }
@@ -692,28 +742,28 @@ public sealed partial class Client110FameCatalog
         if (eqMatch.Success)
             eqType = eqMatch.Groups["type"].Value.Trim();
 
-        var (enchantKeys, enchantAddFame) = ReadEnchantmentFameStages(text);
+        var (enchantTableType, enchantKeys, enchantAddFame) = ReadEnchantmentFameStages(text);
         return new(tableType, tableKey, addFame, rarity, minLevel, eqType)
         {
+            EnchantmentTableType = enchantTableType,
             EnchantmentKeys = enchantKeys,
             EnchantmentAddFame = enchantAddFame
         };
     }
 
-    private static (IReadOnlyDictionary<byte, int>? Keys, IReadOnlyDictionary<byte, int>? AddFame) ReadEnchantmentFameStages(string text)
+    private static (string? TableType, IReadOnlyDictionary<byte, int>? Keys, IReadOnlyDictionary<byte, int>? AddFame) ReadEnchantmentFameStages(string text)
     {
         if (!text.Contains("[enchant table]", StringComparison.OrdinalIgnoreCase))
-            return (null, null);
+            return (null, null, null);
 
         GiftResourceScript card;
-        // Use the crafting parser to validate stage boundaries before reading that stage’s fame.
         try
         {
             card = new GiftResourceScript(text);
-            _ = LocalEquipmentCraftCatalog.EnchantLevels(card, upgradeTarget: false);
         }
-        catch (InvalidDataException) { return (ImmutableDictionary<byte, int>.Empty, null); }
+        catch (InvalidDataException) { return (null, ImmutableDictionary<byte, int>.Empty, null); }
 
+        string? resolvedType = null;
         var keys = new Dictionary<byte, int>();
         var addFame = new Dictionary<byte, int>();
         bool inTable = false;
@@ -723,15 +773,28 @@ public sealed partial class Client110FameCatalog
             switch (field.Name)
             {
                 case "enchant table": inTable = true; break;
-                case "/enchant table": inTable = false; break;
-                case "enchant index" when inTable: stage = byte.Parse(field.Value, CultureInfo.InvariantCulture); break;
+                case "/enchant table": inTable = false; stage = null; break;
+                case "enchant index" when inTable:
+                    stage = byte.TryParse(field.Value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out byte parsedStage)
+                        ? parsedStage : null;
+                    break;
                 case "/enchant index": stage = null; break;
                 case "fame table" when stage is { } level:
-                    string[] tokens = field.Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-                    if (tokens.Length == 2 && tokens[0].Equals("`enchant`", StringComparison.OrdinalIgnoreCase)
-                        && int.TryParse(tokens[1], NumberStyles.None, CultureInfo.InvariantCulture, out int key)
-                        && key > 0 && !keys.TryAdd(level, key))
-                        return (ImmutableDictionary<byte, int>.Empty, null);
+                    var match = FameTableValueRegex().Match(field.Value);
+                    if (match.Success
+                        && int.TryParse(match.Groups["key"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int key)
+                        && key > 0)
+                    {
+                        string t = match.Groups["type"].Value.Trim();
+                        if (t.Equals("enchant", StringComparison.OrdinalIgnoreCase)
+                            || t.Equals("title enchant", StringComparison.OrdinalIgnoreCase)
+                            || t.Equals("creature enchant", StringComparison.OrdinalIgnoreCase))
+                        {
+                            resolvedType ??= t;
+                            if (!keys.TryAdd(level, key))
+                                return (resolvedType, ImmutableDictionary<byte, int>.Empty, null);
+                        }
+                    }
                     break;
                 case "add fame value" when stage is { } level:
                     if (int.TryParse(field.Value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int bonus) && bonus != 0)
@@ -739,7 +802,7 @@ public sealed partial class Client110FameCatalog
                     break;
             }
         }
-        return (keys, addFame.Count > 0 ? addFame : null);
+        return (resolvedType, keys, addFame.Count > 0 ? addFame : null);
     }
 
     private static List<int> ParseInts(string body)
@@ -782,6 +845,9 @@ public sealed partial class Client110FameCatalog
 
     [GeneratedRegex(@"\[fame table\]\s*`(?<type>[^`]+)`\s*(?<key>-?\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex FameTableTagRegex();
+
+    [GeneratedRegex(@"^\s*`(?<type>[^`]+)`\s+(?<key>\d+)\s*$", RegexOptions.IgnoreCase)]
+    private static partial Regex FameTableValueRegex();
 
     [GeneratedRegex(@"\[add fame value\]\s*(?<val>-?\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex AddFameValueRegex();

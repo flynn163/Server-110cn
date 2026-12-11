@@ -1,0 +1,158 @@
+{
+  "domain": "inventory_assets",
+  "functions": [
+    {
+      "rva": "0x3139770",
+      "name": "StackableTemplate::UsesAccountMaterialInventory44",
+      "class_or_module": "Inventory",
+      "summary_cn": "通过04664C10查询模板后读取+1A30。该字节来自[stack in account inventory]的整数参数是否等于1，和账号共用材料45的+1A5A不同。",
+      "related_opcodes": [
+        "N13",
+        "C21",
+        "C742"
+      ],
+      "key_offsets": "03139785:0FB680301A0000; [stack in account inventory] token5E29 -> 05C6905D -> 05C6BB84 -> 05C6BBA7 template+1A30=(I32==1)",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    },
+    {
+      "rva": "0x3138880",
+      "name": "AccountMaterialInventory::GetList44",
+      "class_or_module": "Inventory",
+      "summary_cn": "MOV ECX,2C后跳045ED240，返回真实list44账号材料库存。不是list45，也不是list12账号金库。",
+      "related_opcodes": [
+        "N13",
+        "C21",
+        "C742"
+      ],
+      "key_offsets": "03138880:B92C000000; 03138885:E9->045ED240; list44 global0B498F30",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    },
+    {
+      "rva": "0x1e64c50",
+      "name": "StackableTemplate::UsesAccountCommonInventory45",
+      "class_or_module": "Inventory",
+      "summary_cn": "读取模板+1A5A；[stack in account common item inventory]空标志的token5F0B在05C6B59C将该字节设1。与读取数字参数的账号材料tag5E29不可混同。",
+      "related_opcodes": [
+        "N13",
+        "C21",
+        "C742"
+      ],
+      "key_offsets": "01E64C65:0FB6805A1A0000; tag5F0B -> 05C694E1 -> 05C6B59C:41C684245A1A000001; 01E64C40:GetInventory(45)",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    },
+    {
+      "rva": "0x467c1c0",
+      "name": "Inventory::CountMaterialsAcrossCargos",
+      "summary_cn": "默认查list0；0467C254读取模板+1A30为真时改用list44，0467C26E读取+1A5A为真时再改用list45。两类特殊材料不自动累计普通背包。只有调用者提供非空且启用的选项指针并且Option125允许时才累计仓库；NPC材料预检03C06907传RDX=0。",
+      "related_opcodes": [
+        "N13",
+        "C21",
+        "C742"
+      ],
+      "key_offsets": "0467C254->03139770; 0467C25D->03138880(list44); 0467C26E->01E64C50; 0467C27E->01E64C40(list45); 0467C3CE->0467C8F0(template索引求和，无普通页slot167过滤)",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    },
+    {
+      "rva": "0x5c601e0",
+      "name": "StackableTemplate::LoadAccountInventoryTags",
+      "class_or_module": "PvfScript",
+      "summary_cn": "编译期UTF16标签解密后，[stack in account inventory]注册为5E29，运行分支读取I32并按是否为1写+1A30；[stack in account common item inventory]注册为5F0B，空标志直接将+1A5A置1。原生跳表独立证明这两个字段的区别。",
+      "related_opcodes": [
+        "N13",
+        "C21",
+        "C742"
+      ],
+      "key_offsets": "标签字串RVA0920F5A0/0920F910；注册05C6907D/05C69501；跳表05C632EA..05C63318: index=token-5E29, dispatch=U8[05C7C914+index], target=U32[05C7C8C0+4*dispatch]；5E29->05C6905D->05C6BB84；5F0B->05C694E1->05C6B59C",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    },
+    {
+      "rva": "0x65ba260",
+      "name": "ItemShopResource::ParseAccountInventoryType",
+      "class_or_module": "ItemShop",
+      "summary_cn": "[material account inventory type]空标志将资源+228写0；该值被复制到商店窗口+968，0选择list44，非0选择list45，找不到模板才回退通用材料计数。",
+      "related_opcodes": [
+        "C21",
+        "C742"
+      ],
+      "key_offsets": "065BA2AB:xor r12d,r12d；065BC6B8解密标签09347780；065BC719:4589A728020000；03C00941/03C00948:resource+228->ShopWindow+968",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    },
+    {
+      "rva": "0x3c06640",
+      "name": "ItemShopWindow::CheckMaterialCount",
+      "class_or_module": "ItemShop",
+      "summary_cn": "材料种类10000的预检先按窗口+968选择44/45，若对应库存没有模板则在03C0690B调用0467C1C0，并传空仓库选项。此回退仍服从模板+1A30/+1A5A，不会因此改查普通背包。",
+      "related_opcodes": [
+        "C21",
+        "C742"
+      ],
+      "key_offsets": "03C06895:list45 global0B498F38；03C0689C/03C068A4:+968为0改用list44 global0B498F30；03C068B6->046792D0查模板slot；03C06907:xor edx,edx；03C0690B->0467C1C0",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    },
+    {
+      "rva": "0x4698680",
+      "name": "Inventory::InstallItemWithCapacityLimit",
+      "class_or_module": "Inventory",
+      "summary_cn": "N13新物品行经03FDE1A8进入本函数，slot按I16符号扩展。04698701比较slot与Inventory+5C，slot>=容量直接退出；list44没有24格专用限制，当前构造容量64，允许0..63。24..63可供账号材料与现有命运收藏0..23隔离；64以上需要另外证实扩容通知。",
+      "related_opcodes": [
+        "N13",
+        "N14"
+      ],
+      "key_offsets": "03FDE1A1:0FBF55C0；03FDE1A8->04698680；04698701:443B765C；04698705:jge04698AEE；01D70240特殊插入许可只处理list0快捷槽3..8",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    },
+    {
+      "rva": "0x4670560",
+      "name": "Inventory::ConstructListAndCapacity",
+      "class_or_module": "Inventory",
+      "summary_cn": "库存构造器将list及capacity参数传给04675FC0。list44的初始化实参为44和64，因此不能把服务端的256槽政策直接当作原生已支持容量。",
+      "related_opcodes": [
+        "N13"
+      ],
+      "key_offsets": "045FC2AE:edx=44；045FC2B3:r8d=edx+14h=64；045FC2BA->04670560；046707CB->04675FC0；04675FFA:list->+54；04675FFD:capacity->+5C",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    },
+    {
+      "rva": "0x3fdda00",
+      "name": "dnf110_op13_noti_container_full",
+      "summary_cn": "list44也走通用U8(list)+U16(count)+count*188B行，不读取普通背包扩展头或金库容量头。行slot为I16；24不是其原生上限，最终安装按库存自身容量核验（当前list44初始化为64）。",
+      "related_opcodes": [
+        "N13"
+      ],
+      "key_offsets": "03FDDDC0读取U16 count；03FDDDCA->045ED240(list)；03FDDEF1 edi=110h；03FDE037 edx=edi-54h=BCh；03FDE03E读取188B；03FDE1A1读取I16 slot；03FDE1A8->04698680",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "account_material_inventory44_vs_common45_native_shop",
+      "title": "110CN账号材料44与账号共用45的原生tag、商店计数及N13容量边界",
+      "sequence_summary": "1) [stack in account inventory] I32==1 -> token5E29 -> template+1A30 -> CountMaterialsAcrossCargos选择list44；[stack in account common item inventory]空标志 -> token5F0B -> template+1A5A -> list45。2) 商店[material account inventory type]空标志将resource+228置0，并复制到窗口+968，优先从44查物品；没有该模板时调用通用计数，但后者仍按+1A30选择44。3) 当前PVF盖波加能量核心10341835及超导能量核心10341836均带前一数字标志；把它们仅保存在loc0 slot167/168，重发N13/list0仍不能使该商店从普通背包计数。4) N13/list44格式为U8(44)+U16(N)+N*188B，slot是I16。原生44构造容量64，通用安装拒绝slot>=64；现有命运收藏使用0..23不代表客户端只有24格，24..63在现有容量内。",
+      "pitfalls": "不得把数字账号材料tag与空common tag等价，也不得为解决计数迁入45、伪造第二份客户端库存或仅追加N13/list0制造完成。旧普通背包材料需要沿原资产owner、完整UID和同次事务迁入正确账号库存；客户端原生静态代码不证明生产迁移或UI验收已通过。N550扩容结构与64以上容量本轮未验证，不能宣称支持256槽。",
+      "related_opcodes": [
+        "C21",
+        "C742",
+        "N13",
+        "N14"
+      ],
+      "related_rvas": [
+        "0x5c6905d",
+        "0x5c694e1",
+        "0x5c6bb84",
+        "0x5c6b59c",
+        "0x3139770",
+        "0x3138880",
+        "0x1e64c50",
+        "0x467c1c0",
+        "0x3c06640",
+        "0x65bc719",
+        "0x3c00941",
+        "0x3fdda00",
+        "0x4698680",
+        "0x45fc2ae",
+        "0x4675fc0"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B；按原生模板标签、库存与商店调用关系核对。"
+    }
+  ]
+}

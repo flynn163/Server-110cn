@@ -181,12 +181,12 @@ public static class LocalCommercePackets
         }
         r.End();return new(npc,shop,rows);
     }
-    public static LocalDisassemblyRequest ReadDisassembly(ReadOnlySpan<byte> body)
+    public static LocalDisassemblyRequest ReadDisassembly(ReadOnlySpan<byte> body,bool allowPetArtifacts=false)
     {
-        if(body.Length<8 || body[0] is not (0 or 47) || body[7] is <1 or >56 || body.Length!=8+2*body[7])throw new ProtocolException("Disassembly length/count/list mismatch");
+        if(body.Length<8 || (body[0] is not (0 or 47) && !(allowPetArtifacts && body[0]==7)) || body[7] is <1 or >56 || body.Length!=8+2*body[7])throw new ProtocolException("Disassembly length/count/list mismatch");
         var r=new PacketReader(body);byte list=r.U8();ushort tool=r.U16();uint npc=r.U32();var slots=new ushort[r.U8()];
         for(int i=0;i<slots.Length;i++)slots[i]=r.U16();r.End();
-        if(slots.Any(x=>list==0?x is <9 or >64:x>199) || slots.Distinct().Count()!=slots.Length)throw new ProtocolException("Disassembly source slots are invalid or repeated");
+        if(slots.Any(x=>list switch {0=>x is <9 or >64,7=>x is <160 or >215,_=>x>199}) || slots.Distinct().Count()!=slots.Length)throw new ProtocolException("Disassembly source slots are invalid or repeated");
         return new(list,tool,npc,slots);
     }
     public static uint ReadCash(ReadOnlySpan<byte> body)

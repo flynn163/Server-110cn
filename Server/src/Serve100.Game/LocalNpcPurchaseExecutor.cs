@@ -38,7 +38,7 @@ internal sealed class LocalNpcPurchaseExecutor(ILocalAssetsStore store,ILocalCom
                 {ExchangeCounts=counts,
                     ValorTraceCounts=rule.AccountLimitProduct==LocalValorTraceTrade.MedalQuotaProduct
                         ? catalog.ValorTraceTrade?.Counts(write.ProposedAssets,now) : null,
-                    RefreshCommonInventory=rule.Product.AccountCommonInventory||rule.Payments.Any(p=>p.Template.AccountCommonInventory),
+                    RefreshCommonInventory=rule.Product.AccountCommonInventory||rule.Product.AccountMaterialInventory||rule.Payments.Any(p=>p.Template.AccountCommonInventory||p.Template.AccountMaterialInventory),
                     RefreshAccountCargo=LocalCommerceExecutor.AccountCargoChanged(before,write.ProposedAssets)};
             var nextReplay=new LocalCommerceReplay(input,write.ProposedAssets.Revision,write.ProposedAssets.AccountRevision,result){Scene=scene};
             var success=new CommandEffect("LocalCommerce",result with {Replay=nextReplay});

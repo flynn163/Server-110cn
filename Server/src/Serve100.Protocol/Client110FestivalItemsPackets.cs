@@ -158,8 +158,16 @@ public static class Client110FestivalItemsPackets
     public const ushort TextureChangeOpcode = 1538;
     public const ushort InheritanceOpcode = 1722;
     public const ushort MythologyQualityBoxOpcode = 1733;
+    public const ushort RemodelOpcode = 1734;               // 0x06C6 UPGRADE_ITEM_REMODEL (C2S 0x468bec0 9B / ACK 0x3fa4210 -> jmp ACK80 37B)
     public const ushort MythologySingleQualityBoxOpcode = 1826;
+    public const ushort SirocoConvertOpcode = 1847;         // 0x0737 EPIC_ITEM_CONVERT (C2S 0x189b8d0 23B / ACK 0x3f5ab20 9B)
+    public const ushort BlackSelectionRandomOpcode = 1854;  // 0x073E RANDOM_CHANGE_ABILITY (C2S 0x13f85d0 11B / ACK 0x13f49e0 9B)
+    public const ushort BlackSelectionApplyOpcode = 1855;   // 0x073F SET_CHANGE_ABILITY (C2S 0x13f8710 6B / ACK 0x13f5350 1B)
+    public const ushort OzmaConvertOpcode = 1902;           // 0x076E EPIC_ITEM_CONVERT_OZMA_VER (C2S 0x18f6390 25B / ACK 0x3f5ad30 8B)
+    public const ushort MythologyTransformOpcode = 1931;    // 0x078B TRANSFORMATION_MYTHOLOGY_ITEM (C2S 0x118731f 9B / ACK 0x3fa0c30 4B; 100-cap was 1908)
     public const ushort FestivalLotteryOpcode = 1934;
+    public const ushort BlackSelectionSelectOpcode = 1946;  // 0x079A SELECT_CHANGE_ABILITY (C2S 0x13f86b0 6B / ACK 0x13f5120 5B; 100-cap was 1921)
+    public const ushort BlackSelectionTransferOpcode = 1947;// 0x079B TRANSFER_CHANGE_ABILITY (C2S 0x13f8810 6B / ACK 0x13f5590 5B; 100-cap was 1922)
     public const ushort FestivalLotteryNoticeOpcode = 2105;
     public const ushort FestivalLotteryEventId = 2599; // 0x0A27 (0x118b544 / 0x118b6e9)
     public const ushort CardLotteryOpcode = 2144;       // 0x0860 (0x6ffc80 / 0x701fd0 / ACK 0x6ff400)
@@ -763,10 +771,10 @@ public static class Client110FestivalItemsPackets
             throw new ProtocolException("110CN C26 disassembly request is truncated");
         int logicalLength = 8 + 2 * body[7];
         if (body.Length == logicalLength)
-            return LocalCommercePackets.ReadDisassembly(body);
+            return LocalCommercePackets.ReadDisassembly(body,allowPetArtifacts:true);
         if (body.Length > logicalLength && body.Length - logicalLength <= 15
             && body.Slice(logicalLength).IndexOfAnyExcept((byte)0) < 0)
-            return LocalCommercePackets.ReadDisassembly(body.Slice(0, logicalLength));
+            return LocalCommercePackets.ReadDisassembly(body.Slice(0, logicalLength),allowPetArtifacts:true);
         throw new ProtocolException("110CN C26 disassembly request length mismatch");
     }
 

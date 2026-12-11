@@ -62,6 +62,11 @@ public static class LocalAssetsPackets
     // Error4 uses the verified ordinary rejection branch33B3B0B, which ignores the U32.
     public static byte[] MoveRejected(byte source,byte destination)
         =>new PacketWriter(9).U8(0).U16(4).U8(source).U8(destination).U32(0).Bytes();
+    // 110CN ACK19 failure handler (DNF.exe 0x143f8caa6 -> 0x143f8cb0c) ONLY pops the pending
+    // container move locks (0x1446775b0) when errorCode == 0x11 (17). Returning 4 leaks the
+    // [CNRDItemManager + 0x1a8..0x1b0] lock stack and blocks subsequent cargo transfers & C95 mail claim.
+    public static byte[] MoveRejected110(byte source,byte destination)
+        =>new PacketWriter(9).U8(0).U16(0x11).U8(source).U8(destination).U32(0).Bytes();
     public static byte[] Bag(IReadOnlyList<LocalBagWeaponView> weapons)
     {
         if(weapons.Count>56 || weapons.Select(w=>w.Slot).Distinct().Count()!=weapons.Count

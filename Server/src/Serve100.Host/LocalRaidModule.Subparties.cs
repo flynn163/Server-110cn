@@ -25,7 +25,8 @@ public static partial class LocalRaidModule
             if(channel is null||!LocalRaidLobbyRules.TryGetType(channel.Kind,out _))return await inner.HandleAsync(packet,context,token);
             var dto=context.Client110Bridge?Client110PartyPackets.ReadCreate110(packet.Body):LocalPartyCreatePackets.Read(packet.Body);
             var command=new LocalRaidPartyCreateCommand(dto.KindRaw,dto.TitleStyle,dto.TitleBytes.ToImmutableArray(),dto.Capacity,
-                dto.Dungeon,dto.Difficulty,dto.DetailRaw6,dto.DetailRaw8,dto.SemiRaidType,dto.SemiRaidMode,dto.OptionsRaw,context.NativePartyNotices);
+                dto.Dungeon,dto.Difficulty,dto.DetailRaw6,dto.DetailRaw8,dto.SemiRaidType,dto.SemiRaidMode,dto.OptionsRaw,context.NativePartyNotices)
+                {RelaxedClient110Title=context.Client110Bridge};
             var result=await context.Session.SubmitAsync(command,token);
             var outcome=result.Outcome as LocalRaidOutcome??throw new ProtocolException("Raid party omitted its owner result");
             await SendSubparty(outcome,context,packet.Opcode,packet.Sequence,delivery,token);

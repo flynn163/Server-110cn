@@ -28,6 +28,10 @@ public static class Client110BridgeModule
             new StaticAckHandler("Client110GenCeraTicketUnavailable", Client110PreferencePackets.GenCeraTicketUnavailable()));
         if (includeGuildMembersFallback)
             yield return Route(140, new StaticAckHandler("Client110GuildMembersUnavailable", Client110PreferencePackets.GuildAllMembersUnavailable()));
+        // These clients wait for an ACK even when the corresponding feature is unavailable.
+        yield return Route(2147, new StaticAckHandler("Client110ExpandingPartyUserInfoUnavailable", [0, 0, 0], 56));
+        yield return Route(1984, new StaticAckHandler("Client110PartyPromotionUnavailable", [0, 0, 0], 0));
+        yield return Route(375, new StaticAckHandler("Client110FairPvpScoreUnavailable", [0, 0, 0], 8));
         yield return Route(666, new StaticAckHandler("Client110RecentFriendsEmpty", Client110PreferencePackets.RecentFriendsEmpty()));
         // 110CN query online player's channel (C798) -> returns real online channel or 3B not-found ACK798.
         yield return Route(Client110PreferencePackets.RequestUserChannelOpcode, new RequestUserChannelHandler());
@@ -204,10 +208,12 @@ public static class Client110BridgeModule
         }
     }
 
-    private sealed class StaticAckHandler(string outcome, byte[] replyBody) : IFrameHandler
+    private sealed class StaticAckHandler(string outcome, byte[] replyBody, int? requestLength = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
+            if (requestLength is int length && packet.Body.Length != length)
+                throw new ProtocolException($"C{packet.Opcode} request must contain {length} bytes");
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, packet.Opcode, packet.Sequence, replyBody), token);
             await context.RecordResultAsync(outcome, $"opcode={packet.Opcode}; len={packet.Body.Length}");
             return new(outcome, $"opcode={packet.Opcode}");

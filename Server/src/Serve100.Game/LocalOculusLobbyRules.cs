@@ -7,8 +7,7 @@ public static class LocalOculusLobbyRules
     public const ushort RequiredQuestId=12167;
 
     public static bool Eligible(LocalCharacter character,bool relaxedClient110=false)=>relaxedClient110
-        ? character.Gameplay.Initialized&&!LocalTutorialRules.Pending(character)
-          &&character.Level>=MinimumLevel&&character.Gameplay.Quests.Cleared.GetValueOrDefault(RequiredQuestId)!=0
+        ? character.Gameplay.Initialized&&!LocalTutorialRules.Pending(character)&&character.Level>=1
         : character.Level==MinimumLevel&&character.Gameplay.Initialized&&character.Gameplay.Quests.Cleared.ContainsKey(RequiredQuestId);
 
     public static LocalTownPoint? RecruitPoint(ILocalOculusCatalog? catalog)

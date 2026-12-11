@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Data;
+using System.Diagnostics;
 using System.Text.Json;
 using MySqlConnector;
 using Serve100.Game;
@@ -449,7 +450,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         LocalAssetsRules.ValidateGameplayPlan(expected,before,verifiedCharacter,verifiedAssets,repairCatalog,craftCatalog,craftTemplates,freePurchase,freeCatalog,freeTemplates,seriaPurchase,seriaCatalog,npcPurchase,npcCatalog,
             emblem is null?null:LocalEmblemRules.SocketedAvatars(emblem),socketedItems,contractGrant,rental is not null,expertJobOperation:expertJob is not null||luckyBoxBeads is not null,
             expertJobBeads:expertJob is not null?LocalExpertJobOperations.BeadProducts(before,expertJob):luckyBoxBeads,townScene:townScene,
-            allowSpecialRemoval:inventoryAction is LocalInventoryAction.Sell or LocalInventoryAction.Discard);
+            allowSpecialRemoval:inventoryAction is LocalInventoryAction.Sell or LocalInventoryAction.Discard,
+            allowPetArtifactDisassembly:inventoryAction==LocalInventoryAction.Disassemble);
         LocalMythologyRules.ValidateNewWear(before,next,_weaponTemplates);
         LocalAssetCarryingRules.ValidateTransition(expected,before,next,nextCharacter);
         if(playerMail is not null)LocalPlayerMailValidation.ValidatePlan(expected,before,playerMail);
@@ -489,12 +491,18 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             write = sharedWrite ?? (unchanged
                 ? await _lease.BeginWriteAsync(token, IsolationLevel.RepeatableRead)
                 : await BeginLocalAccountWriteAsync(token, expected.Account));
+            write.StageMetrics.Active = true;
+            write.StageMetrics.CharacterId = expected.Selected?.Id ?? 0;
+            write.StageMetrics.BeginDone = Stopwatch.GetTimestamp();
+            if (unchanged)
+                write.StageMetrics.Flags |= MySqlWriteTransaction.WriteStageMetrics.FlagUnchanged;
             if (!unchanged && sharedWrite is null)
             {
                 if(accountStory is not null)
                     foreach(ushort id in expected.Characters.Select(c=>c.Id).Order())await LockAssetCharactersAsync(write,id,null,token);
                 else await LockAssetCharactersAsync(write, expected.Selected!.Id, playerMail?.Recipient.Id??cargoRecipient?.Id, token);
             }
+            write.StageMetrics.LockDone = Stopwatch.GetTimestamp();
             var db = write.Connection;
             var transaction = write.Transaction;
             // Mail changes a second character; pet serial allocation validates
@@ -502,14 +510,23 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             // character and account-shared assets in this same locked transaction.
             bool needsPetSerial = NeedsNewPetSerial(nextCharacter);
             bool selectedCharacterOnly=accountStory is null&&arad is null&&collection?.Definition.Enabled!=true&&gmGrant is null&&playerMail is null&&cargoRecipient is null&&!needsPetSerial;
+            if (selectedCharacterOnly)
+                write.StageMetrics.Flags |= MySqlWriteTransaction.WriteStageMetrics.FlagSelectedOnly;
+            if (pickupScope.IsScoped)
+                write.StageMetrics.Flags |= MySqlWriteTransaction.WriteStageMetrics.FlagScopedPickup;
+            if (deathScope != DeathReadScope.Full)
+                write.StageMetrics.Flags |= MySqlWriteTransaction.WriteStageMetrics.FlagScopedDeath;
             var fastReused = selectedCharacterOnly
                 ? await TryReuseLockedSnapshotAsync(db, transaction, expected, before, token)
                 : null;
+            if (fastReused is not null)
+                write.StageMetrics.Flags |= MySqlWriteTransaction.WriteStageMetrics.FlagFastReused;
             var (current,actual,receiptBefore)=fastReused ?? (gmGrant is null
                 ?await ReadGameplaySnapshot(db,transaction,expected,false,token,
                     fenceBeforeAssets:true,selectedCharacterOnly:selectedCharacterOnly,pickupScope:pickupScope,pickupAssets:before,deathScope:deathScope,
                     pickupCheckpointChanged:pickupCheckpointChanged)
                 :await ReadGmTargetSnapshot(db,transaction,expected.Account,before.CharacterId,token,onlineOwner:gmGrant.OnlineOwner));
+            write.StageMetrics.ReadDone = Stopwatch.GetTimestamp();
             // When fastReused verified the locked DB row matches the exact immutable
             // (expected, before) instances already validated above, skip repeating the
             // pure deterministic plan checks and run only wall-clock / unrun guards.
@@ -721,9 +738,14 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 new(identities.Identities.Except(allocated).ToHashSet(),identities.Serials),token);
             if (before.Weapons != materialized.Weapons || before.Items != materialized.Items)
                 await UpdateAssetPositionsAsync(write, before, materialized, token, expected.Account);
+            write.StageMetrics.ValidateDone = Stopwatch.GetTimestamp();
+            var materializedReceipts = LocalReceiptChanges.NewReceipts(before, materialized);
+            write.StageMetrics.ReceiptCount = materialized.Receipts.Count;
+            write.StageMetrics.NewReceipts = materializedReceipts.Length;
             var expectedReceipts=await SaveReceiptJsonAsync(db, transaction, character.Id, materialized.Receipts, receiptBefore, token,
-                validatedAdditions:LocalReceiptChanges.NewReceipts(before,materialized),
+                validatedAdditions:materializedReceipts,
                 receiptGenerationLocked:fastReused is not null);
+            write.StageMetrics.ReceiptDone = Stopwatch.GetTimestamp();
             using(var update=db.CreateCommand())
             {
                 // Compare against the facts read under the account/character locks,
@@ -731,6 +753,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 // serialize and rewrite unrelated profile/stat documents.
                 byte[]? writtenGameplay=pickupScope.IsScoped?null:
                     await PrepareProfileDocuments(db,transaction,character.Id,current.Selected!.Gameplay,character.Gameplay,token);
+                if (writtenGameplay is not null)
+                    write.StageMetrics.GameplayBytes = writtenGameplay.Length;
                 bool gameplayChanged=writtenGameplay is not null;
                 bool statsChanged=!current.Selected.Stats.Values.OrderBy(p=>p.Key)
                     .SequenceEqual(character.Stats.Values.OrderBy(p=>p.Key));
@@ -882,9 +906,11 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 await SaveAdventureAsync(write,expected.Account,proposed.Adventure,token);
             await SavePremium(db,transaction,before,materialized,token,expected.Account);
             await AppendFateExchange(db,transaction,before,next,materialized,token,expected.Account);
+            write.StageMetrics.WriteDone = Stopwatch.GetTimestamp();
             await ObserveClient110ReturnAsync(write,current,actual,nextCharacter,next,inventoryAction,token);
             await ObserveClient110AchievementsAsync(write, current, nextCharacter, actual, next, token);
             Action? mainMissionCommitted = await ObserveClient110MainMissionAsync(write,current,proposed,actual,next,materialized,inventoryAction,battlePassCombat,token);
+            write.StageMetrics.ObserveDone = Stopwatch.GetTimestamp();
             if (_fastRuntimePath && gmGrant is null)
             {
                 materialized = materialized with { ReceiptStoreSnapshot = expectedReceipts ?? receiptBefore };

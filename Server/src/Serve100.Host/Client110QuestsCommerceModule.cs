@@ -330,10 +330,10 @@ public static class Client110QuestsCommerceModule
         ArgumentNullException.ThrowIfNull(character);
 
         assets ??= context.Session.Snapshot.Get<LocalAssetsSnapshot>();
-        if (character.Gameplay.Quests.Active.TryGetValue(LocalAccountStoryRules.Client110SeonHiddenQuest, out var opened)
-            && LocalAccountStoryRules.Client110HiddenSource(LocalAccountStoryRules.Client110SeonHiddenQuest, opened.ObjectiveHash))
-            await SendNoticeAsync(context, Client110QuestPackets.OpenHiddenQuestNoticeOpcode, sequence,
-                Client110QuestPackets.HiddenQuestOpened(LocalAccountStoryRules.Client110SeonHiddenQuest), token);
+        foreach (var (id, opened) in character.Gameplay.Quests.Active)
+            if (LocalSeonHiddenQuestRules.MatchesSource(id, opened.ObjectiveHash))
+                await SendNoticeAsync(context, Client110QuestPackets.OpenHiddenQuestNoticeOpcode, sequence,
+                    Client110QuestPackets.HiddenQuestOpened(id), token);
         if(!LocalQuestNpcProjection.SuppressedQuests(character).IsEmpty)
             await SendNoticeAsync(context, Client110QuestPackets.ActiveQuestsOpcode, sequence,
                 Client110QuestPackets.ActiveQuests([]), token);
@@ -584,7 +584,8 @@ public static class Client110QuestsCommerceModule
             {
                 case Client110QuestPackets.OpenHiddenQuestOpcode:
                     hiddenId = Client110QuestPackets.ReadOpenHiddenQuest(packet.Body);
-                    if (hiddenId != LocalAccountStoryRules.Client110SeonHiddenQuest)
+                    if (hiddenId > ushort.MaxValue || quests.Get((ushort)hiddenId) is not { } hiddenQuest
+                        || !LocalSeonHiddenQuestRules.Supported(hiddenQuest))
                     {
                         await SendAckAsync(context, packet.Opcode, packet.Sequence,
                             Client110QuestPackets.OpenHiddenQuestAck(hiddenId, accepted: false), token);

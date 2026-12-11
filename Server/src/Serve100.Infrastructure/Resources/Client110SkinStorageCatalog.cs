@@ -153,6 +153,14 @@ public sealed class Client110SkinStorageCatalog : IClient110SkinStorageCatalog
         return _weaponSkinCandidates.IsEmpty || _weaponSkinCandidates.Contains(equipmentTemplateId);
     }
 
+    public bool CanJobUseWeaponSkin(byte characterJob, uint equipmentTemplateId)
+    {
+        if (_items is null || equipmentTemplateId == 0)
+            return true;
+        var template = _items.Get(equipmentTemplateId);
+        return template is { Kind: LocalItemKind.Weapon } && LocalItemRules.PermitsJob(template.UsableJobs, characterJob);
+    }
+
     public bool IsKnownEmotion(ushort emotionId, out bool requiresUnlock)
     {
         EnsurePrepared();

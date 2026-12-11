@@ -39,6 +39,7 @@ public static class Client110EntryPackets
     public const int RosterShowcaseOffset = 64;           // Native 0x4306212 -> [rbp+0x468] (1-based showcase slot)
     public const int RosterFameOffset = 67;               // Native 0x4306269 -> [rbp+0x4d4] -> struct+0x584 (U32 adventurer fame)
     public const int RosterBuffFameOffset = 71;           // Native 0x4306281 -> [rbp+0x4d8] -> struct+0x588 (U32 buff fame)
+    public const int RosterWeaponAppearanceOffset = 75;   // Native 0x4306299 -> 0x143d038d0 -> 0x144786a90 (U32 Avatar+0xf4c)
     public const int EquipmentSummaryBytes = 35;          // Native 0x4301710 base entry (19B + 12B + 4B)
 
     private static readonly Encoding CharacterEncoding = CreateEncoding();
@@ -520,6 +521,8 @@ public static class Client110EntryPackets
             byte[] tail = new byte[RosterEntryTailBytes];
             tail[RosterShowcaseOffset] = showcase; // 0x4306212 -> [rbp+0x468]
             BinaryPrimitives.WriteUInt32LittleEndian(tail.AsSpan(RosterFameOffset, 4), character.Fame); // 0x4306269 -> struct+0x584
+            if (character.WeaponSkinId != 0)
+                BinaryPrimitives.WriteUInt32LittleEndian(tail.AsSpan(RosterWeaponAppearanceOffset, 4), character.WeaponSkinId); // 0x4306299 -> Avatar+0xf4c
             writer.Raw(tail);
         }
 

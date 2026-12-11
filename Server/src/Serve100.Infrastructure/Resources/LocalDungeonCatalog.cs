@@ -129,6 +129,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         ?Current().Training.TryGetValue(id,out var training)&&level>=training.MinimumLevel?training:null
         :gate==2
         &&Current().Gran.TryGetValue(id,out var rows)&&rows.Single(d=>d.QuestConnections.IsEmpty) is {} value&&level>=value.MinimumLevel?value:null;
+    private bool IsClient110=>resources?.BudgetPolicy.IsClient110==true;
     public byte? MinimumEntryLevel(int gate,uint id,LocalCharacter character)
     {
         if(gate==LocalGuildDungeonRules.Gate)return guildDungeons?.MinimumEntryLevel(id,character);
@@ -148,7 +149,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         if(gate==16&&snapshot.DailyTournament.FirstOrDefault(row=>row.Dungeon.Id==id) is {} dailyTour)
             return DailyTournamentAllowed(dailyTour,character)?dailyTour.Dungeon.MinimumLevel:null;
         if(gate==185 && snapshot.PassOrdinary.TryGetValue(id,out var pass))
-            return character.Gameplay.Initialized && character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)3167)!=0
+            return character.Gameplay.Initialized && (IsClient110 || character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)3167)!=0)
                 ?pass.MinimumLevel:null;
         if(snapshot.Mainline?.Contains(gate,id)==true)return snapshot.Mainline.MinimumEntryLevel(gate,id,character);
         if(resources?.BudgetPolicy.IsClient110==true&&snapshot.Mainline?.Contains(-1,id)==true)return snapshot.Mainline.MinimumEntryLevel(-1,id,character);
@@ -177,9 +178,9 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         if(WatcherGateMatch(snapshot,gate)&&!snapshot.Watcher.IsEmpty&&WatcherAllowed(character))ids.AddRange(snapshot.Watcher.Select(d=>d.Id));
         if(WatcherGateMatch(snapshot,gate)&&snapshot.WatcherStory is {} watcherStory&&WatcherStoryAllowed(watcherStory,character))ids.Add(WatcherStoryDungeon);
         if(WisdomGate(snapshot,gate)&&!snapshot.Wisdom.IsEmpty&&WisdomAllowed(character))ids.Add(LocalWisdomRules.Dungeon);
-        if(StormLaneGateMatch(snapshot,gate)&&LocalStormLaneRules.Allowed(character))ids.AddRange(snapshot.StormLane.Select(row=>row.Id));
+        if(StormLaneGateMatch(snapshot,gate)&&LocalStormLaneRules.Allowed(character,IsClient110))ids.AddRange(snapshot.StormLane.Select(row=>row.Id));
         if(gate==LocalRubyCurse.Gate&&LocalRubyCurse.Allowed(character))ids.AddRange(snapshot.Ruby.Select(row=>row.Id));
-        if(gate==LocalAbaddonRules.Gate)ids.AddRange(snapshot.Abaddon.Where(row=>LocalAbaddonRules.Allowed(character,row.Id)).Select(row=>row.Id));
+        if(gate==LocalAbaddonRules.Gate)ids.AddRange(snapshot.Abaddon.Where(row=>LocalAbaddonRules.Allowed(character,row.Id,IsClient110)).Select(row=>row.Id));
         if(BakalRaidGates.Contains(gate)&&character.Gameplay.Initialized)ids.AddRange(snapshot.BakalRaid.Keys);
         if(snapshot.LegionPreBakal.TryGetValue(gate,out var legionAvailable)&&character.Gameplay.Initialized)ids.AddRange(legionAvailable.Keys);
         if(snapshot.AdvancedDungeons.TryGetValue(gate,out var advAvailable)&&character.Gameplay.Initialized)
@@ -263,7 +264,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         if(LocalAbaddonRules.Supported(id))
         {
             var prison=Current().Abaddon.SingleOrDefault(row=>row.Id==id);
-            return gate==LocalAbaddonRules.Gate&&LocalAbaddonRules.Allowed(character,id)
+            return gate==LocalAbaddonRules.Gate&&LocalAbaddonRules.Allowed(character,id,IsClient110)
                 &&prison?.SelectableDifficulties.Contains(difficulty)==true?prison with {Difficulty=difficulty}:null;
         }
         if(LocalRubyCurse.Supported(id))
@@ -273,7 +274,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 ?floors[seed%(uint)floors.Length]:null;
         }
         if(LocalStormLaneRules.Supported(id))
-            return StormLaneGateMatch(Current(),gate)&&LocalStormLaneRules.Allowed(character)&&difficulty==4
+            return StormLaneGateMatch(Current(),gate)&&LocalStormLaneRules.Allowed(character,IsClient110)&&difficulty==4
                 ?Current().StormLane.SingleOrDefault(row=>row.Id==id):null;
         if(id==LocalWisdomRules.Dungeon&&WisdomGate(Current(),gate))
             return challengeStage==0?WisdomForCharacter(gate,character,difficulty,seed,false,false):null;
@@ -324,11 +325,11 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         {var branch=rows.FirstOrDefault(d=>d.QuestConnections.Contains(quest));if(branch is not null)return character.Level>=branch.MinimumLevel?branch:null;}
         return Get(gate,id,character.Level);
     }
-    private static bool PassAllowed(Snapshot snapshot,uint id,LocalCharacter character)=>snapshot.PassOrdinary.TryGetValue(id,out var ordinary)
-        &&character.Gameplay.Initialized&&character.Level>=ordinary.MinimumLevel&&character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)3167)!=0;
-    private static bool DailyTournamentAllowed(DailyTournamentBranch branch,LocalCharacter character)
+    private bool PassAllowed(Snapshot snapshot,uint id,LocalCharacter character)=>snapshot.PassOrdinary.TryGetValue(id,out var ordinary)
+        &&character.Gameplay.Initialized&&character.Level>=ordinary.MinimumLevel&&(IsClient110||character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)3167)!=0);
+    private bool DailyTournamentAllowed(DailyTournamentBranch branch,LocalCharacter character)
         =>character.Gameplay.Initialized&&character.Level>=branch.Dungeon.MinimumLevel
-            &&character.Gameplay.Quests.Cleared.GetValueOrDefault(branch.RequiredClearQuest)!=0;
+            &&(IsClient110||character.Gameplay.Quests.Cleared.GetValueOrDefault(branch.RequiredClearQuest)!=0);
     private bool QualifiedSky(Snapshot snapshot,ushort id,LocalCharacter character)
     {
         if(quests is null||!snapshot.Sky.TryGetValue(id,out var branch)||quests.Get(id)!=branch.Quest

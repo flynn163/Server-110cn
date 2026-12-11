@@ -256,7 +256,8 @@ public static partial class LocalGiftBoxRules
                     && LocalItemRules.ValidTemplate(template) && r.SpecialProduct is null
                     || definition.Client110Verified && r.Template is {Kind:LocalItemKind.Stackable} stackable
                     && LocalItemRules.ValidTemplate(stackable) && r.SpecialProduct is null
-                    || r.Template is null && r.SpecialProduct is {Template.Kind:LocalSpecialItemKind.RuneTotem} product
+                    || r.Template is null && r.SpecialProduct is {} product
+                    && (product.Template.Kind==LocalSpecialItemKind.RuneTotem || definition.Client110Verified)
                     && LocalSpecialAssetsRules.ValidTemplate(product.Template))))
             throw new InvalidDataException("Gift instance restrictions require complete ordinary or talisman equipment rewards");
     }

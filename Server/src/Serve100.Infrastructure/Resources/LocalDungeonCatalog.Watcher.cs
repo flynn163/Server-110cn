@@ -17,8 +17,8 @@ public sealed partial class LocalDungeonCatalog
         ||gate==ArbitratorGate&&(snapshot.Client110WisdomGate||resources?.BudgetPolicy.IsClient110==true);
     private static readonly uint[] WatcherMazeWeights=[303704,303704,303703,88889];
     private sealed record WatcherStoryBranch(LocalQuestDefinition Quest,LocalDungeonDefinition Dungeon);
-    private static bool WatcherAllowed(LocalCharacter c)=>c.Gameplay.Initialized&&c.Level>=100
-        &&c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12483)!=0;
+    private bool WatcherAllowed(LocalCharacter c)=>c.Gameplay.Initialized&&c.Level>=100
+        &&(IsClient110||c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12483)!=0);
     private bool WatcherStoryAllowed(WatcherStoryBranch branch,LocalCharacter c)=>quests is not null&&c.Gameplay.Initialized&&c.Level>=100
         &&c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12196)!=0&&c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12483)==0
         &&branch.Quest is {Id:12483,Kind:LocalQuestKind.ClearCondition,UnsupportedReason:null}&&quests.Get(12483)==branch.Quest

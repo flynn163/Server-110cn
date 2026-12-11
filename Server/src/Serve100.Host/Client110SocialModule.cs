@@ -184,6 +184,9 @@ public static class Client110SocialModule
                 Direction = lobbyPos.Direction
             };
 
+        if (snapshot.Get<LocalTownLivePosition>() is { } livePos && livePos.Matches(account, selected))
+            return selected with { X = livePos.X, Y = livePos.Y };
+
         return selected;
     }
 
@@ -1416,6 +1419,10 @@ public static class Client110SocialModule
                 }
             }
 
+            var beforeAccount = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+            bool hadTownRecovery = beforeAccount is not null
+                && context.Session.Snapshot.Get<LocalTownRecovery>() is { } beforeRecovery
+                && beforeRecovery.Current(beforeAccount);
             var before = CaptureReady(context, requireTownScene: true);
             var beforePartyId = before is not null ? ResolvePartyId(parties, context) : null;
             var beforeBakalRaidId = before is not null ? ResolveBakalRaidId(bakalRaid, context) : null;
@@ -1430,6 +1437,11 @@ public static class Client110SocialModule
             if (otherPeers.Count == 0)
                 return result;
 
+            var afterAccount = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+            bool stillInTownRecovery = afterAccount is not null
+                && context.Session.Snapshot.Get<LocalTownRecovery>() is { } afterRecovery
+                && afterRecovery.Current(afterAccount);
+            bool recoveredToTown = hadTownRecovery && !stillInTownRecovery;
             var after = CaptureReady(context, requireTownScene: true);
 
             // 若离开原先所在的室外公共城镇或准备房间/营地：同角色切房间发 N23 移除模型并保留队伍，仅真正离场发 N6。
@@ -1443,9 +1455,10 @@ public static class Client110SocialModule
 
             if (after is null
                 || IsSeriaPrivateRoom(after.Town, after.Area)
-                || result.Outcome is "LocalEntryRejected" or "LocalEntryPositionIgnored" or "LocalEntryLobbyMovementIgnored"
-                    or "Client110TeleportRejected" or "Client110TeleportPersistenceFailure"
-                    or "Client110AuraTeleportRejected" or "Client110AuraTeleportPersistenceFailure")
+                || (!recoveredToTown
+                    && result.Outcome is "LocalEntryRejected" or "LocalEntryPositionIgnored" or "LocalEntryLobbyMovementIgnored"
+                        or "Client110TeleportRejected" or "Client110TeleportPersistenceFailure"
+                        or "Client110AuraTeleportRejected" or "Client110AuraTeleportPersistenceFailure"))
                 return result;
 
             var afterPartyId = IsClient110LegionWaitingArea(context.ChannelId, after.Area)
@@ -1469,7 +1482,10 @@ public static class Client110SocialModule
             ushort targetArea = after.Area;
             bool specialLobby = IsSpecialLobbySession(context);
 
-            if (packet.Opcode is LocalEntryPackets.SyncOpcode
+            // 选图退出(C132)或副本回城(C42/C72/死亡超时)后，客户端由 N23+N24(仅自己) 回到城镇并经首次 C35/C623 解除
+            // LocalTownRecovery 屏障；此时必须与进城/切区同等触发双向同屏重投影，防止队友/同图玩家隐身消失。
+            if (recoveredToTown
+                || packet.Opcode is LocalEntryPackets.SyncOpcode
                 or LocalEntryPackets.BootstrapOpcode
                 or LocalEntryPackets.TownChangeOpcode
                 or LocalEntryPackets.RoomReturnOpcode
@@ -1535,10 +1551,41 @@ public static class Client110SocialModule
 
             if (packet.Opcode is PositionCommandOpcode or LocalEntryPackets.MotionOpcode)
             {
-                byte[] moveFrame = NoticeFrame(
-                    LocalEntryPackets.PositionOpcode,
-                    LocalEntryPackets.Position(after.Id, after.X, after.Y, after.Direction),
-                    0);
+                // 110CN DNF.exe 实证：
+                // - N22 (0x400f500, 9B) 与 N546 (0x400f9c0, 15B) 均调用 actor->vtable[+0x960](x, y, grid[1..9], speed) 推演移动；
+                // - C35 必须透传真实 1..9 运动方向与移速 speed（绝不硬编码 100 或误填静态朝向 after.Direction）；
+                // - C623 对应 15B 原生 N546 (ENUM_NOTIPACKET_USER_STATE_MOTION)，完整同步移动方向、移速与视觉动作状态。
+                byte[] moveFrame;
+                if (packet.Opcode == LocalEntryPackets.MotionOpcode && packet.Body.Length == 13)
+                {
+                    var motionReq = LocalEntryPackets.ReadMotionRequest(packet.Body);
+                    moveFrame = NoticeFrame(
+                        Client110SocialPackets.MotionNoticeOpcode,
+                        Client110SocialPackets.MotionNotice(
+                            after.Id,
+                            after.X,
+                            after.Y,
+                            motionReq.GridDirection,
+                            motionReq.Speed,
+                            motionReq.VisualState,
+                            motionReq.StateParameter),
+                        0);
+                }
+                else if (packet.Opcode == PositionCommandOpcode && packet.Body.Length == 7)
+                {
+                    var posReq = LocalEntryPackets.ReadPositionRequest(packet.Body);
+                    moveFrame = NoticeFrame(
+                        LocalEntryPackets.PositionOpcode,
+                        LocalEntryPackets.Position(after.Id, after.X, after.Y, posReq.GridDirection, posReq.Speed),
+                        0);
+                }
+                else
+                {
+                    moveFrame = NoticeFrame(
+                        LocalEntryPackets.PositionOpcode,
+                        LocalEntryPackets.Position(after.Id, after.X, after.Y, after.Direction, after.WireTail),
+                        0);
+                }
 
                 foreach (var peer in sameScenePeers)
                 {

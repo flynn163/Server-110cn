@@ -49,6 +49,7 @@ internal static class AccountStoryQuestTests
         yield return ("Actual account stories share progress atomically with rewards across roles and cold login",ActualMySql);
         yield return ("Legacy account story flags block other roles and preserve the original personal receipt",LegacyMySql);
         yield return ("C876 hidden quest opens once per owner and completes only after arriving", HiddenQuestMySql);
+        yield return ("C876 Strange Aura checks both prerequisites and persists one account dialogue claim", StrangeAuraMySql);
     }
     private static Task HiddenQuestWire()
     {
@@ -71,13 +72,57 @@ internal static class AccountStoryQuestTests
     {
         private const ushort Quest = LocalAccountStoryRules.Client110SeonHiddenQuest;
         private readonly LocalQuestDefinition _prerequisite = LocalQuestCatalog.Parse(21237, LocalGameplayRulesTests.MeetNpc);
+        private readonly LocalQuestDefinition _secondPrerequisite = LocalQuestCatalog.Parse(21637, LocalGameplayRulesTests.MeetNpc);
         private readonly LocalQuestDefinition _quest = new(Quest, LocalQuestKind.ReachRange, 1,
             [169, 1, 923, 148, 100, 100], LocalAccountStoryRules.Client110SeonHiddenQuestHash, 110, 255,
             -1, -1, -1, "hidden", 0, [[21237]], [], [], [new(16, 1, -1)], [], [], [], [], null)
         { AccountStory = true, Client110Verified = true, HiddenFromNpc = true };
-        public LocalQuestDefinition? Get(ushort id) => id == Quest ? _quest : id == 21237 ? _prerequisite : null;
-        public ImmutableArray<LocalQuestDefinition> All => [_prerequisite, _quest];
+        private readonly LocalQuestDefinition _aura = new(21321, LocalQuestKind.MeetNpc, -1,
+            [100002054], "B337C020B28A103DB1485648FC10DA28A279BE5AEB878D18769EF55A0B267AF8", 110, 255,
+            -1, -1, -1, "hidden", 0, [[21237,21637]], [], [], [], [], [], [], [], null)
+        { AccountStory = true, Client110Verified = true, HiddenFromNpc = true };
+        public LocalQuestDefinition? Get(ushort id) => id switch
+        {
+            Quest => _quest, 21321 => _aura, 21237 => _prerequisite, 21637 => _secondPrerequisite, _ => null
+        };
+        public ImmutableArray<LocalQuestDefinition> All => [_prerequisite, _secondPrerequisite, _quest, _aura];
         public uint ExperienceReward(LocalQuestDefinition quest, byte level) => 0;
+    }
+
+    private static async Task StrangeAuraMySql()
+    {
+        const ushort quest = 21321;
+        var open = new LocalQuestAcceptCommand(quest) { OpenHidden = true };
+        await using var f = await QuestCinematicTests.Fixture.CreateMySql(catalog: new HiddenQuestCatalog());
+        var c = f.Account.Selected!;
+        await f.Save(c with { Level = 110, Gameplay = c.Gameplay with
+            { Quests = c.Gameplay.Quests with { Cleared = c.Gameplay.Quests.Cleared.SetItem(21237, 1) } } });
+        await f.Reject(open);
+        c = f.Account.Selected!;
+        await f.Save(c with { Gameplay = c.Gameplay with
+            { Quests = c.Gameplay.Quests with { Cleared = c.Gameplay.Quests.Cleared.SetItem(21637, 1) } } });
+        await f.Reject(new LocalQuestAcceptCommand(quest));
+        await f.Apply(open, LocalGameplayStatus.Accepted);
+        await f.Reconnect(Guid.NewGuid());
+        string before = await f.ReadFactsAsync();
+        await f.Apply(open, LocalGameplayStatus.Accepted);
+        Check.Equal(before, await f.ReadFactsAsync());
+        await f.Reject(new LocalQuestCompleteCommand(quest));
+        await f.Apply(new LocalQuestTriggerCommand(quest, 0x10, 0), LocalGameplayStatus.Progressed);
+        Check.True(f.Account.Selected!.Gameplay.Quests.Active[quest].NpcMet);
+        var executor = new LocalQuestsExecutor(f.AssetsStore, f.Catalog, new StableProgression(110), _ => null, new FoundationExecutor());
+        var effect = await executor.ExecuteAsync(new LocalQuestCompleteCommand(quest), f.Context(), default);
+        using (var prepared = effect.Prepared)
+        {
+            var result = (LocalGameplayOutcome)(prepared?.Success ?? effect).Outcome!;
+            Check.True(result.Result == LocalGameplayStatus.Completed, result.Reason ?? result.Result.ToString());
+            Check.True(prepared is not null && prepared.Commit() is null);
+        }
+        await f.Reconnect(Guid.NewGuid());
+        Check.Equal(c.Id, f.Account.Adventure.StoryClaims[quest].Character);
+        Check.True(!f.Account.Selected!.Gameplay.Quests.Active.ContainsKey(quest));
+        Check.Equal((byte)1, f.Account.Selected.Gameplay.Quests.Cleared[quest]);
+        await f.Reject(open);
     }
 
     private static async Task HiddenQuestMySql()

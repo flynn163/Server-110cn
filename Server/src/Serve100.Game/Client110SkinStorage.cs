@@ -37,6 +37,7 @@ public interface IClient110SkinStorageCatalog
     uint ResolveCutInForJob(byte job, uint skinOrGroupId);
     Client110WeaponSkinRecipe? GetWeaponSkinRecipe(uint makeMode);
     bool IsWeaponSkinCandidate(uint equipmentTemplateId);
+    bool CanJobUseWeaponSkin(byte characterJob, uint equipmentTemplateId) => true;
     bool IsKnownEmotion(ushort emotionId, out bool requiresUnlock);
 }
 
@@ -162,6 +163,11 @@ public sealed record Client110SkinStorageOutcome(
 public interface IClient110SkinStorageStore
 {
     Task<Client110SkinStorageSnapshot> ReadSkinStorageAsync(LocalAccountSnapshot expected, CancellationToken token);
+    Task<IReadOnlyDictionary<ushort, uint>> ReadRosterWeaponSkinsAsync(
+        string account,
+        IReadOnlyList<ushort> characterIds,
+        CancellationToken token)
+        => Task.FromResult<IReadOnlyDictionary<ushort, uint>>(ImmutableDictionary<ushort, uint>.Empty);
     ValueTask<IPreparedCommandEffect> PrepareVoucherUseAsync(
         LocalAccountSnapshot expected,
         Client110SkinVoucherUseCommand command,
@@ -592,6 +598,8 @@ public static class Client110SkinStorageRules
                 uint weaponId = skins.Length > 0 ? skins[0] : 0u;
                 if (weaponId != 0 && !OwnsSkin(snapshot, TypeWeaponSkin, weaponId, nowUnix, catalog, characterJob))
                     throw new Client110SkinStorageRefusal(21, $"Weapon skin {weaponId} is not owned");
+                if (weaponId != 0 && catalog is not null && !catalog.CanJobUseWeaponSkin(characterJob, weaponId))
+                    throw new Client110SkinStorageRefusal(21, $"Weapon skin {weaponId} is not usable by job {characterJob}");
                 bool appearanceChanged = weaponId != current.WeaponSkin;
                 var next = current with { WeaponSkin = weaponId };
                 return (next, Pad10([weaponId]), appearanceChanged);
@@ -660,7 +668,11 @@ public static class Client110SkinStorageRules
 
         uint dmg = OwnsSkin(snapshot, TypeDamageFont, c.DamageFont, nowUnix, catalog, characterJob) ? c.DamageFont : DefaultDamageFont;
         uint buff = OwnsSkin(snapshot, TypeBuffDamageFont, c.BuffDamageFont, nowUnix, catalog, characterJob) ? c.BuffDamageFont : DefaultBuffDamageFont;
-        uint weapon = OwnsSkin(snapshot, TypeWeaponSkin, c.WeaponSkin, nowUnix, catalog, characterJob) ? c.WeaponSkin : 0u;
+        uint weapon = c.WeaponSkin != 0
+            && OwnsSkin(snapshot, TypeWeaponSkin, c.WeaponSkin, nowUnix, catalog, characterJob)
+            && (catalog is null || catalog.CanJobUseWeaponSkin(characterJob, c.WeaponSkin))
+            ? c.WeaponSkin
+            : 0u;
         uint spray = OwnsSkin(snapshot, TypeSpray, c.Spray, nowUnix, catalog, characterJob) ? c.Spray : DefaultSpray;
 
         var emo = ImmutableArray.CreateBuilder<uint>(4);

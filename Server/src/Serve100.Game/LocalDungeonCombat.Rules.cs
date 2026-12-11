@@ -93,13 +93,14 @@ public static partial class LocalDungeonCombatRules
     public static bool ClearsRoomAfterDeath(LocalCharacter character,ILocalQuestCatalog quests,
         LocalDungeonState before,LocalDungeonState next,LocalDungeonRoom room,LocalDungeonMonster monster,bool removal)
     {
-        bool pendingKill=LocalQuestsRules.HasPendingMonsterKillInRoom(character,quests,before,room);
-        bool questTargetRemoval=removal&&monster.Type==3
-            &&LocalQuestsRules.IsPendingMonsterKillTarget(character,quests,before,monster.Code);
+        // Quest totals may span several runs (Ghent12181 requires five bosses).
+        // Only a still-living target in this room may hold its clear, including
+        // nonblocking story actors; a remaining quest count is not a live actor.
+        bool pendingKill=LocalQuestsRules.HasPendingMonsterKillInRoom(character,quests,next,room);
         return (before.Definition?.Id!=LocalAventusStory.Dungeon||(before.Room??room).MapId!=100003323||LocalAventusStory.Returned(before))
             &&(RoomCleared(next,room)||CityLordBossesDefeated(next,room)||Client110CoreBossCleared(next,room))
             &&(LocalWisdomStory.Loaded(before)||LocalWeiyangStory.Loaded(before)?!before.DungeonCleared:!before.ClearedRooms.Contains((room.X,room.Y)))
-            &&(!pendingKill||questTargetRemoval||!removal&&LocalQuestsRules.CompletesPendingMonsterKillInRoom(character,quests,before,room,monster.Code));
+            &&!pendingKill;
     }
 
     /// <summary>

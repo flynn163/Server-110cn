@@ -153,8 +153,66 @@ internal sealed class MySqlWriteTransaction(
     private Exception? _commitFailure;
     private readonly long _startedTimestamp = startedTimestamp == 0 ? Stopwatch.GetTimestamp() : startedTimestamp;
     private readonly string _diagnosticDetail = string.IsNullOrEmpty(diagnosticDetail) ? lockName : diagnosticDetail;
+    internal WriteStageMetrics StageMetrics;
     public MySqlConnection Connection { get; } = connection;
     public MySqlTransaction Transaction { get; } = transaction;
+
+    internal struct WriteStageMetrics
+    {
+        public bool Active;
+        public ushort CharacterId;
+        public byte Flags;
+        public int ReceiptCount;
+        public int NewReceipts;
+        public int GameplayBytes;
+        public long BeginDone;
+        public long LockDone;
+        public long ReadDone;
+        public long ValidateDone;
+        public long ReceiptDone;
+        public long WriteDone;
+        public long ObserveDone;
+        public long CommitStart;
+
+        internal const byte FlagFastReused = 1 << 0;
+        internal const byte FlagSelectedOnly = 1 << 1;
+        internal const byte FlagScopedPickup = 1 << 2;
+        internal const byte FlagScopedDeath = 1 << 3;
+        internal const byte FlagUnchanged = 1 << 4;
+
+        internal readonly string FormatDetail(string baseDetail, long startedTimestamp, long endTimestamp)
+        {
+            if (!Active)
+                return baseDetail;
+            static long Ms(long from, long to) => from == 0 || to == 0 || to < from
+                ? -1
+                : (long)Stopwatch.GetElapsedTime(from, to).TotalMilliseconds;
+            string scope = (Flags & FlagScopedPickup) != 0 ? "pickup"
+                : (Flags & FlagScopedDeath) != 0 ? "death"
+                : (Flags & FlagUnchanged) != 0 ? "noop" : "full";
+            long cursor = startedTimestamp;
+            long beginMs = BeginDone != 0 ? Ms(cursor, BeginDone) : -1;
+            if (BeginDone != 0) cursor = BeginDone;
+            long lockMs = LockDone != 0 ? Ms(cursor, LockDone) : -1;
+            if (LockDone != 0) cursor = LockDone;
+            long readMs = ReadDone != 0 ? Ms(cursor, ReadDone) : -1;
+            if (ReadDone != 0) cursor = ReadDone;
+            long valMs = ValidateDone != 0 ? Ms(cursor, ValidateDone) : -1;
+            if (ValidateDone != 0) cursor = ValidateDone;
+            long rcptMs = ReceiptDone != 0 ? Ms(cursor, ReceiptDone) : -1;
+            if (ReceiptDone != 0) cursor = ReceiptDone;
+            long writeMs = WriteDone != 0 ? Ms(cursor, WriteDone) : -1;
+            if (WriteDone != 0) cursor = WriteDone;
+            long obsMs = ObserveDone != 0 ? Ms(cursor, ObserveDone) : -1;
+            if (ObserveDone != 0) cursor = ObserveDone;
+            long preCommitMs = CommitStart != 0 ? Ms(cursor, CommitStart) : -1;
+            long commitMs = CommitStart != 0 ? Ms(CommitStart, endTimestamp) : Ms(cursor, endTimestamp);
+            return $"{baseDetail} char={CharacterId} fast={((Flags & FlagFastReused) != 0 ? 1 : 0)} sel={((Flags & FlagSelectedOnly) != 0 ? 1 : 0)} scope={scope} rcpt={ReceiptCount}(+{NewReceipts}) gp={GameplayBytes}B begin={beginMs}ms lock={lockMs}ms read={readMs}ms val={valMs}ms rcpt_w={rcptMs}ms db_w={writeMs}ms obs={obsMs}ms pre_c={preCommitMs}ms commit={commitMs}ms";
+        }
+    }
+
+    internal string FormatSlowDetail(long endTimestamp)
+        => StageMetrics.FormatDetail(_diagnosticDetail, _startedTimestamp, endTimestamp);
 
     public void Commit()=>Commit(null);
     internal void Commit(Action? beforeCommit)
@@ -164,6 +222,7 @@ internal sealed class MySqlWriteTransaction(
             throw new InvalidOperationException("The MySQL transaction already attempted to commit.");
         _attempted = true;
         long commitStarted = Stopwatch.GetTimestamp();
+        StageMetrics.CommitStart = commitStarted;
         try
         {
             token.ThrowIfCancellationRequested();
@@ -175,13 +234,15 @@ internal sealed class MySqlWriteTransaction(
             // uses the original error and the persistent operation receipt to recover.
             Transaction.Commit();
             _committed = true;
-            factory?.ObserveSlow("commit", commitStarted, _diagnosticDetail);
-            factory?.ObserveSlow("write_transaction", _startedTimestamp, _diagnosticDetail);
+            long commitEnded = Stopwatch.GetTimestamp();
+            factory?.ObserveSlow("commit", commitStarted, (Self: this, End: commitEnded), static s => s.Self.FormatSlowDetail(s.End));
+            factory?.ObserveSlow("write_transaction", _startedTimestamp, (Self: this, End: commitEnded), static s => s.Self.FormatSlowDetail(s.End));
         }
         catch (Exception error)
         {
             _commitFailure = error;
-            factory?.ObserveSlow("commit_failed", commitStarted, _diagnosticDetail);
+            long failedEnded = Stopwatch.GetTimestamp();
+            factory?.ObserveSlow("commit_failed", commitStarted, (Self: this, End: failedEnded), static s => s.Self.FormatSlowDetail(s.End));
             throw;
         }
     }
@@ -211,7 +272,10 @@ internal sealed class MySqlWriteTransaction(
             try { Transaction.Dispose(); }
             finally { Connection.Dispose(); }
             if (!_committed)
-                factory?.ObserveSlow("write_rollback", _startedTimestamp, _diagnosticDetail);
+            {
+                long disposedAt = Stopwatch.GetTimestamp();
+                factory?.ObserveSlow("write_rollback", _startedTimestamp, (Self: this, End: disposedAt), static s => s.Self.FormatSlowDetail(s.End));
+            }
         }
         catch (Exception cleanup) when (_commitFailure is not null)
         {

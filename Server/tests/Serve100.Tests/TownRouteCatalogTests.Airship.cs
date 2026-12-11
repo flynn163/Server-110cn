@@ -7,12 +7,14 @@ internal static partial class TownRouteCatalogTests
 {
     private const string AirshipMenu = "[teleport area option]\n`dock` 574 395 0 0 `airship` 1783 300 0 0\n[/teleport area option]\n";
 
-    internal static LocalTownRoutes AirshipRoomRoutes(string? menu = null, bool returnTuple = true)
+    internal static LocalTownRoutes AirshipRoomRoutes(string? menu = null, bool returnTuple = true, bool importedClient110Room = false)
     {
         var f = new CatalogFixture();
         f.Add(76, 0, "airship", menu ?? AirshipMenu, Permission("[need level]\n95\n" + Quests("need quest", 12121)));
         if (returnTuple) f.Maps[CatalogFixture.Path("seria_room")] = Ordinary("858 103 30 300 38 0", "433 311 0 0 76 0", "433 311 0 0 -1 -1");
-        return f.Parse();
+        if (importedClient110Room)
+            f.Maps[CatalogFixture.Path("seria_room")] = "[import script]\n`Common/Gate_Seria.map`\n[is seria room warp]\n1\n";
+        return LocalTownRoutes.ParseCatalog(f.Towns, f.Maps, isClient110: importedClient110Room);
     }
 
     private static Task AirshipRoomQualifications()
@@ -33,6 +35,18 @@ internal static partial class TownRouteCatalogTests
             Check.True(!AirshipRoomRoutes(invalid).AllowsTransition(actor, origin, target));
         Check.True(!AirshipRoomRoutes(returnTuple: false).AllowsTransition(actor, origin, target));
         Check.True(!routes.AllowsSeriaWarp(actor, origin, target, 5) && !routes.AllowsSeriaWarp(actor, origin, target, 6));
+        // The matched110 room has no static76 row. Its imported exit must
+        // preserve the captain route and complete return tuple together.
+        var imported = AirshipRoomRoutes(returnTuple: false, importedClient110Room: true);
+        Check.Equal(target, imported.ResolveTransition(actor, origin, target));
+        var standing = actor with {Town=76,Area=0,X=origin.X,Y=origin.Y,Direction=origin.Direction};
+        Check.Equal(origin, imported.RoomReturnAfterTravel(standing, target));
+        Check.Equal(origin, imported.RoomReturnPoint(standing with {Town=38,Area=1,RoomReturnPoint=origin}));
+        Check.True(!imported.AllowsTransition(actor with {Level=94}, origin, target));
+        Check.True(!imported.AllowsTransition(Character(100), origin, target));
+        Check.True(!imported.AllowsTransition(actor, origin, target with {X=451}));
+        Check.True(!AirshipRoomRoutes(menu: "", importedClient110Room: true).AllowsTransition(actor, origin, target));
+        Check.True(!imported.AllowsTransition(actor, origin with {Town=77}, target));
         return Task.CompletedTask;
     }
 }

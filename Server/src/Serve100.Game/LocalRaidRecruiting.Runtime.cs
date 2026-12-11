@@ -618,11 +618,11 @@ public sealed partial class LocalRaidRecruiting
             LocalRaidSharedMonsterDeathInput death=>RuntimeMonsterDeath(state,runtime,run,actor,death,member),
             LocalRaidSharedSourceSymbolInput symbolInput=>RuntimeSourceSymbol(state,runtime,run,actor,symbolInput,member),
             LocalRaidSharedPlayerDeathInput=>RuntimePlayerDeath(state,runtime,run,actor,member),
-            LocalRaidSharedReturnInput requested=>RuntimeReturn(state,runtime,run,actor,requested.ConfirmedRetreat,requested.AreaTransition),
+            LocalRaidSharedReturnInput requested=>RuntimeReturn(state,runtime,run,actor,requested.ConfirmedRetreat,requested.AreaTransition,requested.ClearedBoardDestination),
             _=>throw RuntimeBad("Unsupported runtime input")
         };
     }
-    private CommandEffect RuntimeSelect(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalPlayerIdentity actor,LocalRaidSharedSelectInput select)
+    private CommandEffect RuntimeSelect(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalPlayerIdentity actor,LocalRaidSharedSelectInput select,bool enterImmediately=false)
     {
         if(select.RaidId!=runtime.RaidId||select.RuntimeGeneration!=runtime.Generation)throw RuntimeBad("Selection runtime fence changed");
         if(runtime.Mechanics.SharedSource is {PreparationStarted:false,StartAtTick:not null})
@@ -688,7 +688,9 @@ public sealed partial class LocalRaidRecruiting
         var run=new LocalRaidSharedRun(party.PartyId,party.Index,party.GroupNumber,actor,Guid.NewGuid(),prepared,
             seed,0,0,LocalDungeonPhase.Selecting,prepared.Layout.Start,1,false,false,
             members,ImmutableHashSet<ushort>.Empty,ImmutableHashSet<(byte,byte)>.Empty){PreyBoardingSide=boardingSide};
-        return PublishRuntime(state,runtime with {Runs=runtime.Runs.SetItem(party.PartyId,run)},LocalRaidSharedRuntimeStatus.Selected,run,actor,extraValidate:boarding?_=>SideCurrent():null);
+        var selectedRuntime=runtime with {Runs=runtime.Runs.SetItem(party.PartyId,run)};
+        return enterImmediately?RuntimeEnter(state,selectedRuntime,run,actor)
+            :PublishRuntime(state,selectedRuntime,LocalRaidSharedRuntimeStatus.Selected,run,actor,extraValidate:boarding?_=>SideCurrent():null);
     }
     private CommandEffect RuntimeEnter(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalRaidSharedRun run,LocalPlayerIdentity actor)
     {
@@ -1235,16 +1237,18 @@ public sealed partial class LocalRaidRecruiting
         var planned=PlanRuntime(runtime,LocalRaidSharedRuntimeEventKind.PlayerDeath,run,dead,actor);
         return PublishRuntime(state,planned,LocalRaidSharedRuntimeStatus.PlayerDied,dead,actor);
     }
-    private CommandEffect RuntimeReturn(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalRaidSharedRun run,LocalPlayerIdentity actor,bool confirmedRetreat,bool areaTransition=false)
+    private CommandEffect RuntimeReturn(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalRaidSharedRun run,LocalPlayerIdentity actor,bool confirmedRetreat,bool areaTransition=false,uint? clearedBoardDestination=null)
     {
         if(areaTransition)
         {
-            if(!LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(runtime.Reservation.Program,run)||!run.Entered
-                ||run.Cleared&&!LocalRaidOzmaModeRules.IsNormalAreaDungeon(runtime.Reservation.Program,run)||runtime.Stage.Cleared)
+            if(!LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(runtime.Reservation.Program,run,clearedBoardDestination)
+                ||runtime.Stage.Cleared||clearedBoardDestination.HasValue&&(!run.Cleared
+                    ||LocalRaidOzmaModeRules.IsNormalAreaDungeon(runtime.Reservation.Program,run)))
                 throw RuntimeBad("Board dungeon transition requires an active raid dungeon");
             if(run.Leader!=actor&&run.Members.Any(member=>member.Identity!=actor&&member.Life!=LocalRaidSharedMemberLife.Exited))
                 throw RuntimeBad("Only the current party leader can transition to another raid dungeon");
-            if(!LocalRaidOzmaModeRules.IsNormalAreaDungeon(runtime.Reservation.Program,run)&&runtime.Mechanics.SharedSource is {} transitionSource)
+            if(!run.Cleared&&!LocalRaidOzmaModeRules.IsNormalAreaDungeon(runtime.Reservation.Program,run)
+                &&runtime.Mechanics.SharedSource is {} transitionSource)
             {
                 var retreatingUids=run.Members.Where(member=>member.Life!=LocalRaidSharedMemberLife.Exited).Select(member=>member.Identity.Uid).ToArray();
                 if(retreatingUids.Length>0)
@@ -1264,6 +1268,9 @@ public sealed partial class LocalRaidRecruiting
             };
             transitioned=SurvivingRunLeader(runtime,transitioned);
             var plannedTransition=PlanRuntime(runtime,LocalRaidSharedRuntimeEventKind.Return,run,transitioned,actor);
+            // A rejected selection or entry leaves the cleared origin and input cursor untouched.
+            if(clearedBoardDestination is {} destination)
+                return RuntimeSelect(state,plannedTransition,actor,new(runtime.RaidId,runtime.Generation,destination,0),enterImmediately:true);
             return PublishRuntime(state,plannedTransition,LocalRaidSharedRuntimeStatus.Returned,transitioned,actor);
         }
         if(!run.Cleared&&!runtime.Stage.Cleared&&run.Members.Any(member=>member.Identity==actor&&member.Life==LocalRaidSharedMemberLife.Dead))

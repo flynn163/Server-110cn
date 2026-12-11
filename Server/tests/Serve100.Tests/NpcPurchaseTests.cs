@@ -46,6 +46,8 @@ internal static partial class NpcPurchaseTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN GaeBolg 125 energy core exchanges preserve both super-core box costs quotas and opening rewards",GaeBolgExchangeRules);
+        yield return("110CN GaeBolg direct rewards and entry publish the same inventory44 core quantity",GaeBolgInventory44Projection);
         yield return("Raid shop converters native slots reply widths and strict resource group",OzmaConverterWire);
         yield return("NPC purchase707 independent four-group bytes validation and legacy quota meaning",WireAndResources);
         yield return("NPC shop original hidden tab indices flat job pages and nonproduct markers preserve qualification",ShopPages);
@@ -55,6 +57,7 @@ internal static partial class NpcPurchaseTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN GaeBolg MySQL selected lobby exchanges and box opening preserve rollback replay and reconnect",GaeBolgExchangeMySql);
         yield return("Challenge shop MySQL selected lobby exchange preserves position quotas rollback replay and reconnect",ChallengeShopFlow);
         yield return("Challenge shop real TCP21 and707 publish committed counts and inventory in the selected lobby",ChallengeShopTcp);
         yield return("Raid shop MySQL refund restores only current quota with rollback replay and cold reconnect",RaidRefund);

@@ -185,6 +185,7 @@ public static class Client110DungeonPackets
     // Native N27 (0x4002cf0): 20 fixed reads total 44 bytes.
     // byte0 = isDirectMove (0 -> 0x58eec90 clear keep-state; 1 -> 0x58e9d40 prepare keep-state with byte1 mask).
     // byte1 = [direct move keep state] bitmask (0x01 enable | 0x02 death | 0x04 buff&summons | 0x08 hp/mp | 0x10 skill CD | 0x20 skill use count = 0x3F).
+    public const byte DirectMoveEnableMask = 0x01;
     public const byte DirectMoveKeepAllStateMask = 0x3F;
 
     public static byte[] EmptyN27() => new byte[EmptyPartyMonstersBytes];

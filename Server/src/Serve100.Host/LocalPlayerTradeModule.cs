@@ -68,7 +68,9 @@ public sealed partial class LocalPlayerTradeModule(ILocalSocialTransferStore sto
                 byte[] body=packet.Opcode switch
                 {
                     10 or 11=>LocalPlayerTradePackets.PeerRejected(2,1),
-                    19=>LocalAssetsPackets.MoveRejected(packet.Body.Length>0?packet.Body[0]:(byte)0,packet.Body.Length>11?packet.Body[11]:(byte)4),
+                    19=>context.Client110Bridge
+                        ?LocalAssetsPackets.MoveRejected110(packet.Body.Length>0?packet.Body[0]:(byte)0,packet.Body.Length>11?packet.Body[11]:(byte)4)
+                        :LocalAssetsPackets.MoveRejected(packet.Body.Length>0?packet.Body[0]:(byte)0,packet.Body.Length>11?packet.Body[11]:(byte)4),
                     _=>LocalPlayerTradePackets.StateRejected(2)
                 };
                 var ack=Frame(packet.Opcode,body,packet.Sequence,1);

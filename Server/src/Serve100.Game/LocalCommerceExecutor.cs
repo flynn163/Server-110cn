@@ -44,6 +44,9 @@ public sealed record LocalSellCommand(ushort Seq,uint Npc,uint Shop,ImmutableArr
 public sealed record LocalDisassembleCommand(ushort Seq,byte List,ushort Tool,uint Npc,ImmutableArray<ushort> Slots) : LocalCommerceCommand(Seq)
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowClient110PetArtifacts {get;init;}
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public ImmutableArray<byte> Body {get;init;}
 }
 public sealed record LocalMailReadCommand() : LocalCommerceCommand(0);
@@ -274,12 +277,13 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             bool oneClick=commerce is LocalEquipmentRepairCommand {OneClick:true} && run is not null
                 && (run.SharedPartyGeneration==Guid.Empty || LocalPartyDungeonGuardExecutor.CurrentSharedScene(context.Snapshot,account,run));
             bool portable=quick||oneClick;
-            bool rescuedMerchant=oculusScene&&!portable&&discardRoom is null&&cashRoom is null;
+            bool emergencyCubeShop=catalog.AllowsAccountCargoPurchaseMaterials&&commerce is LocalNpcBuyCommand {Npc:0,Shop:280};
+            bool rescuedMerchant=oculusScene&&!portable&&!emergencyCubeShop&&discardRoom is null&&cashRoom is null;
             var loaded=commerce is LocalEquipmentRepairCommand && !town && !rescuedMerchant
                 ?LocalDungeonCommerceRules.LoadedRoom(account,run,recovery):null;
             uint placedMerchant=loaded is not null && !portable?catalog.PlacedRepairMerchant(loaded):0;
             uint repairMerchant=portable?0:placedMerchant==0?1000:placedMerchant;
-            var summonedRoom=!town&&!rescuedMerchant&&!portable&&placedMerchant==0&&discardRoom is null
+            var summonedRoom=!town&&!rescuedMerchant&&!portable&&!emergencyCubeShop&&placedMerchant==0&&discardRoom is null
                 &&(commerce is LocalEquipmentRepairCommand
                     or LocalSellCommand {Npc:LocalDungeonMerchantSummons.Npc,Shop:LocalDungeonMerchantSummons.Shop}
                     or LocalNpcBuyCommand {Npc:LocalDungeonMerchantSummons.Npc,Shop:LocalDungeonMerchantSummons.Shop})
@@ -288,7 +292,9 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             var owlCargoRoom=!town&&commerce is LocalAccountCargoGoldCommand or LocalAccountCargoUpgradeCommand
                 &&run is {Phase:not LocalDungeonPhase.Idle}
                 ?LocalDungeonOwlSummons.PreAuthorizedRoom(context.Snapshot,account,run,published,nowUnixSeconds):null;
-            var dungeonRoom=cashRoom??discardRoom??owlCargoRoom??(town||rescuedMerchant||deathCoin||challengeShop is not null?null:
+            var emergencyCubeRoom=emergencyCubeShop&&!town&&run is {Phase:not LocalDungeonPhase.Idle}
+                ?LocalDungeonCommerceRules.LoadedRoom(account,run,recovery):null;
+            var dungeonRoom=cashRoom??discardRoom??owlCargoRoom??emergencyCubeRoom??(town||rescuedMerchant||deathCoin||challengeShop is not null?null:
                 portable||placedMerchant!=0?loaded:summonedRoom??LocalDungeonCommerceRules.CurrentRoom(account,run,recovery));
             bool activeRun=run is not null && run.Current(account) && run.Phase!=LocalDungeonPhase.Idle;
             bool serverAuthoritativeCommerce=commerce is LocalEndgameAdmissionCommand or LocalGoldDebitCommand or LocalSystemMailCommand;
@@ -342,7 +348,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                 var (npc,shop)=commerce switch
                 {LocalNpcBuyCommand buy=>(buy.Npc,buy.Shop),LocalSellCommand sale=>(sale.Npc,sale.Shop),
                     LocalDisassembleCommand {Npc:1000}=>(1000U,1000U),_=>throw new InvalidDataException("Dungeon commerce command is unsupported")};
-                if(oculusScene&&npc!=oculus!.Get(context.Snapshot.Get<LocalOculusState>()!.Mode)!.Rules.ShopNpcId)
+                if(oculusScene&&!emergencyCubeShop&&npc!=oculus!.Get(context.Snapshot.Get<LocalOculusState>()!.Mode)!.Rules.ShopNpcId)
                     throw new InvalidDataException("Oculus merchant differs from this admitted mode's NPC resource");
                 if(summonedRoom is not null)catalog.RequireSummonedDelilah(run!.Definition!,dungeonRoom);
                 else catalog.RequireDungeonShop(account.Selected!,run!.Definition!,dungeonRoom,npc,shop);
@@ -694,9 +700,41 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     next=LocalAssetMutations.PlanChange(account,before,debits.ToImmutable(),[],new(Gold:credit),nextCharacter:specialChanged?nextCharacter:null);status=LocalCommerceStatus.Sold;break;
                 case LocalDisassembleCommand dis:
                     catalog.RequireDisassembly(townCharacter!,dis.Npc);
-                    if(dis.List!=0 || dis.Tool!=ushort.MaxValue || dis.Slots.IsDefault || dis.Slots.Length is <1 or >56 || dis.Slots.Distinct().Count()!=dis.Slots.Length)
+                    bool petArtifacts=dis.AllowClient110PetArtifacts && dis.List==7;
+                    if((dis.List!=0 && !petArtifacts) || dis.Tool!=ushort.MaxValue || dis.Slots.IsDefaultOrEmpty
+                        || dis.Slots.Length>56 || dis.Slots.Distinct().Count()!=dis.Slots.Length)
                         throw new InvalidDataException("Unsupported NPC disassembly list/tool/source");
                     var consumes=ImmutableArray.CreateBuilder<LocalAssetDebit>();var rewards=new Dictionary<uint,uint>();
+                    if(petArtifacts)
+                    {
+                        var special=character.Gameplay.SpecialAssets;
+                        LocalSpecialAssetsRules.Validate(special);
+                        var remaining=special.Items.ToBuilder();
+                        var (_,first,last)=LocalSpecialAssetsRules.Bag(LocalSpecialItemKind.PetArtifact);
+                        long now=(clock?.Invoke()??DateTimeOffset.UtcNow).ToUnixTimeSeconds();
+                        foreach(ushort slot in dis.Slots)
+                        {
+                            if(slot<first || slot>last)
+                                throw new InvalidDataException("Pet equipment disassembly source slot is invalid");
+                            var row=special.Items.SingleOrDefault(item=>item.Location==7 && item.Slot==slot
+                                && item.Template.Kind==LocalSpecialItemKind.PetArtifact)
+                                ??throw new InvalidDataException("Pet equipment disassembly source is absent");
+                            if(row.Attributes.Locked || row.Attributes.DisjointRestricted || row.Attributes.Amalgamation is not null
+                                || LocalFixedExpirationPolicy.IsExpired(row,now))
+                                throw new InvalidDataException("Pet equipment disassembly source is locked, expired or restricted");
+                            var product=catalog.PetArtifactDisassemblyRewards(row.Template);
+                            if(product.Count==0 || product.Any(reward=>reward.Key==0 || reward.Value==0))
+                                throw new InvalidDataException("Pet equipment disassembly reward pool is invalid");
+                            foreach(var reward in product)
+                                rewards[reward.Key]=checked(rewards.GetValueOrDefault(reward.Key)+reward.Value);
+                            remaining.Remove(row);
+                        }
+                        nextCharacter=character with {Gameplay=character.Gameplay with
+                            {SpecialAssets=special with {Items=remaining.ToImmutable()}}};
+                        next=PlanDisassembly();
+                        status=LocalCommerceStatus.Disassembled;
+                        break;
+                    }
                     foreach(ushort slot in dis.Slots)
                     {
                         disassemblySource=null;
@@ -717,8 +755,25 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                             nextCharacter=nextCharacter with {Gameplay=collectedGameplay};
                     }
                     disassemblySource=null; // Capacity or transaction failures apply to the complete batch.
-                    if(rewards.Count==0 || rewards.Keys.Any(id=>Template(id).Kind!=LocalItemKind.Stackable))throw new InvalidDataException("Disassembly reward pool is invalid");
-                    next=LocalAssetMutations.PlanChange(account,before,consumes.ToImmutable(),rewards.Select(r=>Grant(r.Key,r.Value)).ToImmutableArray(),new(),nextCharacter:nextCharacter);status=LocalCommerceStatus.Disassembled;break;
+                    next=PlanDisassembly();
+                    status=LocalCommerceStatus.Disassembled;
+                    break;
+
+                    LocalAssetsSnapshot PlanDisassembly()
+                    {
+                        if(rewards.Count==0 || rewards.Keys.Any(id=>Template(id).Kind!=LocalItemKind.Stackable))
+                            throw new InvalidDataException("Disassembly reward pool is invalid");
+                        var planned=LocalAssetMutations.PlanChange(account,before,consumes.ToImmutable(),
+                            rewards.Select(r=>Grant(r.Key,r.Value)).ToImmutableArray(),new(),nextCharacter:nextCharacter);
+                        if(petArtifacts)
+                        {
+                            var prior=LocalItemRules.All(before).ToDictionary(row=>row.InstanceId,row=>row.Count);
+                            if(LocalItemRules.All(planned).Count(row=>row.Location==LocalItemRules.BagLocation(row.Template)
+                                && row.Count>prior.GetValueOrDefault(row.InstanceId))>byte.MaxValue)
+                                throw new InvalidDataException("Pet equipment disassembly exceeds ACK26 reward capacity");
+                        }
+                        return planned;
+                    }
                 case LocalMailClaimCommand claim:
                     var transferPlan=LocalMailboxRules.ClaimIntoInventory(account,before,claim.Ids);var claimPlan=transferPlan.Claim;
                     next=transferPlan.Assets;

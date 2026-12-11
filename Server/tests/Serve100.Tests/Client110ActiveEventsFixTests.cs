@@ -750,6 +750,22 @@ internal static class Client110ActiveEventsFixTests
         Check.Equal((ushort)65, sent[0].Opcode);
         Check.True(sent[0].Body.SequenceEqual(new byte[] { 0, 210, 0 }));
 
+        // Existing clients wait for failure ACKs even when these optional features are unavailable.
+        foreach (var (opcode, size) in new (ushort Opcode, int Size)[] { (2147, 56), (1984, 0), (375, 8) })
+        {
+            sent.Clear();
+            byte[] request = new byte[size];
+            AssertDecodedLength(opcode, request, size);
+            var handler = routes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode)];
+            await handler.HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode, 39, false, request, []),
+                MakeCtx(), CancellationToken.None);
+            var ack = sent.Single();
+            Check.Equal((byte)1, ack.Class);
+            Check.Equal(opcode, ack.Opcode);
+            Check.Equal((ushort)39, ack.Sequence);
+            Check.Bytes([0, 0, 0], ack.Body);
+        }
+
         // C209 & C316 -> Observed, 0 reply frames
         sent.Clear();
         var r209 = await routes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, 209)]

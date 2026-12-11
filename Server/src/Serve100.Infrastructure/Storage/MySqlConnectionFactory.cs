@@ -106,6 +106,18 @@ internal sealed class MySqlConnectionFactory
         catch { /* 诊断日志绝不反向干扰业务事务或连接池状态。 */ }
     }
 
+    internal void ObserveSlow<TState>(string stage, long startTimestamp, TState state, Func<TState, string?> detailFactory)
+    {
+        var handler = Volatile.Read(ref _slowDiagnostic);
+        if (handler is null)
+            return;
+        long elapsedMs = (long)Stopwatch.GetElapsedTime(startTimestamp).TotalMilliseconds;
+        if (elapsedMs < Volatile.Read(ref _slowThresholdMilliseconds))
+            return;
+        try { handler(new MySqlSlowEvent(stage, elapsedMs, detailFactory(state))); }
+        catch { /* 诊断日志绝不反向干扰业务事务或连接池状态。 */ }
+    }
+
     public static bool SupportsVersion(string version, string comment)
     {
         if (!comment.StartsWith("MySQL ", StringComparison.OrdinalIgnoreCase))

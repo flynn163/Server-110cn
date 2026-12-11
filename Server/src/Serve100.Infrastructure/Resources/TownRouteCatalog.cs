@@ -68,6 +68,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         public bool HasWalkGeometry { get; init; }
         public bool HasOrdinaryOutdoorDoor { get; init; }
         public bool HasMarriageRoomDoor { get; init; }
+        public bool UsesImportedRoomExit { get; init; }
     }
     private sealed record Snapshot(ImmutableDictionary<AreaKey, Area> Areas,
         ImmutableDictionary<string, Map> Maps, ImmutableDictionary<ushort, ImmutableArray<PhaseRule>> Phases,
@@ -634,7 +635,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         {
             RoomDoors=roomDoors.ToImmutableArray(),StreetGates=streetGates,WalkRegions=walkRegions,
             HasWalkGeometry=roomStreet&&BareTagCount(text,"virtual movable area")>0,
-            HasOrdinaryOutdoorDoor = ordinaryOutdoorDoor, HasMarriageRoomDoor=marriageRoomDoor
+            HasOrdinaryOutdoorDoor = ordinaryOutdoorDoor, HasMarriageRoomDoor=marriageRoomDoor,
+            UsesImportedRoomExit = isClient110 && room && BareTagCount(text, "import script") > 0
         };
     }
 
@@ -690,6 +692,19 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
                 || (to.Direction == 5 || to.Town == 136 && to.Area == 0)
                     && SeriaWarpCatalog.Allows(snapshot.SpecialDungeonGuideWarps, character, from, to, kind, RelaxedClient110QuestGates));
     }
+    public bool AllowsClient110SeonWarpGate(LocalCharacter character, LocalTownPoint from, LocalTownPoint to)
+    {
+        if (from is not { Town: 168, Area: 1, Direction: <= 7 }
+            || to is not { Town: 78, Area: 0, X: 940, Y: 310, Direction: 5 })
+            return false;
+
+        var snapshot = Current();
+        return Position(snapshot, new(from.Town, from.Area), character.Level, from.X, from.Y, character, RelaxedClient110QuestGates)
+            && Position(snapshot, new(to.Town, to.Area), character.Level, to.X, to.Y, character, RelaxedClient110QuestGates)
+            && snapshot.Warps.Any(warp => warp is { Client110DefaultButton: true, X: 940, Y: 310, Width: 0, Height: 0 }
+                && SeriaWarpCatalog.AllowsDestination(warp, character, to, 5, RelaxedClient110QuestGates));
+    }
+
     public ImmutableArray<uint> CollectUnlockQuestIds(byte level)
     {
         var snapshot = Current();
@@ -1001,7 +1016,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
             return [];
         }
         var warps = ImmutableArray.CreateBuilder<SeriaWarpCatalog.Warp>();
-        void ParseSection(string sectionTag, ushort sourceTown, ushort sourceArea, bool anySource = false, bool zeroAsAnyBounds = false)
+        void ParseSection(string sectionTag, ushort sourceTown, ushort sourceArea, bool anySource = false,
+            bool zeroAsAnyBounds = false, bool defaultButton = false)
         {
             foreach (Match section in Blocks(text, sectionTag))
             {
@@ -1038,13 +1054,14 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
                         SourceTown = sourceTown,
                         SourceArea = sourceArea,
                         AnySourceTown = anySource,
+                        Client110DefaultButton = defaultButton,
                         AnyWarpKind = true,
                         ExtraRequiredQuests = orQuests
                     });
                 }
             }
         }
-        ParseSection("button list", Home.Town, Home.Area);
+        ParseSection("button list", Home.Town, Home.Area, defaultButton: true);
         ParseSection("wahrheit button list", 139, 0);
         ParseSection("bakal button list", Home.Town, Home.Area, anySource: true, zeroAsAnyBounds: true);
         return warps.ToImmutable();

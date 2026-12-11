@@ -445,6 +445,14 @@ public static partial class Client110BakalRaidModule
                 ? [new LocalRaidPairView(PalaceRetryTimeGroup, (uint)m.PalaceRetryAvailableUnixSec)]
                 : [];
 
+            // DNF.exe 0x39a3c94 / 0x11fefb0..0x11ff0c1 / 0x120a5b2 实证：
+            // Status.Raw7C (U32 -> RaidMember+0x7c) 为成员撤退/死亡回城复活等待冷却截止 Unix 秒时间戳，
+            // 客户端在营地自动拉起原生冷却锁并在大地图成员行渲染剩余秒数。
+            uint revivalPenaltyRaw7C = m.RevivalPenaltyAvailableUnixSec > nowUnixSec
+                && m.RevivalPenaltyAvailableUnixSec <= uint.MaxValue
+                ? (uint)m.RevivalPenaltyAvailableUnixSec
+                : 0u;
+
             // DNF.exe 0x39a3aef/0x3dab127 与 0x39a3c8b/0x120a996/0x11f9050 实证：
             // Prefix.Raw40 (1B U8 -> RaidMember+0x40) 驱动攻坚队信息窗“消灭领主 X/2”；
             // Status.Raw7A (2B U16 -> RaidMember+0x7a) 驱动巴卡尔大地图成员列表最小通关数达标着色。
@@ -469,7 +477,7 @@ public static partial class Client110BakalRaidModule
                     Raw4A: 0,
                     DiscardedRaw: 0),
                 SecondaryNameBytes: [],
-                Status: new LocalRaidMemberStatusView(0, clearedCount16, 0),
+                Status: new LocalRaidMemberStatusView(0, clearedCount16, revivalPenaltyRaw7C),
                 Pairs: retryPairs,
                 Tail: new LocalRaidMemberTailView(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
 
@@ -959,7 +967,10 @@ public static partial class Client110BakalRaidModule
             byte GrowType,
             byte Level,
             byte ServerGroup,
-            bool IsInvite = false);
+            bool IsInvite = false)
+        {
+            public LocalPartyIdentity? RecruitmentIdentity { get; init; }
+        }
 
         private sealed record BakalPartyMemberSnapshot(
             Guid SessionId,
@@ -1401,6 +1412,8 @@ public static partial class Client110BakalRaidModule
             public byte ServerGroup { get; init; } = serverGroup;
             public uint ClearedDungeonCount { get; set; }
             public long PalaceRetryAvailableUnixSec { get; set; }
+            public uint RetreatOrDeathPenaltyCount { get; set; }
+            public long RevivalPenaltyAvailableUnixSec { get; set; }
             public uint ReviveCount { get; set; }
             public long LastDeathUnixSec { get; set; }
             public long NextReviveAllowedUnixSec { get; set; }
@@ -2016,6 +2029,8 @@ public static partial class Client110BakalRaidModule
                 {
                     m.ClearedDungeonCount = 0;
                     m.PalaceRetryAvailableUnixSec = 0;
+                    m.RetreatOrDeathPenaltyCount = 0;
+                    m.RevivalPenaltyAvailableUnixSec = 0;
                     m.ReviveCount = 0;
                     m.LastDeathUnixSec = 0;
                     m.NextReviveAllowedUnixSec = 0;

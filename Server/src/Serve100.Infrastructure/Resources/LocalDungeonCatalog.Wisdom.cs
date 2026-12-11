@@ -15,8 +15,8 @@ public sealed partial class LocalDungeonCatalog
         var rows=ParseSkySelector(text,true).Where(row=>row.Dungeon==LocalWisdomRules.Dungeon).ToArray();
         return rows is [{Quest:12177,InProgress:false,ExplicitClear:true}];
     }
-    private static bool WisdomAllowed(LocalCharacter character)=>character.Gameplay.Initialized&&character.Level>=96
-        &&character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12177)!=0;
+    private bool WisdomAllowed(LocalCharacter character)=>character.Gameplay.Initialized&&character.Level>=96
+        &&(IsClient110||character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12177)!=0);
     internal static ImmutableArray<LocalDungeonDefinition> BuildWisdom(string world,string dungeon,string hell,
         Func<uint,string> readMap,Func<uint,bool> knownMonster,string equipmentHash,string freePasses,
         ImmutableArray<LocalWisdomMaterial> materials=default)

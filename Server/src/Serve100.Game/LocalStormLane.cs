@@ -30,8 +30,9 @@ public static class LocalStormLaneRules
     public static readonly ImmutableArray<uint> AllIds=[..NormalIds,..HiddenIds];
     public static bool Hidden(uint id)=>id is >=100000139 and <=100000150;
     public static bool Supported(uint id)=>id==100000003||id is >=100000008 and <=100000150;
-    public static bool Allowed(LocalCharacter character)=>character.Gameplay.Initialized&&character.Level>=96
-        &&(character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12172)!=0
+    public static bool Allowed(LocalCharacter character,bool isClient110=false)=>character.Gameplay.Initialized&&character.Level>=96
+        &&(isClient110
+            ||character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12172)!=0
             // Legacy level100 saves can have the completed Wisdom guide but
             // no Storm Lane tutorial. This is a local compatibility unlock;
             // the two PVF quest chains are independent.

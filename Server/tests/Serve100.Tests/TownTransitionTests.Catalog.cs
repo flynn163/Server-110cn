@@ -15,6 +15,7 @@ internal static partial class TownTransitionTests
         yield return ("Town catalog real TCP Wuling menu return and reconnect preserve the prior high-town complete origin", CatalogWulingReturn);
         yield return ("Town catalog Moonlight warp real TCP rejection success repeat and reconnect preserve durable position", CatalogMoonlightWarp);
         yield return ("Town catalog airship captain room return real TCP replay reconnect and1418 preserve the complete origin", AirshipRoomRoundTrip);
+        yield return ("110CN captain imported room production C36 and1418 preserve origin across rejection rollback replay and cold read", Client110AirshipImportedRoom);
         yield return ("Town airship reserved destination refuses in place and keeps the TCP session alive", AirshipReservedDestination);
         yield return ("Town transport real TCP dock and board reject forged points persist replay and reconnect", TransportMenuRoundTrip);
         yield return ("Town regional login real TCP normal exit cold reconnect and1418 use four regional exit anchors instead of logout coordinates",RegionalLoginRoundTrip);

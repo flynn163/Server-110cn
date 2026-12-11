@@ -10,9 +10,10 @@ namespace Serve100.Infrastructure.Storage;
 
 internal sealed partial class MySqlStateStore
 {
-    private const int ReceiptJsonCacheLimit = 48 * 1024 * 1024;
+    internal const int ReceiptJsonCacheLimit = 256 * 1024 * 1024;
+    internal const int ReceiptJsonCacheEntryLimit = 96;
     private const int ReceiptDocumentOverhead = 128;
-    private readonly ReceiptJsonMemoCache _receiptJson = new(ReceiptJsonCacheLimit, 48);
+    private readonly ReceiptJsonMemoCache _receiptJson = new(ReceiptJsonCacheLimit, ReceiptJsonCacheEntryLimit);
 
     // Values belong to the original immutable owner snapshot. Generation is a
     // database-maintained seal, never an application advanced version. Physical

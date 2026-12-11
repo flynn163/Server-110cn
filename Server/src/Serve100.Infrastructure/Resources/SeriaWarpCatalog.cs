@@ -18,6 +18,7 @@ internal static class SeriaWarpCatalog
         public ushort SourceTown { get; init; } = 38;
         public ushort SourceArea { get; init; } = 1;
         public bool AnySourceTown { get; init; }
+        public bool Client110DefaultButton { get; init; }
         public bool AnyWarpKind { get; init; }
         public ImmutableArray<ushort> ExtraRequiredQuests { get; init; } = [];
     }
@@ -85,7 +86,10 @@ internal static class SeriaWarpCatalog
     public static bool Allows(ImmutableArray<Warp> warps, LocalCharacter character, LocalTownPoint from,
         LocalTownPoint to, byte kind, bool relaxedQuestGates = false) => from.Direction <= 7 && to.Direction <= 7
         && warps.Any(warp => (warp.AnySourceTown || (warp.SourceTown == from.Town && warp.SourceArea == from.Area))
-            && warp.Town == to.Town && warp.Area == to.Area
+            && AllowsDestination(warp, character, to, kind, relaxedQuestGates));
+
+    internal static bool AllowsDestination(Warp warp, LocalCharacter character, LocalTownPoint to, byte kind, bool relaxedQuestGates)
+        => warp.Town == to.Town && warp.Area == to.Area
             && (warp.Kind == kind || (warp.AnyWarpKind && kind is 5 or 6))
             && character.Level >= warp.MinimumLevel
             && (warp.RequiredQuest is not { } quest
@@ -95,7 +99,7 @@ internal static class SeriaWarpCatalog
                 || warp.ExtraRequiredQuests.Any(q => character.Gameplay.Quests.Cleared.GetValueOrDefault(q) != 0
                     || (relaxedQuestGates && !character.Gameplay.Quests.Active.ContainsKey(q))))
             && (warp.Width == 0 ? to.X == warp.X : to.X >= warp.X && to.X < warp.X + warp.Width)
-            && (warp.Height == 0 ? to.Y == warp.Y : to.Y >= warp.Y && to.Y < warp.Y + warp.Height));
+            && (warp.Height == 0 ? to.Y == warp.Y : to.Y >= warp.Y && to.Y < warp.Y + warp.Height);
 
     private static int MenuNumber(XElement button, string name, int maximum)
     {

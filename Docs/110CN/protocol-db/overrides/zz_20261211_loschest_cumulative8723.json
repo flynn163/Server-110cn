@@ -1,0 +1,19 @@
+{
+  "domain": "dungeon_combat",
+  "flows": [
+    {
+      "flow_id": "client110_loschest8723_cumulative_boss_clear",
+      "title": "德洛斯8723累计击杀五次不能阻塞每局C39清房与C117结算",
+      "sequence_summary": "Q8723 要求在记忆之地击败 107002223 五次，在无底坑道击败 109010704 五次。每局最后一个阻塞怪死亡后均可清房和提交结算。任务的跨局剩余次数只影响任务进度，同一击杀重放不应重复计数。",
+      "pitfalls": "Q12184 为收集任务，Q12185 为 NPC 对话；二者与 Q8723 的累计狩猎目标不同。清房仍要求本房阻塞对象全部死亡并满足既有通关条件。",
+      "related_opcodes": [
+        "C39",
+        "N38",
+        "N31",
+        "C117",
+        "C46"
+      ],
+      "verified_source": "110CN PVF Q8723 及两张地下城的 Boss 资源；Client110FarmingSideQuestTests.Cumulative 通过 MySQL 冷读核对逐局结算和累计目标。"
+    }
+  ]
+}

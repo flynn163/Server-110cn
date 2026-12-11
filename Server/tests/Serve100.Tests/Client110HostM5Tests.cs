@@ -39,6 +39,7 @@ public static class Client110HostM5Tests
         yield return ("110CN Host M5 solo entry/movement emits zero extra visibility frames and SendPetSatietyAsync emits 10B N103", SoloZeroExtraFramesAndPetSatiety10B);
         yield return ("110CN Host M5 public town departure via C1418/C7 sends N6 removal to previous scene peers", PublicTownDepartureSendsN6Removal);
         yield return ("110CN Host M5 legion channel uses incremental N23 (no N24), blocks solo C36 into waiting area and isolates waiting area by party", LegionLobbyUsesIncrementalN23AndWaitingAreaEnforcesPartyIsolation);
+        yield return ("110CN Host M5 selector-return C35 recovery re-projects same-scene peers and transient town motion skips MySQL save", SelectorReturnTownRecoveryRestoresMutualVisibilityAndSkipsTransientMotionPersistence);
     }
 
     private static byte[] MakeLink(int length, byte seed)
@@ -142,7 +143,7 @@ public static class Client110HostM5Tests
         reader.End();
     }
 
-    private sealed record SetStateCommand(LocalAccountSnapshot Account, LocalChannelState? Channel = null, LocalAssetsSnapshot? Assets = null) : SessionCommand;
+    private sealed record SetStateCommand(LocalAccountSnapshot Account, LocalChannelState? Channel = null, LocalAssetsSnapshot? Assets = null, LocalTownRecovery? Recovery = null) : SessionCommand;
 
     private sealed class StateExecutor : ICommandExecutor
     {
@@ -154,6 +155,7 @@ public static class Client110HostM5Tests
                 builder.Add(set.Account);
                 if (set.Channel is { } channel) builder.Add(channel);
                 if (set.Assets is { } assets) builder.Add(assets);
+                if (set.Recovery is { } recovery) builder.Add(recovery);
                 return ValueTask.FromResult(new CommandEffect("SetState", new LocalSocialOutcome("Updated", builder.ToImmutable())));
             }
             if (command is LocalChatAuthorizeCommand)
@@ -204,9 +206,12 @@ public static class Client110HostM5Tests
                     if (selected is null)
                         return new("LocalEntryPositionIgnored");
                     var pos = LocalEntryPackets.ReadPositionRequest(packet.Body);
-                    var moved = selected with { X = pos.X, Y = pos.Y, Direction = pos.GridDirection };
+                    // 对齐真实 LocalEntry.cs：C35 不覆盖静态朝向 Direction，且解除 LocalTownRecovery 屏障。
+                    var moved = selected with { X = pos.X, Y = pos.Y, WireTail = pos.Speed };
+                    var clearPosRecovery = context.Session.Snapshot.Get<LocalTownRecovery>()?.Current(account) == true
+                        ? LocalTownRecovery.Empty : null;
                     await context.Session.SubmitAsync(
-                        new SetStateCommand(account with { Selected = moved, Characters = [moved] }),
+                        new SetStateCommand(account with { Selected = moved, Characters = [moved] }, Recovery: clearPosRecovery),
                         token);
                     return new("LocalEntryPositionSaved");
 
@@ -214,9 +219,12 @@ public static class Client110HostM5Tests
                     if (selected is null)
                         return new("LocalEntryPositionIgnored");
                     var motion = LocalEntryPackets.ReadMotionRequest(packet.Body);
-                    var movedMotion = selected with { X = motion.X, Y = motion.Y, Direction = motion.GridDirection };
+                    // 对齐真实 LocalEntry.cs：C623 不覆盖静态朝向 Direction，且解除 LocalTownRecovery 屏障。
+                    var movedMotion = selected with { X = motion.X, Y = motion.Y, WireTail = motion.Speed };
+                    var clearMotionRecovery = context.Session.Snapshot.Get<LocalTownRecovery>()?.Current(account) == true
+                        ? LocalTownRecovery.Empty : null;
                     await context.Session.SubmitAsync(
-                        new SetStateCommand(account with { Selected = movedMotion, Characters = [movedMotion] }),
+                        new SetStateCommand(account with { Selected = movedMotion, Characters = [movedMotion] }, Recovery: clearMotionRecovery),
                         token);
                     return new("LocalEntryMotionSaved");
 
@@ -636,7 +644,7 @@ public static class Client110HostM5Tests
         var otherTown = await fixture.AddPeerAsync(53, "别城C", town: 39, area: 0);
         var inRoom = await fixture.AddPeerAsync(54, "房内D", town: 38, area: 1);
 
-        // C35 move in public town (38,0) emits 9B N22 position update
+        // C35 move in public town (38,0) emits 9B N22 preserving exact gridDirection (3) and speed (120) even when Direction stays 5
         await fixture.DispatchAsync(mover, 35, C35Body(720, 310, gridDirection: 3, speed: 120), sequence: 20);
         Check.Equal(0, fixture.Frames[mover.Session].Count);
         Check.Equal(0, fixture.Frames[otherTown.Session].Count);
@@ -645,9 +653,9 @@ public static class Client110HostM5Tests
         var watcherAfterC35 = fixture.Frames[watcher.Session];
         Check.Equal(1, watcherAfterC35.Count);
         Check.Equal(LocalEntryPackets.PositionOpcode, watcherAfterC35[0].Opcode);
-        Check.Bytes(LocalEntryPackets.Position(51, 720, 310, 3), watcherAfterC35[0].Body);
+        Check.Bytes(LocalEntryPackets.Position(51, 720, 310, 3, 120), watcherAfterC35[0].Body);
 
-        // C623 motion in public town (38,0) emits 9B N22 position update
+        // C623 motion in public town (38,0) emits 15B native N546 preserving gridDirection (7), speed (140) and visualState/param
         fixture.ClearFrames();
         await fixture.DispatchAsync(mover, LocalEntryPackets.MotionOpcode, C623Body(780, 325, gridDirection: 7, speed: 140), sequence: 21);
         Check.Equal(0, fixture.Frames[mover.Session].Count);
@@ -656,8 +664,8 @@ public static class Client110HostM5Tests
 
         var watcherAfterC623 = fixture.Frames[watcher.Session];
         Check.Equal(1, watcherAfterC623.Count);
-        Check.Equal(LocalEntryPackets.PositionOpcode, watcherAfterC623[0].Opcode);
-        Check.Bytes(LocalEntryPackets.Position(51, 780, 325, 7), watcherAfterC623[0].Body);
+        Check.Equal(Client110SocialPackets.MotionNoticeOpcode, watcherAfterC623[0].Opcode);
+        Check.Bytes(Client110SocialPackets.MotionNotice(51, 780, 325, 7, 140, 0, 0), watcherAfterC623[0].Body);
     }
 
     private static async Task SoloZeroExtraFramesAndPetSatiety10B()
@@ -824,5 +832,108 @@ public static class Client110HostM5Tests
         Check.Equal(LocalEntryPackets.RosterOpcode, fixture.Frames[playerB.Session][0].Opcode);
         Check.Equal(LocalEntryPackets.AreaOpcode, fixture.Frames[playerB.Session][1].Opcode);
         Check.Equal(0, fixture.Frames[playerC.Session].Count);
+    }
+
+    private static async Task SelectorReturnTownRecoveryRestoresMutualVisibilityAndSkipsTransientMotionPersistence()
+    {
+        // 1) 组队打开选图后不进图直接退出(C132 -> LocalTownRecovery SelectorOnly=true)，客户端落地发首条 C35 解除屏障时，
+        // 必须双向补发同场景队友的 N2 Mode0 + N24 TownSnapshot，不能只发一条 N22 导致队友在城镇消失。
+        await using var fixture = new HostM5Fixture();
+        var leader = await fixture.AddPeerAsync(91, "队长A", town: 38, area: 0, x: 500, y: 220, direction: 5);
+        var follower = await fixture.AddPeerAsync(92, "队员B", town: 38, area: 0, x: 540, y: 220, direction: 5);
+
+        var leaderAcc = leader.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+        var followerAcc = follower.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+        await leader.Session.SubmitAsync(
+            new SetStateCommand(leaderAcc, Recovery: new LocalTownRecovery(leaderAcc.OwnerGuid, leaderAcc.Epoch, leaderAcc.Selected!.Id, Guid.NewGuid()) { SelectorOnly = true }),
+            default);
+        await follower.Session.SubmitAsync(
+            new SetStateCommand(followerAcc, Recovery: new LocalTownRecovery(followerAcc.OwnerGuid, followerAcc.Epoch, followerAcc.Selected!.Id, Guid.NewGuid()) { SelectorOnly = true }),
+            default);
+
+        fixture.ClearFrames();
+        await fixture.DispatchAsync(leader, 35, C35Body(505, 220, gridDirection: 5, speed: 320), sequence: 50);
+
+        var leaderFrames = fixture.Frames[leader.Session];
+        Check.Equal(2, leaderFrames.Count);
+        Check.Equal(LocalEntryPackets.RosterOpcode, leaderFrames[0].Opcode);
+        Check.Equal(LocalEntryPackets.TownOpcode, leaderFrames[1].Opcode);
+        var expectedFollowerView = ExpectedView(follower, follower.Session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!);
+        Check.Bytes(Client110SocialPackets.TownSnapshot(38, 0, [expectedFollowerView]), leaderFrames[1].Body);
+
+        var followerFrames = fixture.Frames[follower.Session];
+        Check.Equal(2, followerFrames.Count);
+        Check.Equal(LocalEntryPackets.RosterOpcode, followerFrames[0].Opcode);
+        Check.Equal(LocalEntryPackets.TownOpcode, followerFrames[1].Opcode);
+
+        // 2) 队员随后落地发首条 C35 解除自身屏障时，同样为队员补发队长的 N2 Mode0 + N24，确保先后落地均互见。
+        fixture.ClearFrames();
+        await fixture.DispatchAsync(follower, 35, C35Body(545, 220, gridDirection: 5, speed: 320), sequence: 51);
+        var followerOwnFrames = fixture.Frames[follower.Session];
+        Check.Equal(2, followerOwnFrames.Count);
+        Check.Equal(LocalEntryPackets.RosterOpcode, followerOwnFrames[0].Opcode);
+        Check.Equal(LocalEntryPackets.TownOpcode, followerOwnFrames[1].Opcode);
+
+        // 3) 110CN 普通城镇中途连续走步 (SkipTransientPersistence=true, grid=6) 不触发存储落盘、不递增 Revision，
+        // 仅更新纯内存 LocalTownLivePosition；停步 (SkipTransientPersistence=false, grid=5) 正常落盘并清除 LivePosition。
+        var moveOwner = Guid.NewGuid();
+        var moveChar = MakeCharacter(93, "实时跑图", town: 38, area: 0, x: 400, y: 200, direction: 5);
+        var moveAcc = new LocalAccountSnapshot("local", moveOwner, 1, LocalEntryPhase.TownReady, [moveChar], moveChar);
+        var countingStore = new CountingLocalEntryStore(moveAcc);
+        var executor = new LocalEntryExecutor(countingStore, new LocalEntryTests.SyntheticTemplates());
+        var moveCtx = new CommandContext(
+            moveOwner,
+            new SessionSnapshot(true, 1, null, new IModuleState[] { moveAcc, new LocalChannelState(LocalChannelKind.Town, Ready: true) }.ToImmutableDictionary(s => s.GetType())));
+
+        var transientEffect = await executor.ExecuteAsync(
+            new LocalPositionCommand(480, 200, 6, 350) { SkipTransientPersistence = true },
+            moveCtx,
+            default);
+        Check.True(transientEffect.Prepared is null, "Transient mid-walk motion must not prepare a MySQL write");
+        Check.Equal(0, countingStore.SaveCalls);
+        var transientOutcome = (LocalEntryOutcome)transientEffect.Outcome!;
+        Check.Equal(LocalEntryStatus.PositionSaved, transientOutcome.Status);
+        Check.True(!transientOutcome.ApplyState, "Transient mid-walk motion must not mutate LocalAccountSnapshot");
+        Check.True(transientOutcome.LivePosition is { X: 480, Y: 200, Town: 38, Area: 0 }, "Transient mid-walk motion must publish LocalTownLivePosition");
+
+        var stopEffect = await executor.ExecuteAsync(
+            new LocalPositionCommand(520, 200, 5, 350) { SkipTransientPersistence = false },
+            moveCtx,
+            default);
+        using var stopPrepared = stopEffect.Prepared ?? throw new InvalidOperationException("Stop frame (grid=5) must prepare durable MySQL write");
+        var stopOutcome = (LocalEntryOutcome)stopPrepared.Success.Outcome!;
+        Check.Equal(LocalEntryStatus.PositionSaved, stopOutcome.Status);
+        Check.Equal((ushort)520, stopOutcome.State.Selected!.X);
+        Check.Equal(LocalTownLivePosition.Empty, stopOutcome.LivePosition!);
+        Check.Equal(1, countingStore.SaveCalls);
+    }
+
+    private sealed class CountingLocalEntryStore(LocalAccountSnapshot current) : ILocalEntryStore
+    {
+        public int SaveCalls { get; private set; }
+        public Task InitializeLocalEntryAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task<LocalAccountSnapshot> ReadLocalEntryAsync(Guid ownerGuid, long epoch, CancellationToken cancellationToken) => Task.FromResult(current);
+        public Task<bool> IsLocalEntryCurrentAsync(LocalAccountSnapshot expected, CancellationToken cancellationToken) => Task.FromResult(true);
+        public Task ValidateLocalCharacterAsync(LocalAccountSnapshot expected, CancellationToken cancellationToken) => Task.CompletedTask;
+        public ValueTask<IPreparedLocalEntryWrite> PrepareLoginAsync(Guid ownerGuid, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<IPreparedLocalEntryWrite> PrepareCreateAsync(LocalAccountSnapshot expected, string name, LocalCharacterTemplate template, uint created, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask<IPreparedLocalEntryWrite> PrepareSaveAsync(LocalAccountSnapshot expected, LocalAccountSnapshot next, bool releaseOwner, CancellationToken cancellationToken)
+        {
+            SaveCalls++;
+            return ValueTask.FromResult<IPreparedLocalEntryWrite>(new StubPreparedEntryWrite(next));
+        }
+        public ValueTask<IPreparedLocalEntryWrite> PrepareTownArrivalAsync(LocalAccountSnapshot expected, LocalAccountSnapshot next, ImmutableArray<LocalQuestDefinition> definitions, CancellationToken cancellationToken)
+        {
+            SaveCalls++;
+            return ValueTask.FromResult<IPreparedLocalEntryWrite>(new StubPreparedEntryWrite(next));
+        }
+        public Task ReleaseOwnerAsync(Guid ownerGuid, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        private sealed class StubPreparedEntryWrite(LocalAccountSnapshot proposed) : IPreparedLocalEntryWrite
+        {
+            public LocalAccountSnapshot Proposed { get; } = proposed;
+            public void Commit() { }
+            public void Dispose() { }
+        }
     }
 }

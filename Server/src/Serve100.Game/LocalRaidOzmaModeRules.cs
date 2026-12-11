@@ -85,8 +85,16 @@ public static class LocalRaidOzmaModeRules
             &&run.Prepared is {RaidType:7,Mode:LocalRaidMode.Normal,StageIndex:0}
             &&program.Stages.Any(stage=>stage.WireIndex==0
                 &&stage.Dungeons.Any(dungeon=>(uint)dungeon.Id.Value==run.Prepared.Dungeon&&dungeon.TypeRaw=="area"));
-    public static bool SupportsBoardDungeonTransition(StageProgram program,LocalRaidSharedRun run)
-        =>run.Entered&&(!run.Cleared||IsNormalAreaDungeon(program,run))
+    // The 110CN Door exit warp targets its own Area 3 board. Bind this cleared edge to the
+    // dedicated phase-one declaration and actual exit map, since an open target alone is insufficient.
+    public static bool SupportsBoardDungeonTransition(StageProgram program,LocalRaidSharedRun run,uint? destination=null)
+        =>run.Entered&&(!run.Cleared||IsNormalAreaDungeon(program,run)
+            ||destination==100000602&&program is {RaidType:7,Mode:LocalRaidMode.Normal}
+            &&run.Prepared is {RaidType:7,Mode:LocalRaidMode.Normal,StageIndex:0,Dungeon:100000604}
+            &&run.Room is {MapId:100002883,X:4,Y:0}&&run.Prepared.Layout.Rooms.Contains(run.Room)
+            &&program.Stages.Any(stage=>stage.WireIndex==0
+                &&stage.Dungeons.Any(row=>row.Id.Value==100000604)
+                &&stage.Dungeons.Any(row=>row.Id.Value==100000602&&row.TypeRaw=="area")))
             &&(program.RaidType==7&&program.Mode is LocalRaidMode.Normal or LocalRaidMode.Guide
                 &&run.Prepared is {RaidType:7,Mode:LocalRaidMode.Normal or LocalRaidMode.Guide}
                 ||program.RaidType==6&&program.Mode is LocalRaidMode.Normal or LocalRaidMode.Guide or LocalRaidMode.Hard

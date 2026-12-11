@@ -7,7 +7,10 @@ namespace Serve100.Game;
 public sealed record LocalRaidManageCommand(uint ActionRaw,uint MemberUidRaw,uint ValueRaw,bool NativePartyNotices) : SessionCommand;
 public sealed record LocalRaidPartyCreateCommand(byte KindRaw,byte TitleStyle,ImmutableArray<byte> TitleBytes,
     byte Capacity,uint Dungeon,byte Difficulty,ushort DetailRaw6,byte DetailRaw8,byte SemiRaidType,
-    ushort SemiRaidMode,byte OptionsRaw,bool NativePartyNotices) : SessionCommand;
+    ushort SemiRaidMode,byte OptionsRaw,bool NativePartyNotices) : SessionCommand
+{
+    public bool RelaxedClient110Title {get;init;}
+}
 public sealed record LocalRaidPartyAutoConfirmCommand(ushort TargetUid) : SessionCommand;
 
 /// <summary>An owner-local projection of a real party with its own identity and index.
@@ -87,9 +90,13 @@ public sealed partial class LocalRaidExecutor
             ||!LocalRaidLobbyRules.IsWaitingPoint(channel.Position,rules,raid.Mode))
             return Reject("Raid party creation requires the assigned current real member in its waiting area");
         byte[] expected=Encoding.ASCII.GetBytes("Party : "+raid.GroupNumber.ToString(CultureInfo.InvariantCulture));
-        if(request.KindRaw!=0||request.TitleStyle!=0||request.Capacity!=4||request.Dungeon!=uint.MaxValue||request.Difficulty!=5
+        bool validCapacity=request.RelaxedClient110Title?request.Capacity is 4 or 8:request.Capacity==4;
+        bool validTitle=request.RelaxedClient110Title
+            ?!request.TitleBytes.IsDefault&&request.TitleBytes.Length is >0 and <=128
+            :!request.TitleBytes.IsDefault&&request.TitleBytes.AsSpan().SequenceEqual(expected);
+        if(request.KindRaw!=0||request.TitleStyle!=0||!validCapacity||request.Dungeon!=uint.MaxValue||request.Difficulty!=5
             ||request.DetailRaw6!=0||request.DetailRaw8!=0||request.SemiRaidType!=0||request.SemiRaidMode!=0||request.OptionsRaw!=7
-            ||request.TitleBytes.IsDefault||!request.TitleBytes.AsSpan().SequenceEqual(expected))
+            ||!validTitle)
             return Reject("Raid C12 differs from the native assigned-group preparation request");
         var old=context.Snapshot.Get<LocalRaidSubpartyState>();
         if(old?.Current(account,channel,raid)==true)

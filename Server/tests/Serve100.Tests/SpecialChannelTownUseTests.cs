@@ -19,6 +19,7 @@ internal static partial class SpecialChannelTownUseTests
         yield return("Special lobby special assets clone appearance rune socket and conqueror contract preserve Selected and guard phase",SpecialLobbySpecialAssetsAndClones);
         yield return("Special lobby dungeon equipment moves Seria cargo and inventory sorting preserve Selected and enforce room boundaries",SpecialLobbyDungeonMovesAndSeriaCargoSorting);
         yield return("Special lobby buff registration crystal contract damage fonts aura skin and Battle Pass enforce placed town scene and projections",SpecialLobbyProgressionAndCosmetics);
+        yield return("110CN special lobby acknowledges an exact C36 after movement without resetting position",ReplayAreaChangeAfterMovement);
         foreach(var channel in LocalSpecialChannelRules.Channels)
         {
             var definition=channel;
@@ -71,6 +72,28 @@ internal static partial class SpecialChannelTownUseTests
     private static CommandContext Context(LocalAccountSnapshot account,LocalAssetsSnapshot assets,LocalChannelState channel,params IModuleState[] extra)
         =>new(account.OwnerGuid,new(true,0,null,
             new IModuleState[]{account,assets,channel}.Concat(extra).ToImmutableDictionary(state=>state.GetType())));
+
+    private static Task ReplayAreaChangeAfterMovement()
+    {
+        var definition=LocalSpecialChannelRules.Find(81)!;
+        var account=Account(definition);
+        var channel=Channel(definition,1);
+        var request=new LocalTownChangeCommand(146,2,400,220,5,146,1);
+        LocalEntryOutcome Change(LocalChannelState state,LocalTownChangeCommand command)
+            =>(LocalEntryOutcome)LocalSpecialChannelRules.Change(account,state,command,null).Outcome!;
+        var arrived=Change(channel,request);
+        Check.Equal(LocalEntryStatus.SpecialLobbyAreaChanged,arrived.Status);
+        var movement=(LocalEntryOutcome)LocalSpecialChannelRules.Move(account,arrived.Channel!,415,223,null).Outcome!;
+        var replay=Change(movement.Channel!,request);
+        Check.Equal(LocalEntryStatus.SpecialLobbyAreaChanged,replay.Status);
+        Check.Equal(movement.Channel!.Position,replay.Channel!.Position);
+        Check.Equal(arrived.Channel!.LastTransition,replay.Channel.LastTransition);
+        Check.Equal(LocalEntryStatus.Invalid,Change(movement.Channel,request with {X=401}).Status);
+        Check.Equal(LocalEntryStatus.Invalid,Change(movement.Channel,request with {TransitionKind=5}).Status);
+        Check.Equal(LocalEntryStatus.Invalid,Change(movement.Channel,request with {TargetNpcId=1}).Status);
+        Check.Equal(LocalEntryStatus.Invalid,Change(movement.Channel with {Position=channel.Position},request with {PreviousArea=2}).Status);
+        return Task.CompletedTask;
+    }
 
     private static Task Repair()
     {

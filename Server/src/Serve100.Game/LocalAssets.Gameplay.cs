@@ -152,7 +152,7 @@ public static partial class LocalAssetsRules
             var merge=request.Count>0?rows.Where(x=>x.Location==request.DestinationList
                 && (x.Slot>=first && x.Slot<=last || request.SourceList is 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation && request.DestinationList==0
                     && CargoMergeSlot(source.Template,request.DestinationList,x.Slot,first,last))
-                && x.InstanceId!=source.InstanceId && LocalItemRules.Stack(source,x)
+                && x.InstanceId!=source.InstanceId && LocalItemRules.CanReceiveStack(x,source)
                 && (request.SourceList!=request.DestinationList && request.SourceList is 0 or 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation
                     && request.DestinationList is 0 or 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation?x.Count<x.Template.StackLimit:request.Count<=x.Template.StackLimit-x.Count))
                 .OrderBy(x=>x.Slot).FirstOrDefault():null;
@@ -196,7 +196,7 @@ public static partial class LocalAssetsRules
             || !automatic && !cargoHint && (target?.Template.TemplateId??0)!=request.DestinationTemplate
             || source is null && target is null || request.DestinationStack!=0 && request.DestinationStack!=target?.Count)
             throw new InvalidDataException(MoveSnapshotMismatch);
-        if(cargoHint && target is not null && !LocalItemRules.Stack(source!,target))
+        if(cargoHint && target is not null && !LocalItemRules.CanReceiveStack(target,source!))
         {
             // The native count>0 cargo ACK can move into an empty slot or add
             // to a compatible stack; it cannot swap unrelated occupied rows.
@@ -207,11 +207,14 @@ public static partial class LocalAssetsRules
         }
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         // Expiry forbids wearing an item, not removing it: expired worn gear must
-        // still be swapable/unequippable. Locks continue to freeze every move.
+        // still be swapable/unequippable. Locks continue to freeze every move,
+        // except stacking an unlocked incoming stack into an existing locked target stack.
         bool Expired(LocalItemAsset item)=>LocalFixedExpirationPolicy.IsExpired(item,now);
+        bool stackingIntoLockedTarget=request.Count>0&&source is not null&&!source.Attributes.Locked&&target is not null
+            &&LocalItemRules.CanReceiveStack(target,source)&&target.Count<target.Template.StackLimit;
         if(source is not null && (source.Attributes.Locked || Expired(source) && request.DestinationList==3))
             throw new InvalidDataException("Move source is locked or expired");
-        if(target is not null && (target.Attributes.Locked || Expired(target) && request.SourceList==3))
+        if(target is not null && (!stackingIntoLockedTarget && target.Attributes.Locked || Expired(target) && request.SourceList==3))
             throw new InvalidDataException("Move source is locked or expired");
         void Position(LocalItemAsset row,byte list,ushort slot)
         {
@@ -254,11 +257,11 @@ public static partial class LocalAssetsRules
             if(source.Template.Kind==LocalItemKind.Stackable && request.SourceList!=request.DestinationList
                 && request.SourceList is 0 or 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation
                 && request.DestinationList is 0 or 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation
-                && (target is null || LocalItemRules.Stack(source,target)))
+                && (target is null || LocalItemRules.CanReceiveStack(target,source)))
             {
                 (destination,acknowledgedCount)=MergeCargoStacks(rows,before,source,target,request,destination,Position);
             }
-            else if(source.Template.Kind==LocalItemKind.Stackable && (target is null || LocalItemRules.Stack(source,target)))
+            else if(source.Template.Kind==LocalItemKind.Stackable && (target is null || LocalItemRules.CanReceiveStack(target,source)))
             {
                 uint total=checked((target?.Count??0)+count);if(total>source.Template.StackLimit)throw new InvalidDataException("Merged stack exceeds template capacity");
                 rows.Remove(source);if(target is not null)rows.Remove(target);

@@ -584,10 +584,10 @@ public static class LocalEntryPackets
     }
     public static byte[] Position(LocalCharacterView character)
     {Validate(character);return Position(character.Id,character.X,character.Y,character.Direction);}
-    public static byte[] Position(ushort id,ushort x,ushort y,byte direction)
+    public static byte[] Position(ushort id,ushort x,ushort y,byte direction,ushort speed=100)
     {
         if(id==0)throw new ProtocolException("Town position requires a character ID");
-        return new PacketWriter(9).U16(id).U16(x).U16(y).U8(direction).U16(100).Bytes();
+        return new PacketWriter(9).U16(id).U16(x).U16(y).U8(direction).U16(speed).Bytes();
     }
     public static byte[] Area(LocalCharacterView character)
     {Validate(character);return Area(character.Id,character.Town,character.Area,character.X,character.Y,character.Direction,character.AreaState);}

@@ -277,7 +277,8 @@ public static class GameplayRoutes
             nightmareCloisterCatalog: nightmareCloisterCatalog110,
             chnWeeklyMissionCatalog: chnWeeklyMissionCatalog110,
             expertJobs: expertJobs110,
-            disguises: services.GetService<LocalDisguiseCatalog>());
+            disguises: services.GetService<LocalDisguiseCatalog>(),
+            prepareEpicDesign: services.GetService<LocalEpicDesignCatalog>() is { } epicDesign110 ? epicDesign110.Prepare : null);
         var festivalProjector = Client110FestivalItemsModule.CreateEntryProjector(festival110, collectBoxes110, clock110, battlePass110);
         foreach (var kvp in festivalCommands)
         {

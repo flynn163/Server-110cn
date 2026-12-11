@@ -343,9 +343,22 @@ public static class LocalPvfGiftItemTemplates
                 result=result with {TradePolicy=new(permission.TradeLimit,permission.AccountAfterTrade,hash),
                     AccountAfterFirstTrade=result.AccountAfterFirstTrade||permission.AccountAfterTrade};
         }
+        result=AccountMaterialInventory(result,script);
         if(!LocalItemRules.ValidTemplate(result))throw new InvalidDataException("Gift acquisition template is invalid");
         if(!equipment&&LocalPvfPotionCatalog.IsOculusStat(id))_ = LocalPvfPotionCatalog.Parse(result,definition);
         return result;
+    }
+
+    internal static LocalItemTemplate AccountMaterialInventory(LocalItemTemplate template,GiftResourceScript script)
+    {
+        if(!LocalAccountMaterialInventory.Supports(template.TemplateId)||script.Section("stack in account inventory")!="1")return template;
+        string attachment=template.TemplateId==10341835?"`[account]`":"`[trade]`";
+        if(script.Section("stackable type")!="`[material]` 1"||script.Section("attach type")!=attachment
+            ||script.Section("minimum level")!="1"||script.Section("usable job")!="`[all]`"
+            ||script.Fields.Count(f=>f.Name=="stack in account inventory")!=1
+            ||script.Fields.Any(f=>f.Name=="stack in account common item inventory"))
+            throw new InvalidDataException("110CN account core material requires its complete inventory44 resource shape");
+        return template with {AccountMaterialInventory=true};
     }
 
     private static string Default(string value,string fallback)=>value.Length==0?fallback:value;

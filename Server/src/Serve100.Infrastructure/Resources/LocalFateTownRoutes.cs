@@ -67,6 +67,9 @@ public sealed class LocalFateTownRoutes(ILocalTownRoutes ordinary,ILocalFateCata
         return ordinary.RecordsRoomReturnFrom(requested.Town, requested.Area)
             ? null : ordinary.ResolveTransition(character, from, requested);
     }
+    public bool AllowsClient110SeonWarpGate(LocalCharacter character, LocalTownPoint from, LocalTownPoint to)
+        => ordinary.AllowsClient110SeonWarpGate(character, from, to);
+
     public bool AllowsSeriaWarp(LocalCharacter character,LocalTownPoint from,LocalTownPoint to,byte kind)=>ordinary.AllowsSeriaWarp(character,from,to,kind);
     public bool AllowsNpcWarp(LocalCharacter character,LocalTownPoint from,LocalTownPoint to,uint targetNpcId)=>ordinary.AllowsNpcWarp(character,from,to,targetNpcId);
     public int? DungeonGate(ushort town,ushort area)=>fate.Definition is {} definition

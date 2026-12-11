@@ -1035,6 +1035,7 @@ public static partial class Client110BakalRaidModule
         {
             raid.StopWaveLoop();
             raid.ChargedTicketMembers.Clear();
+            ClearAllRetreatPenaltiesLocked(raid);
             raid.StateRaw = RaidStateCleared;
             var completion = waitForEndingMovie && _options.EventDrivenEndingEnabled
                 ? new BakalCardCompletion()

@@ -139,6 +139,8 @@ internal static class Client110EntrySyncPipeline
         {
             var effectiveContext = Client110MallGiftModule.PrepareCommerceContext(context, commerce);
             var beforeAccount = effectiveContext.Session.Snapshot.Get<LocalAccountSnapshot>();
+            if (skinStorageEnabled && beforeAccount?.Selected is not null)
+                await Client110SkinStorageModule.EnsurePreloadedAsync(effectiveContext, token);
 
             var result = await entryCore.HandleAsync(packet, effectiveContext, token);
 

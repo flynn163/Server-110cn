@@ -25,6 +25,7 @@ internal static partial class TownRouteCatalogTests
         yield return ("Town catalog missing maps unknown destinations and conflicting roads remain isolated gaps", CatalogIsolation);
         yield return ("Town catalog completed phase selects last sorted quest and falls back for missing slots", CompletedPhases);
         yield return ("Town catalog event phases retain only stable roads and completed phase takes priority", EventPhases);
+        yield return ("110CN Seon warp gate sentinel requires the exact qualified PVF button", Client110SeonWarpGateSentinel);
         yield return ("Town catalog menu warp composes ordinary area AND OR and levels without route-kind fallback", CatalogMenuQualifications);
         yield return ("Town catalog airship room return menu requires its source resource destination and qualifications", AirshipRoomQualifications);
         yield return ("Town transport dock phases and board variants enforce destination level quest and source permissions", TransportQualifications);
@@ -683,6 +684,39 @@ internal static partial class TownRouteCatalogTests
         f.Add(76, 0, "menu_airship", Ordinary(), Permission("[need level]\n95\n"+Quests("need quest",12121)));
         f.Add(125, 0, "menu_miang", Ordinary(), Permission("[need level]\n100\n"+Quests("need quest",8717)));
         return f.Parse(menu ? CatalogWarpXui : null);
+    }
+
+    private const string SeonAirshipButton = "[button]\n12 `name` 96 `tooltip` 1 -1 78 0 940 310 0 0 94 -1 12122\n[/button]";
+
+    internal static LocalTownRoutes SeonWarpGateRoutes(string section = "button list", string row = SeonAirshipButton, bool client110 = true)
+    {
+        var fixture = new CatalogFixture();
+        fixture.Add(168, 1, "seon", Ordinary(), Permission(Quests("need quest", 21191)));
+        fixture.Add(78, 0, "airship", Ordinary(), Permission(Quests("need quest", 12121)));
+        return LocalTownRoutes.ParseCatalog(fixture.Towns, fixture.Maps, isClient110: client110,
+            warpButtons: $"[{section}]\n{row}\n[/{section}]");
+    }
+
+    private static Task Client110SeonWarpGateSentinel()
+    {
+        var routes = SeonWarpGateRoutes();
+        var actor = Character(110, 21191, 12121, 12122);
+        var source = Point(168, 1, 980, 300);
+        var target = Point(78, 0, 940, 310);
+        Check.True(routes.AllowsClient110SeonWarpGate(actor, source, target));
+        Check.True(!routes.AllowsSeriaWarp(actor, source, target, 5));
+        Check.True(!routes.AllowsClient110SeonWarpGate(actor, source with { X = 65535 }, target));
+        Check.True(!routes.AllowsClient110SeonWarpGate(actor, source with { Town = 38 }, target));
+        Check.True(!routes.AllowsClient110SeonWarpGate(actor, source, target with { X = 941 }));
+        Check.True(!routes.AllowsClient110SeonWarpGate(actor, source, target with { Direction = 6 }));
+        Check.True(!routes.AllowsClient110SeonWarpGate(Character(93, 21191, 12121, 12122), source, target));
+        Check.True(!routes.AllowsClient110SeonWarpGate(Character(110, 12121, 12122), source, target));
+        Check.True(!routes.AllowsClient110SeonWarpGate(Character(110, 21191, 12122), source, target));
+        Check.True(!routes.AllowsClient110SeonWarpGate(Character(110, 21191, 12121), source, target));
+        Check.True(!SeonWarpGateRoutes("wahrheit button list").AllowsClient110SeonWarpGate(actor, source, target));
+        Check.True(!SeonWarpGateRoutes(row: SeonAirshipButton.Replace("940 310 0 0", "940 310 1 1")).AllowsClient110SeonWarpGate(actor, source, target));
+        Check.True(!SeonWarpGateRoutes(client110: false).AllowsClient110SeonWarpGate(actor, source, target));
+        return Task.CompletedTask;
     }
 
     private static Task CatalogMenuQualifications()

@@ -239,6 +239,8 @@ public static partial class Program
             builder.Services.AddSingleton<ILocalEquipmentCraftCatalog>(sp=>sp.GetRequiredService<LocalEquipmentCraftCatalog>());
             builder.Services.AddSingleton(sp=>new LocalPvfAncientHeroLuckyBoxCatalog(sp.GetRequiredService<PvfResourceProvider>()));
             builder.Services.AddSingleton(sp=>new LocalPvfRandomBoxCatalog(sp.GetRequiredService<PvfResourceProvider>()));
+            builder.Services.AddSingleton(sp=>new Client110SewingMachineCatalog(sp.GetRequiredService<PvfResourceProvider>()));
+            builder.Services.AddSingleton<ILocalSewingMachineCatalog>(sp=>sp.GetRequiredService<Client110SewingMachineCatalog>());
             builder.Services.AddSingleton(sp=>new LocalCashAvatarCatalog(sp.GetRequiredService<PvfResourceProvider>()));
             builder.Services.AddSingleton<ILocalCashAvatarCatalog>(sp=>sp.GetRequiredService<LocalCashAvatarCatalog>());
             builder.Services.AddSingleton(sp=>new LocalPvfItemTemplates(sp.GetRequiredService<PvfResourceProvider>()));
@@ -491,7 +493,8 @@ public static partial class Program
                 dropSource:gameplay.ClientDelegatedCombatEnabled?sp.GetRequiredService<ILocalDungeonDropCatalog>():null,
                 maximumConnections:options.MaximumConnections,raids:sp.GetService<LocalBlackExileModule>(),
                 evildomWar:sp.GetRequiredService<LocalEvildomWarHost>(),evildomChallenge:sp.GetRequiredService<LocalEvildomChallengeHost>(),
-                guildDungeons:sp.GetService<LocalGuildDungeonModule>(),parties:sp.GetService<LocalPartyWorld>()));
+                guildDungeons:sp.GetService<LocalGuildDungeonModule>(),parties:sp.GetService<LocalPartyWorld>(),
+                bakalRaid:bridge110?sp.GetService<Client110BakalRaidModule.Client110BakalRaidCoordinator>():null));
             if(gameplay.RaidLobbiesEnabled)
             {
                 options.NativeP2pEnabled=true;

@@ -431,6 +431,7 @@ internal static class Program
                 .Concat(Group(nameof(BattlePassSocialTests),BattlePassSocialTests.Cases()))
                 .Concat(suite=="full"?Group("BattlePassSocialMySql",BattlePassSocialTests.MySqlCases()):[])
                 .Concat(Group(nameof(BattlePassCombatProofTests),BattlePassCombatProofTests.Cases()))
+                .Concat(suite=="full"?Group(nameof(Client110FarmingSideQuestTests),Client110FarmingSideQuestTests.Cases()):[])
                 .Concat(suite=="full"?Group("BattlePassCombatProofMySql",BattlePassCombatProofTests.MySqlCases()):[])
                 .Concat(suite=="full"?Group("BattlePassCloudBoundaryMySql",BattlePassCloudBoundaryTests.Cases()):[])
                 .Concat(suite=="full"?Group(nameof(BattlePassTests),BattlePassTests.FullCases()):[])
@@ -1009,6 +1010,8 @@ internal static class Program
                 .Concat(Group(nameof(Client110ActiveEventsFixTests),Client110ActiveEventsFixTests.Cases()))
                 .Concat(Group(nameof(Client110CloudAuditBatch6Tests),Client110CloudAuditBatch6Tests.Cases()))
                 .Concat(Group(nameof(Client110CloudAuditBatch7Tests),Client110CloudAuditBatch7Tests.Cases()))
+                .Concat(Group(nameof(Client110CloudAuditBatch8Tests),Client110CloudAuditBatch8Tests.Cases()))
+                .Concat(Group(nameof(Client110SewingMachineTests),Client110SewingMachineTests.Cases()))
                 .Concat(Group(nameof(Client110CloudLogFixesTests),Client110CloudLogFixesTests.Cases()))
                 .Concat(Group(nameof(Client110StormWrathWeeklyTests),Client110StormWrathWeeklyTests.Cases()))
                 .Concat(Group(nameof(Client110GoldAndStormDropsTests),Client110GoldAndStormDropsTests.Cases()))
@@ -1018,6 +1021,7 @@ internal static class Program
                 .Concat(Group(nameof(Client110AllQuestsAndMazesGateTests),Client110AllQuestsAndMazesGateTests.Cases()))
                 .Concat(Group(nameof(Client110SpecialChannelOperationsTests),Client110SpecialChannelOperationsTests.Cases()))
                 .Concat(Group(nameof(Client110LegacyRaidAndSpecialMapsTests),Client110LegacyRaidAndSpecialMapsTests.Cases()))
+                .Concat(Group(nameof(Client110Level100ContentRegressionTests),Client110Level100ContentRegressionTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(MySqlStorageActivationTests),MySqlStorageActivationTests.Cases()):[]).ToArray();
             var selected=TestSelection.Select(tests,options);
             if(options.List)

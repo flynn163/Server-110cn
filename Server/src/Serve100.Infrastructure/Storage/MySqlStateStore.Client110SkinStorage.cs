@@ -43,6 +43,36 @@ internal sealed partial class MySqlStateStore : IClient110SkinStorageStore
         return merged with { Character = sanitized };
     }
 
+    public async Task<IReadOnlyDictionary<ushort, uint>> ReadRosterWeaponSkinsAsync(
+        string account,
+        IReadOnlyList<ushort> characterIds,
+        CancellationToken token)
+    {
+        if (characterIds.Count == 0)
+            return ImmutableDictionary<ushort, uint>.Empty;
+        try
+        {
+            await using var db = await _factory.OpenAsync(token);
+            await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, cancellationToken: token);
+            var map = new Dictionary<ushort, uint>(characterIds.Count);
+            foreach (ushort charId in characterIds)
+            {
+                if (charId == 0 || map.ContainsKey(charId))
+                    continue;
+                var rawChar = await ReadReturnValueAsync<Client110CharacterSkinStorageState>(
+                    db, tx, SkinStorageCharacterKey(charId), token);
+                if (rawChar is { WeaponSkin: > 0 })
+                    map[charId] = rawChar.WeaponSkin;
+            }
+            await tx.CommitAsync(token);
+            return map;
+        }
+        catch (MySqlException)
+        {
+            return ImmutableDictionary<ushort, uint>.Empty;
+        }
+    }
+
     public async Task<Client110SkinStorageSnapshot> ReadSkinStorageAsync(
         LocalAccountSnapshot expected, CancellationToken token)
     {
@@ -278,6 +308,8 @@ internal sealed partial class MySqlStateStore : IClient110SkinStorageStore
 
             if (weapon.Template.Kind != LocalItemKind.Weapon || weapon.Template.RentalWeapon || weapon.Attributes.Locked)
                 throw new Client110SkinStorageRefusal(101, "Selected item cannot be converted to a weapon skin");
+            if (command.MakeMode == 2 && !LocalItemRules.PermitsJob(weapon.Template.UsableJobs, character.Job))
+                throw new Client110SkinStorageRefusal(101, "Character job cannot convert this weapon with a character-bound mold");
             if (catalog is not null && !catalog.IsWeaponSkinCandidate(weapon.Template.TemplateId))
                 throw new Client110SkinStorageRefusal(101, "Selected weapon is not eligible for weapon skin");
 

@@ -240,7 +240,47 @@ internal static class Client110SkinStorageTests
             threw = ex.ErrorCode == 21;
         }
         Check.True(threw);
+
+        // Cross-job weapon skin rejects with error 21 and SanitizeSelections strips incompatible equipped weapon skin.
+        var jobCatalog = new JobRestrictedWeaponSkinCatalog(catalog, allowedJob: 0, weaponSkinId: 27098u);
+        var wpnOwnedSnap = snap with
+        {
+            Account = snap.Account with { Owned = snap.Account.Owned.Add(new(4, 27098u, 0)) }
+        };
+        var (okWpnChar, _, okWpnChanged) = Client110SkinStorageRules.ApplySelect(
+            wpnOwnedSnap, new(5, 4, Client110SkinStorageRules.Pad10([27098u])), characterJob: 0, now, jobCatalog);
+        Check.Equal(27098u, okWpnChar.WeaponSkin);
+        Check.True(okWpnChanged);
+
+        bool crossJobRejected = false;
+        try
+        {
+            Client110SkinStorageRules.ApplySelect(
+                wpnOwnedSnap, new(6, 4, Client110SkinStorageRules.Pad10([27098u])), characterJob: 1, now, jobCatalog);
+        }
+        catch (Client110SkinStorageRefusal ex)
+        {
+            crossJobRejected = ex.ErrorCode == 21;
+        }
+        Check.True(crossJobRejected);
+
+        var sanitizedCrossJob = Client110SkinStorageRules.SanitizeSelections(
+            wpnOwnedSnap with { Character = okWpnChar }, characterJob: 1, now, jobCatalog);
+        Check.Equal(0u, sanitizedCrossJob.WeaponSkin);
         return Task.CompletedTask;
+    }
+
+    private sealed class JobRestrictedWeaponSkinCatalog(IClient110SkinStorageCatalog inner, byte allowedJob, uint weaponSkinId) : IClient110SkinStorageCatalog
+    {
+        public Client110SkinTemplate? GetSkin(uint skinId) => inner.GetSkin(skinId);
+        public Client110SkinVoucherDefinition? GetVoucher(uint itemTemplateId) => inner.GetVoucher(itemTemplateId);
+        public uint ToCutInGroupId(uint skinId) => inner.ToCutInGroupId(skinId);
+        public uint ResolveCutInForJob(byte job, uint skinOrGroupId) => inner.ResolveCutInForJob(job, skinOrGroupId);
+        public Client110WeaponSkinRecipe? GetWeaponSkinRecipe(uint makeMode) => inner.GetWeaponSkinRecipe(makeMode);
+        public bool IsWeaponSkinCandidate(uint equipmentTemplateId) => inner.IsWeaponSkinCandidate(equipmentTemplateId);
+        public bool CanJobUseWeaponSkin(byte characterJob, uint equipmentTemplateId)
+            => equipmentTemplateId == weaponSkinId ? characterJob == allowedJob : inner.CanJobUseWeaponSkin(characterJob, equipmentTemplateId);
+        public bool IsKnownEmotion(ushort emotionId, out bool requiresUnlock) => inner.IsKnownEmotion(emotionId, out requiresUnlock);
     }
 
     private static async Task EndToEndModuleAndBroadcast()
@@ -409,24 +449,61 @@ internal static class Client110SkinStorageTests
         Check.True(selfFrames.Select(f => f.Opcode).SequenceEqual(new ushort[] { 1545, 1547, 1591, 13 }));
         Check.Bytes([1], selfFrames[2].Body);
 
-        // 6. C1565 equip main party frame 20027 + weapon skin 27098 -> ACK1565 + refreshed N2 Mode 0 with +0x3e/+0x6f.
+        // 6. C1565 equip main party frame 20027 + weapon skin 27098 -> N2 Mode 0 strictly BEFORE ACK1565
+        //    (native 0x1443071e1 writes TownAvatar+0xf48, then ACK1565 0x1432bb122 triggers RefreshWeaponSkin)
+        //    and immediate same-area peer N2 Mode 0 broadcast.
         selfFrames.Clear();
+        peerFrames.Clear();
         var selFrameReq = new PacketWriter(44).I32(0).U32(20027).Raw(new byte[36]).Bytes();
         await routes[Client110SkinStoragePackets.SelectSkinOpcode].HandleAsync(
             Req(1565, 8, selFrameReq),
             context, default);
         Check.Equal(2, selfFrames.Count);
-        Check.Equal((ushort)1565, selfFrames[0].Opcode);
-        Check.Equal((ushort)2, selfFrames[1].Opcode);
-        Check.Equal(20027u, BinaryPrimitives.ReadUInt32LittleEndian(selfFrames[1].Body.AsSpan(5 + Client110EntryPackets.Mode0PartyFrameOffset, 4)));
+        Check.Equal((ushort)2, selfFrames[0].Opcode);
+        Check.Equal((ushort)1565, selfFrames[1].Opcode);
+        Check.Equal(20027u, BinaryPrimitives.ReadUInt32LittleEndian(selfFrames[0].Body.AsSpan(5 + Client110EntryPackets.Mode0PartyFrameOffset, 4)));
+        Check.Equal((ushort)2, peerFrames.Single().Opcode);
+        Check.Equal(20027u, BinaryPrimitives.ReadUInt32LittleEndian(peerFrames[0].Body.AsSpan(5 + Client110EntryPackets.Mode0PartyFrameOffset, 4)));
 
         selfFrames.Clear();
+        peerFrames.Clear();
         var selWpnReq = new PacketWriter(44).I32(4).U32(sourceWeaponId).Raw(new byte[36]).Bytes();
         await routes[Client110SkinStoragePackets.SelectSkinOpcode].HandleAsync(
             Req(1565, 9, selWpnReq),
             context, default);
         Check.Equal(2, selfFrames.Count);
-        Check.Equal(sourceWeaponId, BinaryPrimitives.ReadUInt32LittleEndian(selfFrames[1].Body.AsSpan(5 + Client110EntryPackets.Mode0WeaponSkinOffset, 4)));
+        Check.Equal((ushort)2, selfFrames[0].Opcode);
+        Check.Equal((ushort)1565, selfFrames[1].Opcode);
+        Check.Equal(sourceWeaponId, BinaryPrimitives.ReadUInt32LittleEndian(selfFrames[0].Body.AsSpan(5 + Client110EntryPackets.Mode0WeaponSkinOffset, 4)));
+        Check.Equal((ushort)2, peerFrames.Single().Opcode);
+        Check.Equal(sourceWeaponId, BinaryPrimitives.ReadUInt32LittleEndian(peerFrames[0].Body.AsSpan(5 + Client110EntryPackets.Mode0WeaponSkinOffset, 4)));
+
+        // Verify Roster N2 Mode 2 tail offset +75 carries WeaponSkinId for character-select preview.
+        // Roster ends with a 10-byte global trailer: U8(1) + U8(0) + U32(0) + U32(0).
+        var rosterBody = Client110EntryPackets.Roster([LocalEntryModule.View(hydratedChar) with { WeaponSkinId = sourceWeaponId }]);
+        int rosterTailStart = rosterBody.Length - 10 - Client110EntryPackets.RosterEntryTailBytes;
+        Check.Equal(sourceWeaponId, BinaryPrimitives.ReadUInt32LittleEndian(rosterBody.AsSpan(rosterTailStart + Client110EntryPackets.RosterWeaponAppearanceOffset, 4)));
+
+        // Unequip weapon skin (skinId=0) -> N2 Mode 0 with 0 strictly BEFORE ACK1565 + peer broadcast.
+        selfFrames.Clear();
+        peerFrames.Clear();
+        var unequipWpnReq = new PacketWriter(44).I32(4).U32(0).Raw(new byte[36]).Bytes();
+        await routes[Client110SkinStoragePackets.SelectSkinOpcode].HandleAsync(
+            Req(1565, 90, unequipWpnReq),
+            context, default);
+        Check.Equal(2, selfFrames.Count);
+        Check.Equal((ushort)2, selfFrames[0].Opcode);
+        Check.Equal((ushort)1565, selfFrames[1].Opcode);
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(selfFrames[0].Body.AsSpan(5 + Client110EntryPackets.Mode0WeaponSkinOffset, 4)));
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(peerFrames.Single().Body.AsSpan(5 + Client110EntryPackets.Mode0WeaponSkinOffset, 4)));
+
+        // EnsurePreloadedAsync + ProjectTownEntryAsync skips redundant N2 Mode 0 when already preloaded.
+        selfFrames.Clear();
+        peerFrames.Clear();
+        await Client110SkinStorageModule.EnsurePreloadedAsync(context, default);
+        await Client110SkinStorageModule.ProjectTownEntryAsync(context, 91, default);
+        Check.True(selfFrames.All(f => f.Opcode != LocalEntryPackets.RosterOpcode));
+        Check.Equal(0, peerFrames.Count);
 
         // 7. C1551 emoticon broadcasts N1523 to self + peer; C2038 saves shortcut; C2139 broadcasts N2434 to self + peer.
         selfFrames.Clear();

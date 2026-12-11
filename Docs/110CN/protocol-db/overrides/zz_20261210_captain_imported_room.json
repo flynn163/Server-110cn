@@ -1,0 +1,19 @@
+{
+  "domain": "town_channel",
+  "flows": [
+    {
+      "flow_id": "client110_captain_mia_imported_seria_room_return",
+      "title": "110CN米娅前往赛丽亚旅馆使用普通固定目标C36，导入式房间不再声明静态76返回道路",
+      "sequence_summary": "舰长米娅的 [exit airship] 从 76/0 发送 25 字节 C36，固定目标为 38/1、450/210、朝向 5。源地图声明 dock 和 airship 菜单。110 旅馆通过 [import script] 和 [is seria room warp] 提供出口。验证源地图与目的地后，位置事务保存完整船上返回点，发送 N23、N24；C1418 取回原位置。",
+      "pitfalls": "不可把码头的-2/-2保留请求当作米娅按钮，亦不可只修65535/255兼容哨兵掩盖真实38/1路线拒绝。110导入式房间已有合格出口时，不应继续要求旧版静态76/0返回记录；旧资源的静态记录资格及源地图菜单、区域准入、固定目标限制继续适用。自动回归不代表客户端UI已观察。",
+      "related_opcodes": [
+        "C36",
+        "ACK36",
+        "N23",
+        "N24",
+        "C1418"
+      ],
+      "verified_source": "C36 解码字段、Npc/100000198_Ria.npc、Map/Town/Airship/Airship_rear.map 和 Map/Cataclysm/Town/Elvengard/new_seria_room.map。TownTransitionTests.Airship110 覆盖固定目标、重放和冷读。"
+    }
+  ]
+}

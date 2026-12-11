@@ -24,8 +24,8 @@ public static class LocalAbaddonRules
     public static readonly ImmutableArray<uint> Ids=[100000157,100000158,100000159,100000160,100000161];
     public static bool Supported(uint id)=>Ids.Contains(id);
     public static bool First(uint id)=>id is 100000157 or 100000158;
-    public static bool Allowed(LocalCharacter character,uint id)=>Supported(id)&&character.Gameplay.Initialized
-        &&character.Level>=(First(id)?95:96)&&character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)6071)!=0;
+    public static bool Allowed(LocalCharacter character,uint id,bool isClient110=false)=>Supported(id)&&character.Gameplay.Initialized
+        &&character.Level>=(First(id)?95:96)&&(isClient110||character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)6071)!=0);
     public static string EntryKey(Guid run)=>$"abaddon-entry:{run:N}";
     public static string RoomKey(Guid run,byte x,byte y)=>$"abaddon-room:{run:N}:{x}:{y}";
     public static string RewardKey(long day)=>$"abaddon-fixed:{day}";

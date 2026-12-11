@@ -97,7 +97,8 @@ public static partial class Client110DungeonModule
                     command = new LocalDungeonMoveCommand(move.X, move.Y)
                     {
                         Layer = move.Layer,
-                        Sequence = packet.Sequence
+                        Sequence = packet.Sequence,
+                        ExtraRoomMonsters = context.Client110RoomMonsters
                     };
                     break;
                 default:
@@ -340,10 +341,16 @@ public static partial class Client110DungeonModule
 
             case LocalDungeonStatus.LoadReplay:
                 await SendReplyAsync(context, 37, packet.Sequence, [1], token);
-                // 巴卡尔攻坚战双保险：若客户端真实 C37 落入 LoadReplay（例如被先到包提前推进 Ready），
-                // 必须补发 5B N30 清零全局切房黑屏锁 byte[0x14b4d0ec1]，避免二阶段转场/切房永久黑屏。
-                if (outcome.Run.Definition?.Id is >= 100003149u and <= 100003165u)
+                // 巴卡尔攻坚战 / 军团本 / 机械崛起：开战双保险：若客户端真实 C37 落入 LoadReplay（例如被先到包/队友镜像提前推进 Ready），
+                // 必须补发 5B N30 清零全局切房黑屏锁 byte[0x14b4d0ec1]，避免二阶段转场/多人切房永久黑屏或锁门。
+                if (outcome.Run.Definition?.Id is (>= 100003149u and <= 100003165u)
+                    or 100003219u
+                    or 100002985u or 100002986u or 100002987u or 100002988u or 100003223u
+                    or 100003180u or 100003185u or 100003190u or 100003195u or 100003200u or 100003213u
+                    or 100003431u or 100003432u or 100003433u or 100003434u)
+                {
                     await SendNoticeAsync(context, 30, packet.Sequence, new byte[5], token);
+                }
                 await TryWeiyangSettlementAfterLoadAsync(outcome, context, packet.Sequence, token);
                 break;
 

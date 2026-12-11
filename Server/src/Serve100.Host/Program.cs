@@ -267,8 +267,10 @@ public static partial class Program
                 if (host.Services.GetService<Client110SkinStorageCatalog>() is { } skinStorageCatalog)
                 {
                     skinStorageCatalog.Prepare();
-                    host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110SkinStorage(
+                    var skinStore = host.Services.GetRequiredService<MySqlStateStore>();
+                    skinStore.InitializeClient110SkinStorage(
                         skinStorageCatalog, host.Services.GetService<ILocalTownRoutes>());
+                    LocalActorProjection.Client110RosterWeaponSkinsResolver = skinStore.ReadRosterWeaponSkinsAsync;
                 }
                 if (aradGabriel is not null)
                     host.Services.GetRequiredService<MySqlStateStore>().InitializeAradGabriel(aradGabriel, client110InitTemplates!.Get);

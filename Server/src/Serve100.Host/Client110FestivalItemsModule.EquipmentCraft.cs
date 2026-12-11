@@ -181,7 +181,8 @@ public static partial class Client110FestivalItemsModule
             var beforeGameplay = context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Gameplay;
             var command = new LocalDisassembleCommand(packet.Sequence, dis.List, dis.ToolSlot, dis.Npc, dis.Slots.ToImmutableArray())
             {
-                Body = ImmutableArray.Create(packet.Body.ToArray())
+                Body = ImmutableArray.Create(packet.Body.ToArray()),
+                AllowClient110PetArtifacts = dis.List == 7
             };
             var effect = await context.Session.SubmitAsync(command, token);
             var outcome = effect.Outcome as LocalCommerceOutcome
@@ -204,6 +205,8 @@ public static partial class Client110FestivalItemsModule
             await Client110AssetsSkillsModule.ProjectCommonInventoryChange110Async(context, packet.Sequence, beforeAssets, assets, token,
                 force: outcome.Grants.Any(g => g.Location == LocalItemRules.CommonInventoryLocation));
             await Client110AssetsSkillsModule.ProjectWeiyangInventoryChanges110Async(context, packet.Sequence, beforeAssets, assets, token);
+            if (dis.List == 7 && outcome.Account.Selected is { } character)
+                await Client110AssetsSkillsModule.ProjectPetBagAndCreatures110Async(context, packet.Sequence, character, assets, token);
             var afterGameplay = outcome.Account.Selected?.Gameplay;
             if (LocalCustomOptionCollectionRules.HasChanged(beforeGameplay, afterGameplay))
             {
@@ -954,6 +957,346 @@ public static partial class Client110FestivalItemsModule
             await SendAllAsync(context, packet.Sequence, bodies, token);
             await Client110AssetsSkillsModule.ProjectCommonInventoryChange110Async(context, packet.Sequence, before, assets, token);
             return new("Client110InheritanceCompleted");
+        }
+    }
+
+    // ======================== C1734 智慧的产物装备改造 (9B -> 37B/38+10nB ACK1734 jmp ACK80) ========================
+
+    private sealed class Remodel1734Handler(Action<IEnumerable<uint>>? prepareCraft = null) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            LocalEquipmentRemodelRequest req;
+            try
+            {
+                req = LocalEquipmentCraftPackets.ReadRemodel(packet.Body);
+            }
+            catch (ProtocolException ex)
+            {
+                await SendAckAsync(context, Client110FestivalItemsPackets.RemodelOpcode, packet.Sequence,
+                    Client110FestivalItemsPackets.Rejected3B(19), token);
+                return new("Client110RemodelRejected", ex.Message);
+            }
+
+            if (prepareCraft is not null)
+            {
+                var ids = CollectOwnedCraftIds(context, req.Space, req.Slot, materialSlot: req.MaterialSlot);
+                if (!TryPrepareCraftItems(context, prepareCraft, ids, token))
+                {
+                    await SendAckAsync(context, Client110FestivalItemsPackets.RemodelOpcode, packet.Sequence,
+                        Client110FestivalItemsPackets.Rejected3B(19), token);
+                    return new("Client110RemodelRejected", "Remodel resource preparation failed");
+                }
+            }
+
+            var command = new LocalEquipmentCraftCommand(
+                packet.Sequence, LocalEquipmentCraftMethod.Remodel, req.Space, req.Slot, req.ItemId, req.MaterialSlot);
+            var effect = await context.Session.SubmitAsync(command, token);
+            var outcome = effect.Outcome as LocalEquipmentCraftOutcome
+                ?? throw new ProtocolException("Remodel owner omitted its result");
+            if (outcome.LeaseLost)
+                throw new ProtocolException("Remodel account owner is retired");
+
+            if (outcome.Result is not { } craftResult || outcome.Assets is not { } assets)
+            {
+                await SendAckAsync(context, Client110FestivalItemsPackets.RemodelOpcode, packet.Sequence,
+                    Client110FestivalItemsPackets.Rejected3B(outcome.ErrorCode ?? 19), token);
+                return new("Client110RemodelRejected", outcome.Reason);
+            }
+
+            LocalEquipmentUpgradeReward[] destroyRewards = [];
+            if (craftResult.ResultCode == 3
+                && assets.Receipts.TryGetValue($"equipment-craft:{assets.CharacterId}:{assets.Revision}", out var receipt))
+            {
+                destroyRewards = receipt.Grants
+                    .Select(grant => new LocalEquipmentUpgradeReward(checked((short)grant.Slot), grant.TemplateId, grant.Granted))
+                    .ToArray();
+            }
+
+            var view = new LocalEquipmentUpgradeView(
+                0, command.List, command.Slot, craftResult.MaterialSlot, craftResult.MaterialRemaining,
+                -1, 0, craftResult.PreviousLevel, craftResult.ResultCode, craftResult.NewLevel)
+            {
+                ProtectionSlot = -1,
+                ProtectionRemaining = 0,
+                Rewards = destroyRewards
+            };
+
+            byte[] ack37 = Client110FestivalItemsPackets.UpgradeAccepted37(view);
+            await SendCraftAckAndDelta188Async(context, Client110FestivalItemsPackets.RemodelOpcode, packet.Sequence, command, outcome, ack37, token);
+            return new("Client110RemodelCrafted");
+        }
+    }
+
+    // ======================== C1847 希洛克 / C1902 奥兹玛史诗装备转换 ========================
+
+    private sealed class RaidConvert110Handler(ushort opcode, Action<IEnumerable<uint>>? prepareCraft = null) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            LocalEquipmentCraftCommand command;
+            ImmutableArray<ushort> materialSlots;
+            try
+            {
+                if (opcode == Client110FestivalItemsPackets.OzmaConvertOpcode)
+                {
+                    var ozma = LocalOzmaPatternConverterPackets.Read(packet.Body);
+                    materialSlots = ozma.MaterialSlots;
+                    command = new LocalEquipmentCraftCommand(
+                        packet.Sequence, LocalEquipmentCraftMethod.RaidItemConvert, 0, ozma.DeviceSlot, 490021213, Selection: 3)
+                    {
+                        ConverterSlots = ozma.MaterialSlots,
+                        NativeRequestPosition = context.NativeRequestPosition,
+                        NativeRequestIsNew = context.NativeRequestIsNew
+                    };
+                }
+                else
+                {
+                    var siroco = LocalSirocoConverterPackets.Read(packet.Body);
+                    materialSlots = siroco.MaterialSlots;
+                    command = new LocalEquipmentCraftCommand(
+                        packet.Sequence, LocalEquipmentCraftMethod.RaidItemConvert, 0, siroco.DeviceSlot, 490021300, Selection: siroco.Set)
+                    {
+                        ConverterSlots = siroco.MaterialSlots,
+                        NativeRequestPosition = context.NativeRequestPosition,
+                        NativeRequestIsNew = context.NativeRequestIsNew
+                    };
+                }
+            }
+            catch (ProtocolException ex)
+            {
+                await SendAckAsync(context, opcode, packet.Sequence, Client110FestivalItemsPackets.Rejected3B(0), token);
+                return new("Client110RaidItemConvertRejected", ex.Message);
+            }
+
+            if (prepareCraft is not null)
+            {
+                var ids = CollectOwnedCraftIds(context, 0, command.Slot);
+                if (context.Session.Snapshot.Get<LocalAssetsSnapshot>() is { } snap)
+                {
+                    var bagRows = LocalItemRules.All(snap);
+                    foreach (ushort mSlot in materialSlots)
+                        if (bagRows.FirstOrDefault(r => r.Location == 0 && r.Slot == mSlot) is { } mItem)
+                            ids.Add(mItem.Template.TemplateId);
+                }
+                if (!TryPrepareCraftItems(context, prepareCraft, ids, token))
+                {
+                    await SendAckAsync(context, opcode, packet.Sequence, Client110FestivalItemsPackets.Rejected3B(0), token);
+                    return new("Client110RaidItemConvertRejected", "Raid converter resource preparation failed");
+                }
+            }
+
+            var effect = await context.Session.SubmitAsync(command, token);
+            var outcome = effect.Outcome as LocalEquipmentCraftOutcome
+                ?? throw new ProtocolException("Raid converter owner omitted its result");
+            if (outcome.LeaseLost)
+                throw new ProtocolException("Raid converter account owner is retired");
+
+            if (outcome.Result is not { } result || outcome.Assets is not { } assets)
+            {
+                await SendAckAsync(context, opcode, packet.Sequence, Client110FestivalItemsPackets.Rejected3B(outcome.ErrorCode ?? 0), token);
+                return new("Client110RaidItemConvertRejected", outcome.Reason);
+            }
+
+            ushort resultSlot = checked((ushort)result.MaterialSlot);
+            byte[] ackBody = outcome.Replayed
+                ? Client110FestivalItemsPackets.Rejected3B(0)
+                : opcode == Client110FestivalItemsPackets.OzmaConvertOpcode
+                    ? LocalOzmaPatternConverterPackets.Success(resultSlot, result.MaterialId)
+                    : LocalSirocoConverterPackets.Success(resultSlot, result.MaterialId, checked((ushort)command.Selection));
+
+            // 客户端 ACK1847(0x3f5ab20)/ACK1902(0x3f5ad30) 会当场按 ResultSlot 从 g_Inven 取新装备对象，必须先发 188B N13 再发 ACK。
+            await SendOrdinaryBag188Async(context, packet.Sequence, assets, token);
+            await SendAckAsync(context, opcode, packet.Sequence, ackBody, token);
+            return new("Client110RaidItemConverted");
+        }
+    }
+
+    // ======================== C1931 神话装备转换 (100级为 C1908) ========================
+
+    private sealed class MythologyTransform1931Handler(Action<IEnumerable<uint>>? prepareCraft = null) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            LocalMythologyTransformDto req;
+            try
+            {
+                req = LocalMythologyTransformPackets.Read(packet.Body);
+            }
+            catch (ProtocolException ex)
+            {
+                await SendAckAsync(context, Client110FestivalItemsPackets.MythologyTransformOpcode, packet.Sequence,
+                    Client110FestivalItemsPackets.Rejected3B(19), token);
+                return new("Client110MythologyTransformRejected", ex.Message);
+            }
+
+            if (prepareCraft is not null)
+            {
+                var ids = CollectOwnedCraftIds(context, req.List, req.Slot, sourceList: 0, sourceSlot: req.SourceSlot);
+                if (!TryPrepareCraftItems(context, prepareCraft, ids, token))
+                {
+                    await SendAckAsync(context, Client110FestivalItemsPackets.MythologyTransformOpcode, packet.Sequence,
+                        Client110FestivalItemsPackets.Rejected3B(19), token);
+                    return new("Client110MythologyTransformRejected", "Mythology transform resource preparation failed");
+                }
+            }
+
+            var command = new LocalEquipmentCraftCommand(
+                packet.Sequence, LocalEquipmentCraftMethod.MythologyTransform, req.List, req.Slot, req.TemplateId, SourceSlot: req.SourceSlot)
+            {
+                NativeRequestPosition = context.NativeRequestPosition,
+                NativeRequestIsNew = context.NativeRequestIsNew
+            };
+            var effect = await context.Session.SubmitAsync(command, token);
+            var outcome = effect.Outcome as LocalEquipmentCraftOutcome
+                ?? throw new ProtocolException("Mythology transform owner omitted its result");
+            if (outcome.LeaseLost)
+                throw new ProtocolException("Mythology transform account owner is retired");
+
+            if (outcome.Result is null || outcome.Assets is not { } assets)
+            {
+                await SendAckAsync(context, Client110FestivalItemsPackets.MythologyTransformOpcode, packet.Sequence,
+                    Client110FestivalItemsPackets.Rejected3B(outcome.ErrorCode ?? 19), token);
+                return new("Client110MythologyTransformRejected", outcome.Reason);
+            }
+
+            byte[] ackBody = outcome.Replayed
+                ? Client110FestivalItemsPackets.Rejected3B(0)
+                : LocalMythologyTransformPackets.Succeeded(command.Slot);
+
+            // 客户端 ACK1931(0x3fa0c30 -> 0x11882b0) 按 ResultSlot 从 list=0 取新神话实例播放动画，必须先发 188B N13 再发 ACK。
+            await SendOrdinaryBag188Async(context, packet.Sequence, assets, token);
+            await SendAckAsync(context, Client110FestivalItemsPackets.MythologyTransformOpcode, packet.Sequence, ackBody, token);
+            return new("Client110MythologyTransformCompleted");
+        }
+    }
+
+    // ======================== C1854 / C1855 / C1946 / C1947 黑鸦之境装备圣者遴选 ========================
+
+    private sealed class BlackSelection110Handler(ushort opcode, Action<IEnumerable<uint>>? prepareCraft = null) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            LocalEquipmentCraftCommand command;
+            try
+            {
+                command = opcode switch
+                {
+                    Client110FestivalItemsPackets.BlackSelectionRandomOpcode => BuildRandom(packet),
+                    Client110FestivalItemsPackets.BlackSelectionApplyOpcode => BuildApply(packet, context),
+                    Client110FestivalItemsPackets.BlackSelectionSelectOpcode => BuildSelect(packet),
+                    _ => BuildTransfer(packet)
+                };
+            }
+            catch (ProtocolException ex)
+            {
+                await SendAckAsync(context, opcode, packet.Sequence, Client110FestivalItemsPackets.Rejected3B(0), token);
+                return new("Client110EquipmentSelectionRejected", ex.Message);
+            }
+
+            if (prepareCraft is not null)
+            {
+                byte srcList = command.SelectionOperation == 3 ? command.SourceList : (byte)0;
+                var ids = CollectOwnedCraftIds(context, command.List, command.Slot, sourceList: srcList, sourceSlot: command.SourceSlot);
+                if (context.Session.Snapshot.Get<LocalAssetsSnapshot>() is { } snap)
+                    ids.AddRange(LocalItemRules.All(snap).Where(r => r.Location == 3).Select(r => r.Template.TemplateId));
+                if (!TryPrepareCraftItems(context, prepareCraft, ids, token))
+                {
+                    await SendAckAsync(context, opcode, packet.Sequence, Client110FestivalItemsPackets.Rejected3B(0), token);
+                    return new("Client110EquipmentSelectionRejected", "Black Purgatory selection resource preparation failed");
+                }
+            }
+
+            var effect = await context.Session.SubmitAsync(command, token);
+            var outcome = effect.Outcome as LocalEquipmentCraftOutcome
+                ?? throw new ProtocolException("Selection owner omitted its result");
+            if (outcome.LeaseLost)
+                throw new ProtocolException("Selection account owner is retired");
+
+            if (outcome.Result is not { SelectionResult: { } selection } || outcome.Assets is not { } assets || outcome.BeforeAssets is not { } before)
+            {
+                await SendAckAsync(context, opcode, packet.Sequence, Client110FestivalItemsPackets.Rejected3B(outcome.ErrorCode ?? 0), token);
+                return new("Client110EquipmentSelectionRejected", outcome.Reason);
+            }
+
+            var oldRows = LocalItemRules.All(before).Where(r => r.Location == 0 && r.Slot is >= 3 and <= 374).ToDictionary(r => r.Slot);
+            var newRows = LocalItemRules.All(assets).Where(r => r.Location == 0 && r.Slot is >= 3 and <= 374).ToDictionary(r => r.Slot);
+            var changes = newRows.Values
+                .Where(row => !oldRows.TryGetValue(row.Slot, out var old) || !LocalItemRules.Same(old, row))
+                .Select(LocalAssetsModule.ItemView)
+                .ToArray();
+            var cleared = oldRows.Keys.Except(newRows.Keys).ToArray();
+
+            var bodies = new List<(byte Class, ushort Opcode, byte[] Body)>
+            {
+                (0, 14, Client110FestivalItemsPackets.OrdinaryBagDeltaWithWallet188(ClampGoldU32(assets.Gold), changes, cleared))
+            };
+
+            var changedWorn = assets.Worn
+                .Where(row => before.Worn.SingleOrDefault(old => old.InstanceId == row.InstanceId) is not { } old || !LocalItemRules.Same(old, row))
+                .ToArray();
+            foreach (var row in changedWorn)
+                bodies.Add((0, 14, Client110FestivalItemsPackets.OrdinaryWornSlotDelta188(row.Slot, LocalAssetsModule.ItemView(row))));
+
+            var state = selection.Candidate;
+            byte[] abilities = state is null ? new byte[4] : [state.First, state.Second, state.Third, state.Fourth];
+            byte[] ackBody = opcode switch
+            {
+                Client110FestivalItemsPackets.BlackSelectionRandomOpcode => LocalEquipmentSelectionPackets.RandomSucceeded(abilities, command.Mode),
+                Client110FestivalItemsPackets.BlackSelectionApplyOpcode => LocalEquipmentSelectionPackets.ApplySucceeded(),
+                _ => LocalEquipmentSelectionPackets.MutationSucceeded()
+            };
+            bodies.Add((1, opcode, ackBody));
+
+            if (changedWorn.Length > 0 && outcome.Account.Selected is { } character)
+            {
+                var actor = LocalEntryModule.View(character);
+                bodies.Add((0, 2, LocalActorProjection.Mode1(context, actor, true, assets)));
+                foreach (var (wornOpcode, wornBody) in Client110AssetsSkillsModule.BuildWornRestoreAfterMode1(character, assets))
+                    bodies.Add((0, wornOpcode, wornBody));
+                if (changedWorn.Any(r => r.Slot == 12))
+                    bodies.Add((0, 2, LocalActorProjection.Mode0(context, actor)));
+                uint updatedFame = LocalActorProjection.ResolveClient110Fame(outcome.Account, character, assets);
+                bodies.Add((0, Client110EntryPackets.FameUpdateNoticeOpcode, Client110EntryPackets.FameUpdate(character.Id, updatedFame)));
+            }
+
+            string? notice = selection.AnnounceMaximum ? "装备圣者遴选属性已适用，当前属性已达到最高档位。" : selection.Notice;
+            if (!outcome.Replayed && notice is not null)
+                bodies.Add((0, LocalServerNoticePackets.Opcode, LocalServerNoticePackets.Announcement(notice)));
+
+            await SendAllAsync(context, packet.Sequence, bodies, token);
+            await Client110AssetsSkillsModule.ProjectCommonInventoryChange110Async(context, packet.Sequence, before, assets, token);
+            return new("Client110EquipmentSelectionCompleted");
+        }
+
+        private static LocalEquipmentCraftCommand BuildRandom(WirePacket packet)
+        {
+            var r = LocalEquipmentSelectionPackets.ReadRandom(packet.Body);
+            return new(packet.Sequence, LocalEquipmentCraftMethod.Selection, r.List, r.Slot, r.TemplateId, Mode: checked((byte)r.Mode));
+        }
+
+        private static LocalEquipmentCraftCommand BuildApply(WirePacket packet, RouteContext context)
+        {
+            var r = LocalEquipmentSelectionPackets.ReadApply(packet.Body);
+            byte list = 3;
+            if (context.Session.Snapshot.Get<LocalEquipmentSelectionPending>() is { } pending
+                && pending.Slot == r.Slot && pending.TemplateId == r.TemplateId)
+                list = pending.List;
+            return new(packet.Sequence, LocalEquipmentCraftMethod.Selection, list, r.Slot, r.TemplateId) { SelectionOperation = 1 };
+        }
+
+        private static LocalEquipmentCraftCommand BuildSelect(WirePacket packet)
+        {
+            var r = LocalEquipmentSelectionPackets.ReadSelect(packet.Body);
+            return new(packet.Sequence, LocalEquipmentCraftMethod.Selection, r.List, r.Slot, 0,
+                SourceSlot: r.MaterialSlot, Selection: r.AbilityId) { SelectionOperation = 2 };
+        }
+
+        private static LocalEquipmentCraftCommand BuildTransfer(WirePacket packet)
+        {
+            var r = LocalEquipmentSelectionPackets.ReadTransfer(packet.Body);
+            return new(packet.Sequence, LocalEquipmentCraftMethod.Selection, r.SourceList, r.SourceSlot, 0,
+                SourceList: r.TargetList, SourceSlot: r.TargetSlot) { SelectionOperation = 3 };
         }
     }
 

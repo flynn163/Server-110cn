@@ -7,7 +7,7 @@ public static class LocalItemQuickSlots
     // 0369BCF0 maps UI index+3 into the same ordinary inventory. Placement
     // accepts ordinary categories; use has its own rules.
     public static bool Eligible(LocalItemTemplate template)
-        =>!template.FateCollection&&!template.AccountCommonInventory&&!template.PetConsumable
+        =>!template.FateCollection&&!template.AccountCommonInventory&&!template.AccountMaterialInventory&&!template.PetConsumable
         &&template.Kind is LocalItemKind.Weapon or LocalItemKind.Equipment or LocalItemKind.Stackable;
     public static bool PreferOnGrant(LocalItemTemplate template)=>Eligible(template)&&template.Kind==LocalItemKind.Stackable
         &&template.FirstBagSlot==65&&template.LastBagSlot==120;

@@ -9,9 +9,10 @@ public sealed partial class LocalDungeonCatalog
 {
     private sealed record FarmingBranch(int Gate,ushort RequiredQuest,LocalDungeonDefinition Dungeon,ushort GuideQuest=0);
     private static readonly ImmutableArray<uint> FarmingIds=LocalFarmingDungeonRules.OrdinaryIds.AddRange(LocalFarmingDungeonRules.ChallengeIds);
-    private static bool FarmingAllowed(FarmingBranch branch,LocalCharacter character)=>character.Gameplay.Initialized
-        &&character.Level>=branch.Dungeon.MinimumLevel&&character.Gameplay.Quests.Cleared.GetValueOrDefault(branch.RequiredQuest)!=0
-        &&(branch.GuideQuest==0||character.Gameplay.Quests.Cleared.GetValueOrDefault(branch.GuideQuest)!=0);
+    private bool FarmingAllowed(FarmingBranch branch,LocalCharacter character)=>character.Gameplay.Initialized
+        &&character.Level>=branch.Dungeon.MinimumLevel
+        &&(IsClient110||(character.Gameplay.Quests.Cleared.GetValueOrDefault(branch.RequiredQuest)!=0
+            &&(branch.GuideQuest==0||character.Gameplay.Quests.Cleared.GetValueOrDefault(branch.GuideQuest)!=0)));
 
     // The guide is a navigation/qualification source. It does not grant a remote
     // selector, teleport or quest completion. Only the independently prepared

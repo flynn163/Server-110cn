@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Serve100.Game;
 using Serve100.Host;
 using Serve100.Infrastructure.Resources;
+using Serve100.Protocol;
 
 namespace Serve100.Tests;
 
@@ -112,6 +113,18 @@ internal static partial class RaidInitializationActualTests
                     if(runtime.Stage.Cleared)break;
                 }
                 Check.Equal(StageDungeonState.Cleared,runtime.Stage.Dungeons[new((int)dungeonId)]);
+                if (dungeonId == 100000604)
+                {
+                    Check.Equal((100002883u, (byte)4, (byte)0), (run.Room.MapId, run.Room.X, run.Room.Y));
+                    Check.True(LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(program, run, 100000602));
+                    Check.True(!LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(program, run, 100000597));
+                    Check.True(!LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(program, run, null));
+                    byte[] directMoveNotice = Client110DungeonPackets.DirectMoveN27(Client110DungeonPackets.DirectMoveEnableMask);
+                    Check.Equal(44, directMoveNotice.Length);
+                    Check.Bytes(new byte[] { 1, 1 }, directMoveNotice[..2]);
+                    var precedingRoom = layout.Rooms.Single(room => room.X == 3 && room.Y == 0);
+                    Check.True(!LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(program, run with { Room = precedingRoom }, 100000602));
+                }
             }
             Check.True(runtime.Stage.Cleared,$"{mode} terminal {route[^1]} did not clear phase one");
             Check.Equal(1,runtime.Stage.Symbols[program.Symbols["1PHASE SUCCESS"].Key]);

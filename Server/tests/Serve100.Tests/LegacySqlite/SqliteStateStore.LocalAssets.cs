@@ -142,6 +142,11 @@ public sealed partial class SqliteStateStore : ILocalAssetsStore
     public async ValueTask<IPreparedLocalAssetsWrite> PrepareGameplayChangeAsync(LocalAccountSnapshot expected,
         LocalAssetsSnapshot before,LocalCharacter nextCharacter,LocalAssetsSnapshot next,CancellationToken token)
         =>await PrepareGameplayChangeCore(expected,before,nextCharacter,next,null,token);
+    public ValueTask<IPreparedLocalAssetsWrite> PrepareInventoryChangeAsync(LocalAccountSnapshot expected,
+        LocalAssetsSnapshot before,LocalCharacter character,LocalAssetsSnapshot next,LocalInventoryAction action,
+        LocalChannelTownScene? scene,CancellationToken token)
+        =>PrepareGameplayChangeCore(expected,before,character,next,null,token,townScene:scene,
+            allowPetArtifactDisassembly:action==LocalInventoryAction.Disassemble);
     public async ValueTask<IPreparedLocalAssetsWrite> PrepareTownSceneGameplayChangeAsync(LocalAccountSnapshot expected,
         LocalAssetsSnapshot before,LocalCharacter character,LocalAssetsSnapshot next,LocalChannelTownScene scene,CancellationToken token)
         =>await PrepareGameplayChangeCore(expected,before,character,next,null,token,townScene:scene);
@@ -244,7 +249,7 @@ public sealed partial class SqliteStateStore : ILocalAssetsStore
         LocalEmblemPlan? emblem=null,LocalEquipmentEmblemPlan? equipmentEmblem=null,LocalEquipmentSocketPlan? equipmentSocket=null,
         LocalEmblemUpgradePlan? emblemUpgrade=null,LocalContractGrantProof? contractGrant=null,LocalTutorialCompletionPlan? tutorial=null,
         LocalPetEvolutionPlan? petEvolution=null,LocalChannelTownScene? townScene=null,LocalDamageFontPlan? damageFont=null,
-        LocalBattlePassExperienceItemPlan? battlePassExperienceItem=null)
+        LocalBattlePassExperienceItemPlan? battlePassExperienceItem=null,bool allowPetArtifactDisassembly=false)
     {
         LocalAssetsRules.Validate(before,expected);
         townScene?.RequireTown(expected);
@@ -359,7 +364,7 @@ public sealed partial class SqliteStateStore : ILocalAssetsStore
         if(equipmentSocket is not null)socketedItems=(socketedItems??ImmutableHashSet<Guid>.Empty).Union(LocalEquipmentSocketRules.SocketedItems(equipmentSocket));
         if(emblemUpgrade is not null)socketedItems=(socketedItems??ImmutableHashSet<Guid>.Empty).Union(LocalEmblemUpgradeRules.SocketedItems(emblemUpgrade));
         LocalAssetsRules.ValidateGameplayPlan(expected,before,verifiedCharacter,verifiedAssets,repairCatalog,craftCatalog,craftTemplates,freePurchase,freeCatalog,freeTemplates,seriaPurchase,seriaCatalog,npcPurchase,npcCatalog,
-            emblem is null?null:LocalEmblemRules.SocketedAvatars(emblem),socketedItems,contractGrant,townScene:townScene);
+            emblem is null?null:LocalEmblemRules.SocketedAvatars(emblem),socketedItems,contractGrant,townScene:townScene,allowPetArtifactDisassembly:allowPetArtifactDisassembly);
         LocalAssetCarryingRules.ValidateTransition(expected,before,next,nextCharacter);
         if(playerMail is not null)LocalPlayerMailValidation.ValidatePlan(expected,before,playerMail);
         if(battlePassCombat is not null)_=battlePassCombat.Events(expected,before,next);

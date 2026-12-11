@@ -79,7 +79,11 @@ public static class LocalNpcPurchaseRules
         foreach(var payment in rule.Payments)
         {
             ulong left=checked((ulong)payment.Count*count);
-            if(payment.Template.AccountCommonInventory)
+            if(payment.Template.AccountMaterialInventory)
+            {
+                DebitLocation(allItems,LocalAccountMaterialInventory.Location,payment,ref left,debits,proof.PurchasedAt);
+            }
+            else if(payment.Template.AccountCommonInventory)
             {
                 DebitLocation(allItems,45,payment,ref left,debits,proof.PurchasedAt);
             }

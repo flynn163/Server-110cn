@@ -13,7 +13,7 @@ public static partial class LocalAssetsRules
             :(destinationList==2?before.PersonalCargoCapacity:destinationList==LocalItemRules.ExtendedPersonalCargoLocation?before.ExtendedPersonalCargoCapacity:before.AccountCargoCapacity)-1;
         if(last<first)throw new InvalidDataException("Destination container has no capacity");
         var merge=source.Template.Kind==LocalItemKind.Stackable?rows.Where(row=>row.Location==destinationList
-            && CargoMergeSlot(source.Template,destinationList,row.Slot,first,last) && LocalItemRules.Stack(source,row) && row.Count<row.Template.StackLimit)
+            && CargoMergeSlot(source.Template,destinationList,row.Slot,first,last) && LocalItemRules.CanReceiveStack(row,source) && row.Count<row.Template.StackLimit)
             .OrderBy(row=>row.Slot).FirstOrDefault():null;
         int slot=merge?.Slot??Enumerable.Range(first,last-first+1)
             .FirstOrDefault(n=>rows.All(row=>row.Location!=destinationList||row.Slot!=n),-1);
@@ -32,7 +32,7 @@ public static partial class LocalAssetsRules
         int last=request.DestinationList==0?LocalItemRules.BagLastSlot(source.Template,before)
             :(request.DestinationList==2?before.PersonalCargoCapacity:request.DestinationList==LocalItemRules.ExtendedPersonalCargoLocation?before.ExtendedPersonalCargoCapacity:before.AccountCargoCapacity)-1;
         foreach(var row in rows.Where(row=>row.Location==request.DestinationList && CargoMergeSlot(source.Template,request.DestinationList,row.Slot,first,last)
-            && LocalItemRules.Stack(source,row) && row.Count<row.Template.StackLimit)
+            && LocalItemRules.CanReceiveStack(row,source) && row.Count<row.Template.StackLimit)
             .OrderBy(row=>row.InstanceId==target?.InstanceId?0:1).ThenBy(row=>row.Slot).ToArray())
         {
             position(row,request.DestinationList,row.Slot);

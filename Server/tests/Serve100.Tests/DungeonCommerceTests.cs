@@ -27,6 +27,7 @@ internal static partial class DungeonCommerceTests
         yield return("Shared dungeon merchant trades debit only personal assets and require a current cleared shop",SharedShop);
         yield return("Solo one-click repair uses only the current loaded living room",SoloOneClickRepair);
         yield return("Delilah single and full repair debit damaged equipment in cleared merchant room",Repair);
+        yield return("110CN C26 pet equipment batch commits exact special instances and materials together", PetArtifactDisassembly);
         yield return("110CN cleared Delilah disassembly preserves personal transaction rollback replay and shared-scene guards",DelilahDisassembly);
         yield return("Summoned Delilah buys, sells, repairs and answers shop queries after C44 commit in the authorized room",SummonedDelilah);
         yield return("Dungeon commerce actual SQLite buy sale immediate replay preserve run and settlement through return",Storage);

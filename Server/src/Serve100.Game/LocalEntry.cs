@@ -97,12 +97,13 @@ public sealed record LocalEntryOutcome(LocalEntryStatus Status, LocalAccountSnap
     public LocalAssetsSnapshot? RefreshedFatigueAssets { get; init; }
     public LocalRaidPreyReturnRecovery? RaidReturnRecovery {get;init;}
     public LocalRaidSharedTownRecovery? SharedRaidReturnRecovery {get;init;}
+    public LocalTownLivePosition? LivePosition {get;init;}
     string IModuleOutcome.Status=>Status.ToString();
     private ImmutableArray<IModuleState> AccountChanges=>!ApplyState ? []
         : Status is LocalEntryStatus.LoggedIn or LocalEntryStatus.List or LocalEntryStatus.Created or LocalEntryStatus.Selected
             or LocalEntryStatus.Returned or LocalEntryStatus.Exited or LocalEntryStatus.TownAreaChanged or LocalEntryStatus.RoomReturned
             ? Status is LocalEntryStatus.TownAreaChanged or LocalEntryStatus.RoomReturned
-                ?[State,LocalDungeonState.Empty,LocalFateState.Empty,LocalArcadeState.Empty,LocalDuelTrainingSkills.Empty,LocalDuelAutoAllocation.Empty,LocalQuestTicketReplay.Empty,LocalLevel100CapsuleReplay.Empty]:[State,LocalDungeonState.Empty,LocalFateState.Empty,LocalArcadeState.Empty,LocalDuelTrainingSkills.Empty,LocalDuelAutoAllocation.Empty,LocalTownRecovery.Empty,LocalQuestAcceptReplay.Empty,LocalQuestTicketReplay.Empty,LocalLevel100CapsuleReplay.Empty] : [State];
+                ?[State,LocalDungeonState.Empty,LocalFateState.Empty,LocalArcadeState.Empty,LocalDuelTrainingSkills.Empty,LocalDuelAutoAllocation.Empty,LocalQuestTicketReplay.Empty,LocalLevel100CapsuleReplay.Empty,LocalTownLivePosition.Empty]:[State,LocalDungeonState.Empty,LocalFateState.Empty,LocalArcadeState.Empty,LocalDuelTrainingSkills.Empty,LocalDuelAutoAllocation.Empty,LocalTownRecovery.Empty,LocalQuestAcceptReplay.Empty,LocalQuestTicketReplay.Empty,LocalLevel100CapsuleReplay.Empty,LocalTownLivePosition.Empty] : [State];
     public ImmutableArray<IModuleState> StateChanges
     {
         get
@@ -111,11 +112,18 @@ public sealed record LocalEntryOutcome(LocalEntryStatus Status, LocalAccountSnap
             if(RefreshedFatigueAssets is {} assets)changes=changes.Add(assets);
             if(RaidReturnRecovery is {} recovery)changes=changes.Add(recovery);
             if(SharedRaidReturnRecovery is {} sharedRecovery)changes=changes.Add(sharedRecovery);
+            if(LivePosition is {} livePos && !changes.Any(static state => state is LocalTownLivePosition))changes=changes.Add(livePos);
             if(ApplyState&&Status is LocalEntryStatus.LoggedIn or LocalEntryStatus.List or LocalEntryStatus.Selected
                 or LocalEntryStatus.Returned or LocalEntryStatus.Exited)changes=changes.Add(LocalDungeonLuckClock.Empty).Add(LocalInitialTownArrival.Empty);
             return Arrival is {} arrival?changes.Add(arrival):changes;
         }
     }
+}
+public sealed record LocalTownLivePosition(Guid Owner,long Epoch,ushort Character,ushort Town,ushort Area,ushort X,ushort Y) : IModuleState
+{
+    public static LocalTownLivePosition Empty {get;}=new(Guid.Empty,0,0,0,0,0,0);
+    public bool Matches(LocalAccountSnapshot account,LocalCharacter selected)=>account.Phase==LocalEntryPhase.TownReady
+        &&Owner==account.OwnerGuid&&Epoch==account.Epoch&&Character==selected.Id&&Town==selected.Town&&Area==selected.Area;
 }
 // Only the completed native C4 -> single C120 path can arm this one-shot
 // observation. The client may queue its zero placement before reading N22/N24.
@@ -146,7 +154,10 @@ public sealed record LocalServerCharacterListCommand(bool LocalServer) : Session
 public sealed record LocalDeleteCharacterCommand(ushort DisplayIndex, string Confirmation) : SessionCommand;
 public sealed record LocalSelectCommand(ushort DisplayIndex) : SessionCommand;
 public sealed record LocalTownSyncCommand(bool BootstrapOnly=false) : SessionCommand;
-public sealed record LocalPositionCommand(ushort X,ushort Y,byte GridDirection,ushort WireTail=100) : SessionCommand;
+public sealed record LocalPositionCommand(ushort X,ushort Y,byte GridDirection,ushort WireTail=100) : SessionCommand
+{
+    public bool SkipTransientPersistence { get; init; }
+}
 public sealed record LocalReturnCommand : SessionCommand;
 public sealed record LocalExitCommand(byte Option) : SessionCommand;
 // A confirmed failure boundary for a client request; no quest state or acceptance is implemented.
@@ -546,6 +557,9 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     // Native35 and623 use the same grid-axis producer. Scene
                     // projection direction is updated by a confirmed transition,
                     // never by treating this movement axis as facing.
+                    if(position.SkipTransientPersistence)
+                        return new("LocalEntry",new LocalEntryOutcome(LocalEntryStatus.PositionSaved,before)
+                            {LivePosition=new(before.OwnerGuid,before.Epoch,before.Selected!.Id,before.Selected.Town,before.Selected.Area,position.X,position.Y)});
                     return await SaveTownMovement(position.X,position.Y,position.WireTail,LocalEntryStatus.PositionSaved);
                 case LocalMotionCommand motion:
                     if(!LocalTownRules.ValidMotion(motion))return Result(LocalEntryStatus.Invalid);
@@ -557,6 +571,9 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     if(towns==null)return Result(LocalEntryStatus.TownRouteUnavailable);
                     if(!towns.AllowsMovement(before.Selected!,LocalTownRules.Point(before.Selected!) with {X=motion.X,Y=motion.Y}))return Result(LocalEntryStatus.Invalid);
                     // Native35 and623 share the 1..9 grid axis; never store it in scene direction.
+                    if(motion.SkipTransientPersistence)
+                        return new("LocalEntry",new LocalEntryOutcome(LocalEntryStatus.MotionSaved,before)
+                            {LivePosition=new(before.OwnerGuid,before.Epoch,before.Selected!.Id,before.Selected.Town,before.Selected.Area,motion.X,motion.Y)});
                     return await SaveTownMovement(motion.X,motion.Y,motion.Speed,LocalEntryStatus.MotionSaved);
                 case LocalSpecialLobbyTeleportCommand teleport:
                     if(!specialLobby)return Result(LocalEntryStatus.InvalidPhase);
@@ -657,7 +674,14 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     if(LocalTownRules.Replay(before,target,declared,false,change.TransitionKind,change.TargetNpcId,change.NativeNpc))
                         return !change.NativeNpc || towns.AllowsNpcTransition(before.LastSceneTransition!.From,target,before.Selected!,change.TargetNpcId)
                             ?Result(LocalEntryStatus.TownAreaReplay):Result(LocalEntryStatus.Invalid);
-                    if(!LocalTownRules.SameArea(origin,declared))return Result(LocalEntryStatus.Invalid);
+                    bool seonWarpGate=change is {Client110WarpGateButton:true,TransitionKind:5,TargetNpcId:0,
+                        NativeNpc:false,PreviousTown:38,PreviousArea:1};
+                    if(seonWarpGate&&before.LastSceneTransition is {} previousWarp
+                        &&LocalTownRules.Replay(before,target,previousWarp.From,false,change.TransitionKind)
+                        &&towns.AllowsClient110SeonWarpGate(before.Selected!,previousWarp.From,target))
+                        return Result(LocalEntryStatus.TownAreaReplay);
+                    bool allowedSeonWarp=seonWarpGate&&towns.AllowsClient110SeonWarpGate(before.Selected!,origin,target);
+                    if(!allowedSeonWarp&&!LocalTownRules.SameArea(origin,declared))return Result(LocalEntryStatus.Invalid);
                     var requestedTownPoint = target;
                     if (!change.NativeNpc && change.TargetNpcId == 0 && change.TransitionKind == 0)
                     {
@@ -669,7 +693,7 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     {
                         bool allowed=change.NativeNpc?towns.AllowsNpcTransition(origin,target,before.Selected!,change.TargetNpcId)
                             :change.TargetNpcId!=0?towns.AllowsNpcWarp(before.Selected!,origin,target,change.TargetNpcId)
-                            :towns.AllowsSeriaWarp(before.Selected!,origin,target,change.TransitionKind);
+                            :allowedSeonWarp||towns.AllowsSeriaWarp(before.Selected!,origin,target,change.TransitionKind);
                         if(!allowed)return Result(LocalEntryStatus.Invalid);
                     }
                     var returnPoint=towns.RoomReturnAfterTravel(before.Selected!,target);
@@ -822,7 +846,8 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                 {Channel=channel,Arrival=status is LocalEntryStatus.TownEntered or LocalEntryStatus.OculusEntered
                     ?new(next.OwnerGuid,next.Epoch,next.Selected!.Id,status==LocalEntryStatus.OculusEntered?channel!.Position:LocalTownRules.Point(next.Selected),
                         status==LocalEntryStatus.OculusEntered?LocalChannelKind.Oculus:LocalChannelKind.Town)
-                    :status is LocalEntryStatus.PositionSaved or LocalEntryStatus.MotionSaved?LocalInitialTownArrival.Empty:null});
+                    :status is LocalEntryStatus.PositionSaved or LocalEntryStatus.MotionSaved?LocalInitialTownArrival.Empty:null,
+                 LivePosition=status is LocalEntryStatus.PositionSaved or LocalEntryStatus.MotionSaved?LocalTownLivePosition.Empty:null});
         }
         public CommandEffect? Commit()
         {

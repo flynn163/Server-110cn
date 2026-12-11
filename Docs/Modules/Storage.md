@@ -44,6 +44,8 @@ S9A1 服务端使用 MySQL 8.4 与 InnoDB。Host 通过 [MySqlStateStore](../../
 
 ## 提交与并发
 
+MySQL 格式 15 在账号容器 44 中为盖波加的能量核心与超导能量核心开放 24 至 63 号格，每堆最多 2,147,483,647 个。0 至 23 号格沿用命运收藏的单件规则。格式 14 升级时，停服维护入口逐表核验并更新物品与格位登记约束，再发布格式号。既有普通背包材料的搬迁须单独保留实例身份、数量和账号归属。
+
 [选角和角色保存](../../Server/src/Serve100.Infrastructure/Storage/MySqlStateStore.LocalEntry.cs)、[资产事务](../../Server/src/Serve100.Infrastructure/Storage/MySqlStateStore.LocalAssets.cs)和[玩家寄信](../../Server/src/Serve100.Infrastructure/Storage/MySqlStateStore.AssetOperations.cs)遵循 prepared 事务合同。事务复核账号 owner、epoch 和版本以及角色 revision。消费、物品、进度和收据属于同一操作时共同提交。确定提交后，会话发布新快照并回复客户端。提交结果不明时结束当前 owner，重连从数据库读取事实。
 
 [跨账号邮件与玩家交易](../../Server/src/Serve100.Infrastructure/Storage/MySqlStateStore.SocialTransfers.cs)共用一个双参与者 prepared 写入。按账号标识的 Ordinal 顺序锁定两个账号，再按角色 ID 顺序锁定双方角色；锁内复验双方完整账号、owner、epoch、revision 和资产，并重演已登记的邮件或交易 proof。双方金币、完整物品、收件邮箱或永久交易回执共用原连接与事务，只执行一次 COMMIT。整件交易通过 UPDATE 转移原资产行和原始 UID 键；拆分才在事务内分配新 UID。双方变更完成后分别按相关实例定位全服匹配业务行，核对双方最终身份并完整回读，SQL 失败、取消和放弃 prepared 均不发布半份结果；未知 COMMIT 保留原异常，由协调层终止双方 owner 后重连恢复。

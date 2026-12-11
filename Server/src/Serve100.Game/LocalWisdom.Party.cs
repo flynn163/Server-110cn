@@ -17,7 +17,7 @@ public static partial class LocalWisdomRules
         if(command is LocalDungeonEnterCommand entry)
         {
             if(entry.Dungeon!=Dungeon||entry.Difficulty!=definition.Difficulty||previous.Level<96||
-                previous.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12177)==0||
+                (admitted.Gate!=Client110Gate&&previous.Level<=100&&previous.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12177)==0)||
                 member.BeforeRun is not {Phase:LocalDungeonPhase.Selecting} selector||!SupportedGate(selector.Gate)||
                 selector.Gate!=admitted.Gate||
                 selector.SharedPartyGeneration!=admitted.SharedPartyGeneration||!selector.Current(member.Expected)||

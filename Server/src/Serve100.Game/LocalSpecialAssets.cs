@@ -244,7 +244,7 @@ public static class LocalSpecialAssetsRules
             row.Core153.Where((_,i)=>i is not (>=0 and <=9) and not (11 or 12 or 13) and not (>=56 and <=59)).All(b=>b==0))
         && (row.Avatar is null || LocalItemRules.Bytes(row.Avatar.Sockets,InitialAvatarSockets(row.Template)) && row.Avatar.Colors.IsEmpty && row.Avatar.Option==0)
         && (row.Pet is null || row.Pet is {NativeSerial:0,Level:1,Exp:0,Satiety:100,SatietyMicros:0,ModeFlag:0,Evolution:0,EvolutionProgress:0,TailFlag:0,SatietyClock:null});
-    public static void ValidateSpecialTransition(LocalGameplayProfile before,LocalGameplayProfile next,ImmutableHashSet<Guid>? socketed=null,bool allowRemoval=false)
+    public static void ValidateSpecialTransition(LocalGameplayProfile before,LocalGameplayProfile next,ImmutableHashSet<Guid>? socketed=null,bool allowRemoval=false,bool allowPetArtifactDisassembly=false)
     {
         Validate(before.SpecialAssets);
         if(ReferenceEquals(before.SpecialAssets,next.SpecialAssets))return;
@@ -260,7 +260,9 @@ public static class LocalSpecialAssetsRules
             nextById.TryGetValue(row.InstanceId,out var actual);
             if(actual is null)
             {
-                if(allowRemoval&&!row.Attributes.Locked&&row.Location is 1 or 7 or 46)
+                if(!row.Attributes.Locked && (allowRemoval && row.Location is 1 or 7 or 46
+                    || allowPetArtifactDisassembly && row is {Location:7,Template.Kind:LocalSpecialItemKind.PetArtifact}
+                        && !row.Attributes.DisjointRestricted && row.Attributes.Amalgamation is null))
                     continue;
                 throw new InvalidDataException("Special move must preserve complete instance, core and detail identity");
             }

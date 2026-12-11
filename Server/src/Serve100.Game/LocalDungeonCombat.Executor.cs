@@ -443,7 +443,34 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
                 account,assets,run,actor,Reason:"Death qualification conflicts with its permanent receipt")
                 {DeathConflict=new(key,prior.Input,input,run.DeadActors.Contains(actor))});
             if(!run.DeadActors.Contains(actor))
+            {
+                // 110CN 组队共享副本（未央/普通/智慧/希望/风暴/公会）的死亡事实是整队共享
+                // 位图，但收据按角色独立持久化。组队投影与并发提交都可能让某个成员
+                // session 的 DeadActors 落后于它自己已经提交的收据，此后再报到同一
+                // actor 就会撞上自己的永久收据并被无限拒绝（历史上的打完 Boss 闪退）。
+                // 只有收据与本次输入完全一致（即这只怪确实已被正式击杀）才回放并补
+                // 回位图；输入不一致仍然是真冲突。单人 run 不走这里，保持原有严格语义。
+                if((run.GuildParty is not null||LocalOperationHopeAdmission.IsSharedCombatRun(run))&&prior.Input==input)
+                {
+                    var repaired=run with {DeadActors=run.DeadActors.Add(actor)};
+                    LocalDungeonDeathReceiptResult restored;
+                    try{restored=LocalDungeonCombatRules.ReadCommittedDeath(account,assets,repaired,room,actor);}
+                    catch(InvalidDataException){return Conflict();}
+                    string restoredVersion;
+                    try
+                    {
+                        restoredVersion=JsonSerializer.Deserialize<LocalDungeonDeathReceiptInput>(prior.Input)?.Version
+                            ??LocalDungeonCombatRules.Version;
+                    }
+                    catch(JsonException){restoredVersion=LocalDungeonCombatRules.Version;}
+                    return new("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Replay,
+                        account,assets,repaired,actor,Apply:true,Reason:"Shared party death receipt restored its roster bit")
+                        {Drops=restored.Drops.Where(d=>run.GroundDrops.ContainsKey(d.ObjectKey)).ToImmutableArray(),
+                            DropRuleHash=restored.DropRuleHash,QuestItemsChanged=!prior.Grants.IsDefaultOrEmpty,
+                            ProvenanceVersion=restoredVersion});
+                }
                 return Conflict();
+            }
             uint alternateAward=growthBonus?baseAward:LocalDungeonCombatRules.ApplyGrowthContractBonus(baseAward);
             string? alternateInput=baseAward>0&&alternateAward!=award
                 ?LocalDungeonCombatRules.Input(account,run,room,actor,monster,report,experience.Hash,alternateAward,cleanupBoss,scriptProof,unattributed,summoned,stormProof)

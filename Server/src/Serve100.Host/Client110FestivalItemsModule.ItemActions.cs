@@ -22,7 +22,8 @@ public static partial class Client110FestivalItemsModule
         Action<uint>? preparePetSkin = null,
         Client110MonsterCollectionCatalog? monsterCollectionCatalog = null,
         bool skinStorageEnabled = false,
-        Client110AttendanceEventCatalogData? attendanceCatalog = null) : IFrameHandler
+        Client110AttendanceEventCatalogData? attendanceCatalog = null,
+        Action<uint, uint>? prepareEpicDesign = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -41,6 +42,7 @@ public static partial class Client110FestivalItemsModule
                 58 => await HandleFatigueAsync(dto, packet.Sequence, context, token),
                 65 or 66 => await HandleAvatarConversionAsync(dto, packet.Sequence, context, prepareAvatarConversion, token),
                 72 or 73 => await HandleMileageAsync(dto, packet.Sequence, context, token),
+                136 => await HandleEpicDesign136Async(dto, packet.Sequence, context, prepareEpicDesign, token),
                 149 => await Client110AttendanceEventsModule.HandleAccountCargoUpgrade149Async(dto, packet.Sequence, context, attendanceCatalog, token),
                 191 or 193 => await HandleLevel100CapsuleAsync(dto, packet.Sequence, context, quests, unlockSpecialChannelQuests, token),
                 200 or 203 when skinStorageEnabled => await Client110SkinStorageModule.HandleVoucherAction507Async(dto, packet.Sequence, context, token),
@@ -59,6 +61,95 @@ public static partial class Client110FestivalItemsModule
                 LocalPotionRules.ArbitratorGaugeAction => await HandleArbitratorGaugePotionAsync(dto, packet.Sequence, context, token),
                 _ => await HandleQuestTicketAsync(dto, packet.Sequence, context, quests, unlockSpecialChannelQuests, token)
             };
+        }
+
+        private static async ValueTask<RouteResult> HandleEpicDesign136Async(
+            LocalQuestTicketDto dto,
+            ushort sequence,
+            RouteContext context,
+            Action<uint, uint>? prepareEpicDesign,
+            CancellationToken token)
+        {
+            static string FailureNotice(string? reason) => reason switch
+            {
+                "Epic design requires a ready town" or "Equipment crafting requires a living ready town character" => "请返回城镇，待角色就绪后再使用设计图。",
+                "Epic design source slot is empty" => "该位置已没有设计图，请重新选择。",
+                "Epic design source identity or qualification changed" => "这张设计图当前无法使用，请检查使用条件和物品状态。",
+                "Epic design selected equipment slot is empty" => "所选位置已没有装备，请重新选择。",
+                "Epic design does not list the selected equipment" => "该设计图的制作清单中没有所选装备。",
+                "Epic design requires matching permanent unsealed unlocked equipment and permanent same-part result" => "所选装备或制作结果不满足转换条件，请核对装备状态和穿戴要求。",
+                "Epic design source resource is unavailable" or "Epic design input resource is unavailable" or "Epic design output resource is unavailable" => "制作所需的物品资料暂不可用。",
+                "Epic design request has unsupported source or target arguments" => "请重新选择设计图和要制作的装备。",
+                _ => "暂时无法使用这张史诗装备设计图。"
+            };
+
+            var request = new LocalEpicDesignCommand(sequence, dto.Slot, dto.Argument0, dto.Argument1, dto.List, dto.Reserved, dto.Action);
+            bool replay = context.Session.Snapshot.Get<LocalEpicDesignReplay>()?.Request == request;
+            if (!replay && prepareEpicDesign is not null)
+            {
+                try
+                {
+                    var assets = context.Session.Snapshot.Get<LocalAssetsSnapshot>() ?? throw new InvalidDataException("Epic design has no current inventory");
+                    var source = LocalItemRules.All(assets).SingleOrDefault(x => x.Location == 0 && x.Slot == dto.Slot)
+                        ?? throw new InvalidDataException("Epic design source slot is empty");
+                    var target = LocalItemRules.All(assets).SingleOrDefault(x => x.Location == dto.Argument0 && x.Slot == dto.Argument1)
+                        ?? throw new InvalidDataException("Epic design selected equipment slot is empty");
+                    await Task.Run(() => prepareEpicDesign(source.Template.TemplateId, target.Template.TemplateId), token);
+                }
+                catch (InvalidDataException ex)
+                {
+                    // ACK507 失败必须发 10B (U8(0)+U16(err)+U16(slot)+U8(list)+U32(action))，严禁发 3B！
+                    await SendAckAsync(context, Client110FestivalItemsPackets.ItemActionOpcode, sequence, LocalQuestTicketPackets.Rejected(dto), token);
+                    await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, sequence, LocalServerNoticePackets.Announcement(FailureNotice(ex.Message)), token);
+                    await context.RecordResultAsync("Client110EpicDesignRejected", ex.Message);
+                    return new("Client110EpicDesignRejected", ex.Message);
+                }
+            }
+
+            var effect = await context.Session.SubmitAsync(request, token);
+            var outcome = effect.Outcome as LocalEpicDesignOutcome ?? throw new ProtocolException("Epic design owner omitted its result");
+            if (outcome.Result == LocalEpicDesignStatus.LeaseLost)
+                throw new ProtocolException("Epic design account owner is retired");
+
+            if (outcome.Result is not (LocalEpicDesignStatus.Used or LocalEpicDesignStatus.Replay)
+                || outcome.Assets is not { } committedAssets || outcome.Account.Selected is not { } character)
+            {
+                string msg = outcome.Result == LocalEpicDesignStatus.PersistenceFailure
+                    ? "史诗装备制作保存失败，请稍后重试。"
+                    : FailureNotice(outcome.Reason);
+                await SendAckAsync(context, Client110FestivalItemsPackets.ItemActionOpcode, sequence, LocalQuestTicketPackets.Rejected(dto), token);
+                await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, sequence, LocalServerNoticePackets.Announcement(msg), token);
+                await context.RecordResultAsync("Client110EpicDesign" + outcome.Result, outcome.Reason ?? "");
+                return new("Client110EpicDesign" + outcome.Result, outcome.Reason);
+            }
+
+            // 必须先发 110CN 188B 容器同步，再发 8B ACK507
+            await SendOrdinaryBag188Async(context, sequence, committedAssets, token);
+            if (request.TargetList == 3)
+            {
+                ushort targetSlot = checked((ushort)request.TargetSlot);
+                var wornDst = committedAssets.Worn.SingleOrDefault(r => r.Slot == targetSlot);
+                await SendNoticeAsync(context, 14, sequence, Client110FestivalItemsPackets.OrdinaryWornSlotDelta188(
+                    targetSlot, wornDst is null ? null : LocalAssetsModule.ItemView(wornDst)), token);
+                var actor = LocalEntryModule.View(character);
+                await SendNoticeAsync(context, 2, sequence, LocalActorProjection.Mode1(context, actor, true, committedAssets), token);
+                await Client110AssetsSkillsModule.ProjectAllWorn188Async(context, sequence, character, committedAssets, token);
+                if (targetSlot == 12)
+                    await SendNoticeAsync(context, 2, sequence, LocalActorProjection.Mode0(context, actor), token);
+                uint updatedFame = LocalActorProjection.ResolveClient110Fame(outcome.Account, character, committedAssets);
+                await SendNoticeAsync(context, Client110EntryPackets.FameUpdateNoticeOpcode, sequence, Client110EntryPackets.FameUpdate(character.Id, updatedFame), token);
+            }
+
+            await SendAckAsync(context, Client110FestivalItemsPackets.ItemActionOpcode, sequence, LocalQuestTicketPackets.Accepted(dto), token);
+            await context.RecordResultAsync("Client110EpicDesign" + outcome.Result, JsonSerializer.Serialize(new
+            {
+                dto.Slot,
+                dto.Argument0,
+                dto.Argument1,
+                outcome.Reason,
+                Revision = committedAssets.Revision
+            }));
+            return new("Client110EpicDesign" + outcome.Result, outcome.Reason);
         }
 
         private static async ValueTask<RouteResult> HandleAvatarConversionAsync(

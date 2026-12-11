@@ -33,7 +33,7 @@ internal static class BattlePassCombatProofTests
                 Quests=LocalQuestState.Empty with {Active=ImmutableDictionary<ushort,LocalActiveQuest>.Empty.Add(101,new(quest.Hash,[2],ImmutableHashSet<string>.Empty))}}};
         var account=new LocalAccountSnapshot("local",owner,1,LocalEntryPhase.TownReady,[character],character);
         var before=new LocalAssetsSnapshot(owner,1,1,0,[]);
-        var room=new LocalDungeonRoom(0,0,100000045,[new(200,100,3)]);
+        var room=new LocalDungeonRoom(0,0,100000045,[new(200,100,3),new(200,100,3,false)]);
         var definition=new LocalDungeonDefinition(100000002,1,0,0,0,room){ResourceHash=new('A',64)};
         var run=new LocalDungeonState(owner,1,1,LocalDungeonPhase.Ready,0,[],definition)
             {RunId=Guid.NewGuid(),RewardLevel=100,InitializedRooms=ImmutableHashSet.Create(((byte)0,(byte)0))};
@@ -41,6 +41,7 @@ internal static class BattlePassCombatProofTests
         var nextRun=run with {DeadActors=run.DeadActors.Add(actor)};
         Check.True(LocalDungeonCombatRules.RoomCleared(nextRun,room));
         Check.True(LocalQuestsRules.HasPendingMonsterKillInRoom(character,quests,run,room));
+        Check.True(LocalQuestsRules.HasPendingMonsterKillInRoom(character,quests,nextRun,room));
         Check.True(!LocalQuestsRules.CompletesPendingMonsterKillInRoom(character,quests,run,room,200));
         var raw=new byte[74];BinaryPrimitives.WriteUInt32LittleEndian(raw,actor);BinaryPrimitives.WriteUInt16LittleEndian(raw.AsSpan(4),character.Id);
         var command=new LocalDungeonDeathCommand(actor,character.Id,raw.ToImmutableArray());
@@ -99,14 +100,14 @@ internal static class BattlePassCombatProofTests
                 var result=(LocalDungeonCombatOutcome)accepted.Prepared!.Success.Outcome!;
                 Check.True(accepted.Prepared.Commit() is null);f.Account=result.Account;f.Assets=result.Assets!;run=result.Run;
             }
-            Check.Equal(remaining==1,run.DungeonCleared);Check.Equal(remaining==1,run.ClearedRooms.Contains((0,0)));
+            Check.True(run.DungeonCleared);Check.True(run.ClearedRooms.Contains((0,0)));
             Check.Equal(remaining-1,f.Account.Selected!.Gameplay.Quests.Active[101].Remaining[0]);
             string key=LocalDungeonCombatRules.DeathKey(run,room,actor);
             Check.Equal(1,f.Assets.Receipts.Count(row=>row.Key==key));
             string committed=f.Facts();var receipt=f.Assets.Receipts[key];
             var replay=await combat.ExecuteAsync(command,Context(),default);
             Check.True(replay.Prepared is null);Check.Equal(committed,f.Facts());
-            Check.Equal(remaining==1,LocalDungeonCombatRules.ReadCommittedDeath(f.Account,f.Assets,run,room,actor).DungeonCleared);
+            Check.True(LocalDungeonCombatRules.ReadCommittedDeath(f.Account,f.Assets,run,room,actor).DungeonCleared);
             ulong experience=f.Account.Selected.Gameplay.Progression.Experience;
             await f.Reconnect(Guid.NewGuid());
             var cold=new Serve100.Infrastructure.Storage.SqliteStateStore(f.File);
@@ -117,7 +118,7 @@ internal static class BattlePassCombatProofTests
             Check.Equal(experience,saved.Selected.Gameplay.Progression.Experience);
             Check.True(!run.Current(saved));
             var persisted=JsonSerializer.Deserialize<LocalDungeonDeathReceiptResult>(assets.Receipts[key].Result)!;
-            Check.Equal(remaining==1,persisted.DungeonCleared);Check.Equal(remaining==1,persisted.RoomCleared);
+            Check.True(persisted.DungeonCleared);Check.True(persisted.RoomCleared);
         }
     }
     private static async Task Transaction()

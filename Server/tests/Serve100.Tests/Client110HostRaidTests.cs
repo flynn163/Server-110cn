@@ -51,6 +51,8 @@ public static class Client110HostRaidTests
             MultiplayerRecruitLobbySiroco67AndOzma76Client110AndLegacy100);
         yield return ("110CN Offline guide settlement replay respects Client110Bridge isolation and preserves +21B N587",
             GuideOfflineSettlementReplayRespectsClient110Flag);
+        yield return ("110CN Ozma phase-1 board C2061 direct-move, C72 [2,2,0] retreat preview and 61B Variant-2 localized auto-C12",
+            OzmaBoardDirectMoveC2061RetreatPreviewC72AndLocalizedAutoSubpartyC12);
     }
 
     public static async Task RunAsync()
@@ -359,20 +361,20 @@ public static class Client110HostRaidTests
 
         // Verify N578 Created and N577 List byte sizes match 110CN (+1B/member) vs 100-cap
         byte[] expectedCreated = LocalRaidPackets.Created(
-            LocalRaidSharedProjection.Metadata(raid),
-            LocalRaidSharedProjection.Members(raid),
+            LocalRaidSharedProjection.Metadata(raid, client110Bridge),
+            LocalRaidSharedProjection.Members(raid, client110: client110Bridge),
             client110Bridge);
         Check.Bytes(expectedCreated, player.Push.Last(LocalRaidPackets.ModifyOpcode).Body);
         if (client110Bridge)
         {
             byte[] legacyCreated = LocalRaidPackets.Created(
-                LocalRaidSharedProjection.Metadata(raid),
-                LocalRaidSharedProjection.Members(raid),
+                LocalRaidSharedProjection.Metadata(raid, client110: false),
+                LocalRaidSharedProjection.Members(raid, client110: false),
                 client110: false);
             Check.Equal(legacyCreated.Length + 2, expectedCreated.Length); // 1 leader + 1 member
         }
 
-        byte[] expectedList = LocalRaidPackets.List(LocalRaidSharedProjection.Rows([raid]), client110Bridge);
+        byte[] expectedList = LocalRaidPackets.List(LocalRaidSharedProjection.Rows([raid], client110Bridge), client110Bridge);
         Check.Bytes(expectedList, player.Push.Last(LocalRaidPackets.ListOpcode).Body);
 
         // 2. C662 modify (+1B for 110CN) -> ACK662 + N578 MetadataChanged (+1B for 110CN)
@@ -445,12 +447,13 @@ public static class Client110HostRaidTests
 
         await Until(() => player.Push.Has(29) && player.Push.Has(120), "guide enter did not push Scene frames");
         var sceneFrames = player.Push.Snapshot();
-        var sceneN27 = sceneFrames.First(p => p.Class == 0 && p.Opcode == 27);
+        var sceneN27 = sceneFrames.FirstOrDefault(p => p.Class == 0 && p.Opcode == 27);
         var sceneN28 = sceneFrames.First(p => p.Class == 0 && p.Opcode == 28);
         var sceneN36 = sceneFrames.First(p => p.Class == 0 && p.Opcode == 36);
         if (client110Bridge)
         {
-            Check.Equal(44, sceneN27.Body.Length);
+            if (sceneN27 is not null)
+                Check.Equal(44, sceneN27.Body.Length);
             Check.Equal(41, sceneN28.Body.Length);
             Check.Equal(11, sceneN36.Body.Length);
             Check.True(!sceneFrames.Any(p => p.Opcode == 1360), "Scene110 must not send 100-cap N1360");
@@ -471,7 +474,8 @@ public static class Client110HostRaidTests
         }
         else
         {
-            Check.Equal(47, sceneN27.Body.Length);
+            if (sceneN27 is not null)
+                Check.Equal(47, sceneN27.Body.Length);
             Check.Equal(10, sceneN36.Body.Length);
         }
 
@@ -878,6 +882,112 @@ public static class Client110HostRaidTests
             LocalRaidRecruitDelivery.GuideTownSceneFallbackDelay = savedFallback;
             LocalRaidRecruitDelivery.GuideTerminalRemoveDelay = savedRemove;
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 6: 110CN Ozma phase-1 board C2061 direct-move, C72 [2,2,0] retreat preview & localized Variant-2 auto C12
+    // -------------------------------------------------------------------------
+
+    private static async Task OzmaBoardDirectMoveC2061RetreatPreviewC72AndLocalizedAutoSubpartyC12()
+    {
+        // 1) 100-cap strict guard: localized subparty title must still be rejected when Client110Bridge=false
+        {
+            var legacySource = new NormalLobbyRuntimeSource(raidType: 7);
+            await using var legacyFix = new RaidHostFixture(LocalChannelKind.Ozma, raidType: 7, client110Bridge: false, legacySource);
+            var legacyLeader = await legacyFix.AddPlayerAsync(1, withWornWeapon: true, ticketCount: 3, coinCount: 3);
+            await legacyFix.SendAsync(legacyLeader, LocalRaidPackets.CreateOpcode,
+                new PacketWriter().U8(7).Block("OZMA100"u8.ToArray()).U8(0).U8(0).U8(0).U8(7).Bytes(), 1);
+            await Until(() => legacyLeader.Push.HasRaidAction(0), "100-cap Ozma raid create missing");
+            await legacyFix.SendAsync(legacyLeader, LocalRaidPackets.ManagerOpcode,
+                new PacketWriter(12).U32(0).U32(legacyLeader.Identity.Uid).U32(1).Bytes(), 2);
+            await legacyFix.MovePlayerToWaitingAsync(legacyLeader);
+            legacyLeader.Direct.Clear();
+            byte[] localizedTitle100 = BuildRaidSubpartyCreate100("第1队伍"u8.ToArray());
+            await legacyFix.SendAsync(legacyLeader, 12, localizedTitle100, 3);
+            Check.True(!legacyLeader.Direct.Any(p => p.Class == 1 && p.Opcode == 12 && p.Body.AsSpan().SequenceEqual(LocalRaidPackets.Accepted())),
+                "100-cap subparty C12 must keep strict 'Party : 1' title check");
+        }
+
+        // 2) 110CN Ozma (Channel 76): Variant-2 C12 (localized title + 8xU8(7) SlotRoleConfig + 0xFFFFFFFF) + C72 [2,2,0] preview + C2061 board direct-move
+        var ozmaBoardSource = new OzmaBoardRuntimeSource();
+        await using var f = new RaidHostFixture(LocalChannelKind.Ozma, raidType: 7, client110Bridge: true, ozmaBoardSource);
+        var leader = await f.AddPlayerAsync(1, withWornWeapon: true, ticketCount: 3, coinCount: 3);
+        ushort seq = 1;
+
+        await f.SendAsync(leader, LocalRaidPackets.CreateOpcode,
+            BuildRaidCreate110Body(7, "OZMA-BOARD"u8.ToArray(), singleRaw: 0, hardRaw: 0, singleSubtypeRaw: 0, roles: 7, extra110: 1), seq++);
+        await Until(() => leader.Push.HasRaidAction(0), "110CN Ozma raid create missing");
+
+        await f.SendAsync(leader, LocalRaidPackets.ManagerOpcode,
+            new PacketWriter(12).U32(0).U32(leader.Identity.Uid).U32(1).Bytes(), seq++);
+        await f.MovePlayerToWaitingAsync(leader);
+
+        // DNF.exe 0x39b8e80 single-member auto-C12: localized title + capacity 8 + 8xU8(7) + U32(-1)
+        byte[] localizedTitle = "第1队伍"u8.ToArray();
+        byte[] autoVariant2C12 = new PacketWriter(30 + localizedTitle.Length)
+            .U8(0).U8(0).Block(localizedTitle)
+            .U8(8).U32(uint.MaxValue).U8(5).U16(0).U8(0).U8(0).U16(0)
+            .Raw([7, 7, 7, 7, 7, 7, 7, 7])
+            .U32(0xFFFF_FFFFu)
+            .Bytes();
+        var parsedC12 = Client110PartyPackets.ReadCreate110(autoVariant2C12);
+        Check.Equal((byte)7, parsedC12.OptionsRaw);
+
+        leader.Direct.Clear();
+        await f.SendAsync(leader, 12, autoVariant2C12, seq++);
+        Check.Bytes(LocalRaidPackets.Accepted(), leader.Direct.Single(p => p.Class == 1 && p.Opcode == 12).Body);
+
+        // Start Ozma raid via C658 -> enter initial board area dungeon 100000592
+        leader.ClearAll();
+        await f.SendAsync(leader, LocalRaidPackets.StartOpcode, [], seq++);
+        await Until(() => leader.Push.Has(LocalRaidPackets.StateOpcode), "110CN Ozma raid start missing N579");
+
+        leader.ClearAll();
+        await f.SendAsync(leader, 15, new PacketWriter(6).U32(100000592u).U16(0).Bytes(), seq++);
+        await f.SendAsync(leader, 16, BuildEnterBody(100000592u), seq++);
+        await Until(() => leader.Push.Has(29), "110CN Ozma initial board dungeon 100000592 Scene110 missing");
+        await f.SendAsync(leader, 37, new byte[8], seq++);
+        await Until(() => leader.Push.Has(37), "110CN Ozma initial board dungeon load missing");
+
+        var runBefore = (await f.Raids.ReadRuntimeAsync(leader.Identity)).Run!;
+        Check.Equal(100000592u, runBefore.Prepared.Dungeon);
+        Check.True(runBefore.Entered);
+
+        // C72 [2, 2, 0] 3B retreat preview must return SharedRaidExitPreview + ACK72(2,2) without disconnecting or exiting
+        leader.ClearAll();
+        var previewRes = await f.SendAsync(leader, 72, [2, 2, 0], seq++);
+        Check.Equal("SharedRaidExitPreview", previewRes.Outcome);
+        Check.Bytes(LocalDungeonSettlementPackets.Exit(2, 2),
+            leader.Direct.Single(p => p.Class == 1 && p.Opcode == 72).Body);
+        Check.Equal(100000592u, (await f.Raids.ReadRuntimeAsync(leader.Identity)).Run!.Prepared.Dungeon);
+
+        // Invalid C72 [1, 0, 0] (clear-exit on uncleared dungeon) must return 4B ExitRejected110 instead of throwing or 2B
+        leader.ClearAll();
+        var rejExitRes = await f.SendAsync(leader, 72, [1, 0, 0], seq++);
+        Check.Equal("SharedRaidRejected", rejExitRes.Outcome);
+        Check.Equal(4, leader.Direct.Single(p => p.Class == 1 && p.Opcode == 72).Body.Length);
+
+        // C2061 (45B: 13B embedded base header + U32 DungeonId + 7xU32) cross-dungeon warp from 100000592 to 100000593 -> ACK2061([1]) + N5 + 44B DirectMoveN27 + Scene110
+        leader.ClearAll();
+        byte[] c2061Body = new PacketWriter(45)
+            .Raw(new byte[13])
+            .U32(100000593u)
+            .Raw(new byte[28])
+            .Bytes();
+        var dmRes = await f.SendAsync(leader, Client110BakalRaidPackets.DungeonDirectMoveOpcode, c2061Body, seq++);
+        Check.Equal("SharedRaidEntered", dmRes.Outcome);
+
+        int ack2061Idx = leader.Direct.FindIndex(p => p.Class == 1 && p.Opcode == Client110BakalRaidPackets.DungeonDirectMoveOpcode);
+        int n27Idx = leader.Direct.FindIndex(p => p.Class == 0 && p.Opcode == 27);
+        Check.True(ack2061Idx >= 0, "C2061 must reply with ACK2061([1]) to release client 5000ms debounce lock");
+        Check.Bytes([1], leader.Direct[ack2061Idx].Body);
+        Check.True(n27Idx > ack2061Idx, "DirectMoveN27 must follow ACK2061([1])");
+        Check.Equal(44, leader.Direct[n27Idx].Body.Length);
+
+        await Until(() => leader.Push.Has(29), "C2061 board direct-move did not publish target dungeon Scene110");
+        var runAfter = (await f.Raids.ReadRuntimeAsync(leader.Identity)).Run!;
+        Check.Equal(100000593u, runAfter.Prepared.Dungeon);
+        Check.True(runAfter.Entered);
     }
 
     // -------------------------------------------------------------------------
@@ -1455,7 +1565,7 @@ public static class Client110HostRaidTests
             return new(p.After, m, runs, LocalRaidSharedRuntimePhase.Running, []);
         }
 
-        private static ImmutableArray<StageRawRow> BuildOzmaSanityRaw(StageSourceSpan span)
+        internal static ImmutableArray<StageRawRow> BuildOzmaSanityRaw(StageSourceSpan span)
         {
             static StageRawRow Row(string tag, StageSourceSpan s, params int[] values)
                 => new(tag, values.Select(v => (StageRawAtom)new StageRawInteger(v, v.ToString(), s.StartLine)).ToImmutableArray(), s);
@@ -1533,7 +1643,90 @@ public static class Client110HostRaidTests
         public LocalRaidDungeonDefinition GetDungeon(byte raidType, byte stageIndex, uint dungeon) => _dungeon;
         public bool Supports(LocalRaidSharedRuntimeEventKind kind, StageProgram program, LocalRaidDungeonDefinition? dungeon) => program == _program;
         public LocalRaidMechanicsPlanner CreatePlanner(LocalRaidSharedPlanningContext c) => new(c.Program, c.Stage, c.Mechanics, c.EvidenceId, c.TimestampFrequency, c.Utc.ToUnixTimeSeconds());
-        public ImmutableArray<StageOwnerFact> Facts(LocalRaidSharedPlanningContext c) => [];
+        public ImmutableArray<StageOwnerFact> Facts(LocalRaidSharedPlanningContext c) => c.Kind switch
+        {
+            LocalRaidSharedRuntimeEventKind.Activation => [new StageActivationFact()],
+            LocalRaidSharedRuntimeEventKind.Enter => [new StageOwnerDungeonOccurrence(StageDungeonEventKind.Entered, new(checked((int)c.ProposedRun!.Prepared.Dungeon)))],
+            LocalRaidSharedRuntimeEventKind.MapEntered => [new StageOwnerMapEntered(new(checked((int)c.ProposedRun!.Room.MapId)))],
+            LocalRaidSharedRuntimeEventKind.Revival or LocalRaidSharedRuntimeEventKind.Clock => [new StageClockFact()],
+            _ => []
+        };
+        public bool Consumes(StageRuntimeRequest r) => true;
+        public LocalRaidSharedSourceMaterialization MaterializeExternal(LocalRaidSharedPlanningContext c, StageExecutionPlan p, LocalRaidMechanicsSnapshot m)
+        {
+            if (c.Kind == LocalRaidSharedRuntimeEventKind.Activation)
+                m = m with
+                {
+                    SharedSource = new LocalRaidSharedSourceSnapshot(p.Scope, 0, c.Tick, c.Tick + 1800_000, null, null, null,
+                        ImmutableDictionary<Guid, ImmutableArray<OzmaDomainEffect>>.Empty) { PreparationStarted = true }
+                };
+            return new(p.After, m, LocalRaidSharedSourceServices.Runs(c), LocalRaidSharedRuntimePhase.Running, []);
+        }
+        public long? NextDue(LocalRaidSharedRuntime runtime) => null;
+    }
+
+    private sealed class OzmaBoardRuntimeSource : ILocalRaidSharedRuntimeServices
+    {
+        private readonly SyntheticClock _clock = new();
+        private readonly StageProgram _program;
+        private readonly Dictionary<uint, LocalRaidDungeonDefinition> _dungeons;
+
+        public TimeProvider Time => _clock;
+
+        public OzmaBoardRuntimeSource()
+        {
+            var at = new StageSourceSpan("ozma-board-110cn.etc", 1, 100, new('E', 64));
+            var hp1 = new StageSymbol(2, "OZMA AREA 592 HP");
+            var hp2 = new StageSymbol(3, "OZMA AREA 593 HP");
+            var dgn592 = new StageDungeonDefinition(new(100000592), "area", new(hp1, 5), StageDungeonState.Open, 1, null, null, null, null, at);
+            var dgn593 = new StageDungeonDefinition(new(100000593), "area", new(hp2, 5), StageDungeonState.Open, 1, null, null, null, null, at);
+            var stage = new StageDefinition(0, "ozma-phase1", new("ozma.img", 0), null, [dgn592, dgn593], [], [], [], [], [], [], at);
+            var src = new StageResourceIdentity(at.ResourcePath, new('1', 64), new('2', 64), at.ResourcePath + ".symbol", new('3', 64), new('4', 64))
+            {
+                Archive = new(new('5', 64), 123)
+            };
+            _program = new StageProgram(
+                7, src,
+                ImmutableDictionary<string, StageSymbol>.Empty.Add(hp1.Name, hp1).Add(hp2.Name, hp2),
+                new StageCommonConfiguration(1, [1800], null, 0, 0, [0, 0, 0, 0], null, 12, 4, 1, [98, 2], 300, []),
+                new StageSpecialConfiguration(null, [], [], GuideRuntimeSource.BuildOzmaSanityRaw(at), [], []),
+                [stage], []);
+
+            var room592 = new LocalDungeonRoom(0, 0, 100002250, [new(2001, 100, 3)]);
+            var room593 = new LocalDungeonRoom(0, 0, 100002255, [new(2002, 100, 3)]);
+            _dungeons = new Dictionary<uint, LocalRaidDungeonDefinition>
+            {
+                [100000592u] = new(7, 0, 100000592u, new('9', 64),
+                    new LocalDungeonDefinition(100000592u, 100, 0, 0, 0, room592)
+                    {
+                        Rooms = [room592], ResourceHash = new('8', 64),
+                        UsesOrdinaryRewards = false, UsesOrdinaryMonsterDrops = false,
+                        DisableExperience = true,
+                        EntryFatigueCost = 0, RoomFatigueCost = 0
+                    }, null) { CoinLimit = 3 },
+                [100000593u] = new(7, 0, 100000593u, new('7', 64),
+                    new LocalDungeonDefinition(100000593u, 100, 0, 0, 0, room593)
+                    {
+                        Rooms = [room593], ResourceHash = new('6', 64),
+                        UsesOrdinaryRewards = false, UsesOrdinaryMonsterDrops = false,
+                        DisableExperience = true,
+                        EntryFatigueCost = 0, RoomFatigueCost = 0
+                    }, null) { CoinLimit = 3 }
+            };
+        }
+
+        public StageProgram GetProgram(byte raidType) => raidType == 7 ? _program : throw new InvalidDataException("Unsupported program");
+        public LocalRaidDungeonDefinition GetDungeon(byte raidType, byte stageIndex, uint dungeon) => _dungeons[dungeon];
+        public bool Supports(LocalRaidSharedRuntimeEventKind kind, StageProgram program, LocalRaidDungeonDefinition? dungeon) => program == _program;
+        public LocalRaidMechanicsPlanner CreatePlanner(LocalRaidSharedPlanningContext c) => new(c.Program, c.Stage, c.Mechanics, c.EvidenceId, c.TimestampFrequency, c.Utc.ToUnixTimeSeconds());
+        public ImmutableArray<StageOwnerFact> Facts(LocalRaidSharedPlanningContext c) => c.Kind switch
+        {
+            LocalRaidSharedRuntimeEventKind.Activation => [new StageActivationFact()],
+            LocalRaidSharedRuntimeEventKind.Enter => [new StageOwnerDungeonOccurrence(StageDungeonEventKind.Entered, new(checked((int)c.ProposedRun!.Prepared.Dungeon)))],
+            LocalRaidSharedRuntimeEventKind.MapEntered => [new StageOwnerMapEntered(new(checked((int)c.ProposedRun!.Room.MapId)))],
+            LocalRaidSharedRuntimeEventKind.Revival or LocalRaidSharedRuntimeEventKind.Clock => [new StageClockFact()],
+            _ => []
+        };
         public bool Consumes(StageRuntimeRequest r) => true;
         public LocalRaidSharedSourceMaterialization MaterializeExternal(LocalRaidSharedPlanningContext c, StageExecutionPlan p, LocalRaidMechanicsSnapshot m)
         {

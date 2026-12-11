@@ -24,6 +24,10 @@ public static partial class Client110LegionPreBakalTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN Pre-Bakal named board cells select their native maps and dynamic actors keep later room identities stable",
+            PreBakalNamedMapsAndDynamicActorRanges);
+        yield return ("110CN Pre-Bakal two sessions countdown entry first combat room leader and follower kills open the next door",
+            PreBakalTwoPlayerFirstCombatRoom);
         yield return ("110CN PacketCodec trims Legion/PreBakal C2S zero padding and skips 13B stack header",
             CodecTrimsLegionAndPreBakalC2SPadding);
         yield return ("110CN Legion/PreBakal S2C notice and ACK wire layouts match exact byte specifications",
@@ -88,6 +92,10 @@ public static partial class Client110LegionPreBakalTests
             DuskyTwoPlayerClearedLeaderC72ReturnsFollowerAndBlocksNonLeaderRetreat);
         yield return ("110CN Legion clear cards use N2260 independent slots {0,1,6,10}, emit gold-card Field0C=1, and grant 1 valor trace per phase",
             LegionClearCardsIndependentSlotsGoldFlagAndPerPhaseValorTrace);
+        yield return ("110CN Ispins Nemaug (100002987) 2-player [individual map movement] C45 moves only mover, emits peer N29(moverSlot)+N30 and deduplicates CreateRoom",
+            IspinsNemaugTwoPlayerIndividualDoorMoveDoesNotDragTeammate);
+        yield return ("110CN Pre-Bakal (100003219) 2-player room moves sync N38 deaths, LoadReplay N30 unlock, 18B RoomExtension, and pre-N27 C15 peer sync",
+            PreBakalTwoPlayerRoomMoveN38N30AndRoomExtensionSync);
     }
 
     private static Task IspinsPhaseBuffNemaugDoorAndLegionRewardSettlement()
@@ -1821,6 +1829,18 @@ public static partial class Client110LegionPreBakalTests
             AssertSafeN2290CellsAndNativeIds(mv2290.Body);
             AssertN2291Bounds(mv.Single(f => f.Class == 0 && f.Opcode == 2291).Body);
             await SendAsync(37, new byte[8], seq++);
+            var arrived = session.Snapshot.Get<LocalDungeonState>()!;
+            ushort arrivedBase = LocalDungeonNavigation.SceneActorBase(arrived);
+            if (arrived.Room!.Monsters.Select((m, i) => (Monster: m, Actor: checked((ushort)(arrivedBase + i))))
+                .Any(m => m.Monster.NativeSpawnIndex == 10000u && !arrived.DeadActors.Contains(m.Actor)))
+            {
+                Check.True(mv2290.Body[0x10 + (y * 7 + x) * 4 + 2] != 0,
+                    "A spawned brute must stay at the encountered board cell");
+                Check.True(!arrived.ClearedRooms.Contains((x, y)), "An encountered brute blocks the room until death");
+                var (_, bruteKill) = await KillCurrentRoomFirstMonsterAsync();
+                var killed2290 = bruteKill.Single(f => f.Class == 0 && f.Opcode == 2290).Body;
+                Check.Equal((byte)0, killed2290[0x10 + (y * 7 + x) * 4 + 2]);
+            }
             return mv;
         }
 
@@ -2433,6 +2453,20 @@ public static partial class Client110LegionPreBakalTests
                 Check.True(f.Sent[1].Any(p => p.Class == 0 && p.Opcode == 2290), "Leader C45 must broadcast N2290 to teammate");
             }
             await f.SendAsync(0, 37, new byte[8], seq++);
+            var leaderRun = f.Sessions[0].Snapshot.Get<LocalDungeonState>()!;
+            ushort actorBase = LocalDungeonNavigation.SceneActorBase(leaderRun);
+            var brute = leaderRun.Room!.Monsters.Select((m, i) => (Monster: m, Actor: checked((ushort)(actorBase + i))))
+                .FirstOrDefault(m => m.Monster.NativeSpawnIndex == 10000u && !leaderRun.DeadActors.Contains(m.Actor));
+            if (brute.Monster is not null)
+            {
+                var peerRun = f.Sessions[1].Snapshot.Get<LocalDungeonState>()!;
+                Check.Equal(brute.Monster.Code, peerRun.Room!.Monsters.Single(m => m.NativeSpawnIndex == 10000u).Code);
+                Check.Equal(actorBase, LocalDungeonNavigation.SceneActorBase(peerRun));
+                Check.True(f.Sent[1].Any(p => p.Class == 0 && p.Opcode == 29), "The follower receives the generated brute room");
+                await KillLeaderRoomBossAsync();
+                Check.True(f.Sessions[0].Snapshot.Get<LocalDungeonState>()!.DeadActors.Contains(brute.Actor));
+                Check.True(f.Sessions[1].Snapshot.Get<LocalDungeonState>()!.DeadActors.Contains(brute.Actor));
+            }
         }
 
         async Task KillLeaderRoomBossAsync()
@@ -2445,6 +2479,12 @@ public static partial class Client110LegionPreBakalTests
             await f.SendAsync(0, 39, kill, seq++);
         }
 
+        // 游荡6步，使冰龙域兵团在后续(4,3)与队伍相遇，验证双端实体及死亡同步。
+        for (int i = 0; i < 3; i++)
+        {
+            await MoveLeaderToAsync(1, 3);
+            await MoveLeaderToAsync(0, 3);
+        }
         // C45 移动验证广播并依次击杀三龙
         await MoveLeaderToAsync(1, 3, verifyBroadcast: true);
         await MoveLeaderToAsync(2, 3);
@@ -2598,7 +2638,8 @@ public static partial class Client110LegionPreBakalTests
             Func<int, bool>? rejectEntry = null,
             int preBakalStartCountdownMs = 0,
             Func<int, IReadOnlyList<byte[]>, bool>? permitBatch = null,
-            Action<int>? onEntryCommit = null)
+            Action<int>? onEntryCommit = null,
+            Action<int, string>? onRouteResult = null)
         {
             var catalog = Client110LegionBakalCatalog.Default;
             var towns = new GateFreeSpecialTownRoutes();
@@ -2672,7 +2713,7 @@ public static partial class Client110LegionPreBakalTests
                             f2.Sent[idx].Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
                             return ValueTask.CompletedTask;
                         },
-                        (_, _) => ValueTask.CompletedTask)
+                        (outcome, _) => { onRouteResult?.Invoke(idx, outcome); return ValueTask.CompletedTask; })
                     {
                         ChannelId = channelId,
                         Client110Bridge = true,
@@ -4348,8 +4389,8 @@ public static partial class Client110LegionPreBakalTests
             new(0, 3, 100007870u, [], 15),
             new(1, 3, 100007871u, [], 15),
             new(2, 3, 100007872u, [], 15),
-            new(1, 2, 100007894u, [new LocalDungeonMonster(109015114u, 140, Type: 2, BlocksRoom: true)], 15), // 邪龙域 Named (1,2)
-            new(2, 2, 100007896u, [new LocalDungeonMonster(109015128u, 140, Type: 2, BlocksRoom: true)], 15), // 邪龙域 Hidden 刷新格 (2,2)
+            new(1, 2, 100007903u, [new LocalDungeonMonster(109015115u, 140, Type: 2, BlocksRoom: true)], 15), // 邪龙域 Swan (1,2)
+            new(2, 2, 100007896u, [new LocalDungeonMonster(109015120u, 140, Type: 0, BlocksRoom: true)], 15), // 普通小怪，装置须动态出生
             new(2, 1, 100007900u, [new LocalDungeonMonster(109014950u, 140, Type: 3, BlocksRoom: true)], 15), // 邪龙
             new(3, 3, 100007873u, [], 15),
             new(4, 3, 100007875u, [], 15),
@@ -4481,9 +4522,12 @@ public static partial class Client110LegionPreBakalTests
             return mv;
         }
 
-        async Task<List<WirePacket>> KillFirstAsync()
+        async Task<List<WirePacket>> KillFirstAsync(uint code = 0)
         {
-            ushort actor = LocalDungeonNavigation.SceneActorBase(session.Snapshot.Get<LocalDungeonState>()!);
+            var activeRun = session.Snapshot.Get<LocalDungeonState>()!;
+            ushort actor = LocalDungeonNavigation.SceneActorBase(activeRun);
+            if (code != 0)
+                actor = checked((ushort)(actor + activeRun.Room!.Monsters.IndexOf(activeRun.Room.Monsters.Single(m => m.Code == code))));
             byte[] kill = new PacketWriter(Client110DungeonPackets.MonsterKillBaseBytes)
                 .U32(actor).U16(character.Id)
                 .U64(0).U32(0).U64(0).U32(0).U8(0).Raw(new byte[39])
@@ -4499,8 +4543,25 @@ public static partial class Client110LegionPreBakalTests
         var n2290AfterNamed = namedKill.Single(f => f.Class == 0 && f.Opcode == 2290).Body;
         Check.Equal((byte)1, n2290AfterNamed[0x10 + (2 * 7 + 2) * 4 + 3]); // (2,2) 刷出 HiddenId=1
 
-        await MoveToAsync(2, 2);
-        var hiddenKill = await KillFirstAsync();
+        var deviceMove = await MoveToAsync(2, 2);
+        var hiddenRun = session.Snapshot.Get<LocalDungeonState>()!;
+        var device = hiddenRun.Room!.Monsters.Single(m => m.Code == 109015128u);
+        Check.Equal((uint?)10001u, device.NativeSpawnIndex);
+        Check.Equal((byte)140, device.Level);
+        Check.True(device.BlocksRoom && !device.Dummy, "Hidden device must be an actual blocking generated actor");
+        var hiddenN29 = deviceMove.Single(f => f.Class == 0 && f.Opcode == 29).Body;
+        int deviceRow = 37 + 22 * hiddenRun.Room.Monsters.IndexOf(device);
+        Check.Equal(10001u, BinaryPrimitives.ReadUInt32LittleEndian(hiddenN29.AsSpan(deviceRow + 2, 4)));
+        Check.Equal(device.Code, BinaryPrimitives.ReadUInt32LittleEndian(hiddenN29.AsSpan(deviceRow + 8, 4)));
+        Check.Equal(100u, BinaryPrimitives.ReadUInt32LittleEndian(hiddenN29.AsSpan(deviceRow + 17, 4)));
+        var trashKill = await KillFirstAsync();
+        Check.True(!session.Snapshot.Get<LocalDungeonState>()!.ClearedRooms.Contains((2, 2)), "Trash alone cannot clear the device room");
+        Check.True(!trashKill.Any(f => f.Class == 0 && f.Opcode == 2290), "Trash cannot change the hidden objective");
+        var deviceSync = await SendAsync(37, new byte[8], seq++);
+        var beforeDevice2290 = deviceSync.Single(f => f.Class == 0 && f.Opcode == 2290).Body;
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(beforeDevice2290.AsSpan(12, 4)));
+        Check.Equal((byte)1, beforeDevice2290[0xf3]);
+        var hiddenKill = await KillFirstAsync(109015128u);
         var n2290AfterHidden = hiddenKill.Single(f => f.Class == 0 && f.Opcode == 2290).Body;
         Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(n2290AfterHidden.AsSpan(12, 4))); // MoraleGauge = 1
         Check.Equal((byte)2, n2290AfterHidden[0xf3]); // maxCoins 1 -> 2!
@@ -5363,6 +5424,284 @@ public static partial class Client110LegionPreBakalTests
                 Check.Equal(1u, g.Items.Single(it => it.ItemId == catalog.DuskyIsland.TotalRewardItemId).Count);
             Check.Equal(1u, duskyGrants[^1].Items.Single(it => it.ItemId == 10350728u).Count); // 全通仍给制胜者奖章
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 33: 四小龙金龙雷纳克 (100002987) 双人 [individual map movement] 独立过门不拽队友
+    // -------------------------------------------------------------------------
+    private static async Task IspinsNemaugTwoPlayerIndividualDoorMoveDoesNotDragTeammate()
+    {
+        var catalog = Client110LegionBakalCatalog.Default;
+        const uint nemaugId = 100002987u; // 金龙雷纳克（3×3 九宫格，[individual map movement] 1 + [move map even enemy] 1）
+
+        var topRoom = new LocalDungeonRoom(1, 0, 100006473u, [new(109014139u, 110, 0, true)], Gates: 8);
+        var centerRoom = new LocalDungeonRoom(1, 1, 100006476u, [new(109014133u, 110, 3, true)], Gates: 2);
+        var nemaugDef = new LocalDungeonDefinition(nemaugId, 110, 0, 1, 1, centerRoom)
+        {
+            Rooms = [centerRoom, topRoom],
+            ResourceHash = SampleHash,
+            IndividualMapMovement = true,
+            AllowMoveWithLivingMonsters = true,
+            MinimumLevel = 1,
+            EntryFatigueCost = 0,
+            RoomFatigueCost = 0,
+            DisableDrops = true,
+            DisableClearReward = true,
+            DisableExperience = true,
+            UsesOrdinaryRewards = false,
+            UsesOrdinaryMonsterDrops = false,
+            ExperienceMultiplier = 0
+        };
+
+        var dungeons = new Dictionary<(int Gate, uint Id), LocalDungeonDefinition>
+        {
+            [(330, nemaugId)] = nemaugDef
+        };
+
+        await using var fx = await MultiPlayerLegionFixture.CreateAsync(
+            memberCount: 2,
+            channelId: catalog.Ispins.ChannelType,
+            townId: catalog.Ispins.TownId,
+            initialArea: 2,
+            dungeons: dungeons,
+            rewardTemplateIds: []);
+
+        ushort seq = 1;
+        for (int i = 0; i < 2; i++)
+            Check.Equal("LocalPartyPeerRegistered", (await fx.SendAsync(i, 2, BuildUdpRegister((ushort)(7801 + i)), seq++)).Outcome);
+        Check.Equal("LocalPartyCreated", (await fx.SendAsync(0, 12, BuildC12LegionParty(semiRaidType: 16), seq++)).Outcome);
+        byte[] c10 = new PacketWriter(13).U16(fx.Characters[1].Id).U8(0).U32(0x11223344u).U16(0).U32(0).Bytes();
+        Check.Equal("LocalPartyInvited", (await fx.SendAsync(0, 10, c10, seq++)).Outcome);
+        byte[] c11 = new PacketWriter(7).U16(fx.Characters[0].Id).U8(0).U32(0).Bytes();
+        Check.Equal("LocalPartyJoined", (await fx.SendAsync(1, 11, c11, seq++)).Outcome);
+
+        await fx.SendAsync(0, 2042, BuildC2042((uint)Client110LegionType.Ispins), seq++);
+        await fx.SendAsync(0, 2046, BuildC2046OrC2079(2u, 1), seq++);
+
+        int nemaugPhase = catalog.Ispins.Dragons.IndexOf(catalog.Ispins.Dragons.Single(d => d.DungeonId == nemaugId));
+        var entered = await fx.SendAsync(0, 2044, BuildC2044((uint)Client110LegionType.Ispins, nemaugPhase), seq++);
+        Check.Equal("Client110LegionEnterAccepted", entered.Outcome);
+        await fx.SendAsync(0, 37, new byte[8], seq++);
+        await fx.SendAsync(1, 37, new byte[8], seq++);
+
+        Check.Equal((byte)1, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)1, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+        Check.Equal((byte)1, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)1, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+
+        // 1) 队员（slot=1）独自过门进入上方机制房 (1,0)：
+        //    - 队员本人进入 (1,0)，收到 ACK45([1]) + N29(CreateRoom=1, slot=1, ext=18B) + N36
+        //    - 队长（slot=0）服务端坐标严禁移动，仍留在 (1,1)，仅收到 N29(CreateRoom=1, slot=1, ext=18B) + 5B N30，绝无伪 ACK45
+        byte[] customExt = [0x01, 0x02, 0x03, 0x04, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F];
+        byte[] BuildC45(byte x, byte y)
+        {
+            byte[] body = new byte[118];
+            body[0] = x;
+            body[1] = y;
+            customExt.CopyTo(body.AsSpan(100, 18));
+            return body;
+        }
+
+        fx.ClearAll();
+        var peerMoveTop = await fx.SendAsync(1, 45, BuildC45(1, 0), seq++);
+        Check.Equal("LocalDungeonRoomStarted", peerMoveTop.Outcome);
+
+        Check.Equal((byte)1, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)0, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+        Check.Equal((byte)1, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)1, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+
+        Check.True(fx.Sent[1].Any(f => f.Class == 1 && f.Opcode == 45 && f.Body.Length == 1 && f.Body[0] == 1),
+            "Mover must receive ACK45([1])");
+        var moverN29 = fx.Sent[1].Single(f => f.Class == 0 && f.Opcode == 29);
+        Check.Equal((byte)1, moverN29.Body[31]); // CreateRoom = 1
+        Check.Equal((byte)1, moverN29.Body[^1]); // recipientSlot = moverSlot (1)
+        Check.True(moverN29.Body.AsSpan(13, 18).SequenceEqual(customExt), "Mover N29 must preserve 18B RoomExtension");
+
+        Check.True(!fx.Sent[0].Any(f => f.Class == 1 && f.Opcode == 45), "Non-mover teammate must never receive ACK45");
+        var leaderSyncN29 = fx.Sent[0].Single(f => f.Class == 0 && f.Opcode == 29);
+        Check.Equal((byte)1, leaderSyncN29.Body[0]);
+        Check.Equal((byte)0, leaderSyncN29.Body[1]);
+        Check.Equal((byte)1, leaderSyncN29.Body[31]); // 队长首次为 (1,0) 预建房 CreateRoom = 1
+        Check.Equal((byte)1, leaderSyncN29.Body[^1]); // 必须写过门者槽位 1，绝不写队长自己的槽位 0！
+        Check.True(leaderSyncN29.Body.AsSpan(13, 18).SequenceEqual(customExt), "Teammate N29 must preserve 18B RoomExtension");
+        Check.True(fx.Sent[0].Any(f => f.Class == 0 && f.Opcode == 30 && f.Body.Length == 5),
+            "Teammate must receive trailing 5B N30 to clear global room-change lock 0x14b4d0ec1");
+
+        // 2) 队员加载完 (1,0) 后返回中心初始房 (1,1)：双端 CreateRoom 均为 0 且尾字节仍为 moverSlot=1（绝不发 0xFF 拖拽全队）
+        await fx.SendAsync(1, 37, new byte[8], seq++);
+        fx.ClearAll();
+        var peerReturnCenter = await fx.SendAsync(1, 45, BuildC45(1, 1), seq++);
+        Check.Equal("LocalDungeonRoomStarted", peerReturnCenter.Outcome);
+
+        var moverBackN29 = fx.Sent[1].Single(f => f.Class == 0 && f.Opcode == 29);
+        Check.Equal((byte)0, moverBackN29.Body[31]); // (1,1) 进图已建 -> CreateRoom = 0
+        Check.Equal((byte)1, moverBackN29.Body[^1]); // recipientSlot = 1 (非 0xFF)
+        var leaderBackN29 = fx.Sent[0].Single(f => f.Class == 0 && f.Opcode == 29);
+        Check.Equal((byte)0, leaderBackN29.Body[31]); // 队长 (1,1) 早已建 -> CreateRoom = 0，防止 0x46be050 覆写崩溃
+        Check.Equal((byte)1, leaderBackN29.Body[^1]);
+        Check.True(fx.Sent[0].Any(f => f.Class == 0 && f.Opcode == 30 && f.Body.Length == 5));
+
+        // 3) 队长（slot=0）再走入刚才已由队友同步预建过的 (1,0)：队长 CreateRoom 必须为 0，且队友仍留在 (1,1)
+        await fx.SendAsync(1, 37, new byte[8], seq++);
+        fx.ClearAll();
+        var leaderMoveTop = await fx.SendAsync(0, 45, BuildC45(1, 0), seq++);
+        Check.Equal("LocalDungeonRoomStarted", leaderMoveTop.Outcome);
+
+        Check.Equal((byte)1, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)0, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+        Check.Equal((byte)1, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)1, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+
+        var leaderSelfTopN29 = fx.Sent[0].Single(f => f.Class == 0 && f.Opcode == 29);
+        Check.Equal((byte)0, leaderSelfTopN29.Body[31]); // 队长客户端已预建 (1,0) -> CreateRoom = 0
+        Check.Equal((byte)0, leaderSelfTopN29.Body[^1]); // recipientSlot = 0
+        var peerSyncTopN29 = fx.Sent[1].Single(f => f.Class == 0 && f.Opcode == 29);
+        Check.Equal((byte)0, peerSyncTopN29.Body[31]); // 队友已建 (1,0) -> CreateRoom = 0
+        Check.Equal((byte)0, peerSyncTopN29.Body[^1]); // moverSlot = 0
+        Check.True(fx.Sent[1].Any(f => f.Class == 0 && f.Opcode == 30 && f.Body.Length == 5));
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 34: 机械崛起：开战 (100003219) 双人组队连续过房：N38 击杀同步、LoadReplay N30 解锁、18B RoomExtension 与 C15 预注入
+    // -------------------------------------------------------------------------
+    private static async Task PreBakalTwoPlayerRoomMoveN38N30AndRoomExtensionSync()
+    {
+        var catalog = Client110LegionBakalCatalog.Default;
+        uint preBakalId = catalog.PreBakal.DungeonId; // 100003219
+
+        var startRoom = new LocalDungeonRoom(0, 3, 100007870u, [], Gates: 1);
+        var room13 = new LocalDungeonRoom(1, 3, 100007871u,
+            [new(109015120u, 110, 0, true), new(109015123u, 110, 0, true)], Gates: 5);
+        var room23 = new LocalDungeonRoom(2, 3, 100007872u,
+            [new(109015120u, 110, 0, true)], Gates: 4);
+        var preBakalDef = new LocalDungeonDefinition(preBakalId, 110, 0, 2, 3, startRoom)
+        {
+            Rooms = [startRoom, room13, room23],
+            ResourceHash = SampleHash,
+            IndividualMapMovement = false,
+            AllowMoveWithLivingMonsters = false,
+            MinimumLevel = 1,
+            EntryFatigueCost = 0,
+            RoomFatigueCost = 0,
+            DisableDrops = true,
+            DisableClearReward = true,
+            DisableExperience = true,
+            UsesOrdinaryRewards = false,
+            UsesOrdinaryMonsterDrops = false,
+            ExperienceMultiplier = 0
+        };
+
+        var dungeons = new Dictionary<(int Gate, uint Id), LocalDungeonDefinition>
+        {
+            [(339, preBakalId)] = preBakalDef
+        };
+
+        await using var fx = await MultiPlayerLegionFixture.CreateAsync(
+            memberCount: 2,
+            channelId: catalog.PreBakal.ChannelType,
+            townId: catalog.PreBakal.TownId,
+            initialArea: 2,
+            dungeons: dungeons,
+            rewardTemplateIds: []);
+
+        ushort seq = 1;
+        for (int i = 0; i < 2; i++)
+            Check.Equal("LocalPartyPeerRegistered", (await fx.SendAsync(i, 2, BuildUdpRegister((ushort)(7901 + i)), seq++)).Outcome);
+        Check.Equal("LocalPartyCreated", (await fx.SendAsync(0, 12, BuildC12LegionParty(semiRaidType: 17), seq++)).Outcome);
+        byte[] c10 = new PacketWriter(13).U16(fx.Characters[1].Id).U8(0).U32(0x55667788u).U16(0).U32(0).Bytes();
+        Check.Equal("LocalPartyInvited", (await fx.SendAsync(0, 10, c10, seq++)).Outcome);
+        byte[] c11 = new PacketWriter(7).U16(fx.Characters[0].Id).U8(0).U32(0).Bytes();
+        Check.Equal("LocalPartyJoined", (await fx.SendAsync(1, 11, c11, seq++)).Outcome);
+
+        await fx.SendAsync(0, Client110LegionPreBakalPackets.PreBakalStartOpcode, [], seq++);
+
+        // 1) 多人开战 C15 选图时，队长必须在 N27 之前收到队友 N2(Mode0+PeerMode1) 与 N26 Host
+        fx.ClearAll();
+        byte[] c15 = new PacketWriter(4).U32(preBakalId).Bytes();
+        await fx.SendAsync(0, 15, c15, seq++);
+        int idxN26 = fx.Sent[0].FindIndex(f => f.Class == 0 && f.Opcode == 26);
+        int idxN27 = fx.Sent[0].FindIndex(f => f.Class == 0 && f.Opcode == 27);
+        int idxPeerN2 = fx.Sent[0].FindIndex(f => f.Class == 0 && f.Opcode == 2);
+        Check.True(idxPeerN2 >= 0 && idxN26 >= 0 && idxN27 > idxN26 && idxN27 > idxPeerN2,
+            $"PreBakal party C15 must emit peer N2 ({idxPeerN2}) and N26 ({idxN26}) before N27 ({idxN27})");
+
+        // 2) C16 进图并双人完成大本营 (0,3) C37 加载
+        byte[] c16 = new byte[25];
+        BinaryPrimitives.WriteUInt32LittleEndian(c16.AsSpan(0, 4), preBakalId);
+        await fx.SendAsync(0, 16, c16, seq++);
+        await fx.SendAsync(0, 37, new byte[8], seq++);
+        await fx.SendAsync(1, 37, new byte[8], seq++);
+
+        // 3) 队长带队从 (0,3) 过门进入 (1,3)：双方 N29 均使用各自物理槽位并完整透传 18B RoomExtension
+        byte[] ext13 = [0x11, 0x22, 0x33, 0x44, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x00, 0x02, 0x00, 0x03, 0x00];
+        byte[] c45To13 = new byte[118];
+        c45To13[0] = 1;
+        c45To13[1] = 3;
+        ext13.CopyTo(c45To13.AsSpan(100, 18));
+
+        fx.ClearAll();
+        var move13 = await fx.SendAsync(0, 45, c45To13, seq++);
+        Check.Equal("LocalDungeonRoomStarted", move13.Outcome);
+        Check.Equal((byte)1, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)3, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+        Check.Equal((byte)1, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)3, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+
+        var leaderN29 = fx.Sent[0].Single(f => f.Class == 0 && f.Opcode == 29);
+        var followerN29 = fx.Sent[1].Single(f => f.Class == 0 && f.Opcode == 29);
+        Check.Equal((byte)0, leaderN29.Body[^1]);
+        Check.Equal((byte)1, followerN29.Body[^1]);
+        Check.True(leaderN29.Body.AsSpan(13, 18).SequenceEqual(ext13), "Leader N29 must preserve 18B RoomExtension");
+        Check.True(followerN29.Body.AsSpan(13, 18).SequenceEqual(ext13), "Follower N29 must preserve 18B RoomExtension");
+
+        // 4) 模拟真实竞态：队长已发 C37，队员仍在 Loading 态，队长秒杀 (1,3) 第 1 只怪发 C39
+        //    - 队员必须收到 9B N38 死亡回执
+        //    - 随后队员真正 C37 抵达落入 LoadReplay 时仍必须收到 5B N30 清零切房锁
+        await fx.SendAsync(0, 37, new byte[8], seq++);
+        Check.Equal(LocalDungeonPhase.Loading, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Phase);
+
+        ushort actorBase13 = LocalDungeonNavigation.SceneActorBase(fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!);
+        byte[] BuildC39(ushort actorKey, ushort ownerCharId) => new PacketWriter(Client110DungeonPackets.MonsterKillBaseBytes)
+            .U32(actorKey).U16(ownerCharId)
+            .U64(0).U32(0).U64(0).U32(0).U8(0).Raw(new byte[39])
+            .Bytes();
+
+        fx.ClearAll();
+        await fx.SendAsync(0, 39, BuildC39(actorBase13, fx.Characters[0].Id), seq++);
+        var followerN38 = fx.Sent[1].Single(f => f.Class == 0 && f.Opcode == 38);
+        Check.Equal(actorBase13, BinaryPrimitives.ReadUInt16LittleEndian(followerN38.Body.AsSpan(0, 2)));
+
+        fx.ClearAll();
+        var lateFollowerC37 = await fx.SendAsync(1, 37, new byte[8], seq++);
+        Check.Equal("LocalDungeonLoadReplay", lateFollowerC37.Outcome);
+        Check.True(fx.Sent[1].Any(f => f.Class == 0 && f.Opcode == 30 && f.Body.Length == 5),
+            "PreBakal LoadReplay C37 must emit 5B N30 to clear room-change lock 0x14b4d0ec1");
+
+        // 5) 队员击杀 (1,3) 最后一只怪：队长（Host）必须收到 9B N38 回执才能开门，随后队长顺利带队过门到 (2,3)
+        fx.ClearAll();
+        ushort secondActor = checked((ushort)(actorBase13 + 1));
+        await fx.SendAsync(1, 39, BuildC39(secondActor, fx.Characters[1].Id), seq++);
+        var leaderN38 = fx.Sent[0].Single(f => f.Class == 0 && f.Opcode == 38);
+        Check.Equal(secondActor, BinaryPrimitives.ReadUInt16LittleEndian(leaderN38.Body.AsSpan(0, 2)));
+        Check.True(fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.ClearedRooms.Contains((1, 3)));
+        Check.True(fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.ClearedRooms.Contains((1, 3)));
+
+        byte[] ext23 = [0xAA, 0xBB, 0xCC, 0xDD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x09, 0x08, 0x07, 0x06, 0x05, 0x04];
+        byte[] c45To23 = new byte[118];
+        c45To23[0] = 2;
+        c45To23[1] = 3;
+        ext23.CopyTo(c45To23.AsSpan(100, 18));
+
+        fx.ClearAll();
+        var move23 = await fx.SendAsync(0, 45, c45To23, seq++);
+        Check.Equal("LocalDungeonRoomStarted", move23.Outcome);
+        Check.Equal((byte)2, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)3, fx.Sessions[0].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+        Check.Equal((byte)2, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.X);
+        Check.Equal((byte)3, fx.Sessions[1].Snapshot.Get<LocalDungeonState>()!.Room!.Y);
+        Check.True(fx.Sent[1].Single(f => f.Class == 0 && f.Opcode == 29).Body.AsSpan(13, 18).SequenceEqual(ext23),
+            "Follower N29 for (2,3) must preserve 18B RoomExtension");
     }
 
     private sealed class DelegateHandler(Func<WirePacket, RouteContext, ValueTask<RouteResult>> fn) : IFrameHandler

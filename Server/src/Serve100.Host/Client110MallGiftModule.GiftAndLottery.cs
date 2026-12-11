@@ -406,6 +406,49 @@ public static partial class Client110MallGiftModule
                 keyTemplateId = items.SingleOrDefault(r => r.Location == 0 && r.Slot == request.KeySlot)?.Template.TemplateId ?? 0;
             }
 
+            if (boxTemplateId == LocalSewingMachineConstants.SewingMachineTemplateId)
+            {
+                var sewEffect = await context.Session.SubmitAsync(
+                    new LocalSewingMachineOpenCommand(packet.Sequence, request.BoxSlot, boxTemplateId, request.KeySlot, keyTemplateId), token);
+                var sewOutcome = sewEffect.Outcome as LocalSewingMachineOutcome
+                    ?? throw new ProtocolException("Sewing machine owner omitted its outcome");
+                if (sewOutcome.Result == LocalRandomBoxStatus.LeaseLost)
+                    throw new ProtocolException("Sewing machine account owner is retired");
+
+                byte[] sewReply;
+                if (sewOutcome.Result == LocalRandomBoxStatus.Opened)
+                {
+                    byte[]? rewardRow188 = sewOutcome.StackableReward is { } stkRow
+                        ? Client110MallGiftPackets.ExpandItemRow188(
+                            LocalEquipmentSelectionPackets.NativeRow(
+                                LocalEquipmentSelectionPackets.CommerceView(LocalAssetsModule.ItemView(stkRow) with { CountOrQuality = stkRow.Count })))
+                        : sewOutcome.AvatarReward is { } avRow
+                            ? Client110MallGiftPackets.SpecialItemRow188(LocalSpecialAssetsModule.ItemView(avRow))
+                            : null;
+                    sewReply = rewardRow188 is not null
+                        ? Client110MallGiftPackets.FateBoxAccepted188(request.BoxSlot, request.KeySlot, [rewardRow188])
+                        : LocalRandomBoxPackets.Rejected();
+                }
+                else
+                {
+                    sewReply = LocalRandomBoxPackets.Rejected();
+                }
+
+                await SendAckAsync(context, Client110MallGiftPackets.RandomBoxSingleOpcode, packet.Sequence, sewReply, token);
+                if (sewOutcome.Assets is { } sewAssets)
+                    await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(context, packet.Sequence, snapshotAssets, sewAssets, token);
+                if (sewOutcome.Result == LocalRandomBoxStatus.Opened
+                    && sewOutcome.AvatarReward is not null
+                    && sewOutcome.Account.Selected is { } updatedChar)
+                {
+                    await SendNoticeAsync(context, 13, packet.Sequence,
+                        Client110FestivalItemsModule.AvatarBagPacket188(updatedChar), token);
+                }
+
+                await context.RecordResultAsync("Client110SewingMachine" + sewOutcome.Result, sewOutcome.Reason);
+                return new("Client110SewingMachine" + sewOutcome.Result, sewOutcome.Reason);
+            }
+
             var effect = await context.Session.SubmitAsync(
                 new LocalRandomBoxOpenCommand(packet.Sequence, request.BoxSlot, boxTemplateId, request.KeySlot, keyTemplateId, 1), token);
             var outcome = effect.Outcome as LocalRandomBoxOutcome

@@ -66,7 +66,7 @@ public static class Client110LegionPreBakalModule
 
     // MachineRevolution.cos 怪物编号（严格按 0=邪龙域z, 1=冰龙域k, 2=狂龙域h 对齐）
     private static readonly uint[] PreBakalDragonMonsterCodes = [109014950u, 109015353u, 109015103u];
-    private static readonly uint[] PreBakalNamedMonsterCodes = [109015114u, 109015115u, 109015116u];
+    private static readonly uint[] PreBakalNamedMonsterCodes = [109015115u, 109015114u, 109015116u];
     private static readonly uint[] PreBakalBruteMonsterCodes = [109015119u, 109015117u, 109015118u];
     private static readonly uint[] PreBakalHiddenMonsterCodes = [109015128u, 109015126u, 109015127u];
 
@@ -446,6 +446,34 @@ public static class Client110LegionPreBakalModule
         public byte[]? LastPreBakalRewardNotice { get; set; }
         public Queue<Client110LegionRewardGrant> PendingRewards { get; } = new();
 
+        // --- Per-Session Created Rooms For [individual map movement] Legion Runs (Ispins / Dimension Cloister) ---
+        public Guid ActiveIndividualRunId { get; set; }
+        public Dictionary<Guid, HashSet<(byte X, byte Y)>> CreatedRoomsBySession { get; } = [];
+
+        public void ResetCreatedRoomsForRun(Guid runId, (byte X, byte Y)? initialRoom, IEnumerable<Guid> memberSessionIds)
+        {
+            ActiveIndividualRunId = runId;
+            CreatedRoomsBySession.Clear();
+            if (initialRoom is { } room)
+            {
+                foreach (Guid sid in memberSessionIds)
+                    CreatedRoomsBySession[sid] = [room];
+            }
+        }
+
+        public bool IsRoomCreatedForSession(Guid sessionId, byte x, byte y)
+            => CreatedRoomsBySession.TryGetValue(sessionId, out var set) && set.Contains((x, y));
+
+        public void MarkRoomCreatedForSession(Guid sessionId, byte x, byte y)
+        {
+            if (!CreatedRoomsBySession.TryGetValue(sessionId, out var set))
+            {
+                set = [];
+                CreatedRoomsBySession[sessionId] = set;
+            }
+            set.Add((x, y));
+        }
+
         public CharacterContentState(Client110LegionBakalCatalog catalog, bool strictGates = false)
         {
             CloisterWeeklyBossOrder = [.. catalog.DimensionCloister.DefaultWeeklyBossOrder];
@@ -808,7 +836,7 @@ public static class Client110LegionPreBakalModule
             // 暴龙王兵团（Brute）按 PVF [brute random move time] 在本龙域未清外围格内安全游荡
             for (int z = 0; z < 3; z++)
             {
-                if (!PreBakalBruteAlive[z] || PreBakalDragonStates[z] >= 2)
+                if (!PreBakalBruteAlive[z] || PreBakalDragonStates[z] >= 2 || PreBakalBrutePos[z] == (x, y))
                     continue;
                 var outer = PreBakalZoneOuterCells[z];
                 for (int step = 1; step <= outer.Length; step++)
@@ -837,6 +865,23 @@ public static class Client110LegionPreBakalModule
             RebuildPreBakalMazeMarkers();
         }
 
+        public ImmutableArray<LocalDungeonMonster> GetPreBakalRoomMonsters(byte x, byte y)
+        {
+            var monsters = ImmutableArray.CreateBuilder<LocalDungeonMonster>(2);
+            for (int z = 0; z < 3; z++)
+            {
+                if (PreBakalDragonStates[z] >= 2)
+                    continue;
+                if (PreBakalBruteAlive[z] && PreBakalBrutePos[z] == (x, y))
+                    monsters.Add(new LocalDungeonMonster(PreBakalBruteMonsterCodes[z], 140, Type: 0)
+                    { NativeSpawnIndex = 10000u });
+                if (PreBakalHiddenAlive[z] && PreBakalHiddenPos[z] == (x, y))
+                    monsters.Add(new LocalDungeonMonster(PreBakalHiddenMonsterCodes[z], 140, Type: 0)
+                    { NativeSpawnIndex = 10001u });
+            }
+            return monsters.ToImmutable();
+        }
+
         public bool SyncPreBakalProgressFromRun(LocalDungeonState run, Client110PreBakalCatalog cfg)
             => ApplyPreBakalKillProgress(run, cfg, killedMonsterCode: null, out _, out _, out _);
 
@@ -853,15 +898,15 @@ public static class Client110LegionPreBakalModule
             triggerAutoRevive = false;
             var zoneRoomsBuilder = ImmutableArray.CreateBuilder<(byte X, byte Y)>();
 
-            // 1. 判定龙女 (Named)、暴龙王兵团 (Brute)、隐藏目标 (Hidden) 击杀（支持按怪物 ID 或对应迷宫格清房双路径触发）
+            // Only a committed death of the generated target advances its objective.
+            // Clearing ordinary trash at a marked coordinate is not a target kill.
             for (int z = 0; z < 3; z++)
             {
                 if (PreBakalDragonStates[z] >= 2)
                     continue;
 
                 if (PreBakalNamedAlive[z]
-                    && (killedMonsterCode == PreBakalNamedMonsterCodes[z]
-                        || run.ClearedRooms.Contains(PreBakalNamedPos[z])))
+                    && killedMonsterCode == PreBakalNamedMonsterCodes[z])
                 {
                     PreBakalNamedAlive[z] = false;
                     PreBakalLocalGauges[z] = 0u; // [set electric gauge monster die] 清零对应地域能量
@@ -876,7 +921,8 @@ public static class Client110LegionPreBakalModule
                         for (int k = 0; k < outer.Length; k++)
                         {
                             var cand = outer[k];
-                            if (!run.ClearedRooms.Contains(cand) && PreBakalMaze[cand.Y * 7 + cand.X].RoomState == 0)
+                            if ((run.Room is not { } activeRoom || cand != (activeRoom.X, activeRoom.Y))
+                                && !run.ClearedRooms.Contains(cand) && PreBakalMaze[cand.Y * 7 + cand.X].RoomState == 0)
                             {
                                 spawnCell = cand;
                                 break;
@@ -892,8 +938,7 @@ public static class Client110LegionPreBakalModule
                 }
 
                 if (PreBakalBruteAlive[z]
-                    && (killedMonsterCode == PreBakalBruteMonsterCodes[z]
-                        || run.ClearedRooms.Contains(PreBakalBrutePos[z])))
+                    && killedMonsterCode == PreBakalBruteMonsterCodes[z])
                 {
                     PreBakalBruteAlive[z] = false;
                     if (PreBakalLocalGauges[z] > 0u)
@@ -902,8 +947,7 @@ public static class Client110LegionPreBakalModule
                 }
 
                 if (PreBakalHiddenAlive[z]
-                    && (killedMonsterCode == PreBakalHiddenMonsterCodes[z]
-                        || run.ClearedRooms.Contains(PreBakalHiddenPos[z])))
+                    && killedMonsterCode == PreBakalHiddenMonsterCodes[z])
                 {
                     PreBakalHiddenAlive[z] = false;
                     PreBakalHiddenCompleted++;
@@ -1808,6 +1852,17 @@ public static class Client110LegionPreBakalModule
             if (!await publishLeader(entries[0]))
                 return "Leader entry frames could not be queued";
 
+            if (entries[0].Entered?.Run is { Definition.IndividualMapMovement: true, Room: { } startRoom } enteredRun)
+            {
+                lock (scope.AuthoritativeState.SyncRoot)
+                {
+                    scope.AuthoritativeState.ResetCreatedRoomsForRun(
+                        enteredRun.RunId,
+                        (startRoom.X, startRoom.Y),
+                        entries.Select(e => e.Context.Session.Id));
+                }
+            }
+
             published = true;
             return null;
         }
@@ -2029,7 +2084,9 @@ public static class Client110LegionPreBakalModule
         uint dungeonId,
         byte roomX,
         byte roomY,
-        CancellationToken token)
+        CancellationToken token,
+        ReadOnlyMemory<byte> roomExtension = default,
+        (byte X, byte Y)? clearedSourceRoom = null)
     {
         if (!scope.IsMultiMemberParty || dungeonId == 0)
             return;
@@ -2048,9 +2105,25 @@ public static class Client110LegionPreBakalModule
             try
             {
                 if (peerRun.Phase == LocalDungeonPhase.Loading)
+                {
                     await peer.Session.SubmitAsync(new LocalDungeonLoadedCommand(), token);
+                    peerRun = peer.Session.Snapshot.Get<LocalDungeonState>() ?? peerRun;
+                }
+                // 发起方所在旧房已清但队友服务端 ClearedRooms 滞后时先补齐清房状态，避免队友被 LocalDungeonNavigation.Destination 拒掉而裂房。
+                if (clearedSourceRoom is { } clearedRoom
+                    && peerRun.Room is { X: var curX, Y: var curY }
+                    && curX == clearedRoom.X && curY == clearedRoom.Y
+                    && !peerRun.ClearedRooms.Contains(clearedRoom))
+                {
+                    await peer.Session.SubmitAsync(new LocalDungeonSyncClearedRoomsCommand([clearedRoom], MarkDungeonCleared: false), token);
+                    peerRun = peer.Session.Snapshot.Get<LocalDungeonState>() ?? peerRun;
+                }
                 var moveEffect = await peer.Session.SubmitAsync(
-                    new LocalDungeonMoveCommand(roomX, roomY) { PartyFollower = peerRun.Death is not null },
+                    new LocalDungeonMoveCommand(roomX, roomY)
+                    {
+                        PartyFollower = peerRun.Death is not null,
+                        ExtraRoomMonsters = senderContext.Client110RoomMonsters
+                    },
                     token);
                 if (moveEffect.Outcome is LocalDungeonOutcome { Result: LocalDungeonStatus.RoomStarted } movedOutcome
                     && peer.TrySendBatch is { } enqueue)
@@ -2067,13 +2140,200 @@ public static class Client110LegionPreBakalModule
                         }
                     };
                     byte? recipientSlot = member.Slot <= 3 ? member.Slot : null;
-                    await Client110DungeonModule.SendRoomAsync(movedOutcome, capturePeer, sequence: 0, token, recipientSlot: recipientSlot);
+                    await Client110DungeonModule.SendRoomAsync(
+                        movedOutcome,
+                        capturePeer,
+                        sequence: 0,
+                        token,
+                        recipientSlot: recipientSlot,
+                        roomExtension: roomExtension);
                     if (roomFrames.Count > 0)
                         enqueue(roomFrames, () => peer.Session.Snapshot.Active);
                 }
+                else if (moveEffect.Outcome is LocalDungeonOutcome { Result: LocalDungeonStatus.Rejected } rejectedOutcome)
+                {
+                    await peer.RecordResultAsync(
+                        "Client110LegionPartyMoveMirrorRejected",
+                        $"dgn={dungeonId}; from=({px},{py}); to=({roomX},{roomY}); reason={rejectedOutcome.Reason}");
+                }
             }
             catch (NotSupportedException) { }
-            catch (InvalidDataException) { }
+            catch (InvalidDataException ex)
+            {
+                await peer.RecordResultAsync(
+                    "Client110LegionPartyMoveMirrorFailed",
+                    $"dgn={dungeonId}; from=({px},{py}); to=({roomX},{roomY}); err={ex.Message}");
+            }
+        }
+    }
+
+    private static async ValueTask<(RouteResult? Result, bool HandledIndividual, ReadOnlyMemory<byte> RoomExtension, (byte X, byte Y)? ClearedSourceRoom)> TryHandleManagedPartyMoveRoomAsync(
+        LegionPartyScope scope,
+        WirePacket packet,
+        RouteContext context,
+        CancellationToken token)
+    {
+        if (!scope.IsMultiMemberParty)
+            return default;
+
+        var runBefore = context.Session.Snapshot.Get<LocalDungeonState>();
+        if (runBefore is not { Phase: LocalDungeonPhase.Loading or LocalDungeonPhase.Ready, Definition: { } definition })
+            return default;
+
+        Client110MoveRoomRequest move;
+        try
+        {
+            move = Client110DungeonPackets.ReadMoveRoom(packet.Body);
+        }
+        catch (ProtocolException)
+        {
+            return default;
+        }
+
+        ReadOnlyMemory<byte> moveRoomExtension = move.RoomExtension.Length == Client110DungeonPackets.RoomExtensionBytes
+            ? move.RoomExtension.AsMemory()
+            : default;
+
+        byte? selfSlot = null;
+        foreach (var member in scope.OnlineMembers)
+        {
+            if (member.Context.Session == context.Session)
+            {
+                if (member.Slot <= 3)
+                    selfSlot = member.Slot;
+                break;
+            }
+        }
+        if (selfSlot is not { } moverSlot)
+            return default;
+
+        (byte X, byte Y)? clearedSourceRoom = runBefore.Room is { } beforeRoom
+            && (runBefore.ClearedRooms.Contains((beforeRoom.X, beforeRoom.Y))
+                || !beforeRoom.Monsters.Any(m => m.BlocksRoom))
+            ? (beforeRoom.X, beforeRoom.Y)
+            : null;
+
+        var ctx110 = Client110DungeonModule.WithBridgeFlag(context);
+        try
+        {
+            await Client110AvatarAutoPickup.SweepBeforeRoomMoveLockedAsync(ctx110, token);
+            var effect = await context.Session.SubmitAsync(
+                new LocalDungeonMoveCommand(move.X, move.Y)
+                {
+                    Layer = move.Layer,
+                    Sequence = packet.Sequence,
+                    ExtraRoomMonsters = context.Client110RoomMonsters
+                },
+                token);
+            if (effect.Outcome is not LocalDungeonOutcome outcome)
+                return default;
+
+            switch (outcome.Result)
+            {
+                case LocalDungeonStatus.RoomStarted:
+                    if (!definition.IndividualMapMovement)
+                    {
+                        await Client110DungeonModule.SendRoomAsync(
+                            outcome,
+                            ctx110,
+                            packet.Sequence,
+                            token,
+                            recipientSlot: moverSlot,
+                            roomExtension: moveRoomExtension);
+                        return (new RouteResult("LocalDungeonRoomStarted"), false, moveRoomExtension, clearedSourceRoom);
+                    }
+
+                    // [individual map movement] 军团本（伊斯大陆四小龙 / 次元回廊）独立切房铁律：
+                    // 对齐 DNF.exe 0x143fbf77f / 0x143fc0735..0x143fc0917 / 0x144a01740 / 0x143fb8502 及巴卡尔正殿实证：
+                    // 1) 仅推进切房者本人房间态，绝不对队友提交 LocalDungeonMoveCommand 或下发队友自身槽位 N29；
+                    // 2) 按每名成员各自的 CreatedRoomsBySession 判定 CreateRoom=1/0，防止 0x1446be050 重复建房覆盖崩溃；
+                    // 3) 向同副本其余在线队友转发 N29(recipientSlot=moverSlot) + 5B N30，仅迁移过门者模型并立即清零切房锁 byte[0x14b4d0ec1]。
+                    var state = scope.AuthoritativeState;
+                    bool createForSelf;
+                    lock (state.SyncRoot)
+                    {
+                        if (state.ActiveIndividualRunId != outcome.Run.RunId)
+                        {
+                            var initRoom = runBefore.Room is { } prevRoom ? ((byte X, byte Y)?)(prevRoom.X, prevRoom.Y) : null;
+                            state.ResetCreatedRoomsForRun(
+                                outcome.Run.RunId,
+                                initRoom,
+                                scope.OnlineMembers.Select(m => m.Context.Session.Id));
+                        }
+                        createForSelf = !state.IsRoomCreatedForSession(context.Session.Id, move.X, move.Y);
+                        state.MarkRoomCreatedForSession(context.Session.Id, move.X, move.Y);
+                    }
+
+                    await Client110DungeonModule.SendRoomAsync(
+                        outcome,
+                        ctx110,
+                        packet.Sequence,
+                        token,
+                        recipientSlot: moverSlot,
+                        roomExtension: moveRoomExtension,
+                        createRoomOverride: createForSelf);
+
+                    byte[] createPeerN29 = EncodeNoticeFrame(29, 0,
+                        Client110DungeonPackets.RoomStateSharedN29(
+                            Client110DungeonModule.BuildRoomWireRun(outcome.Run, createRoomOverride: true),
+                            moverSlot,
+                            moveRoomExtension.Span));
+                    byte[] cachedPeerN29 = EncodeNoticeFrame(29, 0,
+                        Client110DungeonPackets.RoomStateSharedN29(
+                            Client110DungeonModule.BuildRoomWireRun(outcome.Run, createRoomOverride: false),
+                            moverSlot,
+                            moveRoomExtension.Span));
+                    byte[] unlockN30 = EncodeNoticeFrame(30, 0, new byte[5]);
+                    byte[][] createBatch = [createPeerN29, unlockN30];
+                    byte[][] cachedBatch = [cachedPeerN29, unlockN30];
+
+                    int syncedPeers = 0;
+                    foreach (var member in scope.OnlineMembers)
+                    {
+                        var peer = member.Context;
+                        if (peer.Session == context.Session || !peer.Session.Snapshot.Active || peer.TrySendBatch is null)
+                            continue;
+                        var peerRun = peer.Session.Snapshot.Get<LocalDungeonState>();
+                        if (peerRun is not { Phase: LocalDungeonPhase.Loading or LocalDungeonPhase.Ready }
+                            || peerRun.RunId != outcome.Run.RunId)
+                            continue;
+
+                        bool createForPeer;
+                        lock (state.SyncRoot)
+                        {
+                            if (state.ActiveIndividualRunId != outcome.Run.RunId)
+                                continue;
+                            createForPeer = !state.IsRoomCreatedForSession(peer.Session.Id, move.X, move.Y);
+                            if (peer.TrySendBatch(createForPeer ? createBatch : cachedBatch, () =>
+                                peer.Session.Snapshot.Active
+                                && peer.Session.Snapshot.Get<LocalDungeonState>()?.RunId == outcome.Run.RunId))
+                            {
+                                state.MarkRoomCreatedForSession(peer.Session.Id, move.X, move.Y);
+                                syncedPeers++;
+                            }
+                        }
+                    }
+
+                    await context.RecordResultAsync(
+                        "Client110LegionIndividualMoveRoomSync",
+                        $"dgn={definition.Id}; room=({move.X},{move.Y}); slot={moverSlot}; createSelf={createForSelf}; syncedPeers={syncedPeers}");
+                    return (new RouteResult("LocalDungeonRoomStarted"), true, moveRoomExtension, clearedSourceRoom);
+
+                case LocalDungeonStatus.RoomReplay:
+                    await SendAckFrameAsync(ctx110, 45, packet.Sequence, [1], token);
+                    return (new RouteResult("LocalDungeonRoomReplay"), definition.IndividualMapMovement, moveRoomExtension, clearedSourceRoom);
+
+                case LocalDungeonStatus.Rejected:
+                    await SendAckFrameAsync(ctx110, 45, packet.Sequence, [0, 4, 0], token);
+                    return (new RouteResult("LocalDungeonRejected", outcome.Reason), definition.IndividualMapMovement, moveRoomExtension, clearedSourceRoom);
+
+                default:
+                    return default;
+            }
+        }
+        catch (NotSupportedException)
+        {
+            return default;
         }
     }
 
@@ -2248,10 +2508,28 @@ public static class Client110LegionPreBakalModule
                 var effect = await peer.Session.SubmitAsync(
                     new LocalDungeonDeathCommand(actorKey, member.Character.Id, peerBody.ToImmutableArray()),
                     token);
-                if (effect.Outcome is LocalDungeonCombatOutcome { DungeonClearCommitted: true }
-                    && peer.TrySendBatch is { } enqueue)
+                if (effect.Outcome is LocalDungeonCombatOutcome peerCombat
+                    && peerCombat.Result is LocalDungeonCombatStatus.Accepted or LocalDungeonCombatStatus.Replay
+                    && peer.TrySendBatch is not null)
                 {
-                    enqueue([EncodeNoticeFrame(31, 0, Client110DungeonPackets.DungeonClearedNoticeN31())], () => peer.Session.Snapshot.Active);
+                    var peerNotices = new List<byte[]>(2);
+                    bool widePassive = peerCombat.Actor == 0 || LocalDungeonCombatRules.IsWidePassiveWire(peerCombat);
+                    if (!widePassive && actorKey <= ushort.MaxValue)
+                    {
+                        // 对齐巴卡尔团本与 110CN 原生过门铁律：向同房队友同步下发 9B 空掉落 N38，
+                        // 否则非击杀方（尤其是 Host 队长）缺少服务端死亡回执会判定房内仍有活怪而不开门/不发 C45。
+                        peerNotices.Add(EncodeNoticeFrame(
+                            38,
+                            0,
+                            Client110DungeonPackets.DropsN38((ushort)actorKey, [], member.Character.Id)));
+                    }
+                    if (peerCombat.DungeonClearCommitted
+                        && !Client110DungeonModule.SuppressDungeonClearNoticeN31(peerCombat.Run.Definition?.Id))
+                    {
+                        peerNotices.Add(EncodeNoticeFrame(31, 0, Client110DungeonPackets.DungeonClearedNoticeN31()));
+                    }
+                    if (peerNotices.Count > 0)
+                        peer.TrySendBatchChunked(peerNotices, () => peer.Session.Snapshot.Active);
                 }
             }
             catch
@@ -4768,6 +5046,71 @@ public static class Client110LegionPreBakalModule
                         return new("Client110PreBakalPartyEntryLeaderOnly");
                     }
 
+                    if (packet.Opcode == 15)
+                    {
+                        var capturedSelect = new List<byte[]>();
+                        var captureSelectCtx = context with
+                        {
+                            SendAsync = (frame, _) =>
+                            {
+                                capturedSelect.Add(frame);
+                                return ValueTask.CompletedTask;
+                            }
+                        };
+                        var selectResult = await inner.HandleAsync(packet, captureSelectCtx, token);
+                        var ctxLeader110 = Client110DungeonModule.WithBridgeFlag(context);
+                        bool injectedPartyPreN27 = false;
+                        foreach (var frame in capturedSelect)
+                        {
+                            if (!injectedPartyPreN27)
+                            {
+                                var decoded = PacketCodec.Decode(frame, TransportKind.Game, PacketDirection.ServerToClient);
+                                if (decoded.Class == 0 && decoded.Opcode == 27)
+                                {
+                                    // 对齐 LocalPartyDungeonHost 与 TryEnterManagedDungeonForPartyAsync：
+                                    // 必须在 N27 之前向队长下发队友 N2(Mode0+PeerMode1)、全队 N3 与 N26 Host，
+                                    // 确保撤退重进开战时客户端在 N27 前完成队友 CDungeonCharacter 与 Host 槽位注册。
+                                    foreach (var member in preScope.OnlineMembers)
+                                    {
+                                        if (member.Context.Session == context.Session)
+                                            continue;
+                                        var peerView = LocalEntryModule.View(member.Character);
+                                        await SendNoticeFrameAsync(
+                                            ctxLeader110,
+                                            2,
+                                            packet.Sequence,
+                                            LocalActorProjection.Client110Mode0(ctxLeader110, member.Context.Session.Snapshot, peerView),
+                                            token);
+                                        await SendNoticeFrameAsync(
+                                            ctxLeader110,
+                                            2,
+                                            packet.Sequence,
+                                            LocalActorProjection.Client110PeerMode1(ctxLeader110, member.Context.Session.Snapshot, member.Context.Session.Id, peerView),
+                                            token);
+                                    }
+                                    foreach (var member in preScope.OnlineMembers)
+                                    {
+                                        await SendNoticeFrameAsync(
+                                            ctxLeader110,
+                                            3,
+                                            packet.Sequence,
+                                            LocalDungeonPackets.State(member.Character.Id),
+                                            token);
+                                    }
+                                    await SendNoticeFrameAsync(
+                                        ctxLeader110,
+                                        26,
+                                        packet.Sequence,
+                                        LocalPartyP2pPackets.Host(preScope.LeaderSlot),
+                                        token);
+                                    injectedPartyPreN27 = true;
+                                }
+                            }
+                            await context.SendAsync(frame, token);
+                        }
+                        return selectResult;
+                    }
+
                     if (packet.Opcode == 16)
                     {
                         var captured = new List<byte[]>();
@@ -5183,7 +5526,26 @@ public static class Client110LegionPreBakalModule
                 }
             }
 
+            if (packet.Opcode == 45 && dungeonBefore == runtime.Catalog.PreBakal.DungeonId
+                && TryGetCharacter(context, out var moveAccount, out var moveCharacter))
+            {
+                try
+                {
+                    var move = Client110DungeonPackets.ReadMoveRoom(packet.Body);
+                    if (!move.Layer)
+                    {
+                        var moveState = ResolvePartyScope(runtime, context, moveAccount, moveCharacter).AuthoritativeState;
+                        lock (moveState.SyncRoot)
+                            context = context with { Client110RoomMonsters = moveState.GetPreBakalRoomMonsters(move.X, move.Y) };
+                    }
+                }
+                catch (ProtocolException) { }
+            }
+
             RouteResult result;
+            bool handledIndividualPartyMove = false;
+            ReadOnlyMemory<byte> partyMoveRoomExtension = default;
+            (byte X, byte Y)? partyMoveClearedSourceRoom = null;
             // 军团/开战副本已通关（如开战三龙击杀下发 N2292 后直接退图），若客户端未走普通地下城 C46 结算就发 C72 退出，
             // 仅在明确执行退出/撤退 (action == 1) 时直接走 LocalDungeonReturnCommand 回到特殊大厅，避免 action == 2 预选按钮误销毁活跃副本，
             // 同时避免单人结算执行器抛 "No current committed settlement result to exit"。
@@ -5193,7 +5555,19 @@ public static class Client110LegionPreBakalModule
                 && packet.Body.Length >= 2
                 && packet.Body[0] == 1
                 && context.Session.Snapshot.Get<LocalDungeonSettlementState>() is not { ResultSent: true };
-            if (directClearedReturn)
+            if (packet.Opcode == 45
+                && inManagedBefore
+                && TryGetCharacter(context, out var movePartyAccount, out var movePartyCharacter)
+                && ResolvePartyScope(runtime, context, movePartyAccount, movePartyCharacter) is { IsMultiMemberParty: true } movePartyScope)
+            {
+                var (moveResult, handledIndividual, moveExt, clearedSrc) = await TryHandleManagedPartyMoveRoomAsync(
+                    movePartyScope, dispatchPacket, context, token);
+                handledIndividualPartyMove = handledIndividual;
+                partyMoveRoomExtension = moveExt;
+                partyMoveClearedSourceRoom = clearedSrc;
+                result = moveResult ?? await inner.HandleAsync(dispatchPacket, context, token);
+            }
+            else if (directClearedReturn)
             {
                 LocalRevivalOutcome? returnOutcome = null;
                 try
@@ -5435,14 +5809,34 @@ public static class Client110LegionPreBakalModule
                 return result;
             }
 
-            // 4. 迷宫切房（C45）：同步多人队伍滞后队员房间态；机械崛起：开战 7×7 迷宫移动、暴龙王兵团游荡、龙交战状态与地域能量（0..3）同步并全队广播
+            // 4. 迷宫切房（C45）：[individual map movement] 副本已在 TryHandleManagedPartyMoveRoomAsync 按独立切房协议完成同步，绝不拉队友切房；
+            //    非独立切房副本（机械崛起：开战 / 幽暗岛）仅在发起方成功切房后同步滞后队友并透传 18B RoomExtension 与旧房清房状态；
+            //    同时推进机械崛起：开战 7×7 迷宫移动、暴龙王兵团游荡、龙交战状态与地域能量（0..3）并全队广播。
             if (packet.Opcode == 45 && inManagedAfter)
             {
                 var runAfterMove = context.Session.Snapshot.Get<LocalDungeonState>();
-                if (scope.IsMultiMemberParty && runAfterMove is { Room: { } movedRoom })
-                    await MirrorRoomMoveToPartyPeersAsync(scope, context, dungeonAfter, movedRoom.X, movedRoom.Y, token);
+                if (scope.IsMultiMemberParty
+                    && !handledIndividualPartyMove
+                    && runAfterMove?.Definition?.IndividualMapMovement != true
+                    && result.Outcome == "LocalDungeonRoomStarted"
+                    && runAfterMove is { Room: { } movedRoom })
+                {
+                    if (partyMoveRoomExtension.IsEmpty && packet.Body.Length >= Client110DungeonPackets.MoveRoomRequestBytes)
+                        partyMoveRoomExtension = packet.Body.AsMemory(100, Client110DungeonPackets.RoomExtensionBytes);
+                    await MirrorRoomMoveToPartyPeersAsync(
+                        scope,
+                        context,
+                        dungeonAfter,
+                        movedRoom.X,
+                        movedRoom.Y,
+                        token,
+                        roomExtension: partyMoveRoomExtension,
+                        clearedSourceRoom: partyMoveClearedSourceRoom);
+                }
 
-                if (dungeonAfter == runtime.Catalog.PreBakal.DungeonId && packet.Body.Length >= 2)
+                if (dungeonAfter == runtime.Catalog.PreBakal.DungeonId
+                    && result.Outcome == "LocalDungeonRoomStarted"
+                    && packet.Body.Length >= 2)
                 {
                     byte x = packet.Body[0];
                     byte y = packet.Body[1];

@@ -17,6 +17,29 @@ public interface ILocalInventoryDiscardCatalog
 
 public static class LocalInventoryDiscardRules
 {
+    private static bool SameClient110EquipmentSource(LocalItemTemplate saved,LocalItemTemplate current)
+    {
+        if(saved.Kind is not (LocalItemKind.Equipment or LocalItemKind.Weapon) || saved.Kind!=current.Kind
+            || saved.TemplateId!=current.TemplateId || saved.ResourceHash!=current.ResourceHash)
+            return false;
+
+        // Acquisition markers and legacy title defaults can differ between two readings of the same PVF equipment.
+        // Compare projected copies only. The exact saved row remains the transaction's debit identity.
+        if(saved.PvfGiftItem && !current.PvfGiftItem)
+            saved=saved with {PvfGiftItem=false};
+        if(saved.CashPackageReward && !current.CashPackageReward)
+            saved=saved with {CashPackageReward=false};
+        if(saved.Kind==LocalItemKind.Equipment && saved.WeaponQualification.Equals(LocalWeaponQualification.Unknown)
+            && current.WeaponQualification.Equals(LocalWeaponQualification.None))
+            saved=saved with {WeaponQualification=current.WeaponQualification};
+        if(saved is {Kind:LocalItemKind.Equipment,WornSlotIsNative:true,WornSlot:13,MaximumDurability:45}
+            && current is {WornSlotIsNative:true,WornSlot:13,MaximumDurability:0})
+            saved=saved with {MaximumDurability=0};
+        if(saved.UsableJobs==ushort.MaxValue && current.UsableJobs==ushort.MaxValue && saved.ArcherPermitted!=current.ArcherPermitted)
+            saved=saved with {ArcherPermitted=current.ArcherPermitted};
+        return saved==current;
+    }
+
     public static LocalAssetsSnapshot Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,
         LocalInventoryDiscardCommand request,ILocalItemTemplates templates)
         =>PlanWithCharacter(account,before,request,templates,out _);
@@ -57,9 +80,10 @@ public static class LocalInventoryDiscardRules
                         throw new InvalidDataException("Inventory discard permission is unavailable");
                     if(templates.Get(line.Template) is {} current)
                     {
-                        if(!LocalFatigueItemRules.SameSource(row.Template,current,
-                            (templates as ILocalFatigueItemCatalog)?.GetFatigueItem(line.Template))
-                            || definition.ResourceHash!=current.ResourceHash)
+                        if(definition.ResourceHash!=current.ResourceHash
+                            || !LocalFatigueItemRules.SameSource(row.Template,current,
+                                (templates as ILocalFatigueItemCatalog)?.GetFatigueItem(line.Template))
+                                && !(request.AllowClient110Lists && SameClient110EquipmentSource(row.Template,current)))
                             throw new InvalidDataException("Inventory discard resource does not match the item");
                     }
                     else if(!definition.LegacyMainBagCompass || row.Template.Kind!=LocalItemKind.Stackable

@@ -1,17 +1,17 @@
 # 110CN 协议与函数知识库 (`dnf110_knowledge.db`)
 
-> 生成时间：`2026-12-10T03:38:25Z` | 构建耗时：`1.58s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
+> 生成时间：`2026-12-11T04:40:02Z` | 构建耗时：`2.14s` | 目标二进制：`DNF.exe` (ImageBase `0x140000000`)
 
 ## 1. 数据总览
 
 | 维度 | 数量 | 说明 |
 | :--- | ---: | :--- |
 | **协议总记录 (`packets`)** | **4188** | C2S: 1321 / ACK: 1156 / NOTI: 1711 |
-| **客户端函数 (`functions`)** | **759** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
-| **关键流程/避坑 (`flows`)** | **184** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
+| **客户端函数 (`functions`)** | **778** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
+| **关键流程/避坑 (`flows`)** | **202** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
 | **DNF.exe 二进制直扫** | C2S 1297 / ACK 1147 / NOTI 1708 | 附官方枚举名表 CMD 2163 + NOTI 2475 |
-| **C2S 服务端对接状态** | implemented 429 / silent 26 / missing 866 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
-| **协议验证层级** | curated 802 / index_asset 110 / auto_binary 3271 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
+| **C2S 服务端对接状态** | implemented 440 / silent 26 / missing 855 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
+| **协议验证层级** | curated 828 / index_asset 108 / auto_binary 3247 / auto_server 5 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
 
 ## 2. 常用秒查与增量回写命令
 
@@ -44,28 +44,29 @@ python build_knowledge_db.py --no-cache
 
 | 业务域 (`domain`) | 总协议数 | C2S | ACK | NOTI | C2S 已实现 | C2S 静默 | 精标 (`curated`) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `uncategorized` | 1110 | 321 | 317 | 472 | 25 | 4 | 1 |
-| `dungeon_combat` | 728 | 220 | 159 | 349 | 38 | 5 | 99 |
+| `uncategorized` | 1099 | 316 | 312 | 471 | 25 | 4 | 1 |
+| `dungeon_combat` | 728 | 220 | 159 | 349 | 39 | 5 | 101 |
 | `events_misc` | 359 | 69 | 75 | 215 | 10 | 2 | 23 |
 | `quest_adventure` | 271 | 108 | 97 | 66 | 29 | 2 | 64 |
-| `inventory_assets` | 268 | 95 | 92 | 81 | 41 | 0 | 52 |
+| `inventory_assets` | 265 | 93 | 91 | 81 | 41 | 0 | 52 |
 | `social_guild` | 182 | 60 | 78 | 44 | 19 | 0 | 30 |
-| `entry_assets` | 148 | 80 | 31 | 37 | 73 | 7 | 148 |
+| `entry_assets` | 150 | 80 | 31 | 39 | 73 | 7 | 150 |
 | `entry_system` | 146 | 41 | 44 | 61 | 3 | 1 | 8 |
 | `commerce_mall` | 133 | 38 | 39 | 56 | 2 | 4 | 4 |
 | `bakal_legion` | 131 | 47 | 29 | 55 | 43 | 1 | 124 |
-| `party_coop` | 119 | 34 | 24 | 61 | 1 | 0 | 2 |
+| `party_coop` | 119 | 34 | 24 | 61 | 3 | 0 | 6 |
 | `advanced_dungeon` | 103 | 36 | 30 | 37 | 36 | 0 | 103 |
-| `raid_shared` | 99 | 24 | 18 | 57 | 0 | 0 | 0 |
+| `raid_shared` | 97 | 23 | 17 | 57 | 0 | 0 | 0 |
 | `social_chat` | 78 | 28 | 22 | 28 | 13 | 0 | 23 |
-| `equipment_growth` | 68 | 24 | 24 | 20 | 6 | 0 | 6 |
+| `equipment_growth` | 66 | 23 | 23 | 20 | 6 | 0 | 6 |
 | `skills_prefs` | 39 | 16 | 13 | 10 | 10 | 0 | 3 |
 | `party_p2p` | 28 | 11 | 7 | 10 | 11 | 0 | 28 |
 | `客户端遥测与零填充裁剪` | 28 | 26 | 2 | 0 | 26 | 0 | 0 |
 | `expert_job` | 27 | 11 | 10 | 6 | 11 | 0 | 27 |
 | `商城与礼包` | 18 | 3 | 10 | 5 | 3 | 0 | 0 |
-| `背包装备与喂养` | 18 | 7 | 11 | 0 | 7 | 0 | 0 |
-| `选角建角与进城` | 15 | 4 | 4 | 7 | 4 | 0 | 1 |
+| `背包装备与喂养` | 18 | 7 | 11 | 0 | 7 | 0 | 1 |
+| `equipment_craft` | 17 | 9 | 8 | 0 | 8 | 0 | 17 |
+| `选角建角与进城` | 14 | 4 | 4 | 6 | 4 | 0 | 1 |
 | `events_attendance` | 8 | 2 | 1 | 5 | 2 | 0 | 8 |
 | `春节与活动道具` | 8 | 3 | 5 | 0 | 3 | 0 | 0 |
 | `event_mall` | 7 | 3 | 0 | 4 | 3 | 0 | 7 |
@@ -86,6 +87,10 @@ python build_knowledge_db.py --no-cache
 
 ## 4. 高频关键流程与避坑速查 (`flows`)
 
+- **`account_material_inventory44_vs_common45_native_shop`** (`inventory_assets`) — **110CN账号材料44与账号共用45的原生tag、商店计数及N13容量边界**
+  - 流程：1) [stack in account inventory] I32==1 -> token5E29 -> template+1A30 -> CountMaterialsAcrossCargos选择list44；[stack in account common item inventory]空标志 -> token5F0B -> template+1A5A -> list45。2) 商店[material account inventory type]空标志将resourc
+  - 避坑：不得把数字账号材料tag与空common tag等价，也不得为解决计数迁入45、伪造第二份客户端库存或仅追加N13/list0制造完成。旧普通背包材料需要沿原资产owner、完整UID和同次事务迁入正确账号库存；客户端原生静态代码不证明生产迁移或UI验收已通过。N550扩容结构与64以上容量本轮未验证，不能宣称支持256槽。
+  - 关联包：`C21, C742, N13, N14`
 - **`action_source_acquisition_110cn_metadata`** (`entry_assets`) — **110CN 装扮变更券与动作源道具 PVF 元数据白名单铁律**
   - 流程：110CN C507 Action=65/66 ([change avatar]) 及 [open creature skin slot] 动作源在 LocalAvatarConversionCatalog.ParseSource / LocalPvfGiftItemTemplates.Parse 时须先通过 LocalPvfActionSourceAcquisition.RequireMetadata。110CN 实盘 PVF 装扮变更券除 [daily delete it
   - 避坑：若 LocalPvfActionSourceAcquisition.Fields 遗漏 [icon marks]/[/icon marks] 或 [fatiguetime monthly delete]，玩家使用对应装扮变更券 (C507 Action=66) 会触发 Client110AvatarConversionRejected (Action source has unsupported acquisition metadata)。需同时保持 [icon marks]
@@ -105,7 +110,7 @@ python build_knowledge_db.py --no-cache
   - 关联包：`N1331, C1395, ACK1395, C1468, C1469, ACK1469, C1470, C1793, C1794, C1795, C1798, C1799, C1800, C1801, C1802, C1803, C1804, C1833, C1834, C1835, C1836, C1876, N1884, N1969, C2138, ACK2138, N2177, N2178, N2433`
 - **`adventure_level_and_account_flag_110cn`** (`entry_assets`) — **110CN 冒险团等级加成升级与新版账号勋章/守护珠全链路**
   - 流程：进城 TownReady/Entered -> N1363(冒险团名) + N1331(0x20C4 infoBlob 含+0x209C 40B勋章/4守护珠) + N1337(等级/经验 -> 0x14481b730四维加成); 刷图/交任务 -> LocalAdventureEarnings.Apply -> TcpServer 推 N1337(+升级特效/刷新四维) + N1331; 勋章/守护珠升级强化: C2101(21B: 13B+opType+slot) -> 
-  - 避坑：1) 110CN 新版勋章没有独立初始化 NOTI，而是内嵌在 N1331/ACK1395 的 infoBlob 偏移 +0x209C(40B)，infoBlob 必须发送 0x20C4(8388B) 完整覆盖勋章块但保留后续 -1 哨兵；2) 10341835/10341836 带 [stack in account inventory] 1，扣料必须依次覆盖账号通用材料栏(CommonInventoryLocation)、普通背包(0)与账号金库(12)；3) ACK21
+  - 避坑：1) 110CN 新版勋章没有独立初始化 NOTI，而是内嵌在 N1331/ACK1395 的 infoBlob 偏移 +0x209C(40B)，infoBlob 必须发送 0x20C4(8388B) 完整覆盖勋章块但保留后续 -1 哨兵；2) 10341835/10341836 带 [stack in account inventory] 1，勋章扣料依次覆盖账号材料栏(44)、账号通用材料栏(45)、普通背包(0)与账号金库(12)；3) ACK2101 本身不写数据，必
   - 关联包：`N1331, N1337, N1363, C1395, ACK1395, C1406, C1491, C2101, ACK2101`
 - **`avatar_disassembly_delta_n14_and_archer_gift_fixes`** (`inventory_assets`) — **110CN 装扮批量分解/徽章合成轻量 N14 增量同步、弓箭手多职业礼盒与僵尸公会排行过滤**
   - 流程：1) 达芙妮批量分解循环(0x52b948d..0x52b9557)对每件装扮连续发送 C202(6B)，服务端 Used 成功回 ACK202 + 轻量 N14(list=0) 增量（不发全量 N13 list=0/list=1，仅 Replay 兜底发 N13），同时允许镶嵌 grade=0 黯淡徽章按 0 分计入；2) C256 徽章合成 Used 成功同样发 ACK256 + 轻量 N14(list=0) 增量（同槽换模板先删后写）；3) LocalPvfItemTe
@@ -197,7 +202,3 @@ python build_knowledge_db.py --no-cache
   - 流程：1) 4门将(3154/3156/3157/3158)与3龙(3150/3151/3152)在PVF中(0,0)为安全补给通行房(NPC+跨格传送门，无Boss)，[LOCATION SPECIFIC XY]为Boss战斗房；2) 击破后约2s客户端发 C2069(0,0)，服务端幂等CommitDungeonClear后以 AllowBakalAfterMoveMap=true 将全小队切至(0,0)安全房并清除 LocalDungeonSettlementState，下发
   - 避坑：1) 严禁将4门将/3龙的(0,0)一刀切视为死房覆盖为null，否则已击破门将冷却期内重进会重刷活门将陷入死循环；2) LocalDungeonEnterCommand 须带 AllowUnreachableStartRoom=true 才能突破 CanReachBossByGates 校验直落(0,0)；3) C2069 切房须在 LocalDungeonOutcome.StateChanges 中同步清除 LocalDungeonSettlementState，否则进入
   - 关联包：`C2069, C2061, N29, N36, N2293, C2115, N2380, N2381, N11`
-- **`bakal_last_blow_and_minimal_clear_count_rewards_auction`** (`bakal_legion`) — **100003149 -> 100003165 最后一击衔接、[MINIMAL DUNGEON CLEAR COUNT]=2 与 110CN 结算协议与原生窗口入口**
-  - 流程：1) 每次小队通关任一巴卡尔副本，参与队员 ClearedDungeonCount + 1；2) 击败爆龙王正殿(100003149) 时，若启用 EnableLastBlowTransition，服务端置符号 201=0、将最后一击(100003165) 从 Locked(1) 解锁为 Open(0) 并广播 N572 + N570，开启 180s 倒计时；3) 以下为服务端结算包与定时器顺序。100003165 为地图内最后一击。本服将各队直接送入演出房 (1,0) / 
-  - 避坑：1) N587 每张奖励卡严格 37B(16B + 21B 词条成长块)，少 21B 会直接破坏客户端流解析；2) N2068 仅在 hasItemCore188==1 时紧跟 188B，!=1 时严禁附带；3) 中标者若在结标前离线/断线或金币不足，严禁免单发拍品或凭空分红，必须流拍；4) 翻牌与竞拍奖励邮件须等角色出图回到城镇就绪后投递，避免副本中改背包状态。 5) C652 表明选牌输入，不能作为自动翻牌结束的已证回执。
-  - 关联包：`C117, C46, C72, C652, ACK652, C1901, ACK1901, N572, N574, N578, N587, N588, N2067, N2068, N2069`

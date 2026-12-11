@@ -88,6 +88,8 @@ public interface ILocalCommerceCatalog
     LocalProfessionalDisassemblyQuote QuoteProfessionalDisassembly(uint template,Random? random=null)
         =>new(false,DisassemblyRewards(template,random));
     IReadOnlyDictionary<uint,uint> NpcDisassemblyRewards(uint template,Random? random=null)=>DisassemblyRewards(template,random);
+    IReadOnlyDictionary<uint,uint> PetArtifactDisassemblyRewards(LocalSpecialTemplate template)
+        =>throw new InvalidDataException("Pet equipment disassembly recipe is unavailable");
     void RequireNpc(LocalCharacter character,uint npc);
     void RequireSale(LocalCharacter character,uint npc,uint shop)=>RequireNpc(character,npc);
     void RequireDisassembly(LocalCharacter character,uint npc)=>RequireNpc(character,npc);

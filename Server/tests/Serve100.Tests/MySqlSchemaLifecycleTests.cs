@@ -16,10 +16,54 @@ internal static class MySqlSchemaLifecycleTests
         yield return ("MySQL schema preparation resumes a partial migration without opening writes", ResumePreparing);
         yield return ("MySQL schema preparation rejects an unowned schema and a changed protected table", RefuseUnknown);
         yield return ("MySQL inventory audit upgrades format 8 explicitly and rejects a missing marked table", UpgradeInventoryAudit);
+        yield return ("MySQL account material inventory upgrades format 14 and resumes each constraint", UpgradeAccountMaterials);
         yield return ("MySQL writer lock and generation prevent an old writer from committing after losing ownership", WriterFence);
         yield return (DdlPrefixesCase, ResumeEveryDdlPrefix);
         yield return ("MySQL closed incomplete and unsupported lifecycle facts cannot acquire a writer", RefuseInvalidLifecycle);
         yield return ("MySQL killed dedicated holder fences an in-flight transaction before serialized takeover", KilledHolderTakeover);
+    }
+
+    private static async Task UpgradeAccountMaterials()
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var token=deadline.Token;
+        var modules=CloudAccountSchema.Manifest.Split(',');
+        await using var fixture=await MySqlTestDatabase.CreateAsync(token);
+        var initial=await MySqlSchemaMigrations.PrepareAsync(fixture.Factory,modules,token);
+        await using var db=await fixture.Factory.OpenAsync(token);
+        await Execute(db,"INSERT INTO local_entry_accounts(account,phase,cera,game_options,hotkeys) VALUES('cloud:17',5,987,X'',X'')",token);
+        var checks=new[]{("local_item_assets","local_item_assets_chk_11"),("local_asset_position_registry","local_asset_position_registry_chk_2")};
+        for(int remaining=2;remaining>=1;remaining--)
+        {
+            foreach(var (table,name) in checks.TakeLast(remaining))
+            {
+                var previous=MySqlSchemaDefinition.BeforeAccountMaterials.Single(t=>t.Name==table);
+                string expression=MySqlSchemaDefinition.AccountMaterialCheck(previous,name);
+                await Execute(db,$"ALTER TABLE `{table}` DROP CHECK `{name}`, ADD CONSTRAINT `{name}` CHECK ({expression})",token);
+            }
+            await Execute(db,"UPDATE s9a1_storage_state SET phase='Active',write_admission_opened=1,format_version=14",token);
+            await Check.ThrowsAsync<InvalidDataException>(()=>MySqlSchemaMigrations.PrepareAsync(fixture.Factory,modules,token,initial.DatabaseId));
+            var upgraded=await MySqlSchemaMigrations.PrepareAsync(fixture.Factory,modules,token,initial.DatabaseId,activeCloudOnly:true);
+            await MySqlSchemaMigrations.ValidateBusinessTablesAsync(db,upgraded.Modules,token);
+            using var version=new MySqlCommand("SELECT format_version FROM s9a1_storage_state",db);
+            Check.Equal(15,Convert.ToInt32(await version.ExecuteScalarAsync(token)));
+        }
+        await Execute(db,"INSERT INTO local_asset_position_registry VALUES('cloud:17',44,63)",token);
+        await Check.ThrowsAsync<MySqlException>(()=>Execute(db,"INSERT INTO local_asset_position_registry VALUES('cloud:17',44,64)",token));
+        const string item="""
+            INSERT INTO local_item_assets(account,character_id,instance_id,template_json,count,location,slot,attributes_json,raw119,detail)
+            VALUES('cloud:17',NULL,REPLACE(UUID(),'-',''),JSON_OBJECT('Kind',2,'TemplateId',@id,'AccountMaterialInventory',true),220,44,@slot,'{}',REPEAT(CHAR(0),119),X'')
+            """;
+        async Task Insert(int id,int slot)
+        {
+            using var q=new MySqlCommand(item,db);
+            q.Parameters.AddWithValue("@id",id);q.Parameters.AddWithValue("@slot",slot);
+            await q.ExecuteNonQueryAsync(token);
+        }
+        await Insert(10341835,24);await Insert(10341836,63);
+        await Check.ThrowsAsync<MySqlException>(()=>Insert(10341835,23));
+        await Check.ThrowsAsync<MySqlException>(()=>Insert(10341836,64));
+        await Check.ThrowsAsync<MySqlException>(()=>Insert(10341837,25));
     }
 
     private static async Task UpgradeInventoryAudit()

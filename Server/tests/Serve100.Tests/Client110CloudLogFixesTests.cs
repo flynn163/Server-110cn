@@ -23,7 +23,11 @@ internal static class Client110CloudLogFixesTests
         yield return ("P1-3 pet feed allowed during living dungeon settlement while combat potion stays blocked", PetFeedAllowedDuringDungeonSettlement);
         yield return ("P1-4 110CN special channel TransitionKind=5 and town return sentinel (65535, 255) validation", SpecialChannelKind5AndTownReturnSentinel);
         yield return ("GM batch credit: LocalGmWalletOutbox in-memory index tracks queued/terminal entries across reload and batch command validates bounds", GmWalletOutboxIndexAndBatchBounds);
-        yield return ("Real 110CN Script.pvf verification: 490714347/490712401 fame=300, 490714111 consumable, TownRoute guide moves & airship sentinel", RealClient110PvfVerification);
+        yield return ("110CN gift box with [set disjoint instance type] admits verified SpecialProduct (aura/avatar) while 100-cap stays rejected", RestrictedDisjointAvatarGiftBox110);
+        yield return ("110CN unlimited auto-use potion allowed during living dungeon settlement while combat potion stays blocked", UnlimitedPotionAllowedDuringDungeonSettlement);
+        yield return ("110CN growth guide subtype 5 counts fusion amalgamation + emblem + enchantment fame (DNF.exe 0x143c5536f)", GrowthGuideSubtype5CountsCraftFame);
+        yield return ("110CN dungeon loading C31 auto-accept & relaxed story cinematic layer clear-map receipt proof", DungeonLoadingAcceptAndStoryCinematicClearMap);
+        yield return ("Real 110CN Script.pvf verification: 490714347/490712401/490714394/10342974 fame, Shop 280 emergency cube shop, 490714111 consumable, TownRoute guide moves & airship sentinel", RealClient110PvfVerification);
     }
 
     private sealed class StubItemTemplates(params LocalItemTemplate[] items) : ILocalItemTemplates
@@ -81,7 +85,7 @@ internal static class Client110CloudLogFixesTests
             StoredResourceHash: SampleHash)
         { Gameplay = profile };
         var receiver = sender with { Id = 102, StorageSlot = 1, Name = "CloudReceiver" };
-        return new LocalAccountSnapshot("cloud:logfixes", Guid.NewGuid(), 1, phase, [sender, receiver], sender)
+        return new LocalAccountSnapshot("cloud:1001", Guid.NewGuid(), 1, phase, [sender, receiver], sender)
         {
             AssetRevision = 1,
             Cera = 100000,
@@ -382,6 +386,224 @@ internal static class Client110CloudLogFixesTests
         return Task.CompletedTask;
     }
 
+    private static Task RestrictedDisjointAvatarGiftBox110()
+    {
+        var account = CreateAccount();
+        var boxTemplate = new LocalItemTemplate(490026614u, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 10, 0, 1, ushort.MaxValue, SampleHash);
+        var auraTemplate = new LocalSpecialTemplate(401590167u, LocalSpecialItemKind.Avatar, 9, 100, 1, ushort.MaxValue, SampleHash);
+        var product = new LocalGiftSpecialProduct(auraTemplate, ImmutableDictionary<byte, ushort>.Empty.Add(0, ushort.MaxValue), 0, 0, 0) { AllowsUnselectedAbility = true };
+        var reward = new LocalGiftBoxReward(401590167u, 1, null) { SpecialProduct = product };
+        var category = new LocalGiftBoxCategory([reward], []);
+        var boxDef110 = new LocalGiftBoxDefinition(boxTemplate, -1, [category])
+        {
+            SetDisjointInstanceType = true,
+            Client110Verified = true
+        };
+        var before = MakeAssets(account, [MakeAsset(boxTemplate, 0, 65, 1)]);
+        var plan = LocalGiftBoxRules.Plan(account, before, 65, [], boxDef110, DateTimeOffset.UtcNow);
+        var grantedAura = plan.Character.Gameplay.SpecialAssets.Items.Single(i => i.Template.TemplateId == 401590167u);
+        Check.True(grantedAura.Attributes.DisjointRestricted);
+
+        // 100-cap (Client110Verified=false) still rejects non-talisman special products under disjoint restriction.
+        var boxDef100 = boxDef110 with { Client110Verified = false };
+        Check.Throws<InvalidDataException>(() => LocalGiftBoxRules.Plan(account, before, 65, [], boxDef100, DateTimeOffset.UtcNow));
+        return Task.CompletedTask;
+    }
+
+    private sealed class StubPotionCatalog(params LocalPotionDefinition[] defs) : ILocalPotionCatalog
+    {
+        private readonly Dictionary<uint, LocalPotionDefinition> _map = defs.ToDictionary(d => d.TemplateId);
+        public LocalPotionDefinition? GetPotion(uint template) => _map.GetValueOrDefault(template);
+    }
+
+    private sealed class MemoryAssetsStore(LocalAccountSnapshot account, LocalAssetsSnapshot assets) : ILocalAssetsStore
+    {
+        public LocalAccountSnapshot Account { get; private set; } = account;
+        public LocalAssetsSnapshot Assets { get; private set; } = assets;
+        public void Rebind(Guid ownerId)
+        {
+            Account = Account with { OwnerGuid = ownerId };
+            Assets = Assets with { Owner = ownerId };
+        }
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, CancellationToken token)
+            => Task.FromResult(Assets);
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot? cached, CancellationToken token)
+            => Task.FromResult(Assets);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalAssetsSnapshot next, CancellationToken token)
+            => throw new NotSupportedException();
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareGameplayChangeAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalCharacter character, LocalAssetsSnapshot next, CancellationToken token)
+            => ValueTask.FromResult<IPreparedLocalAssetsWrite>(new Prepared(expected, before, next with { Revision = before.Revision + 1 }, character, this));
+        private sealed class Prepared(LocalAccountSnapshot account, LocalAssetsSnapshot before, LocalAssetsSnapshot next, LocalCharacter ch, MemoryAssetsStore owner) : IPreparedLocalAssetsWrite
+        {
+            public LocalAccountSnapshot ProposedAccount { get; } = LocalAssetsRules.ProposedGameplayAccount(account, before, ch, next);
+            public LocalAssetsSnapshot ProposedAssets { get; } = next;
+            public void Commit() { owner.Account = ProposedAccount; owner.Assets = ProposedAssets; }
+            public void Dispose() { }
+        }
+    }
+
+    private sealed class SeedStatesExecutor(IModuleState[] states, ICommandExecutor inner, Action<Guid>? onSeed = null) : ICommandExecutor
+    {
+        private bool _seeded;
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+        {
+            if (!_seeded && command is ObserveFrameCommand)
+            {
+                _seeded = true;
+                onSeed?.Invoke(context.SessionId);
+                var bound = states.Select(s => s switch
+                {
+                    LocalAccountSnapshot a => (IModuleState)(a with { OwnerGuid = context.SessionId }),
+                    LocalAssetsSnapshot a => a with { Owner = context.SessionId },
+                    LocalDungeonState r => r with { Owner = context.SessionId },
+                    LocalDungeonSettlementState st => st with { Owner = context.SessionId },
+                    _ => s
+                }).ToImmutableArray();
+                return ValueTask.FromResult(new CommandEffect("Seed", new SeedStatesOutcome(bound)));
+            }
+            return inner.ExecuteAsync(command, context, token);
+        }
+    }
+
+    private sealed record SeedStatesOutcome(ImmutableArray<IModuleState> StateChanges) : IModuleOutcome
+    {
+        public string Status => "Seeded";
+    }
+
+    private static async Task UnlimitedPotionAllowedDuringDungeonSettlement()
+    {
+        var account = CreateAccount(LocalEntryPhase.TownReady);
+        var unlimTpl = new LocalItemTemplate(490714196u, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 1, 0, 1, ushort.MaxValue, SampleHash);
+        var combatTpl = new LocalItemTemplate(2600001u, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 100, 0, 1, ushort.MaxValue, SampleHash);
+        var assets = MakeAssets(account, [MakeAsset(unlimTpl, 0, 65, 1), MakeAsset(combatTpl, 0, 66, 5)]);
+        var room = new LocalDungeonRoom(0, 0, 10001, []);
+        var def = new LocalDungeonDefinition(100003312u, 110, 0, 0, 0, room) { Rooms = [room], ResourceHash = SampleHash };
+        var run = new LocalDungeonState(account.OwnerGuid, account.Epoch, account.Selected!.Id, LocalDungeonPhase.Ready, 356, [def.Id], def, 1)
+        {
+            RunId = Guid.NewGuid(),
+            Room = room
+        };
+        var settlement = new LocalDungeonSettlementState(account.OwnerGuid, account.Epoch, account.Selected.Id, run.RunId, BossActor: 100, ResultSent: true);
+
+        var unlimDef = new LocalPotionDefinition(490714196u, SampleHash, 1, 255, ushort.MaxValue, null, null, 60000, 14)
+        {
+            Client110ClientEffect = true,
+            PreserveStack = true
+        };
+        var combatDef = new LocalPotionDefinition(2600001u, SampleHash, 1, 255, ushort.MaxValue, new LocalPotionRecovery(true, 30, 0), null, 10000, null);
+        var store = new MemoryAssetsStore(account, assets);
+        var catalog = new StubPotionCatalog(unlimDef, combatDef);
+        await using var session = new GameSession(1, new SeedStatesExecutor(
+            [account, assets, run, settlement],
+            new LocalPotionExecutor(store, catalog, new FoundationExecutor()),
+            sid => { store.Rebind(sid); }));
+        await session.SubmitAsync(new ObserveFrameCommand("Seed"));
+
+        // 1) 无尽药水在结算态放行且不扣减库存
+        var okRes = await session.SubmitAsync(new LocalPotionUseCommand(1, 65, 0, 1, 490714196u));
+        var okOutcome = (LocalPotionOutcome)okRes.Outcome!;
+        Check.True(okOutcome.Result == LocalPotionStatus.Used, $"Expected Used, got {okOutcome.Result}: {okOutcome.Reason}");
+        Check.Equal((uint)1, okOutcome.Assets!.Items.Single(i => i.Slot == 65).Count);
+
+        // 2) 普通战斗药水在结算态继续拒绝
+        var rejRes = await session.SubmitAsync(new LocalPotionUseCommand(2, 66, 0, 2, 2600001u));
+        var rejOutcome = (LocalPotionOutcome)rejRes.Outcome!;
+        Check.Equal(LocalPotionStatus.Rejected, rejOutcome.Result);
+        Check.Equal(LocalPotionRules.DungeonSettling, rejOutcome.Reason);
+    }
+
+    private sealed class StubGrowthFameQuestCatalog(Client110FameCatalog fameCatalog) : ILocalQuestCatalog
+    {
+        public LocalQuestDefinition? Get(ushort id) => null;
+        public ImmutableArray<LocalQuestDefinition> All => [];
+        public uint ExperienceReward(LocalQuestDefinition quest, byte level) => 0;
+        public int ReadEquipmentEnchantmentFame(LocalItemAsset item) => fameCatalog.ReadEquipmentEnchantmentFame(item);
+        public int ReadEquipmentGrowthGuideCraftFame(LocalItemAsset item, LocalAssetsSnapshot assets) => fameCatalog.ReadEquipmentGrowthGuideCraftFame(item, assets);
+    }
+
+    private static Task GrowthGuideSubtype5CountsCraftFame()
+    {
+        var fameCatalog = new Client110FameCatalog(resources: null);
+        var account = CreateAccount();
+        var magicStoneTpl = new LocalItemTemplate(1000002u, LocalItemKind.Equipment, 9, 64, 23, 1, 105, 1, ushort.MaxValue, SampleHash) { WornSlotIsNative = true };
+        // 附魔为 0，但已融合巴卡尔/次元回廊贴膜 (Group=8 => +350 名望)，满足 221 门槛
+        var fusedMagicStone = MakeAsset(magicStoneTpl, 3, 23, 1) with
+        {
+            Attributes = new LocalItemAttributes(12345u, 100)
+            {
+                Amalgamation = new LocalAmalgamationState(100350001u) { Group = 8 }
+            }
+        };
+        var assets = MakeAssets(account, [fusedMagicStone]);
+        var quest = new LocalQuestDefinition(21933, LocalQuestKind.ClientAction, 5, [1, 23, 2, 221], SampleHash,
+            110, 255, -1, -1, 0, "110lv growth guide", 0, [], [], [], [], [], [], [], [], null)
+        {
+            Client110Verified = true,
+            ObjectiveType = "new equipped item"
+        };
+        var active = new LocalActiveQuest(SampleHash, [1u], []);
+        var qCatalog = new StubGrowthFameQuestCatalog(fameCatalog);
+        Check.True(LocalGrowthGuideEquipmentRules.Supports(quest));
+        Check.True(LocalGrowthGuideEquipmentRules.Complete(account.Selected!, assets, quest, active, qCatalog));
+        return Task.CompletedTask;
+    }
+
+    private sealed class SingleQuestCatalog(LocalQuestDefinition quest) : ILocalQuestCatalog
+    {
+        public LocalQuestDefinition? Get(ushort id) => id == quest.Id ? quest : null;
+        public ImmutableArray<LocalQuestDefinition> All => [quest];
+        public uint ExperienceReward(LocalQuestDefinition q, byte level) => 0;
+        public bool TolerateCrossVersionActive => true;
+    }
+
+    private sealed class StubProgressionCatalog : ILocalProgressionCatalog
+    {
+        public byte EffectiveMaxLevel => 110;
+        public long ThresholdForNext(byte level) => 1_000_000;
+        public ushort SkillPointsAtLevel(byte level) => 0;
+        public LocalCharacterStats Growth(byte job, byte level, byte growType, LocalCharacterStats saved) => saved;
+    }
+
+    private static async Task DungeonLoadingAcceptAndStoryCinematicClearMap()
+    {
+        // 1) 110CN 副本 Loading 阶段自动 C31 接取副本关联任务 (如安徒恩 2683) 放行
+        var account = CreateAccount(LocalEntryPhase.TownReady);
+        var assets = MakeAssets(account, []);
+        var startRoom = new LocalDungeonRoom(0, 0, 10001, []);
+        var dgnDef = new LocalDungeonDefinition(9595u, 85, 0, 0, 0, startRoom) { Rooms = [startRoom], ResourceHash = SampleHash };
+        var quest2683 = new LocalQuestDefinition(2683, LocalQuestKind.Seeking, -1, [10093922, 1], SampleHash,
+            85, 255, -1, -1, 0, "daily mission", 0, [], [], [], [], [], [], [], [], null)
+        {
+            Client110Verified = true,
+            DestinationDungeons = [9595]
+        };
+        var qCatalog = new SingleQuestCatalog(quest2683);
+
+        var store = new MemoryAssetsStore(account, assets);
+        var loadingRun = new LocalDungeonState(account.OwnerGuid, account.Epoch, account.Selected!.Id, LocalDungeonPhase.Loading, 20, [9595u], dgnDef, 1)
+        {
+            RunId = Guid.NewGuid(),
+            Room = startRoom
+        };
+        await using var session = new GameSession(3, new SeedStatesExecutor(
+            [account, assets, loadingRun],
+            new LocalQuestsExecutor(store, qCatalog, new StubProgressionCatalog(), _ => null, new FoundationExecutor()),
+            sid => { store.Rebind(sid); }));
+        await session.SubmitAsync(new ObserveFrameCommand("Seed"));
+        var acceptRes = await session.SubmitAsync(new LocalQuestAcceptCommand(2683));
+        var acceptOutcome = (LocalGameplayOutcome)acceptRes.Outcome!;
+        Check.True(acceptOutcome.Status == "Accepted", $"Expected Accepted, got {acceptOutcome.Status}: {acceptOutcome.Reason}");
+        Check.True(acceptOutcome.Account.Selected!.Gameplay.Quests.Active.ContainsKey(2683));
+
+        // 2) 110CN 团本单人自动 C12 (8B 全 7 + 0xFFFFFFFF 哨兵) 还原 OptionsRaw=7
+        byte[] autoRaidC12 = new PacketWriter(64)
+            .U8(0).U8(0).U32(9).Raw(System.Text.Encoding.ASCII.GetBytes("Party : 1"))
+            .U8(4).U32(uint.MaxValue).U8(5).U16(0).U8(0).U8(0).U16(0)
+            .Raw([7, 7, 7, 7, 7, 7, 7, 7]).U32(uint.MaxValue).Bytes();
+        var parsedAutoRaid = Client110PartyPackets.ReadCreate110(autoRaidC12);
+        Check.Equal((byte)7, parsedAutoRaid.OptionsRaw);
+    }
+
     private static Task RealClient110PvfVerification()
     {
         if (!File.Exists(Cloud110PvfPath) || !File.Exists(Cloud110ProfilePath))
@@ -389,7 +611,7 @@ internal static class Client110CloudLogFixesTests
 
         using var pvf = new PvfResourceProvider(Cloud110PvfPath, Cloud110ProfilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
 
-        // 1) 附魔名望叠加：2024 新春宝珠 490714347 / 490712401 必须为 300 (table 299 + [add fame value] 1)
+        // 1) 附魔名望叠加：2024 新春宝珠 490714347 / 490712401 = 300; 称号附魔 490714394 = 475; 10342974 = 130
         var fameCatalog = new Client110FameCatalog(pvf);
         var equipTemplate = new LocalItemTemplate(1000001u, LocalItemKind.Equipment, 9, 64, 15, 1, 105, 1, ushort.MaxValue, SampleHash);
         foreach (uint orbId in new[] { 490714347u, 490712401u })
@@ -397,6 +619,21 @@ internal static class Client110CloudLogFixesTests
             var worn = MakeAsset(equipTemplate, 3, 15, 1, enchantment: orbId);
             Check.Equal(300, fameCatalog.ReadEquipmentEnchantmentFame(worn));
         }
+        Check.Equal(475, fameCatalog.ReadEquipmentEnchantmentFame(MakeAsset(equipTemplate, 3, 13, 1, enchantment: 490714394u)));
+        Check.Equal(130, fameCatalog.ReadEquipmentEnchantmentFame(MakeAsset(equipTemplate, 3, 14, 1, enchantment: 10342974u)));
+
+        // 1b) 110CN 应急晶块商店 (Npc=0, Shop=280) 可在任意副本房及城镇购买红/无色小晶块
+        var commerce = new LocalCommerceCatalog(pvf);
+        commerce.Prepare();
+        var heroForShop = CreateAccount(LocalEntryPhase.TownReady, level: 110, town: 38, area: 1).Selected!;
+        var dummyRoom = new LocalDungeonRoom(0, 0, 100006145, []);
+        var dummyDungeon = new LocalDungeonDefinition(100002962u, 110, 0, 0, 0, dummyRoom) { Rooms = [dummyRoom], ResourceHash = SampleHash };
+        var redCubeOffer = commerce.ResolveDungeonNpc(heroForShop, dummyDungeon, dummyRoom, 0, 280, 3035u);
+        Check.Equal(3035u, redCubeOffer.TemplateId);
+        Check.True(redCubeOffer.UnitPrice > 0);
+        var clearCubeTownOffer = commerce.ResolveNpc(heroForShop, 0, 280, 3037u);
+        Check.Equal(3037u, clearCubeTownOffer.TemplateId);
+        Check.Equal(150u, clearCubeTownOffer.UnitPrice);
 
         // 2) [etc] 1 道具 490714111 (皮肤装扮徽章转移器) 权威归类为消耗品栏 (65..120)，且存量 (121..176) 被 IsConsumableBagItem 认可
         var itemTemplates = new LocalPvfItemTemplates(pvf);

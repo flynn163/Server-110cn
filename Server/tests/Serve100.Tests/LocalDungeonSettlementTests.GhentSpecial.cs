@@ -21,6 +21,26 @@ internal static partial class LocalDungeonSettlementTests
     }
     private static LocalItemTemplate SpecialMaterial(uint id)=>new(id,LocalItemKind.Stackable,121,176,ushort.MaxValue,
         9999999,0,1,ushort.MaxValue,new('D',64));
+    private static Task SpecialCardInventoryFlagHistory()
+    {
+        var ordinary=SpecialMaterial(10313056);
+        var legacy=JsonSerializer.Serialize(ordinary);
+        Check.True(!legacy.Contains("\"AccountMaterialInventory\"",StringComparison.Ordinal));
+        const string anchor="\"AccountCommonInventory\":false,";
+        Check.True(legacy.Contains(anchor,StringComparison.Ordinal));
+        var explicitFalse=legacy.Replace(anchor,anchor+"\"AccountMaterialInventory\":false,",StringComparison.Ordinal);
+        var restored=JsonSerializer.Deserialize<LocalItemTemplate>(explicitFalse)!;
+        Check.Equal(explicitFalse,JsonSerializer.Serialize(restored));
+        Check.Equal(ordinary,restored);Check.Equal(ordinary.GetHashCode(),restored.GetHashCode());
+        Check.Equal(legacy,JsonSerializer.Serialize(JsonSerializer.Deserialize<LocalItemTemplate>(legacy)));
+        var accountMaterial=ordinary with {AccountMaterialInventory=true};
+        var explicitTrue=JsonSerializer.Serialize(accountMaterial);
+        Check.True(explicitTrue.Contains("\"AccountMaterialInventory\":true",StringComparison.Ordinal));
+        Check.Equal(accountMaterial,JsonSerializer.Deserialize<LocalItemTemplate>(explicitTrue));
+        Check.True(ordinary!=accountMaterial);
+        Check.Throws<JsonException>(()=>JsonSerializer.Deserialize<LocalItemTemplate>(explicitFalse.Replace("\"AccountMaterialInventory\":false","\"AccountMaterialInventory\":null",StringComparison.Ordinal)));
+        return Task.CompletedTask;
+    }
     private sealed class SpecialCards:ILocalDungeonSpecialRewardCatalog
     {
         public byte GhentDailyLimit {get;init;}=6;

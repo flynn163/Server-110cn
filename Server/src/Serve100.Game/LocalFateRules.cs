@@ -188,10 +188,10 @@ public static class LocalFateRules
     public static void ValidateCollectionTransition(LocalAccountSnapshot account,LocalAssetsSnapshot before,
         LocalCharacter character,LocalAssetsSnapshot next)
     {
-        foreach(var row in before.Items.Where(row=>row.Location==44))
+        foreach(var row in before.Items.Where(row=>row.Location==44&&row.Template.FateCollection))
             if(!next.Items.Any(current=>LocalItemRules.Same(row,current)))
                 throw new InvalidDataException("A permanent activity collection asset cannot be removed, moved or changed");
-        foreach(var row in next.Items.Where(row=>row.Location==44 && !before.Items.Any(old=>LocalItemRules.Same(old,row))))
+        foreach(var row in next.Items.Where(row=>row.Location==44&&row.Template.FateCollection && !before.Items.Any(old=>LocalItemRules.Same(old,row))))
         {
             var oldRun=account.Selected!.Gameplay.Fate.Run;
             var run=character.Gameplay.Fate.Run;

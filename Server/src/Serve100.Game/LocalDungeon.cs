@@ -728,6 +728,11 @@ public static class LocalDungeonNavigation
         =>definition.Id is 100003160u or 100003161u or 100003162u;
     private static int RoomMonsterSlots(LocalDungeonDefinition definition,LocalDungeonRoom item)
     {
+        if(definition.Id==100003219u)
+        {
+            int ordinary=item.Monsters.Count(m=>m.Code is not (109015119u or 109015117u or 109015118u or 109015128u or 109015126u or 109015127u));
+            return Math.Max(item.Monsters.Length,ordinary+2);
+        }
         if(!IsBakalInvaderCorridor(definition))return item.Monsters.Length;
         int baseMonsters=0;
         for(int i=0;i<item.Monsters.Length;i++)
@@ -1256,9 +1261,10 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     }
                     catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                 }
+                bool isClient110Rules=quests?.TolerateCrossVersionActive==true||client110Fame is not null||run.Gate==LocalStormLaneRules.Client110Gate;
                 if(LocalStormLaneRules.Supported(enter.Dungeon))
                 {
-                    if(assetsStore is null||!LocalStormLaneRules.SupportedGate(run.Gate)||!LocalStormLaneRules.Allowed(character)||enter.Difficulty!=4)
+                    if(assetsStore is null||!LocalStormLaneRules.SupportedGate(run.Gate)||!LocalStormLaneRules.Allowed(character,isClient110Rules)||enter.Difficulty!=4)
                         return Result(LocalDungeonStatus.Rejected,run,reason:"Storm Lane requires its qualified durable fixed-difficulty entrance");
                     stormAssets=await ReadAssets();
                     try
@@ -1295,7 +1301,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 if(definition.Id==LocalWisdomRules.Dungeon&&assetsStore is null)
                     return Result(LocalDungeonStatus.Rejected,run,reason:"Wisdom requires the durable ticket and fatigue transaction");
                 if(LocalAbaddonRules.Supported(enter.Dungeon)
-                    &&(assetsStore is null||!definition.Abaddon||!LocalAbaddonRules.Allowed(character,enter.Dungeon)))
+                    &&(assetsStore is null||!definition.Abaddon||!LocalAbaddonRules.Allowed(character,enter.Dungeon,isClient110Rules)))
                     return Result(LocalDungeonStatus.Rejected,run,reason:"Abaddon requires its durable qualified solo entrance");
                 if(definition.SelectEnterDifficulty(hint,enter.Difficulty) is not {} difficultyDefinition)
                     return Result(LocalDungeonStatus.Rejected,run,reason:"Requested difficulty differs from the frozen PVF dungeon");

@@ -11,6 +11,8 @@ public static class Client110HostM2Tests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN C36 Seon warp gate accepts only the qualified native sentinel and replays without saving again",
+            SeonWarpGateC36);
         yield return ("110CN Host M2 initial town entry projects 1028B N376, N19 skills and 188B N13/N14 bag, cargo and worn",
             EntryProjectionEmits188BagAnd1028CommandLock);
         yield return ("110CN Host M2 initialized town entry emits N2082 and N376/N19 strictly before N124 without duplicating N19",
@@ -37,6 +39,58 @@ public static class Client110HostM2Tests
             BuffRegistrationCacheAndSelectiveN1360);
         yield return ("110CN Host M2 N19 orders single-key commands before hold-key '&' commands and preserves 1024B N376 tail",
             SkillCommandRegistrationOrderAnd1024Locks);
+    }
+
+    private static async Task SeonWarpGateC36()
+    {
+        var store = new InMemoryM2Store();
+        var routes = TownRouteCatalogTests.SeonWarpGateRoutes();
+        var executor = new LocalEntryExecutor(store, new LocalEntryTests.SyntheticTemplates(), routes);
+        await using var session = new GameSession(8, new SeedModuleStateExecutor(executor));
+        var actor = TownRouteCatalogTests.Character(110, 21191, 12121, 12122) with
+            { Town = 168, Area = 1, X = 980, Y = 300, Direction = 5 };
+        await session.SubmitAsync(new LocalLoginCommand());
+        var ready = store.Account with { Phase = LocalEntryPhase.TownReady, Selected = actor, Characters = [actor] };
+        using (var seed = await store.PrepareSaveAsync(store.Account, ready, false, default))
+            seed.Commit();
+        await session.SubmitAsync(new SeedModuleStateCommand(ready, new LocalChannelState(LocalChannelKind.Town, true)));
+
+        using var entry = new LocalEntryModule(store, [], () => 0);
+        var handler = entry.Routes(client110Bridge: true).Single(r => r.Key == RouteTableBuilder.GameKey(36)).Value;
+        var sent = new List<WirePacket>();
+        var context = new RouteContext(session, (raw, _) =>
+        {
+            sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+        byte[] Body() => Convert.FromHexString("4E00000000000000AC03360105260000000100000000000005");
+        async Task<RouteResult> Send(byte[] body, ushort sequence)
+        {
+            sent.Clear();
+            return await handler.HandleAsync(MakeC2SPacket(36, body, sequence), context, default);
+        }
+
+        ushort sequence = 10;
+        foreach (var (offset, value) in new (int, byte)[] { (8, 0xAD), (12, 6), (19, 1), (23, 1), (24, 6) })
+        {
+            byte[] rejected = Body();
+            rejected[offset] = value;
+            await Send(rejected, sequence++);
+            var ack = sent.Single();
+            Check.Equal((ushort)36, ack.Opcode);
+            Check.Equal((byte)1, ack.Class);
+            Check.Equal(11, ack.Body.Length);
+            Check.Equal(actor.Revision, store.Account.Selected!.Revision);
+        }
+
+        Check.Equal("LocalEntryTownAreaChanged", (await Send(Body(), sequence++)).Outcome);
+        Check.True(sent.Any(frame => frame.Opcode == 23) && sent.Any(frame => frame.Opcode == 24));
+        var arrived = store.Account.Selected!;
+        Check.Equal(new LocalTownPoint(78, 0, 940, 310, 5), LocalTownRules.Point(arrived));
+        Check.Equal(actor.Revision + 1, arrived.Revision);
+
+        Check.Equal("LocalEntryTownAreaReplay", (await Send(Body(), sequence)).Outcome);
+        Check.Equal(arrived.Revision, store.Account.Selected!.Revision);
     }
 
     private static readonly string ResourceHashA = new('A', 64);
@@ -236,7 +290,7 @@ public static class Client110HostM2Tests
         await h.DispatchAsync(19, MoveBody(0, 9, 999999, 1, 3, 12, 0, 0));
 
         var ackReject = h.Sent.Single(p => p.Class == 1 && p.Opcode == 19);
-        Check.Bytes(LocalAssetsPackets.MoveRejected(0, 3), ackReject.Body);
+        Check.Bytes(LocalAssetsPackets.MoveRejected110(0, 3), ackReject.Body);
         foreach (var n14 in h.Sent.Where(p => p.Class == 0 && p.Opcode == 14))
         {
             ushort count = BinaryPrimitives.ReadUInt16LittleEndian(n14.Body.AsSpan(1));
@@ -281,7 +335,7 @@ public static class Client110HostM2Tests
         h.Sent.Clear();
         await h.DispatchAsync(19, MoveBody(0, 9, 999999, 1, 3, 12, 0, 0));
         var ackReject = h.Sent.Single(p => p.Class == 1 && p.Opcode == 19);
-        Check.Bytes(LocalAssetsPackets.MoveRejected(0, 3), ackReject.Body);
+        Check.Bytes(LocalAssetsPackets.MoveRejected110(0, 3), ackReject.Body);
     }
 
     private static async Task DiscardAndSkillMaterialConsumeC18EmitsAck18And188Bag()

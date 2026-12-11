@@ -96,7 +96,7 @@ public static partial class LocalMailboxRules
             if(allowSupportedNew&&grant.Template.OzmaFilmVariants is {} film&&raw.Length==119&&raw[114]==0)
                 raw=raw.SetItem(114,film.Option(grant.Attributes.QualitySeed));
             byte location=grant.Template.AccountCommonInventory?LocalItemRules.CommonInventoryLocation:LocalItemRules.BagLocation(grant.Template);
-            ushort slot=grant.Template.AccountCommonInventory?(ushort)0:grant.Template.FirstBagSlot;
+            ushort slot=grant.Template.AccountCommonInventory?(ushort)0:LocalItemRules.BagFirstSlot(grant.Template);
             var asset=new LocalItemAsset(Guid.Empty,grant.Template,grant.Count,location,slot,grant.Attributes,
                 raw,allowSupportedNew&&!grant.Detail.IsDefault?grant.Detail:[]);
             // Odd mail is an intact dedicated instance, never an ordinary equipment conversion.

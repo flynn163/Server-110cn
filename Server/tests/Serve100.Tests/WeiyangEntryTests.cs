@@ -27,7 +27,7 @@ internal static class WeiyangEntryTests
         var body=new byte[18];body[13]=2;BinaryPrimitives.WriteInt32LittleEndian(body.AsSpan(14),0);
         var immutable=ImmutableArray.Create(body);Guid id=Guid.NewGuid();
         var plan=LocalWeiyangEntryRules.Plan(account,before,0,immutable,dungeons,runtime,odd,templates,id,1,time,_=>0);
-        Check.Equal((ushort)152,plan.Character.Gameplay.Progression.Fatigue);Check.True(plan.Assets.Items.IsEmpty);
+        Check.Equal((ushort)156,plan.Character.Gameplay.Progression.Fatigue);Check.True(plan.Assets.Items.IsEmpty);
         Check.Throws<InvalidDataException>(()=>LocalWeiyangPartyEntryRules.RequirePartyTicket(plan.Entry.RunPlan,2));
         var partyCompass=NewCompass(490015178); // Registered first-floor party compass in the actual PVF.
         var partyPlan=LocalWeiyangEntryRules.Plan(account,before with {Items=[partyCompass]},0,immutable,dungeons,runtime,odd,
@@ -53,7 +53,10 @@ internal static class WeiyangEntryTests
         Check.Throws<InvalidDataException>(()=>LocalWeiyangEntryRules.RequireCommitted(committed,saved,run with {Definition=run.Definition! with {DisableDrops=true}}));
         var oneCharacter=character with {Gameplay=profile with {Progression=profile.Progression with {Fatigue=1}}};
         var oneAccount=account with {Selected=oneCharacter,Characters=[oneCharacter]};
-        Check.Equal((ushort)0,LocalWeiyangEntryRules.Plan(oneAccount,before,0,immutable,dungeons,runtime,odd,templates,Guid.NewGuid(),1,time,_=>0).Character.Gameplay.Progression.Fatigue);
+        Check.Equal((ushort)1,LocalWeiyangEntryRules.Plan(oneAccount,before,0,immutable,dungeons,runtime,odd,templates,Guid.NewGuid(),1,time,_=>0).Character.Gameplay.Progression.Fatigue);
+        var zeroCharacter=character with {Gameplay=profile with {Progression=profile.Progression with {Fatigue=0,FatigueDay=LocalProgressionRules.DayKey(time)}}};
+        var zeroAccount=account with {Selected=zeroCharacter,Characters=[zeroCharacter]};
+        Check.Equal((ushort)0,LocalWeiyangEntryRules.Plan(zeroAccount,before,0,immutable,dungeons,runtime,odd,templates,Guid.NewGuid(),1,time,_=>0).Character.Gameplay.Progression.Fatigue);
         var trial=NewCompass(490016481);
         var fusedTrialState=trial.Attributes.WeiyangCompass! with {Native10=1,NormalMonsterCount=1};
         var fusedTrial=trial with {Attributes=trial.Attributes with {WeiyangCompass=fusedTrialState}};
@@ -61,7 +64,7 @@ internal static class WeiyangEntryTests
         var trialPlan=LocalWeiyangEntryRules.Plan(account,beforeTrial,0,immutable,dungeons,runtime,odd,templates,Guid.NewGuid(),1,time,_=>0);
         Check.True(trialPlan.Entry.RunPlan.DynamicSpawns.IsEmpty);
         Check.True(trialPlan.Assets.Items.IsEmpty);
-        Check.Equal((ushort)152,trialPlan.Character.Gameplay.Progression.Fatigue);
+        Check.Equal((ushort)156,trialPlan.Character.Gameplay.Progression.Fatigue);
         Check.Equal(fusedTrialState,trialPlan.Entry.Compass.Attributes.WeiyangCompass);
         LocalWeiyangEntryRules.Validate(account,beforeTrial,trialPlan,dungeons,runtime,odd,templates);
         var high=NewCompass(dungeons.GetFloor(18)!.Compasses[0].ItemId);

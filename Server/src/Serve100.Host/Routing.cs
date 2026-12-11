@@ -9,6 +9,7 @@ public sealed record RouteContext(GameSession Session, Func<byte[], Cancellation
     Func<string,string?,ValueTask> RecordResultAsync)
 {
     internal LocalQuestTicketDto? ItemAction {get;init;}
+    internal System.Collections.Immutable.ImmutableArray<LocalDungeonMonster> Client110RoomMonsters {get;init;}=[];
     internal Func<RouteContext,ushort,LocalCharacterView,bool,CancellationToken,ValueTask>? MoveAppearance {get;init;}
     public Func<byte[],Func<bool>?,CancellationToken,ValueTask>? SendCompletedAsync {get;init;}
     public LocalPlayerConnections? Players {get;init;}

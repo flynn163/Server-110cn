@@ -434,6 +434,12 @@ public static class Client110RouteArchitectureTests
                 return ValueTask.FromResult(new CommandEffect("SpecialRewardCount", outcome));
             }
 
+            if (command is LocalAutomaticAwakeningRecoverCommand)
+            {
+                return ValueTask.FromResult(new CommandEffect("Gameplay",
+                    new LocalGameplayOutcome(LocalGameplayStatus.Unchanged, account, null)));
+            }
+
             throw new NotSupportedException($"Unexpected command: {command.GetType().Name}");
         }
     }

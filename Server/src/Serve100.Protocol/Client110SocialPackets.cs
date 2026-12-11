@@ -74,7 +74,9 @@ public static class Client110SocialPackets
     public const ushort LinkedPrivateChatNoticeOpcode = 357;                          // N357 (0x4b09f90)
     public const ushort LinkedMegaphoneOpcode = LocalChatPackets.LinkedMegaphoneOpcode; // N358 (0x4b09530)
     public const ushort PetSatietyOpcode = 103;                                       // N103 (0x3fb2400)
+    public const ushort MotionNoticeOpcode = 546;                                     // N546 (0x400f9c0 ENUM_NOTIPACKET_USER_STATE_MOTION)
     public const ushort QuickChatSaveOpcode = LocalQuickChatPackets.SaveOpcode;       // C368 (0x428a944)
+    public const int MotionNoticeBytes = 15;                                          // U16(actorId)+13B C623 body (0x400f9c0..0x400fa47)
 
     public const int ItemLinkBytes = 240;                                             // 0xF0 (0x4b2f1ed / 0x4b07971)
     public const int LegacyItemLinkBytes = LocalChatPackets.ItemLinkBytes;            // 206
@@ -461,6 +463,37 @@ public static class Client110SocialPackets
                 .U8(1);
         }
         return writer.Bytes();
+    }
+
+    /// <summary>
+    /// 110CN 原生城镇移动与动作状态广播 N546 (ENUM_NOTIPACKET_USER_STATE_MOTION, DNF.exe RVA 0x400f9c0)。
+    /// 15B: U16(actorId) + U16(x) + U16(y) + U8(grid[1..9]) + U16(speed) + U8(visualState) + U16(stateParam) + U8(0) + U16(0)。
+    /// </summary>
+    public static byte[] MotionNotice(
+        ushort actorId,
+        ushort x,
+        ushort y,
+        byte gridDirection,
+        ushort speed,
+        byte visualState = 0,
+        ushort stateParameter = 0)
+    {
+        if (actorId == 0)
+            throw new ProtocolException("110CN N546 town motion requires a character ID");
+        if (gridDirection is < 1 or > 9)
+            throw new ProtocolException("110CN N546 town motion grid direction must be 1 to 9");
+
+        return new PacketWriter(MotionNoticeBytes)
+            .U16(actorId)
+            .U16(x)
+            .U16(y)
+            .U8(gridDirection)
+            .U16(speed)
+            .U8(visualState)
+            .U16(stateParameter)
+            .U8(0)
+            .U16(0)
+            .Bytes();
     }
 
     // Native N2 Mode 3 (0x430019f -> 0x4307ff0) verified header/prefix shell:

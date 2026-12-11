@@ -339,7 +339,7 @@
         "0x80b0cf",
         "0x80e1b1"
       ],
-      "notes": "etc/accountflagsystem.cos 驱动：默认勋章 100380070 (+0) + 4颗默认守护珠 90004/90008/90016/90024；客户端 3 个 Tab 仅发 3 组 (opType,slot)：0x80625b->0x1e45d0 勋章升级(0,4)、0x80b0cf->0x1e45d0 守护珠升级(0,0..3)、0x80e1b1->0x1e4660 勋章强化(1,4)；材料 10341835(能量核心)/10341836(超导能量核心) 带 [stack in account inventory] 1，优先扣账号通用材料栏再扣普通背包和账号金库；金币优先背包再扣账号金库。真实 MySQL 落库时 MySqlStateStore.LocalAssets.cs:426 白名单必含 accountFlag is not null 且第 451 行 unchanged 必含 accountFlag is null，否则 ValidateGameplayPlan 100% 抛 InvalidDataException 被转为 error=3；LocalClient110AccountFlagExecutor 必捕获 LocalChannelTownScene.CaptureTown 传入 CanMove 以兼容特殊频道等候区 (SpecialLobby, Phase=Selected)。",
+      "notes": "etc/accountflagsystem.cos 驱动：默认勋章 100380070 (+0) + 4颗默认守护珠 90004/90008/90016/90024；客户端 3 个 Tab 仅发 3 组 (opType,slot)：0x80625b->0x1e45d0 勋章升级(0,4)、0x80b0cf->0x1e45d0 守护珠升级(0,0..3)、0x80e1b1->0x1e4660 勋章强化(1,4)；材料 10341835(能量核心)/10341836(超导能量核心) 带 [stack in account inventory] 1，勋章优先扣账号材料栏 44，再沿用通用材料栏、普通背包和账号金库的既有扣料顺序；金币优先背包再扣账号金库。真实 MySQL 落库时 MySqlStateStore.LocalAssets.cs:426 白名单必含 accountFlag is not null 且第 451 行 unchanged 必含 accountFlag is null，否则 ValidateGameplayPlan 100% 抛 InvalidDataException 被转为 error=3；LocalClient110AccountFlagExecutor 必捕获 LocalChannelTownScene.CaptureTown 传入 CanMove 以兼容特殊频道等候区 (SpecialLobby, Phase=Selected)。",
       "verified_source": "DNF.exe 0x1401e45d0 / 0x1401e4660 / 0x14080625b / 0x14080b0cf / 0x14080e1b1; Script.pvf etc/accountflagsystem.cos; Client110AccountFlagModule.cs; LocalClient110AccountFlag.cs; MySqlStateStore.LocalAssets.cs"
     },
     {
@@ -1895,6 +1895,356 @@
       "client_rvas": [
         "0x1c28e50"
       ]
+    },
+    {
+      "direction": "C2S",
+      "opcode": 1734,
+      "name_cn": "智慧的产物装备改造请求",
+      "name_en": "ENUM_CMDPACKET_UPGRADE_ITEM_REMODEL",
+      "domain": "equipment_craft",
+      "logical_len": "9",
+      "expects_ack": 1,
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.Remodel1734Handler",
+      "wire_layout": "U8(space 0=背包/1=穿戴) + U16(slot) + U32(itemId) + I16(materialSlot) = 9B (slot=4 加密对齐 16B)",
+      "notes": "C2S 9B 与 100 级一致，但 110CN ACK1734 涨了 10B VisualEffect10 尾且须发 188B N14 增量，由 Remodel1734Handler 接管。",
+      "verified_source": "DNF.exe RVA 0x468bec0 + Client110FestivalItemsModule.EquipmentCraft.cs",
+      "client_rvas": [
+        "0x468bec0"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "ACK",
+      "opcode": 1734,
+      "name_cn": "智慧的产物装备改造应答",
+      "name_en": "ENUM_CMDPACKET_UPGRADE_ITEM_REMODEL",
+      "domain": "equipment_craft",
+      "logical_len": "37(成功)/38+10n(碎装)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.Remodel1734Handler",
+      "wire_layout": "成功/掉级=U8(code 1|2)+U8(space)+U16(slot)+I64(gold)+4*Mat5(20B)+U32(0)+U8(newStage)+Raw[10](VisualEffect10)=37B; 碎装=U8(3)+...+U8(rewardCount)+n*Reward10+Raw[10]=38+10n B; 失败=U8(0)+U16(err)=3B",
+      "notes": "0x3fa4210 直接 jmp 0x3fa2950 复用 110CN ACK80 强化应答消费者，绝不可回 100 级 27B ACK；必须先发 ACK1734 再发 188B N14 增量。",
+      "verified_source": "DNF.exe RVA 0x3fa4210 -> 0x3fa2950 + Client110FestivalItemsPackets.cs + Client110FestivalItemsModule.EquipmentCraft.cs",
+      "client_rvas": [
+        "0x3fa4210",
+        "0x3fa2950"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "C2S",
+      "opcode": 1847,
+      "name_cn": "希洛克无形残香赋予与装备百变转换请求",
+      "name_en": "ENUM_CMDPACKET_EPIC_ITEM_CONVERT",
+      "domain": "equipment_craft",
+      "logical_len": "23",
+      "expects_ack": 1,
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.RaidConvert110Handler",
+      "wire_layout": "U8(mode 0=残香赋予/1=花瓣百变转换) + U8(space=0) + U16(slot) + U32(itemId) + U16(targetSetIndex) + U8(matCount<=2) + 2*[U16(matSlot)+U32(matId)] = 23B (slot=4 对齐 24B)",
+      "notes": "Client110PacketCodec.TrimKnownC2SPadding 登记 1847 => 23B；回包须先发 188B N13 再发 9B ACK1847。",
+      "verified_source": "DNF.exe RVA 0x189b8d0 + Client110PacketCodec.cs + Client110FestivalItemsModule.EquipmentCraft.cs",
+      "client_rvas": [
+        "0x189b8d0"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "ACK",
+      "opcode": 1847,
+      "name_cn": "希洛克无形残香赋予与装备百变转换应答",
+      "name_en": "ENUM_CMDPACKET_EPIC_ITEM_CONVERT",
+      "domain": "equipment_craft",
+      "logical_len": "9(成功)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.RaidConvert110Handler",
+      "wire_layout": "成功=U8(1)+U16(resultSlot)+U32(resultItemId)+U16(setOptionIndex)=9B; 失败=U8(0)+U16(err)=3B",
+      "notes": "0x3f5ab20 收到 ACK 后立即按 resultSlot 从 g_Inven 取新装备，必须先发 188B N13 再发 ACK1847。",
+      "verified_source": "DNF.exe RVA 0x3f5ab20 + LocalSirocoConverterPackets.cs",
+      "client_rvas": [
+        "0x3f5ab20"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "C2S",
+      "opcode": 1854,
+      "name_cn": "黑鸦之境随机属性遴选请求",
+      "name_en": "ENUM_CMDPACKET_RANDOM_CHANGE_ABILITY",
+      "domain": "equipment_craft",
+      "logical_len": "11",
+      "expects_ack": 1,
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.BlackSelection110Handler",
+      "wire_layout": "U8(space 0=背包/1=穿戴) + U16(slot) + U32(itemId) + I32(costMode 0=绝望矿石/1=恐怖之瞳) = 11B (slot=4 对齐 16B)",
+      "notes": "Client110PacketCodec.TrimKnownC2SPadding 登记 1854 => 11B；先发 188B N14 材料扣减增量再发 9B ACK1854。",
+      "verified_source": "DNF.exe RVA 0x13f85d0 + Client110PacketCodec.cs + Client110FestivalItemsModule.EquipmentCraft.cs",
+      "client_rvas": [
+        "0x13f85d0"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "ACK",
+      "opcode": 1854,
+      "name_cn": "黑鸦之境随机属性遴选应答",
+      "name_en": "ENUM_CMDPACKET_RANDOM_CHANGE_ABILITY",
+      "domain": "equipment_craft",
+      "logical_len": "9(成功)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.BlackSelection110Handler",
+      "wire_layout": "成功=U8(1)+U8[4](type,grade,reserved,awakeningBonus)+I32(costMode)=9B; 失败=U8(0)+U16(err)=3B",
+      "verified_source": "DNF.exe RVA 0x13f49e0 + LocalBlackSelectionPackets.cs",
+      "client_rvas": [
+        "0x13f49e0"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "C2S",
+      "opcode": 1855,
+      "name_cn": "黑鸦之境确认应用遴选属性请求",
+      "name_en": "ENUM_CMDPACKET_SET_CHANGE_ABILITY",
+      "domain": "equipment_craft",
+      "logical_len": "6",
+      "expects_ack": 1,
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.BlackSelection110Handler",
+      "wire_layout": "U8(space) + U16(slot) + U8(applyFlag 0|1) + I16(0) = 6B (slot=4 对齐 8B)",
+      "notes": "Client110PacketCodec.TrimKnownC2SPadding 登记 1855 => 6B；应用属性时先发 188B N14(穿戴 List=12 + Mode1 + WornRestore + Fame) 再发 1B ACK1855。",
+      "verified_source": "DNF.exe RVA 0x13f8710 + Client110PacketCodec.cs + Client110FestivalItemsModule.EquipmentCraft.cs",
+      "client_rvas": [
+        "0x13f8710"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "ACK",
+      "opcode": 1855,
+      "name_cn": "黑鸦之境确认应用遴选属性应答",
+      "name_en": "ENUM_CMDPACKET_SET_CHANGE_ABILITY",
+      "domain": "equipment_craft",
+      "logical_len": "1(成功)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.BlackSelection110Handler",
+      "wire_layout": "成功=U8(1)=1B; 失败=U8(0)+U16(err)=3B",
+      "verified_source": "DNF.exe RVA 0x13f5350 + LocalBlackSelectionPackets.cs",
+      "client_rvas": [
+        "0x13f5350"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "C2S",
+      "opcode": 1856,
+      "name_cn": "黑鸦之境智慧产物升级请求",
+      "name_en": "ENUM_CMDPACKET_REMODEL_ITEM_UPGRADE",
+      "domain": "equipment_craft",
+      "logical_len": "16",
+      "expects_ack": 1,
+      "server_status": "missing",
+      "wire_layout": "U8(space) + U16(slot) + U32(itemId) + U8(matCount) + U16(mat0Slot) + U32(mat0Id) + U16(pad) = 16B",
+      "notes": "朱蒂·灵伍德黑鸦管理 UI 第 5 分页智慧产物同胚体升级，Client110PacketCodec 已登记 1856 => 16B；ACK1856(0x13f4ec0) 成功 7B U8(1)+U16(slot)+U32(itemId)、失败 3B。",
+      "verified_source": "DNF.exe RVA 0x13f8660 / 0x13f4ec0 + Client110PacketCodec.cs",
+      "client_rvas": [
+        "0x13f8660"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "C2S",
+      "opcode": 1902,
+      "name_cn": "奥兹玛圣者转换器请求",
+      "name_en": "ENUM_CMDPACKET_EPIC_ITEM_CONVERT_OZMA_VER",
+      "domain": "equipment_craft",
+      "logical_len": "25",
+      "expects_ack": 1,
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.RaidConvert110Handler",
+      "wire_layout": "U8(space=0) + U16(slot) + U32(itemId) + U16(targetSetIndex) + U32(targetItemId) + 2*[U16(matSlot)+U32(matId)] = 25B (slot=4 对齐 32B)",
+      "notes": "Client110PacketCodec.TrimKnownC2SPadding 登记 1902 => 25B；回包须先发 188B N13 再发 8B ACK1902。",
+      "verified_source": "DNF.exe RVA 0x18f6390 + Client110PacketCodec.cs + Client110FestivalItemsModule.EquipmentCraft.cs",
+      "client_rvas": [
+        "0x18f6390"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "ACK",
+      "opcode": 1902,
+      "name_cn": "奥兹玛圣者转换器应答",
+      "name_en": "ENUM_CMDPACKET_EPIC_ITEM_CONVERT_OZMA_VER",
+      "domain": "equipment_craft",
+      "logical_len": "8(成功)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.RaidConvert110Handler",
+      "wire_layout": "成功=U8(1)+U16(resultSlot)+U32(resultItemId)+U8(3)=8B; 失败=U8(0)+U16(err)=3B",
+      "notes": "0x3f5ad30 按 resultSlot 从 g_Inven 取新装备，必须先发 188B N13 再发 ACK1902。",
+      "verified_source": "DNF.exe RVA 0x3f5ad30 + LocalOzmaPatternConverterPackets.cs",
+      "client_rvas": [
+        "0x3f5ad30"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "C2S",
+      "opcode": 1931,
+      "name_cn": "神话装备转换请求",
+      "name_en": "ENUM_CMDPACKET_TRANSFORMATION_MYTHOLOGY_ITEM",
+      "domain": "equipment_craft",
+      "logical_len": "9",
+      "expects_ack": 1,
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.MythologyTransform1931Handler",
+      "wire_layout": "U8(list=0) + U16(slot) + U32(itemId) + U16(catalystSlot 引导之光) = 9B (slot=4 对齐 16B)",
+      "notes": "100 级原为 C1908，110CN 顺移 +23 至 C1931！Client110PacketCodec 登记 1931 => 9B；桥接至 LocalEquipmentCraftMethod.MythologyTransform，先发 188B N13 再发 4B ACK1931。",
+      "verified_source": "DNF.exe RVA 0x118731f / 0x11884eb + Client110PacketCodec.cs + Client110FestivalItemsModule.EquipmentCraft.cs",
+      "client_rvas": [
+        "0x118731f",
+        "0x11884eb"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "ACK",
+      "opcode": 1931,
+      "name_cn": "神话装备转换应答",
+      "name_en": "ENUM_CMDPACKET_TRANSFORMATION_MYTHOLOGY_ITEM",
+      "domain": "equipment_craft",
+      "logical_len": "4(成功)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.MythologyTransform1931Handler",
+      "wire_layout": "成功=U8(1)+U8(list=0)+U16(resultSlot)=4B; 失败=U8(0)+U16(err)=3B",
+      "notes": "0x3fa0c30 -> 0x11882b0 按 resultSlot 从 g_Inven 取新神话装备播放动画，必须先发 188B N13 再发 ACK1931。",
+      "verified_source": "DNF.exe RVA 0x3fa0c30 / 0x11882b0 + LocalMythologyTransformPackets.cs",
+      "client_rvas": [
+        "0x3fa0c30",
+        "0x11882b0"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "C2S",
+      "opcode": 1946,
+      "name_cn": "黑鸦之境最大值自选遴选请求",
+      "name_en": "ENUM_CMDPACKET_SELECT_CHANGE_ABILITY",
+      "domain": "equipment_craft",
+      "logical_len": "6",
+      "expects_ack": 1,
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.BlackSelection110Handler",
+      "wire_layout": "U8(space 0=背包/1=穿戴) + U16(slot) + U8(selectedOptionType 0..6) + I16(0) = 6B (slot=4 对齐 16B)",
+      "notes": "100 级原为 C1921，110CN 顺移 +25 至 C1946！Client110PacketCodec 登记 1946 => 6B；桥接至 BlackSelectionMax，先发 188B N14 增量再发 5B ACK1946。",
+      "verified_source": "DNF.exe RVA 0x13f86b0 + Client110PacketCodec.cs + Client110FestivalItemsModule.EquipmentCraft.cs",
+      "client_rvas": [
+        "0x13f86b0"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "ACK",
+      "opcode": 1946,
+      "name_cn": "黑鸦之境最大值自选遴选应答",
+      "name_en": "ENUM_CMDPACKET_SELECT_CHANGE_ABILITY",
+      "domain": "equipment_craft",
+      "logical_len": "5(成功)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.BlackSelection110Handler",
+      "wire_layout": "成功=U8(1)+I32(0)=5B; 失败=U8(0)+U16(err)=3B",
+      "verified_source": "DNF.exe RVA 0x13f5120 + LocalBlackSelectionPackets.cs",
+      "client_rvas": [
+        "0x13f5120"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "C2S",
+      "opcode": 1947,
+      "name_cn": "黑鸦之境遴选属性继承请求",
+      "name_en": "ENUM_CMDPACKET_TRANSFER_CHANGE_ABILITY",
+      "domain": "equipment_craft",
+      "logical_len": "6",
+      "expects_ack": 1,
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.BlackSelection110Handler",
+      "wire_layout": "U8(targetSpace) + U16(targetSlot) + U8(donorSpace) + U16(donorSlot) = 6B (slot=4 对齐 8B)",
+      "notes": "100 级原为 C1922，110CN 顺移 +25 至 C1947！Client110PacketCodec 登记 1947 => 6B；桥接至 BlackSelectionInherit，先发 188B N14 增量再发 5B ACK1947。",
+      "verified_source": "DNF.exe RVA 0x13f8810 + Client110PacketCodec.cs + Client110FestivalItemsModule.EquipmentCraft.cs",
+      "client_rvas": [
+        "0x13f8810"
+      ],
+      "transport": "game"
+    },
+    {
+      "direction": "ACK",
+      "opcode": 1947,
+      "name_cn": "黑鸦之境遴选属性继承应答",
+      "name_en": "ENUM_CMDPACKET_TRANSFER_CHANGE_ABILITY",
+      "domain": "equipment_craft",
+      "logical_len": "5(成功)/3(失败)",
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.BlackSelection110Handler",
+      "wire_layout": "成功=U8(1)+I32(0)=5B; 失败=U8(0)+U16(err)=3B",
+      "verified_source": "DNF.exe RVA 0x13f5590 + LocalBlackSelectionPackets.cs",
+      "client_rvas": [
+        "0x13f5590"
+      ],
+      "transport": "game"
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 22,
+      "name_cn": "城镇坐标与移动推演广播",
+      "name_en": "ENUM_NOTIPACKET_USER_POSITION",
+      "domain": "entry_assets",
+      "logical_len": "9",
+      "server_status": "implemented",
+      "server_handler": "Client110SocialModule.VisibilityHandler -> LocalEntryPackets.Position",
+      "wire_layout": "U16(actorId) + U16(x) + U16(y) + U8(grid[1..9], 5=停步) + U16(speed)",
+      "notes": "DNF.exe 0x14400f500 实证：读取 9B 后直接调用 actor->vtable[+0x960](x, y, grid, speed) 进行城镇连续移动推演。必须透传 C35 真实的 grid(1..9) 与 speed，严禁硬编码 speed=100 或误填静态朝向 character.Direction。",
+      "verified_source": "DNF.exe RVA 0x400f500 disassembly + LocalEntryPackets.cs + Client110SocialModule.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x400f500"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 546,
+      "name_cn": "城镇移动与视觉动作状态广播",
+      "name_en": "ENUM_NOTIPACKET_USER_STATE_MOTION",
+      "domain": "entry_assets",
+      "logical_len": "15",
+      "server_status": "implemented",
+      "server_handler": "Client110SocialModule.VisibilityHandler -> Client110SocialPackets.MotionNotice",
+      "wire_layout": "U16(actorId) + U16(x) + U16(y) + U8(grid[1..9]) + U16(speed) + U8(visualState) + U16(stateParam) + U8(0) + U16(0)",
+      "notes": "DNF.exe 0x14400f9c0 实证：对应 C623(13B) 的 15B 城镇广播包（加密槽 slot=0 BigEndianXtea bs=16B）。先调 actor->vtable[+0x960](x, y, grid, speed) 同步移动推演，再在 visualState==6 时调 0x144783830(stateParam) 并调 0x144784f10(visualState) 同步动作状态。",
+      "verified_source": "DNF.exe RVA 0x400f9c0 disassembly + Client110SocialPackets.cs + Client110SocialModule.cs",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x400f9c0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 19,
+      "name_cn": "物品移动应答(110CN失败码0x11解锁铁律)",
+      "name_en": "ACK_MOVE_ITEM",
+      "domain": "inventory",
+      "logical_len": "成功变长; 失败9B: U8(0)+U16(errCode)+U8(srcList)+U8(dstList)+U32(0)",
+      "server_status": "implemented",
+      "server_handler": "Client110AssetsSkillsModule.MoveHandler + LocalAssetsPackets.MoveRejected110",
+      "wire_layout": "失败分支: U8(status=0) + U16(errorCode=0x11) + U8(srcList) + U8(dstList) + U32(extra=0)",
+      "notes": "110CN失败分支在0x143f8cb0c仅当errorCode==0x11(17)时才调0x46775b0弹出[CNRDItemManager+0x1a8..+0x1b0]源/目标事务锁; 若回4则事务锁永久泄漏, 导致一键转移失效与邮箱C95弹0xa5c3(请关闭正在使用的其它窗口后再尝试). 另跨槽溢出拆堆(move.Count!=command.Count)或目标槽被改写时须紧跟下发受影响槽位188B N14.",
+      "verified_source": "DNF.exe RVA 0x3f8caa6/0x3f8cb0c/0x46775b0/0x467d140/0x4af7b80 + Serve100.Protocol/LocalAssetsPackets.cs + Serve100.Host/Client110AssetsSkillsModule.cs",
+      "client_rvas": [
+        "0x3f8caa6",
+        "0x3f8cb0c"
+      ]
     }
   ],
   "functions": [
@@ -2795,6 +3145,153 @@
       "related_opcodes": [
         "N2424"
       ]
+    },
+    {
+      "rva": "0x39b8e80",
+      "name": "RaidSubparty::AutoConfirmSingleMember_C12",
+      "class_or_module": "CRaidSubparty",
+      "domain": "raid",
+      "summary_cn": "攻坚队收到 N581 分队创建通知(0x39a5c80)且为单人分队时，自动构造 Variant 2 C12 创建确认包：读取 0x832e0b8 本地化分队标题 + 写入 8×U8(7) 的 8B SlotRoleConfig + U32(-1)，总长 57~61B。",
+      "related_opcodes": [
+        "N581",
+        "C12",
+        "ACK12"
+      ],
+      "verified_source": "DNF.exe RVA 0x39a5c80 / 0x39b8e80 (0x39b90cd..0x39b9266) + Client110PartyPackets.cs"
+    },
+    {
+      "rva": "0x3fa4210",
+      "name": "OnAck1734_JmpUpgradeItemAck80",
+      "class_or_module": "PacketDispatcher",
+      "domain": "equipment_craft",
+      "summary_cn": "ACK1734(智慧的产物改造应答)分发桩，直接 jmp 0x3fa2950 完整复用 110CN ACK80 强化应答消费者（含末尾 10B VisualEffect10，成功 37B / 碎装 38+10n B / 失败 3B）。",
+      "related_opcodes": [
+        "C1734",
+        "ACK1734",
+        "C80",
+        "ACK80"
+      ],
+      "verified_source": "DNF.exe RVA 0x3fa4210 -> 0x3fa2950"
+    },
+    {
+      "rva": "0x11fefb0",
+      "name": "BakalRaidManager::UpdateRevivalPenaltyCampLock",
+      "class_or_module": "BakalRaidManager",
+      "domain": "bakal_legion",
+      "summary_cn": "巴卡尔营地撤退/死亡复活等待惩罚锁主更新函数（由 0x11fc2cf 持续调用）：校验当前频道类型 0x52、巴卡尔本体存活(Symbol 201 > 0)、场景态为城镇/营地(SceneState==1)、攻坚运行态(State==2)且 GetMyRaidMember()->Raw7C ([member+0x7c]) > GetServerUnixTime() 时，以 (Raw7C - now) * 1000 ms 调用 0x5a3db20 启动原生营地冷却倒计时锁；当 Symbol 201 == 0（巴卡尔击杀）时调用 0x5a3e0e0 立即解除。",
+      "key_offsets": "member+0x7c=Status.Raw7C(revivalPenaltyExpireUnixSec), Symbol201=BAKAL_HP, 0x5a3db20=StartCampPenaltyTimer, 0x5a3e0e0=ClearCampPenaltyTimer",
+      "verified_source": "110CN DNF.exe mapped.bin RVA 0x11fefb0..0x11ff138 / 0x11fc2cf 反汇编 + Script.pvf bakal.etc [REVIVAL TIME] 15 30 45 60 + Client110BakalRaidModule",
+      "related_opcodes": [
+        "N578",
+        "N570",
+        "C2073",
+        "C42",
+        "C2061"
+      ]
+    },
+    {
+      "rva": "0x30d8ec0",
+      "name": "RaidManager::GetMemberRevivalPenaltyRemainSeconds",
+      "class_or_module": "RaidManager",
+      "domain": "bakal_legion",
+      "summary_cn": "按成员 UID 读取 [RaidMember+0x7c] (Status.Raw7C) 并返回 Raw7C - GetServerUnixTime() 剩余秒数，供角色头顶/营地复活等待特效 0x47509d5 消费；大地图 12 人成员行 0x120a5b2 亦直接读取 [member+0x7c]-now 按字符串 0x5f5ed6d + 图标 0x5c + 颜色 0xff328d21 渲染绿色倒计时。",
+      "key_offsets": "member+0x7c=Status.Raw7C(revivalPenaltyExpireUnixSec), 0x120a5b2=BakalMapMemberRow绿字倒计时(0x5f5ed6d/icon 0x5c), 0x15f3135=通用团本小队进图校验(0x5f601bf)",
+      "verified_source": "110CN DNF.exe mapped.bin RVA 0x30d8ec0..0x30d8f1e / 0x120a5b2..0x120a649 / 0x15f3135 反汇编",
+      "related_opcodes": [
+        "N578"
+      ]
+    },
+    {
+      "rva": "0x3f8caa6",
+      "name": "RecvAck19_FailBranch",
+      "class_or_module": "CNRDItemManager",
+      "domain": "inventory",
+      "summary_cn": "ACK19失败分支: 读src/dst/extra(9B), 若isStackableMoving则减计数, 仅当errorCode==0x11(0x143f8cb0c)才调0x46775b0弹出容器事务锁",
+      "key_offsets": "CNRDItemManager+0x1a8..+0x1b0(pending lock vec, item=0x70B)",
+      "verified_source": "DNF.exe RVA 0x3f8caa6/0x3f8cb0c",
+      "related_opcodes": [
+        "C19",
+        "ACK19"
+      ]
+    },
+    {
+      "rva": "0x46775b0",
+      "name": "CNRDItemManager::PopPendingItemMoveLock",
+      "class_or_module": "CNRDItemManager",
+      "domain": "inventory",
+      "summary_cn": "弹出源/目标容器[CNRDItemManager+0x1a8..+0x1b0]中type=4待确认事务锁",
+      "key_offsets": "CNRDItemManager+0x1a8..+0x1b0",
+      "verified_source": "DNF.exe RVA 0x46775b0",
+      "related_opcodes": [
+        "C19",
+        "ACK19"
+      ]
+    },
+    {
+      "rva": "0x467d140",
+      "name": "CNRDItemManager::HasPendingItemMoveLock",
+      "class_or_module": "CNRDItemManager",
+      "domain": "inventory",
+      "summary_cn": "返回[CNRDItemManager+0x1a8..+0x1b0]待确认事务锁数量; >0时拦截一键转移(0x143714cc2)与邮箱领取C95(0x144af7c7a弹0xa5c3)",
+      "key_offsets": "CNRDItemManager+0x1a8..+0x1b0",
+      "verified_source": "DNF.exe RVA 0x467d140/0x3714cc2/0x4af7c7a",
+      "related_opcodes": [
+        "C19",
+        "ACK19",
+        "C95"
+      ]
+    },
+    {
+      "rva": "0x468cf40",
+      "name": "CNRDItemManager::CollectStackableMovesToCargo",
+      "class_or_module": "CNRDItemManager",
+      "domain": "inventory",
+      "summary_cn": "金库一键转移扫描消耗品(0x41)/材料(0x79)/副职业(0xe9)同名可堆叠队列, 配合ProgressDialog(0x37144b0)每50ms调0x4697680发C19",
+      "key_offsets": "ConfirmDialog_OnOk=0x3714c00, ProgressDialog::Update=0x37144b0, SendNext=0x4697680",
+      "verified_source": "DNF.exe RVA 0x468cf40/0x3714c00/0x37144b0/0x4697680",
+      "related_opcodes": [
+        "C19",
+        "ACK19"
+      ]
+    },
+    {
+      "rva": "0x4af7b80",
+      "name": "MailBox::SendClaimMail_C95",
+      "class_or_module": "MailBox",
+      "domain": "mail",
+      "summary_cn": "领取邮件C95入口: 0x144af7c7a检查0x467d140>0时拦截并弹StringTable 0xa5c3(请关闭正在使用的其它窗口后再尝试)",
+      "key_offsets": "StringTable=0xa5c3",
+      "verified_source": "DNF.exe RVA 0x4af7b80/0x4af7c7a",
+      "related_opcodes": [
+        "C95",
+        "ACK19"
+      ]
+    },
+    {
+      "rva": "0x1ef72c0",
+      "name": "SewingMachineUI::SendDraw_C208",
+      "class_or_module": "SewingMachineUI",
+      "domain": "mall",
+      "summary_cn": "奇迹缝纫机抽取发包点: 校验背包490712829>=1与490712830>=2, 发5B C208(U8(0)+U16(sewingSlot)+U16(threadSlot))",
+      "key_offsets": "hardcoded itemId=0x1d3faefd(490712829), [this+0x474]=490712830, [this+0x470]=2",
+      "verified_source": "DNF.exe RVA 0x1ef72c0/0x1ef73db..0x1ef741f",
+      "related_opcodes": [
+        "C208",
+        "ACK208"
+      ]
+    },
+    {
+      "rva": "0x3f63360",
+      "name": "RecvAck208_SewingMachineBranch",
+      "class_or_module": "RandomBox",
+      "domain": "mall",
+      "summary_cn": "ACK208奇迹缝纫机特判: 命中490712829后扣1缝纫机+2线团, 关0x355, 调0x3f66830解析188B奖励, 0x3f6351b弹专属结果窗UI 0x8e6",
+      "key_offsets": "0x3f63360 cmp eax,0x1d3faefd; 0x3f6351b OpenUI(0x8e6)",
+      "verified_source": "DNF.exe RVA 0x3f630a0/0x3f63360/0x3f6351b/0x3f66830",
+      "related_opcodes": [
+        "C208",
+        "ACK208"
+      ]
     }
   ],
   "flows": [
@@ -3042,7 +3539,7 @@
       "domain": "entry_assets",
       "title": "110CN 冒险团等级加成升级与新版账号勋章/守护珠全链路",
       "sequence_summary": "进城 TownReady/Entered -> N1363(冒险团名) + N1331(0x20C4 infoBlob 含+0x209C 40B勋章/4守护珠) + N1337(等级/经验 -> 0x14481b730四维加成); 刷图/交任务 -> LocalAdventureEarnings.Apply -> TcpServer 推 N1337(+升级特效/刷新四维) + N1331; 勋章/守护珠升级强化: C2101(21B: 13B+opType+slot) -> N14/N13(扣能量核心10341835/超导能量核心10341836/金币) + N1331(新40B勋章) + ACK2101(U8(1)+13B)",
-      "pitfalls": "1) 110CN 新版勋章没有独立初始化 NOTI，而是内嵌在 N1331/ACK1395 的 infoBlob 偏移 +0x209C(40B)，infoBlob 必须发送 0x20C4(8388B) 完整覆盖勋章块但保留后续 -1 哨兵；2) 10341835/10341836 带 [stack in account inventory] 1，扣料必须依次覆盖账号通用材料栏(CommonInventoryLocation)、普通背包(0)与账号金库(12)；3) ACK2101 本身不写数据，必须先发 N1331 再发 ACK2101；4) C1491 在 110CN 为 1B (非 100 级 0B)；5) 真实 MySQL 落库必须在 MySqlStateStore.LocalAssets.cs:426 白名单加入 accountFlag is not null 且第 451 行 unchanged 加入 accountFlag is null，否则 ValidateGameplayPlan 必抛 InvalidDataException 转为 error=3（0x1401e4310 未映射码全弹“未知错误”）；6) 特殊频道等候区 (如 ch88 盖波加 SpecialLobby) Phase=Selected，LocalClient110AccountFlagExecutor 必传 LocalChannelTownScene.CaptureTown 给 CanMove 避免误报 error=19。",
+      "pitfalls": "1) 110CN 新版勋章没有独立初始化 NOTI，而是内嵌在 N1331/ACK1395 的 infoBlob 偏移 +0x209C(40B)，infoBlob 必须发送 0x20C4(8388B) 完整覆盖勋章块但保留后续 -1 哨兵；2) 10341835/10341836 带 [stack in account inventory] 1，勋章扣料依次覆盖账号材料栏(44)、账号通用材料栏(45)、普通背包(0)与账号金库(12)；3) ACK2101 本身不写数据，必须先发 N1331 再发 ACK2101；4) C1491 在 110CN 为 1B (非 100 级 0B)；5) 真实 MySQL 落库必须在 MySqlStateStore.LocalAssets.cs:426 白名单加入 accountFlag is not null 且第 451 行 unchanged 加入 accountFlag is null，否则 ValidateGameplayPlan 必抛 InvalidDataException 转为 error=3（0x1401e4310 未映射码全弹“未知错误”）；6) 特殊频道等候区 (如 ch88 盖波加 SpecialLobby) Phase=Selected，LocalClient110AccountFlagExecutor 必传 LocalChannelTownScene.CaptureTown 给 CanMove 避免误报 error=19。",
       "verified_source": "DNF.exe 0x142a88770/0x142a88820/0x142a88fd0/0x1401e45d0/0x1401e4310/0x1401de3b0/0x1401e4730; Script.pvf etc/accountflagsystem.cos & etc/adventurersystem/adventurersystem2018.etc; MySqlStateStore.LocalAssets.cs; LocalClient110AccountFlag.cs",
       "related_opcodes": [
         "N1331",
@@ -4365,6 +4862,288 @@
         "0x15e55a0",
         "0x15e5955",
         "0x39a8f70"
+      ]
+    },
+    {
+      "flow_id": "client110_weapon_skin_render_and_frame_order",
+      "domain": "skin_storage",
+      "title": "110CN 武器幻化全链路渲染、进城预加载、选角+75与先N2后ACK1565刷新铁律",
+      "sequence_summary": "1) 选角列表 N2 Mode 2(Roster) 80B 尾部偏移 +75 (0x4306299 -> 0x3d038d0 -> 0x4786a90 写 Avatar+0xf4c) 须写入各角色已装备 WeaponSkinId；2) 进城/切频道 C120/C143 须在 entryCore 生成首条本人/他人 N2 Mode 0/Mode 1 之前预加载 Client110SkinStorageSnapshot（EnsurePreloadedAsync），让首帧即带 +0x6f/+0x8e/+0x3e；3) C1565 切换或卸下武器幻化时，服务端必须先立即直发本人 N2 Mode 0 并广播同区在线玩家（绕过 LocalTownAppearance 400ms 延迟合并），再发 ACK1565；4) C1591(makeMode=2 林纳斯神奇模具) 与 C1565(TypeWeaponSkin) 及 SanitizeSelections 须校验武器职业可用性（PermitsJob）。",
+      "pitfalls": "1) N2 Mode 0 +0x6f (0x43071e1) 写 UserInfo+0x50c 与 TownAvatar+0xf48 但不调 CUser::RefreshWeaponSkin(0x48959f0)，且 WeaponSkin==0 时因 cmp [rbp+0x4ac],eax (0==0) 跳过 TownAvatar::ChangeEquip；2) ACK1565 case 4 (0x32bb122) 调 CUser::SetWeaponSkin -> RefreshWeaponSkin -> TownAvatar::Refresh(0x477a7f0) 但不写 TownAvatar+0xf48；若先发 ACK1565 再发 N2 Mode 0 或被 400ms 延迟合并，切换与卸下均不会立刻重画；3) TownAvatar 渲染图层 (0x4769bc0 / 0x4781f60) 对跨职业武器调用 GetLayerData(weaponSkinId, characterJob) 返回 NULL，会导致角色手中武器彻底消失。",
+      "verified_source": "DNF.exe 静态反汇编 (ImageBase 0x140000000) + Client110SkinStorageModule.cs / Client110EntrySyncPipeline.cs / Client110EntryPackets.cs / Client110SkinStorageTests.cs",
+      "related_opcodes": [
+        "N2",
+        "C1565",
+        "ACK1565",
+        "C1591",
+        "N1545",
+        "N1546"
+      ],
+      "related_rvas": [
+        "0x4306299",
+        "0x43071e1",
+        "0x43070a6",
+        "0x32bb122",
+        "0x48959f0",
+        "0x48f6350",
+        "0x477a7f0",
+        "0x4781f60",
+        "0x4786a90"
+      ]
+    },
+    {
+      "flow_id": "client110_growth_guide_subtype5_craft_fame",
+      "domain": "quests",
+      "title": "110CN 成长指南 [new equipped item] Subtype=5 非强化打造名望公式",
+      "sequence_summary": "DNF.exe 0x3c54ca4 switch(quest+0x4d0) -> Subtype 5 (0x3c5536f)：遍历 int_data 三元组 (slot, mode, threshold)，依次计算 fameA=CalcEquipmentFame(0x13fcdf0, bOnlyBase=0, bSkipOption=1)、fameB=CalcEquipmentFame(bOnlyBase=1, bSkipOption=1)、upgradeFame=0x13fefa0(强化/增幅/锻造名望)；mode==0 取 fameA，mode==1 取 fameB，mode==2 取 fameA - upgradeFame - fameB = 附魔名望 + 装备镶嵌徽章名望 + 融合贴膜名望。",
+      "pitfalls": "1) 客户端对 Subtype 5 mode==2 (如 Q21933/Q21895/Q22491) 并非只算纯附魔名望，装备已融合巴卡尔/军团/幽暗岛贴膜(+350..+700)或镶嵌徽章均计入阈值，服务端若仅算纯附魔会导致全服穿贴膜角色每次进城/换装狂发 C33 全部被拒；2) Client110FameCatalog.ReadEnchantmentFameStages 须同时识别 `enchant`、`title enchant`、`creature enchant`，并对少数闭合标签顺序写反的旧卡(如 10342974)保持兼容。",
+      "verified_source": "DNF.exe 静态反汇编 0x143c5536f..0x1413fd852 + 云服 2026-12-10 日志(146x C33 拒绝) + Client110FameCatalog.cs / LocalGrowthGuideEquipmentRules.cs / Client110CloudLogFixesTests.cs",
+      "related_opcodes": [
+        "C33",
+        "ACK33",
+        "N561"
+      ],
+      "related_rvas": [
+        "0x3c54ca4",
+        "0x3c5536f",
+        "0x13fcdf0",
+        "0x13fd130",
+        "0x13fefa0",
+        "0x462fc30",
+        "0x447a730",
+        "0x5dad0a0"
+      ]
+    },
+    {
+      "flow_id": "client110_emergency_cube_shop_and_dungeon_loading_quest",
+      "domain": "commerce",
+      "title": "110CN 应急晶块商店(Npc=0,Shop=280)、副本Loading自动C31与剧情过场层清图收据",
+      "sequence_summary": "1) ItemShop/emergency_cube_shop.shp (Shop=280, 无[NPC]字段，C21 发 Npc=0) 在 110CN 副本内战斗/非清房态及城镇均可购买 3033..3037 晶块，单价按 [price]/[value] * [pricing penalty](1.5)；2) 110CN 副本结算态下，带 [unlimited waste] + [quick slot auto use item] 的无尽药水(如 490714196，Client110ClientEffect && PreserveStack)每 60s 自动发 C44，结算态须放行；3) 110CN 进安徒恩等讨伐本 Loading 阶段客户端会自动发 C31 接取副本关联任务(如 2683/13200)，须对 LocalQuestAcceptCommand 放行 Loading 态；4) 110CN 剧情本(Client110RelaxedStory，如 100003399 均衡仲裁者 Q21115)在 Boss 过场层(100009779)提交真实清房死亡收据时，RequireCommittedRoomClear 须同时核验本房与过场层已提交清房收据。",
+      "pitfalls": "1) 3033..3036 彩色小晶块 PVF 无 [price] 字段只有 [value] 40，直接走 GoldPrice 会抛异常；2) 副本内点击应急晶块商店通常发生在战斗未清房时，不能仅用 CurrentRoom(要求已清房)，须走 LoadedRoom；3) 110CN 带 [set disjoint instance type] 的光环/装扮礼盒(如 490026614 -> 401590167) 须在 LocalGiftBoxes.RequireRestrictedEquipment 放行 Client110Verified 特殊物品。",
+      "verified_source": "云服 2026-12-10 日志 + 110CN Script.pvf (emergency_cube_shop.shp / chn_490714196.stk / Arbitrator_scenario_timegate.dgn / daily_Anton_upgrade_01.qst) + Client110CloudLogFixesTests.cs",
+      "related_opcodes": [
+        "C21",
+        "C44",
+        "C31",
+        "C33",
+        "C34",
+        "C160"
+      ],
+      "related_rvas": [
+        "0x39b8e80"
+      ]
+    },
+    {
+      "flow_id": "client110_ozma_board_c2061_and_raid_c12_c72",
+      "domain": "raid",
+      "title": "110CN 攻坚团本单人分队 C12(Variant 2)、奥兹玛棋盘跨图 C2061 与团本/黑鸦流放 C72 撤退预查询",
+      "sequence_summary": "1) 攻坚队 C661 创建分队下发 N581 后，110CN 客户端 0x39b8e80 自动发送 57~61B Variant 2 C12（含 0x832e0b8 本地化标题、Capacity=4/8、8×U8(7) SlotRoleConfig、TailMarker=-1），Client110PartyPackets.ReadCreate110 还原 options=7，LocalRaidRecruiting.Parties 在 RelaxedClient110Title 下兼容本地化队名与 4/8 容量；2) 奥兹玛一阶段 15 张棋盘图(100000592..100000606)在 110CN Script.pvf 均声明 [direct move keep state]，出口房 DTD [warp object](如 490013019)触发 0x58efb00 发送 45B C2061 而非 100 级 C72(Option=1)，LocalRaidSharedModule 原子串联 Return -> Select(DungeonId) -> Enter 并回 ACK2061([1]) + 准备头 + N5 + DirectMoveN27 + Scene110；3) 团本与黑鸦/流放点击撤退按钮先发 3B C72 [2, 2, 0] 撤退预查询，须走 ReadExit110 与 ExitRejected110(3B)。",
+      "pitfalls": "1) 奥兹玛一阶段 C2061 若不回 ACK2061([1])，客户端 5000ms 防抖锁不会释放；2) 黑鸦/流放与六大团本在 Client110Bridge 下若仍调 100 级 LocalDungeonPackets.ReadExit(仅读 2B)，收到 3B C72 [2,2,0] 会抛 ProtocolException 踢掉玩家；3) 特殊频道/团本/未央/常规 100 级深渊准入豁免只得在服务端规则层开启 relaxedClient110 / IsClient110，严禁向 N342 伪造真实存在于 quests.All 的任务 ID(如 8718/8721/12167/12312/12422)，以免阻断玩家任务手册手动接取 C31。",
+      "verified_source": "DNF.exe RVA 0x39b8e80 / 0x58efb00 + 110CN Script.pvf (ozma raid 100000592..606) + Client110PartyPackets.cs / LocalRaidSharedModule.cs / LocalBlackExileModule.cs",
+      "related_opcodes": [
+        "C12",
+        "N581",
+        "C2061",
+        "ACK2061",
+        "C72",
+        "ACK72",
+        "N27",
+        "N342"
+      ],
+      "related_rvas": [
+        "0x39a5c80",
+        "0x39b8e80",
+        "0x58efb00"
+      ]
+    },
+    {
+      "flow_id": "client110_level100_equipment_craft_opcode_shift_and_188b_order",
+      "domain": "equipment_craft",
+      "title": "110CN 百级毕业装备打造 Opcode 顺移表、ACK1734 涨 10B 与 188B 容器同步包序铁律",
+      "sequence_summary": "1) 保持原 Opcode 不变：C1734(改造 9B)、C1847(希洛克转换 23B)、C1902(奥兹玛转换 25B)、C1854(黑鸦随机遴选 11B)、C1855(黑鸦应用遴选 6B)、C507 Action=136(工作服升级设计图 19B)；2) Opcode 顺移：100 级 C1908(神话转换) -> 110CN C1931(+23, 9B)，100 级 C1921(黑鸦自选最大) -> 110CN C1946(+25, 6B)，100 级 C1922(黑鸦属性继承) -> 110CN C1947(+25, 6B)；3) 全部上述 C2S 均走 slot=4 块加密，必须在 Client110PacketCodec.TrimKnownC2SPadding 登记精确逻辑字节数裁剪零填充。",
+      "pitfalls": "1) ACK1734(0x3fa4210) 直接 jmp 0x3fa2950(ACK80)，成功回包必须为 37B(含 10B VisualEffect10)且先发 ACK1734 后发 188B N14；2) 相反，C1847/C1902/C1931 的客户端 ACK 消费者(0x3f5ab20/0x3f5ad30/0x11882b0)会立即按 ResultSlot 从 g_Inven 取新装备，必须先发 188B N13 背包同步再发 ACK；3) C507 Action=136 的 ACK507(0x45736b0) 成功 8B、失败 10B(U8(0)+U16(err)+U8(0)+U16(0)+U32(0))，绝不可回通用 3B 失败包，且须先发 188B N13/N14 再发 ACK507。",
+      "verified_source": "DNF.exe RVA 0x468bec0/0x3fa4210/0x189b8d0/0x3f5ab20/0x18f6390/0x3f5ad30/0x13f85d0..0x13f8810/0x13f49e0..0x13f5590/0x11882b0/0x450d519/0x45736b0 + Client110FestivalItemsModule.EquipmentCraft.cs / ItemActions.cs",
+      "related_opcodes": [
+        "C507",
+        "ACK507",
+        "C1734",
+        "ACK1734",
+        "C1847",
+        "ACK1847",
+        "C1854",
+        "ACK1854",
+        "C1855",
+        "ACK1855",
+        "C1856",
+        "C1902",
+        "ACK1902",
+        "C1931",
+        "ACK1931",
+        "C1946",
+        "ACK1946",
+        "C1947",
+        "ACK1947",
+        "N13",
+        "N14"
+      ],
+      "related_rvas": [
+        "0x468bec0",
+        "0x3fa4210",
+        "0x3fa2950",
+        "0x189b8d0",
+        "0x3f5ab20",
+        "0x18f6390",
+        "0x3f5ad30",
+        "0x13f85d0",
+        "0x13f49e0",
+        "0x13f8710",
+        "0x13f5350",
+        "0x13f86b0",
+        "0x13f5120",
+        "0x13f8810",
+        "0x13f5590",
+        "0x118731f",
+        "0x11882b0",
+        "0x450d519",
+        "0x45736b0"
+      ]
+    },
+    {
+      "flow_id": "bakal_retreat_and_death_return_revival_penalty_raw7c_20261210",
+      "domain": "bakal_legion",
+      "title": "巴卡尔撤退与死亡/团灭回城递增惩罚冷却(N578 Status.Raw7C)及 LocalDeathLifecycle 闭环",
+      "sequence_summary": "1) Script.pvf bakal.etc [REVIVAL TIME] 15 30 45 60 实为撤退/死亡回城营地复活等待冷却(15->30->45->60s 4档封顶)，绝非副本内按复活币(C41)冷却；2) 主动撤退(C2073/C42/C72 未通关战斗副本)或单人死亡/多人全队团灭 10s 到期回城(LocalDeathLifecycle -> HandleDungeonDeathReturnAsync)均递增记录成员 RetreatOrDeathPenaltyCount 与 RevivalPenaltyAvailableUnixSec，经 N578 Status.Raw7C([member+0x7c]) 同步全团及断线重连(C660)，驱动客户端 0x11fefb0 营地冷却锁与 0x120a5b2 大地图绿色倒计时；3) 冷却期内服务端 C2061 校验全小队成员并返回 ACK2061(error=10)+公告拦截；4) 指挥官技能《确保退路》C2071(4)、正殿 600s 战斗超时吹飞([KICK OUT DUNGEON NO PENALTY])、最后一击 100003165、已击破门将/三龙安全房回营与营地纯切换均免撤退惩罚；巴卡尔本体击杀进入最后一击或通关结算时清零全团 Raw7C。",
+      "pitfalls": "1) 严禁把 bakal.etc [REVIVAL TIME] 15/30/45/60s 错用到副本内 C41 复活币等待上（会大于 10s 死亡倒计时导致无法复活）；2) LocalDeathLifecycle 单人死亡到期与 TryExpireSharedPartyDeathAsync 全队团灭到期必须回调 HandleDungeonDeathReturnAsync，否则副本独占占用、正殿 600s N583、正殿侵蚀、三龙狂暴计时、保底币/药水与 Raw7C 均会断链；3) 《确保退路》C2071(4) 与正殿 600s 吹飞只记正殿侵蚀 Pairs(1, expire)，绝不可记 Raw7C；4) C42/C72 在 PropagateLeaderDungeonExitToFollowersAsync 校验 party.ActiveDungeonId==exitedDungeonId 后清零 ActiveDungeonId，保证与后续 HandleCampAreaSyncObservedAsync 天然幂等不重复计次。",
+      "verified_source": "110CN DNF.exe mapped.bin 反汇编 + Script.pvf bakal.etc + Client110BakalRaidModule*.cs + LocalDeathLifecycle.cs + Program.Services.cs + Client110BakalBuffAndStabilityTests (72/72 PASS)",
+      "related_opcodes": [
+        "N578",
+        "C2061",
+        "ACK2061",
+        "C2073",
+        "C2071",
+        "C40",
+        "C41",
+        "C42",
+        "C72",
+        "N583",
+        "N571",
+        "N2293",
+        "N2299",
+        "C660"
+      ],
+      "related_rvas": [
+        "0x11fefb0",
+        "0x11ff053",
+        "0x120a5b2",
+        "0x30d8ec0",
+        "0x15f3135",
+        "0x39a3c94"
+      ]
+    },
+    {
+      "flow_id": "legion_individual_move_and_prebakal_party_room_sync",
+      "domain": "bakal_legion",
+      "title": "军团本独立切房(金龙/四小龙/次元回廊)与机械崛起开战多人过房铁律",
+      "sequence_summary": "1) 伊斯大陆四小龙(100002985..2988)与次元回廊5图(100003180..3200) PVF 声明 [individual map movement] 1，客户端 0x49fd47d 允许非队长单人发 C45；服务端在 Client110LegionPreBakalModule.TryHandleManagedPartyMoveRoomAsync 仅推进发起者房间并按成员各自的 CreatedRoomsBySession 判定 CreateRoom，向本人发 ACK45+N29(moverSlot,18B ext)+N36，向其余在线队友仅发 N29(moverSlot,按队友去重CreateRoom,18B ext)+5B N30(清0x14b4d0ec1锁)，绝不提交队友 LocalDungeonMoveCommand；2) 机械崛起：开战(100003219)与幽暗岛无 [individual map movement]，属全队同步切房(仅Host队长0x49fd4bd发C45)：MirrorMonsterDeathToPartyPeersAsync 须向同房队友下发9B空掉落 N38，C45切房双方 N29 均使用各自物理槽位并透传18B RoomExtension，同步前补齐滞后队友旧房 ClearedRooms，LoadReplay 对军团/开战/巴卡尔统一补发5B N30解锁，撤退重进 C15 在 N27 之前向队长注入队友 N2(Mode0+PeerMode1)+全队N3+N26 Host。",
+      "pitfalls": "1) 严禁对 [individual map movement] 军团本调 MirrorRoomMoveToPartyPeersAsync 或发 recipientSlot=member.Slot/0xFF 的 N29，否则单人进机制房会把队友一并拉过门或回初始房拉回全队；2) 严禁对队友已建房重复发 CreateRoom=1(触发 0x46be050 覆写崩溃)，且异人 N29 后必跟 5B N30 清零 0x14b4d0ec1；3) 开战 100003219 无 [move map even enemy]，MirrorMonsterDeathToPartyPeersAsync 漏发 N38 会导致 Host 队长侧 0x39f14cc 判有活怪不开门；4) 队员 Loading 期间被先到 C39/C45 提前推进 Loaded 后真实 C37 落入 LoadReplay 若不补 5B N30，全局锁 0x14b4d0ec1 永不解锁卡死全队过门。",
+      "verified_source": "DNF.exe 110CN 静态反汇编(0x3fc0420..0x3fc0bd3/0x49fd109..0x49fd4e9/0x39f13f0..0x39f1950/0x4a01280..0x4a013da) + Script.pvf(100002987/100003219) + Client110LegionPreBakalModule.cs + Client110DungeonModule.Flow.cs + Client110LegionPreBakalTests Case 33/34",
+      "related_opcodes": [
+        "C15",
+        "C16",
+        "C37",
+        "C39",
+        "C45",
+        "ACK45",
+        "N2",
+        "N3",
+        "N26",
+        "N27",
+        "N29",
+        "N30",
+        "N36",
+        "N38"
+      ],
+      "related_rvas": [
+        "0x39f13f0",
+        "0x39f14cc",
+        "0x3fbf740",
+        "0x3fbf77f",
+        "0x3fc071e",
+        "0x3fc0735",
+        "0x3fb8502",
+        "0x46be050",
+        "0x46d0880",
+        "0x49fd47d",
+        "0x49fd4bd",
+        "0x4a00da0",
+        "0x4a01740"
+      ]
+    },
+    {
+      "flow_id": "weiyang_party_peer_mode1_and_shared_death_recovery",
+      "domain": "weiyang_party",
+      "title": "110CN 未央组队队友可见性(N2 PeerMode1早于N27)、共享死亡收据位图恢复与免疲劳策略",
+      "sequence_summary": "1) LocalWeiyangModule.ProjectAdmissionAsync 在 SendWeiyangEntryAsync 发出 N27 之前，为 roster>=2 的每位队友补发 Client110Mode0 + Client110PeerMode1; 2) LocalPartyDungeonCoordinator 在生成 canonical 时将所有同 RunId 成员 DeadActors 取并集并写入 cohort，Project() 同步保留同 RunId 并集; 3) LocalDungeonCombatExecutor 对共享组队副本(GuildParty/IsSharedCombatRun)在 !DeadActors.Contains(actor) 且永久收据 prior.Input==input 时补回位图并返回 Replay(Apply=true); 4) LocalWeiyangEntryRules.Freeze 取消 MinimumFatigue 门槛并按 cost=0 结算疲劳，RequireCommitted 同时接受旧扣费与零消耗回执",
+      "pitfalls": "绝不对自己下发 PeerMode1(110CN Mode1在磨损槽为空时会清空自己38个已穿戴部位); Coordinator 必须在生成 canonical 时一并取全员 DeadActors 并集，否则仅在 Project() 取并集会导致成员 Run 与 cohort.Run 在下一条指令的 SameProjection/SameGuildWorld(DeadActors.SetEquals) 校验中报分歧拒单; 单人 run 保持严格 Rejected 契约不走共享收据位图恢复分支",
+      "verified_source": "LocalWeiyangModule.cs, LocalDungeonCombat.Executor.cs, LocalPartyDungeonCoordinator.cs, LocalWeiyangEntry.cs, Client110HostWeiyangTests.cs"
+    },
+    {
+      "flow_id": "town_selector_return_visibility_and_realtime_motion",
+      "domain": "entry_assets",
+      "title": "110CN 选图退出/回城落地同屏重投影与城镇实时移动广播(N22/N546+中途无盘更新)",
+      "sequence_summary": "1) 组队 C15 打开选图(N27)后 C132 退出或副本回城(N23+N24仅自己)并挂起 LocalTownRecovery; 2) 客户端落地发首条 C35/C623 经 TownRecoveryHandler 解除 LocalTownRecovery 时，外层 Client110SocialModule.VisibilityHandler 检测到 recoveredToTown==true 立即触发双向同屏重建(普通城镇 N2 Mode0 + N24 TownSnapshot，特殊大厅 N2 Mode0 + N23 Area); 3) 普通城镇移动 C35 透传真实 (grid,speed) 广播 9B N22，C623 透传完整 13B 广播 15B 原生 N546; 4) 110CN 普通城镇中途走步(grid!=5) 通过 SkipTransientPersistence=true 仅更新会话内存 LocalTownLivePosition 不阻塞写 MySQL，停步(grid==5)/范围任务/切区/离场照常持久化",
+      "pitfalls": "1) 绝不能将未落盘坐标写入 LocalAccountSnapshot(会导致后续资产/装备事务 SameAccountFacts 校验失败)，必须独立存 LocalTownLivePosition 并在 CaptureReady 叠加; 2) N22/N546 严禁硬编码 speed=100 或将静态朝向 character.Direction 填入 grid(1..9); 3) recoveredToTown 分支即使在边界忽略结果下也须放行双向重投影",
+      "verified_source": "DNF.exe RVA 0x400f500/0x400f9c0 + Client110SocialModule.cs + LocalEntry.cs + Client110HostM5Tests.cs",
+      "related_rvas": [
+        "0x400f500",
+        "0x400f9c0"
+      ]
+    },
+    {
+      "flow_id": "cargo-batch-move-ack19-0x11-lock-rule",
+      "domain": "inventory",
+      "title": "110CN金库一键转移与邮箱锁死全链路(ACK19=0x11铁律)",
+      "sequence_summary": "ConfirmDialog_OnOk(0x3714c00)->CollectStackableMoves(0x468cf40)->每50ms SendNext(0x4697680)压入type=4锁并发C19->服务端MoveHandler成功回ACK19(溢出/改写槽位紧跟补发188B N14), 拒绝必须回MoveRejected110(errorCode=0x11)->RecvAck19_FailBranch(0x3f8caa6)在0x143f8cb0c命中0x11后调0x46775b0解锁",
+      "pitfalls": "1) 110CN C19拒绝绝不可回100级错误码4, 否则事务锁永久泄漏导致后续一键转移静默跳过且邮箱C95弹请关闭正在使用的其它窗口; 2) 跨容器堆叠应允许未加锁源并入已加安全锁/整理锁的同名目标并保留目标锁状态; 3) 跨槽溢出拆堆(move.Count!=command.Count)时ACK19仅描述首槽, 必须补发受影响槽位188B N14.",
+      "verified_source": "DNF.exe反汇编 + 云服4d6572c3/e56fd089日志 + Client110AssetsSkillsModule.cs",
+      "related_opcodes": [
+        "C19",
+        "ACK19",
+        "N14",
+        "C95"
+      ],
+      "related_rvas": [
+        "0x3714c00",
+        "0x468cf40",
+        "0x4697680",
+        "0x3f8caa6",
+        "0x46775b0",
+        "0x467d140",
+        "0x4af7b80"
+      ]
+    },
+    {
+      "flow_id": "miracle-sewing-machine-490712829-c208",
+      "domain": "mall",
+      "title": "110CN奇迹缝纫机(490712829)与奇迹线团(490712830)抽取闭环",
+      "sequence_summary": "右键490712829(0x457a61e->0xfb)打开缝纫机UI(不依赖N108)->点击抽取(0x1ef72c0)发5B C208(mode=0,sewingSlot,threadSlot)->服务端LocalSewingMachineExecutor扣1缝纫机+2线团按[grouped random box info]四组(S:1.5%/A:4%/B:30%/D:64.5%)抽取, S/A入背包List=0, B/D入装扮栏List=1->回188B ACK208触发UI 0x8e6展示并刷新N13/N14",
+      "pitfalls": "1) DNF.exe 12处硬编码490712829, 仅最新期支持完整原生UI与0x8e6结果弹窗; 2) 需清除490712829/490712830及S/A组49个套装礼盒的2023-05-25过期时间; 3) 达芙妮拆解etc/avatardismantle.etc原生即产490712830.",
+      "verified_source": "DNF.exe反汇编 + Script.pvf chn_490712829.stk + LocalSewingMachine.cs + Client110SewingMachineCatalog.cs",
+      "related_opcodes": [
+        "C208",
+        "ACK208",
+        "N13",
+        "N14",
+        "C64"
+      ],
+      "related_rvas": [
+        "0x1ef72c0",
+        "0x1ef7f10",
+        "0x3f630a0",
+        "0x3f63360",
+        "0x3f6351b",
+        "0x4572498",
+        "0x457a61e"
       ]
     }
   ]

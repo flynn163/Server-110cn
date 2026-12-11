@@ -1,0 +1,25 @@
+{
+  "domain": "背包装备与喂养",
+  "packets": [
+    {
+      "direction": "C2S",
+      "opcode": 26,
+      "transport": "game",
+      "name_cn": "装备分解",
+      "name_en": "ENUM_CMDPACKET_DISJOINT_ITEM",
+      "crypto_slot": 12,
+      "block_size": 16,
+      "expects_ack": 1,
+      "logical_len": "8 + 2*count (1..56)",
+      "wire_layout": "U8(list) + U16(tool) + U32(npc) + U8(count) + U16(slot)[count]",
+      "client_rvas": [
+        "0x46963c0",
+        "0x46964c0"
+      ],
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.DisassembleHandler",
+      "notes": "110CN 实包为 50B，list=7、NPC 100001747、21 个槽位 160..180。NPC 分解仅接 160..215 中已持有且有已验证配方的宠物装备。成功后按已提交库存刷新 N13(list=7)。",
+      "verified_source": "110CN decoded C26 frame from 2026-12-10 cloud audit; current 110CN PVF and transaction regression"
+    }
+  ]
+}

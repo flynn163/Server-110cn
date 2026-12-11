@@ -215,9 +215,13 @@ public sealed partial class LocalRaidRecruiting
             ||!LocalRaidLobbyRules.IsWaitingPoint(channel.Position,rules,raid.Mode))
             return Reject(state,actor,"Automatic C12 requires the real single-member assigned party in its waiting area");
         var expected=PartyTitle(party.GroupNumber);
-        if(request.KindRaw!=0||request.TitleStyle!=0||request.Capacity!=4||request.Dungeon!=uint.MaxValue||request.Difficulty!=5
+        bool validCapacity=request.RelaxedClient110Title?request.Capacity is 4 or 8:request.Capacity==4;
+        bool validTitle=request.RelaxedClient110Title
+            ?!request.TitleBytes.IsDefault&&request.TitleBytes.Length is >0 and <=128
+            :!request.TitleBytes.IsDefault&&request.TitleBytes.AsSpan().SequenceEqual(expected.AsSpan());
+        if(request.KindRaw!=0||request.TitleStyle!=0||!validCapacity||request.Dungeon!=uint.MaxValue||request.Difficulty!=5
             ||request.DetailRaw6!=0||request.DetailRaw8!=0||request.SemiRaidType!=0||request.SemiRaidMode!=0||request.OptionsRaw!=7
-            ||request.TitleBytes.IsDefault||!request.TitleBytes.AsSpan().SequenceEqual(expected.AsSpan())
+            ||!validTitle
             ||!party.TitleBytes.AsSpan().SequenceEqual(expected.AsSpan())||party.DungeonIndex!=uint.MaxValue||party.Difficulty!=5)
             return Reject(state,actor,"Automatic C12 differs from the complete native single-member shape");
         return Effect(state,null,LocalRaidRecruitStatus.PartyReplay,actor,raid);

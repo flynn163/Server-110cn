@@ -23,9 +23,16 @@ internal sealed partial class TownRouteCatalog
     private static bool HasActiveAirshipRoomMenu(Snapshot snapshot, AreaKey source, LocalCharacter? character, bool relaxedQuestGates = false)
     {
         if (character is null || source != new AreaKey(76, 0)
-            || !snapshot.Maps[snapshot.Areas[Home].Path].Routes.TryGetValue(source, out var roomRoute)
-            || !roomRoute.Allows(character.Level, character, relaxedQuestGates)
             || snapshot.Phases[source.Town].Any(rule => rule.Kind is not ("completed quest" or "by event" or "depend townarea event"))) return false;
+        var room = snapshot.Maps[snapshot.Areas[Home].Path];
+        // 110CN's shared room imports Gate_Seria instead of declaring a static
+        // destination for every region. Its prepared exit retains the same
+        // captain-menu return origin; older rooms still require their own row.
+        bool roomExit = room.UsesImportedRoomExit
+            ? snapshot.Areas[Home].Permission.Allows(character.Level, character, relaxedQuestGates)
+            : room.Routes.TryGetValue(source, out var roomRoute)
+                && roomRoute.Allows(character.Level, character, relaxedQuestGates);
+        if (!roomExit) return false;
         return EffectiveMaps(snapshot, snapshot.Areas[source], character).All(path =>
             snapshot.Maps.TryGetValue(path, out var map) && map.AirshipRoomMenu);
     }

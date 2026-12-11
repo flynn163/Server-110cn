@@ -151,7 +151,7 @@ internal sealed partial class LocalMainlineDungeonCatalog
         // and maze graph even when the archive itself is the same.
         uint[] exclusions=legacy.Order().ToArray();
         byte[] identity=isClient110
-            ?JsonSerializer.SerializeToUtf8Bytes(new {Version="110v16",Quests=questRows,Legacy=exclusions,
+            ?JsonSerializer.SerializeToUtf8Bytes(new {Version="110v17",Quests=questRows,Legacy=exclusions,
                 ExistingQuestMazes=existingQuestMazes?.Order().ToArray()},SnapshotJson)
             :JsonSerializer.SerializeToUtf8Bytes(new {Version="100v1",Quests=questRows,Legacy=exclusions},SnapshotJson);
         string key=Convert.ToHexString(SHA256.HashData(identity));
@@ -212,6 +212,7 @@ internal sealed partial class LocalMainlineDungeonCatalog
         IncludeWeiyangIntroduction(worldTexts,quests,mainline,mainlineQuests);
         IncludeMissionCollectionSources(worldTexts,quests,mainline,mainlineQuests);
         IncludeKunlun(worldTexts,mainline);
+        if(isClient110)IncludeClient110LukeNormal(worldTexts,dungeons.Entries,mainline);
         mainline.ExceptWith(legacy);
         if(mainline.Count==0)return new(ImmutableDictionary<int,ImmutableArray<LocalDungeonCatalog.SelectorRow>>.Empty,[],[],[],[]);
         // Native [is clear quest] selector rows are the region's post-clear repeatable loop
@@ -234,6 +235,13 @@ internal sealed partial class LocalMainlineDungeonCatalog
         if(!worlds.TryGetValue(30,out string? world))return;
         foreach(var row in LocalDungeonCatalog.ParseSkySelector(world))
             if(row.Dungeon is >=3200 and <=3202&&!row.InProgress&&row.Quest==-1)
+                destinations.Add(row.Dungeon);
+    }
+    private static void IncludeClient110LukeNormal(IReadOnlyDictionary<int,string> worlds,IReadOnlyDictionary<long,string> dungeonIndex,ISet<uint> destinations)
+    {
+        if(!worlds.TryGetValue(42,out string? world))return;
+        foreach(var row in LocalDungeonCatalog.ParseSkySelector(world,true))
+            if(row.Dungeon is >=5054 and <=5065&&!row.InProgress&&row.Quest==-1&&dungeonIndex.ContainsKey(row.Dungeon))
                 destinations.Add(row.Dungeon);
     }
     internal static void IncludeWisdomIntroduction(ILocalQuestCatalog quests,ISet<uint> destinations,ISet<ushort> connections)

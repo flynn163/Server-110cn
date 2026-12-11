@@ -42,6 +42,8 @@ public sealed record LocalRaidSharedReturnInput(LocalRaidSharedRunFence Fence,us
     public bool ConfirmedRetreat {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool AreaTransition {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public uint? ClearedBoardDestination {get;init;}
 }
 public sealed record LocalRaidSharedRunMember(LocalPlayerIdentity Identity,byte Slot,LocalRaidSharedMemberLife Life)
 {

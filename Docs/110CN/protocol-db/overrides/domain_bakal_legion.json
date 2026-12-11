@@ -14,7 +14,7 @@
       "server_status": "implemented",
       "server_handler": "Client110BakalRaidModule.Coordinator.Lobby.cs::HandleEntryCostAsync",
       "wire_layout": "U8(requestKindRaw) [1B]",
-      "notes": "与 100 级布局一致；收到后回 ACK650 并下发 N585 同步全团门票就绪状态。",
+      "notes": "团员 ACK650 后同步全团 N585；招募大厅未入团玩家 kind=0 在 C1353(mode=1) 查看有效招募团后仅向查询者发送 ACK650 + N585，无有效目标时仅回 ACK650 成功。",
       "verified_source": "spec-m0-bakal-raid.json / Client110BakalRaidPackets.cs / Client110BakalRaidModule.Coordinator.Lobby.cs"
     },
     {
@@ -366,8 +366,8 @@
       "server_status": "implemented",
       "server_handler": "Client110BakalRaidModule.Coordinator.Battle.cs::HandleRequestRaidInfoAsync",
       "wire_layout": "U8(mode) + U32(raidId) [5B，无 13B 哑头]",
-      "notes": "客户端收到 N578 后可能触发；服务端解码并静默记录，无独立 ACK。",
-      "verified_source": "Client110BakalRaidPackets.cs / Client110BakalRaidModule.Coordinator.Battle.cs"
+      "notes": "2026-12-10 巴卡尔未入团玩家在 152/0 查看招募团，实测 mode=1、raidId=22151169，紧接 C650(kind=0)。无独立 ACK，服务端绑定当前玩家选择及该招募团，仅供后续 C650 单播查询。",
+      "verified_source": "2026-12-10 14:09:53.339 UTC 110CN 服务端 Dispatch 日志 / Client110BakalRaidModule.Coordinator.Battle.cs"
     },
     {
       "transport": "game",
@@ -2154,6 +2154,16 @@
       "related_opcodes": ["N2", "N571", "N576", "N578", "N585", "C650", "C660", "C2120", "C21", "C95", "C160", "C510"],
       "related_rvas": ["0x39a7680", "0x39a7f20", "0x1d72490", "0x39a8190", "0x39af1d0", "0x39b0280"],
       "verified_source": "DNF.exe 静态反汇编(0x39a7680/0x39a7f20/0x39af1d0) + ServerS4A21 86版参考 + Client110BakalRaidModule + Client110BakalRaidTests Case 22"
+    },
+    {
+      "flow_id": "ozma_cleared_door_warp_110cn",
+      "domain": "raid_shared",
+      "title": "奥兹玛一阶段门图击破后返回第三区棋盘",
+      "sequence_summary": "普通模式 100000604 击破领主后，在出口地图 100002883 (4,0) 踩门发送 45B C2061，目标 100000602。服务端一次提交离开和新图入场，然后回复 ACK2061 和副本准备帧。",
+      "pitfalls": "源图已通关时合法出口不应产生撤退冷却。该边针对实际出口地图和棋盘目标；目标不可进入时保留原图。 目标 DGN 声明 direct move keep state，五项均为 0，因此此边 N27 以 01 01 开头。",
+      "related_opcodes": ["C2061", "ACK2061", "N27"],
+      "related_rvas": ["0x58efb00"],
+      "verified_source": "2026-12-10 13:48:48–13:49:14 UTC 110CN 服务端日志、110CN Phase1 Area_3 DGN、N27 (0x4002cf0) 掩码、LocalRaidOzmaModeRules.cs / LocalRaidRecruiting.Runtime.cs"
     }
   ]
 }

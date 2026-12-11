@@ -15,7 +15,7 @@
       "block_size": 8,
       "expects_ack": 1,
       "server_status": "implemented",
-      "notes": "实包 6 次均为 21304,-1,-1,0,-1,-1,0 和四字节零块尾补齐。附带字段业务语义未验证，不作持久化授权。 服务端仅接入已冻结资源的 Q21304；其他隐藏任务拒绝。资格、活动状态和账号唯一领取由既有任务 owner 与事务负责。",
+      "notes": "已观察 Q21304 和 Q21321。进城时的 Q21321 请求解码为 21321,-1,-1,0,-1,-1,0（28 字节）。两项均核对已登记的任务资源、前置和账号完成事实，附带字段不作授权。",
       "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVAs 0x3ebc347–0x3ebc3f4; frames-current.jsonl",
       "server_handler": "Client110QuestsCommerceModule.QuestHandler"
     },
@@ -31,7 +31,7 @@
       ],
       "crypto_slot": 8,
       "block_size": 8,
-      "notes": "处理器无论成败都读取 U32 questId 停止等待。错误码 18、282、352 有提示分支。ACK 自身不打开隐藏任务。 服务端仅接入已冻结资源的 Q21304；其他隐藏任务拒绝。资格、活动状态和账号唯一领取由既有任务 owner 与事务负责。",
+      "notes": "处理器无论成败都读取 U32 questId 停止等待。错误码 18、282、352 有提示分支。Q21304 和 Q21321 成功时先发 ACK876，随后以 N810 通知开启。",
       "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVAs 0x3f5f5f0–0x3f5f693, 0x3ebb600, 0x5a22930; existing Class1 ACK outer framing",
       "server_status": "implemented",
       "server_handler": "Client110QuestsCommerceModule.QuestHandler"
@@ -49,7 +49,7 @@
       ],
       "crypto_slot": 12,
       "block_size": 16,
-      "notes": "逐条把任务号交给客户端隐藏任务状态处理器。Q21304 首次成功 C876 先 ACK876 后 N810；重复接受按已有有界回复政策处理，已抑制重复不再投影 N810。登录从实际活动任务和匹配资源 hash 恢复 N810。Host 自动回归已验证 ACK876/N810 顺序；真实客户端界面与重登观察为 NOT_OBSERVED。",
+      "notes": "逐条把任务号交给客户端隐藏任务状态处理器。Q21304 和 Q21321 首次接取先 ACK876 后 N810；已抑制的重复接取不再投影 N810。重登按实际活动任务和匹配的资源摘要恢复 N810。",
       "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVAs 0x3fe2210–0x3fe2257, 0x3c2e6a0",
       "server_status": "implemented",
       "server_handler": "Client110QuestsCommerceModule"

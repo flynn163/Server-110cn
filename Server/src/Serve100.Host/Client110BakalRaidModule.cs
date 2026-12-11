@@ -78,7 +78,9 @@ public sealed record Client110BakalRaidOptions(
     uint EndingCardsSeconds = 20,
     Client110BakalAuctionCatalog? AuctionCatalog = null,
     Client110BakalMonsterBuffCatalog? MonsterBuffCatalog = null,
-    uint Phase2PublishTimeoutMs = 3000);
+    uint Phase2PublishTimeoutMs = 3000,
+    bool EnableRetreatPenaltyCooldown = true,
+    ImmutableArray<uint> RetreatPenaltySeconds = default);
 
 /// <summary>
 /// 110CN 机械崛起：巴卡尔攻坚战（RaidType=8, 频道 83, TownId=152）端到端 17 图大地图 + 翻牌 + 竞拍状态机模块。

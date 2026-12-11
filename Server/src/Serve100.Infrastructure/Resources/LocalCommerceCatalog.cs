@@ -147,6 +147,41 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
                         }
                 }
         }
+        if(isClient110&&_resources.TryResolve("itemshop",280) is {} emergencyCubePath)
+        {
+            string cubeShopScript=_resources.Text(emergencyCubePath);
+            if(CommerceResourceTexts.Section(cubeShopScript,"type").Trim()=="`[etc shop]`")
+            {
+                double penalty=1.5;
+                string penaltyText=CommerceResourceTexts.Section(cubeShopScript,"pricing penalty").Trim();
+                if(double.TryParse(penaltyText,NumberStyles.Float,CultureInfo.InvariantCulture,out double parsedPenalty)
+                    &&parsedPenalty is >0 and <=100)
+                    penalty=parsedPenalty;
+                var cubeIds=Regex.Matches(CommerceResourceTexts.Block(cubeShopScript,"item list"),@"\d+")
+                    .Select(m=>uint.Parse(m.Value,CultureInfo.InvariantCulture)).Distinct().ToArray();
+                int cubeJobLimit=_resources.BudgetPolicy.MaxJobId+1;
+                bool addedAny=false;
+                foreach(uint item in cubeIds)
+                {
+                    if(_resources.TryResolve("stackable",item) is not {} stkPath)continue;
+                    string def=_resources.Text(stkPath);
+                    string rawPrice=CommerceResourceTexts.Section(def,"price").Trim();
+                    if(rawPrice.Length==0)rawPrice=CommerceResourceTexts.Section(def,"value").Trim();
+                    if(!long.TryParse(rawPrice,NumberStyles.Integer,CultureInfo.InvariantCulture,out long basePrice)||basePrice<=0)
+                        continue;
+                    uint unitPrice=(uint)Math.Clamp((long)Math.Floor(basePrice*penalty),1,uint.MaxValue);
+                    var offer=new LocalNpcOffer(item,unitPrice,false);
+                    for(byte job=0;job<cubeJobLimit;job++)
+                    {
+                        _dungeonNpc[(0,280,job,item)]=offer;
+                        _npc[(0,280,job,item)]=offer;
+                    }
+                    supported.Add(item);
+                    addedAny=true;
+                }
+                if(addedAny)_dungeonShops.Add((0,280));
+            }
+        }
         var cashCatalog=new LocalPvfCashShopCatalog(_resources);
         foreach(uint commodity in cashCatalog.Commodities)
         {
@@ -468,6 +503,8 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
         Ready();
         if(shop==uint.MaxValue && ValorTraceTrade is not null) return ResolveValorTraceMedal(character,npc,template);
         bool isClient110=_resources.BudgetPolicy.IsClient110;
+        if(isClient110&&npc==0&&shop==280&&_npc.TryGetValue((0,280,character.Job,template),out var emergencyOffer))
+            return emergencyOffer;
         uint effectiveNpc=isClient110&&npc==0&&shop!=0?ResolveShopOwnerNpc(shop):npc;
         var key=(effectiveNpc,shop,character.Job,template);
         if(_raidOffers.TryGetValue(key,out var raidOffer))return raidOffer;
@@ -546,6 +583,8 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
         if(npc is 100000277 or 400001123)
             return _oculusDungeonShops.Contains((dungeon.Id,npc,shop));
         if(!_dungeonShops.Contains((npc,shop)))return false;
+        // 110CN Emergency Cube Shop (ItemShop/emergency_cube_shop.shp, npc=0, shop=280) is available from any dungeon room.
+        if(_resources.BudgetPolicy.IsClient110&&npc==0&&shop==280)return true;
         if(room.NpcTemplates.Contains(npc))return true;
         // 110CN Code Name: Gae Bolg spawns the Repair Drone (100001968 / shop 100000784) dynamically in cleared stage rooms.
         if(_resources.BudgetPolicy.IsClient110&&npc==100001968u&&shop==100000784u
@@ -581,6 +620,23 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
         =>FindDisassembly(template,allowIndependent:false).Roll(random);
     public IReadOnlyDictionary<uint,uint> NpcDisassemblyRewards(uint template,Random? random=null)
         =>FindDisassembly(template,allowIndependent:true).Roll(random);
+    public IReadOnlyDictionary<uint,uint> PetArtifactDisassemblyRewards(LocalSpecialTemplate template)
+    {
+        Ready();
+        string? path=_resources.BudgetPolicy.IsClient110?_resources.TryResolve("equipment",template.TemplateId):null;
+        if(path is null || _resources.Hash(path)!=template.ResourceHash)
+            throw new InvalidDataException("Pet equipment disassembly resource does not match the saved source");
+        string text=_resources.Text(path);
+        var live=LocalPvfSpecialTemplates.ParseGift(template.TemplateId,text,template.ResourceHash,out _);
+        if(live.Kind!=LocalSpecialItemKind.PetArtifact || live.WornSlot!=template.WornSlot)
+            throw new InvalidDataException("Pet equipment disassembly resource type does not match the saved source");
+        var recipe=LocalDisassemblyRecipe.Parse(template.TemplateId,text,_disassemblyConfiguration.Value);
+        foreach(uint reward in recipe.OutputIds)
+            if(_resources.TryResolve("equipment",reward) is not null || _resources.TryResolve("stackable",reward) is null)
+                throw new InvalidDataException("Pet equipment disassembly reward is not stackable");
+        return recipe.Roll(null);
+    }
+
     public LocalProfessionalDisassemblyQuote QuoteProfessionalDisassembly(uint template,Random? random=null)
     {
         var recipe=FindDisassembly(template,allowIndependent:true);

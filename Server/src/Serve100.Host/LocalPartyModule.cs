@@ -322,7 +322,9 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
             await EnterUnknownForestWaitingAreaAsync(forest,context,packet.Sequence,CancellationToken.None);
         if(!change.Accepted&&transfer)
             await Notice(context,"队长可在城镇将队长交给同队的其他在线队员。",token);
-        if(!change.Accepted&&(packet.Opcode is 12 or 13 or 14||(context.Client110Bridge&&packet.Opcode is 10 or 11)))
+        if(!change.Accepted&&(packet.Opcode is 12 or 13 or 14||(context.Client110Bridge&&packet.Opcode is 10 or 11))
+            &&(packet.Opcode!=13||!LocalEntryModule.IsLateClient110PartyLeave(context,leave,
+                context.Session.Snapshot.Get<LocalAccountSnapshot>())))
             await Notice(context,PartyFailureMessage(packet.Opcode,change.Reason),token);
         return new("LocalParty"+change.Status,change.Reason);
     }
@@ -486,7 +488,10 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
                 return false;
             var fromPoint=VisiblePoint(source,a);
             var toPoint=VisiblePoint(destination,b);
-            if(!LocalTownVisibility.SharedArea(fromPoint,toPoint))return false;
+            if(!LocalTownVisibility.SharedArea(fromPoint,toPoint))
+                return bakalChannel&&bakalRaid is not null&&peer is not null
+                    &&bakalRaid.CanPreviewRecruitmentApplicant(context,peer,viewer,target)
+                    &&ResolveTargetPartyId(target)==partyId;
             if(bakalChannel&&bakalRaid is not null&&fromPoint.Area is >=2 and <byte.MaxValue-1)
             {
                 uint? viewerRaid=bakalRaid.TryGetRaidId(viewer.Session.Id);

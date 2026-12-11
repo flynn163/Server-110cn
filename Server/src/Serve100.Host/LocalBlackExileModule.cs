@@ -432,7 +432,7 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
                 37 or 45=>[0,4,0],
                 39=>BuildMonsterDeathRejected110(packet.Body),
                 41=>Client110DungeonPackets.ReviveRejected(),
-                72=>LocalDungeonSettlementPackets.ExitRejected(LocalDungeonSettlementPackets.ReadExit(packet.Body).Option),
+                72=>Client110DungeonPackets.ExitRejected110(Client110DungeonPackets.ReadExit110(packet.Body).Option),
                 _=>null
             };
         }
@@ -618,7 +618,7 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
             case 42:LocalEntryPackets.ReadEmptyRequest(packet.Body);return new LocalDungeonReturnCommand();
             case 132:LocalEntryPackets.ReadEmptyRequest(packet.Body);return new LocalDungeonSelectionReturnCommand();
             case 191:var control=LocalDungeonPackets.ReadSceneControl(packet.Body);return new LocalDungeonSceneControlCommand(control.State,control.Kind);
-            case 72:var exit=LocalDungeonSettlementPackets.ReadExit(packet.Body);return new LocalDungeonSettlementExitCommand(exit.Action,exit.Option,exit.CompleteBody);
+            case 72:var exit=client110Bridge?Client110DungeonPackets.ReadExit110(packet.Body):LocalDungeonSettlementPackets.ReadExit(packet.Body);return new LocalDungeonSettlementExitCommand(exit.Action,exit.Option,exit.CompleteBody);
             case 117:var boss=LocalDungeonSettlementPackets.ReadBossConfirmation(packet.Body);return new LocalDungeonBossConfirmationCommand(boss.Actor,boss.ReportedOwnerKey,boss.CompleteBody){Sequence=packet.Sequence};
             case 1645:LocalOculusPackets.ReadMovieCompleted(packet.Body);return new LocalOculusMovieCompletedCommand();
             default:throw new ProtocolException("Unregistered raid request");

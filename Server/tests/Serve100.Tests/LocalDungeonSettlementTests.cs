@@ -18,6 +18,7 @@ internal static partial class LocalDungeonSettlementTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("Special-card receipt templates retain historical inventory flag shapes across login",SpecialCardInventoryFlagHistory);
         yield return("Memory Land all six named kill orders reserve the surviving boss and hide its original spawn without shifting actors",MemoryLandRouteRules);
         yield return ("Storm card gold multiplier covers normal hidden scope zero overflow policy source and unchanged items cost",StormCardGoldRules);
         foreach(var test in ClearExperienceRuleCases())yield return test;

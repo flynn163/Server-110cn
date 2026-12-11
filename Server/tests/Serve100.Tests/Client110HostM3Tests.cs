@@ -60,6 +60,29 @@ public static class Client110HostM3Tests
         Check.Equal((byte)1, failure.Class);
         Check.Equal((ushort)876, failure.Opcode);
         Check.Equal("00120038530000", Convert.ToHexString(failure.Body));
+
+        harness.ClearSent();
+        harness.HiddenQuestRejected = false;
+        byte[] auraRequest = Convert.FromHexString("49530000FFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFF00000000");
+        var aura = await harness.DispatchAsync(876, auraRequest, seq: 77);
+        Check.Equal("Client110QuestsAccepted", aura.Outcome);
+        Check.True(harness.LastCommand is LocalQuestAcceptCommand { Id: 21321, OpenHidden: true });
+        Check.Equal("0149530000", Convert.ToHexString(harness.Sent[0].Body));
+        Check.Equal((ushort)810, harness.Sent[1].Opcode);
+        Check.Equal("0100000049530000", Convert.ToHexString(harness.Sent[1].Body));
+
+        harness.ClearSent();
+        BinaryPrimitives.WriteUInt32LittleEndian(auraRequest, 0x00015349);
+        Check.Equal("Client110QuestsRejected", (await harness.DispatchAsync(876, auraRequest, seq: 78)).Outcome);
+        Check.Equal("00120049530100", Convert.ToHexString(harness.Sent.Single().Body));
+
+        var saved = ImmutableDictionary<ushort, LocalActiveQuest>.Empty
+            .Add(21321, new LocalActiveQuest("B337C020B28A103DB1485648FC10DA28A279BE5AEB878D18769EF55A0B267AF8", [1u], []))
+            .Add(21304, new LocalActiveQuest(SampleHash, [1u], []));
+        await using var returning = await Harness.CreateAsync(LocalEntryPhase.TownReady, activeQuests: saved);
+        await returning.DispatchAsync(143, [], seq: 79);
+        var restored = returning.Sent.Single(p => p.Class == 0 && p.Opcode == 810);
+        Check.Equal("0100000049530000", Convert.ToHexString(restored.Body));
     }
 
     private static async Task QuestPetProjection()

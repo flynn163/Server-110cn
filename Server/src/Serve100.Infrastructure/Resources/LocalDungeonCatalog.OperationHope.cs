@@ -9,8 +9,8 @@ namespace Serve100.Infrastructure.Resources;
 
 public sealed partial class LocalDungeonCatalog
 {
-    private static bool OperationHopeUnlocked(LocalCharacter character)=>character.Gameplay.Initialized
-        &&character.Gameplay.Quests.Cleared.GetValueOrDefault(LocalOperationHopeLayout.UnlockQuest)!=0;
+    private bool OperationHopeUnlocked(LocalCharacter character)=>character.Gameplay.Initialized
+        &&(IsClient110||character.Gameplay.Quests.Cleared.GetValueOrDefault(LocalOperationHopeLayout.UnlockQuest)!=0);
 
     internal static bool IsOperationHopeSelector(string text,bool isClient110)
     {

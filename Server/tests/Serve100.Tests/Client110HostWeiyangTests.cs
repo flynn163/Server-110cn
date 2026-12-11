@@ -49,6 +49,8 @@ public static class Client110HostWeiyangTests
             SettlementClosureBuff145PartyFundingAndSharedCombatWorkEndToEnd);
         yield return ("110CN Weiyang story 8720 (400000186/400000708) accepts player Thunder Cloud kill & unattributed cinematic destroy while keeping 100-cap strict",
             WeiyangStory8720BacktickMeBindingAndThunderCloudKillSettle);
+        yield return ("110CN party Weiyang emits peer N2 Mode0+PeerMode1 before N27, recovers shared lagging DeadActors receipt, and allows 0-fatigue admission",
+            PartyWeiyangPeerMode1BeforeN27SharedDeathReceiptRecoveryAndZeroFatigue);
     }
 
     public static async Task RunAsync()
@@ -1060,6 +1062,13 @@ public static class Client110HostWeiyangTests
                     new LocalAssetsOutcome(LocalAssetsStatus.Sorted, acc, assets)));
             }
 
+            if (command is LocalAutomaticAwakeningRecoverCommand)
+            {
+                var acc = context.Snapshot.Get<LocalAccountSnapshot>()!;
+                return ValueTask.FromResult(new CommandEffect("Gameplay",
+                    new LocalGameplayOutcome(LocalGameplayStatus.Unchanged, acc, null)));
+            }
+
             throw new InvalidOperationException("Unhandled synthetic command: " + command.GetType().Name);
         }
     }
@@ -1273,9 +1282,10 @@ public static class Client110HostWeiyangTests
         Check.Throws<InvalidDataException>(() => LocalWeiyangEntryRules.Plan(
             ch69Acc, enterAssets, 0, ImmutableArray.Create(enterBody), boxCatalog, boxCatalog, boxCatalog, boxCatalog,
             runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: false));
-        Check.Throws<InvalidDataException>(() => LocalWeiyangEntryRules.Plan(
+        var relaxedNo8718Plan = LocalWeiyangEntryRules.Plan(
             ch69Acc, enterAssets, 0, ImmutableArray.Create(enterBody), boxCatalog, boxCatalog, boxCatalog, boxCatalog,
-            runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: true));
+            runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: true);
+        LocalWeiyangEntryRules.Validate(ch69Acc, enterAssets, relaxedNo8718Plan, boxCatalog, boxCatalog, boxCatalog, boxCatalog);
         var entryPlan = LocalWeiyangEntryRules.Plan(
             ch69AccCleared8718, enterAssets, 0, ImmutableArray.Create(enterBody), boxCatalog, boxCatalog, boxCatalog, boxCatalog,
             runId, 1234u, now, _ => 0, entrance, relaxedClient110Admission: true);
@@ -1849,5 +1859,207 @@ public static class Client110HostWeiyangTests
         }
 
         return Task.CompletedTask;
+    }
+
+    // -------------------------------------------------------------------------
+    // Case 12: Party Weiyang peer N2 Mode0+PeerMode1 before N27, shared death receipt recovery, and 0-fatigue admission
+    // -------------------------------------------------------------------------
+
+    private static async Task PartyWeiyangPeerMode1BeforeN27SharedDeathReceiptRecoveryAndZeroFatigue()
+    {
+        var compass = MakeCompass(slot: 3, native10: 12);
+        var wornWeapon = MakeWornWeapon(slot: 12);
+
+        // 1) Party Weiyang admission must project peer N2 Mode0 + Client110PeerMode1 BEFORE N27 (and never own PeerMode1 before N27).
+        await using var leader = await SessionHarness.CreateAsync(
+            phase: LocalEntryPhase.TownReady,
+            channel: new LocalChannelState(LocalChannelKind.SpecialLobby, true, new(126, 2, 500, 330, 5))
+            {
+                SpecialChannelId = 69,
+                RelaxedClient110Admission = true
+            },
+            items: [compass],
+            worn: [wornWeapon],
+            client110Bridge: true,
+            channelId: 69);
+        await using var follower = await SessionHarness.CreateAsync(
+            phase: LocalEntryPhase.TownReady,
+            channel: new LocalChannelState(LocalChannelKind.SpecialLobby, true, new(126, 2, 500, 330, 5))
+            {
+                SpecialChannelId = 69,
+                RelaxedClient110Admission = true
+            },
+            items: [],
+            worn: [wornWeapon],
+            client110Bridge: true,
+            channelId: 69);
+
+        var leaderAcc = leader.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+        var followerAcc = follower.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+        var leaderChar = leaderAcc.Selected!;
+        var followerChar = followerAcc.Selected! with { Id = 2, Name = "WeiyangPeer" };
+        var followerAcc2 = followerAcc with { Selected = followerChar, Characters = [followerChar] };
+        await follower.PublishAsync(followerAcc2);
+
+        var leaderId = new LocalPartyIdentity(leader.Session, leaderAcc.Account, leaderAcc.OwnerGuid, leaderAcc.Epoch, leaderChar.Id, 0, 69)
+        {
+            RaidChannel = 69
+        };
+        var followerId = new LocalPartyIdentity(follower.Session, followerAcc2.Account, followerAcc2.OwnerGuid, followerAcc2.Epoch, followerChar.Id, 0, 69)
+        {
+            RaidChannel = 69
+        };
+        var roster = new LocalPartyRoster(
+            Id: 1,
+            Generation: Guid.NewGuid(),
+            Version: 1,
+            Leader: leader.Session.Id,
+            Settings: LocalPartyPreferences.Default,
+            Members: [new(leaderId, 0), new(followerId, 1)]);
+
+        var leaderAssets = leader.Session.Snapshot.Get<LocalAssetsSnapshot>()!;
+        var partyRun = MakeWeiyangRun(leaderAcc, compass, common: 5, followers: 1, loading: true) with
+        {
+            PartyMemberCount = 2,
+            PartyCombatMembers = [leaderChar.Id, followerChar.Id],
+            PartyCombatSlots = [0, 1]
+        };
+        var admittedOutcome = new LocalWeiyangDungeonOutcome(
+            LocalWeiyangDungeonStatus.Admitted,
+            leaderAcc,
+            leaderAssets with { Items = leaderAssets.Items.Remove(compass) },
+            partyRun,
+            compass,
+            Apply: true)
+        {
+            ActorSpace = new LocalDungeonActorSpace(leader.Session.Id)
+        };
+        byte[] enterBodyBytes = BuildDungeonBody(op: 2, slot: 3);
+        var reqPacket = new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 1782, 55, false, enterBodyBytes, enterBodyBytes);
+        await LocalWeiyangModule.ProjectAdmissionAsync(reqPacket, admittedOutcome, leader.Context, ticketOwner: true, roster, default);
+
+        int n27Index = leader.Sent.FindIndex(p => p.Class == 0 && p.Opcode == 27);
+        Check.True(n27Index > 0, "Party Weiyang admission must emit N27");
+        var n2BeforeN27 = leader.Sent.Take(n27Index).Where(p => p.Class == 0 && p.Opcode == 2).ToList();
+        Check.Equal(2, n2BeforeN27.Count);
+        var expectedPeerView = LocalEntryModule.View(followerChar);
+        var expectedPeerMode0 = LocalActorProjection.Client110Mode0(leader.Context, follower.Session.Snapshot, expectedPeerView);
+        var expectedPeerMode1 = LocalActorProjection.Client110PeerMode1(leader.Context, follower.Session.Snapshot, follower.Session.Id, expectedPeerView);
+        Check.Bytes(expectedPeerMode0, n2BeforeN27[0].Body);
+        Check.Bytes(expectedPeerMode1, n2BeforeN27[1].Body);
+
+        // 2) Shared party combat run must restore missing DeadActors bit on matching permanent death receipt,
+        // while a solo run strictly keeps Rejected.
+        var boss = new LocalDungeonMonster(7001, 100, 3, true);
+        var room = new LocalDungeonRoom(0, 0, 400000187, [boss]);
+        var def = new LocalDungeonDefinition(400000187, 100, 0, 1, 0, room)
+        {
+            BasisLevel = 100,
+            Difficulty = 1,
+            MaximumPartyMembers = 4,
+            DisableExperience = true,
+            DisableDrops = true,
+            DisableClearReward = false,
+            ResourceHash = HashA
+        };
+        const ushort actor = 402;
+        var baseRun = new LocalDungeonState(leaderAcc.OwnerGuid, leaderAcc.Epoch, leaderChar.Id, LocalDungeonPhase.Ready, 1, [def.Id], def, 1)
+        {
+            RunId = Guid.NewGuid(),
+            Room = room,
+            ActorFirst = actor,
+            Visited = [(0, 0)],
+            InitializedRooms = [(0, 0)],
+            SharedPartyGeneration = roster.Generation,
+            PartyMemberCount = 2,
+            PartyCombatMembers = [leaderChar.Id, followerChar.Id],
+            PartyCombatSlots = [0, 1]
+        };
+        Check.True(LocalOperationHopeAdmission.IsSharedCombatRun(baseRun), "Test fixture must satisfy IsSharedCombatRun");
+        byte[] deathBody = new byte[74];
+        BinaryPrimitives.WriteUInt32LittleEndian(deathBody.AsSpan(0, 4), actor);
+        BinaryPrimitives.WriteUInt16LittleEndian(deathBody.AsSpan(4, 2), leaderChar.Id);
+        var deathCmd = new LocalDungeonDeathCommand(actor, leaderChar.Id, ImmutableArray.Create(deathBody));
+        var combatExp = new ZeroCombatExperienceCatalog();
+        var questCatalog = new LocalGameplayRulesTests.QuestCatalog([]);
+        var progressionCatalog = new LocalGameplayRulesTests.ProgressionCatalog();
+        var leaderAccRev2 = leaderAcc with { Selected = leaderChar with { Revision = 2 }, Characters = [leaderChar with { Revision = 2 }] };
+        string deathKey = LocalDungeonCombatRules.DeathKey(baseRun, room, actor);
+        string deathInput = LocalDungeonCombatRules.Input(leaderAccRev2, baseRun, room, actor, boss, deathCmd, combatExp.Hash, 0, cleanupBossActor: 0);
+        string deathResult = System.Text.Json.JsonSerializer.Serialize(new LocalDungeonDeathReceiptResult(actor, 0, true, true, [room.MapId], 1000, [0, 0, 0, 0]));
+        var assetsWithReceipt = leaderAssets with
+        {
+            Revision = 2,
+            Receipts = leaderAssets.Receipts.SetItem(deathKey, new LocalRewardReceipt(deathKey, deathInput, deathResult, Revision: 2))
+        };
+        var combatExecutor = new LocalDungeonCombatExecutor(
+            new FixedReadAssetsStore(assetsWithReceipt), questCatalog, progressionCatalog, combatExp, new FoundationExecutor(), true);
+        CommandContext MakeCombatCtx(LocalAccountSnapshot acc, LocalAssetsSnapshot assets, LocalDungeonState state) => new(
+            leader.Session.Id,
+            new SessionSnapshot(true, 1, null, new IModuleState[] { acc, assets, state }.ToImmutableDictionary(s => s.GetType())));
+
+        var sharedEffect = await combatExecutor.ExecuteAsync(deathCmd, MakeCombatCtx(leaderAccRev2, assetsWithReceipt, baseRun), default);
+        var sharedOutcome = (LocalDungeonCombatOutcome)sharedEffect.Outcome!;
+        Check.True(sharedOutcome.Result == LocalDungeonCombatStatus.Replay, $"Expected Replay, got {sharedOutcome.Result} ({sharedOutcome.Reason})");
+        Check.True(sharedOutcome.Apply, "Shared party receipt recovery must apply repaired DeadActors");
+        Check.True(sharedOutcome.Run.DeadActors.Contains(actor), "Repaired run must contain recovered actor bit");
+
+        var soloRun = baseRun with { SharedPartyGeneration = Guid.Empty, PartyMemberCount = 0, PartyCombatMembers = [], PartyCombatSlots = [] };
+        string soloInput = LocalDungeonCombatRules.Input(leaderAccRev2, soloRun, room, actor, boss, deathCmd, combatExp.Hash, 0, cleanupBossActor: 0);
+        var soloAssets = leaderAssets with
+        {
+            Revision = 2,
+            Receipts = leaderAssets.Receipts.SetItem(deathKey, new LocalRewardReceipt(deathKey, soloInput, deathResult, Revision: 2))
+        };
+        var soloExecutor = new LocalDungeonCombatExecutor(
+            new FixedReadAssetsStore(soloAssets), questCatalog, progressionCatalog, combatExp, new FoundationExecutor(), true);
+        var soloEffect = await soloExecutor.ExecuteAsync(deathCmd, MakeCombatCtx(leaderAccRev2, soloAssets, soloRun), default);
+        var soloOutcome = (LocalDungeonCombatOutcome)soloEffect.Outcome!;
+        Check.Equal(LocalDungeonCombatStatus.Rejected, soloOutcome.Result);
+
+        // 3) Weiyang 0-fatigue admission succeeds without charging fatigue and RequireCommitted accepts both waived & legacy charged receipts.
+        var now = new DateTimeOffset(2026, 12, 11, 1, 0, 0, TimeSpan.Zero);
+        var boxCatalog = new SyntheticLifecycleCatalog();
+        var zeroChar = leaderChar with
+        {
+            Level = 110,
+            Town = 126,
+            Area = 2,
+            Gameplay = leaderChar.Gameplay with
+            {
+                Initialized = true,
+                Progression = leaderChar.Gameplay.Progression with { Hp = 100, Mp = 100, Fatigue = 0, FatigueDay = LocalProgressionRules.DayKey(now) }
+            }
+        };
+        var zeroAcc = leaderAcc with { Phase = LocalEntryPhase.Selected, Selected = zeroChar, Characters = [zeroChar] };
+        var compassTpl = boxCatalog.Get(101u)!;
+        var generatedCompass = LocalWeiyangCompassPlanner.Generate(boxCatalog, compassTpl.TemplateId, _ => 0);
+        var entryCompass = new LocalItemAsset(
+            Guid.NewGuid(), compassTpl, 1, LocalWeiyangAssetRules.CompassInventory, 0,
+            new LocalItemAttributes(0, 0) { WeiyangCompass = generatedCompass.State },
+            ImmutableArray.Create(new byte[119]), []);
+        var zeroAssets = new LocalAssetsSnapshot(leaderAcc.OwnerGuid, leaderAcc.Epoch, zeroChar.Id, zeroChar.Revision, []) { Items = [entryCompass] };
+        var entrance = new LocalTownPoint(126, 2, 500, 330, 5);
+        var zeroPlan = LocalWeiyangEntryRules.Plan(
+            zeroAcc, zeroAssets, 0, ImmutableArray.Create(BuildDungeonBody(op: 2, slot: 0)),
+            boxCatalog, boxCatalog, boxCatalog, boxCatalog, Guid.NewGuid(), 777u, now, _ => 0, entrance, relaxedClient110Admission: true);
+        Check.Equal((ushort)0, zeroPlan.Character.Gameplay.Progression.Fatigue);
+        LocalWeiyangEntryRules.Validate(zeroAcc, zeroAssets, zeroPlan, boxCatalog, boxCatalog, boxCatalog, boxCatalog);
+    }
+
+    private sealed class ZeroCombatExperienceCatalog : ILocalDungeonExperienceCatalog
+    {
+        public string Hash => HashA;
+        public uint Reward(LocalDungeonDefinition dungeon, LocalDungeonMonster monster, byte characterLevel) => 0;
+        public uint Reward(uint dungeonId, uint monsterCode, uint characterLevel, decimal multiplier) => 0;
+        public LocalProgressionState ApplyExperience(LocalProgressionState progression, byte level, uint experience) => progression;
+    }
+
+    private sealed class FixedReadAssetsStore(LocalAssetsSnapshot snapshot) : ILocalAssetsStore
+    {
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot account, CancellationToken cancellationToken)
+            => Task.FromResult(snapshot);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalAssetsSnapshot after, CancellationToken cancellationToken)
+            => throw new NotSupportedException();
     }
 }

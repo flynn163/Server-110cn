@@ -99,6 +99,9 @@ public sealed class Client110NightmareTownRoutes(ILocalTownRoutes ordinary, bool
     public bool AllowsTransition(LocalTownPoint from, LocalTownPoint to, byte level)
         => ordinary.AllowsTransition(from, to, level);
 
+    public bool AllowsClient110SeonWarpGate(LocalCharacter character, LocalTownPoint from, LocalTownPoint to)
+        => ordinary.AllowsClient110SeonWarpGate(character, from, to);
+
     public bool AllowsSeriaWarp(LocalCharacter character, LocalTownPoint from, LocalTownPoint to, byte kind)
         => ordinary.AllowsSeriaWarp(character, from, to, kind)
             || (enabled && character.Level >= MinimumLevel && IsNightmarePoint(from)

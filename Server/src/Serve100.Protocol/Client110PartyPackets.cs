@@ -88,10 +88,17 @@ public static class Client110PartyPackets
         }
         else if (remaining == 12)
         {
-            // Variant 2 (0x53bce38 ordinary party UI): 8B slot role config + U32 trailing field
-            // (0xFFFFFFFF sentinel or live non-default filter/channel value such as 17).
-            _ = reader.Raw(SlotRoleConfigBytes);
+            // Variant 2 (0x53bce38 ordinary party UI & 0x39b8e80 single-member raid N581 auto-confirm):
+            // 8B slot role config + U32 trailing field (0xFFFFFFFF sentinel or live non-default filter/channel value such as 17).
+            ReadOnlySpan<byte> slotRoles = reader.Raw(SlotRoleConfigBytes);
             _ = reader.U32();
+            bool allSeven = true;
+            for (int i = 0; i < slotRoles.Length; i++)
+            {
+                if (slotRoles[i] != 7) { allSeven = false; break; }
+            }
+            if (allSeven)
+                options = 7;
         }
         else
         {

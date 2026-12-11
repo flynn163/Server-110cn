@@ -73,17 +73,17 @@ internal static class LocalGrowthGuideEquipmentRules
         {
             if (!LocalItemRules.WearSlot(item) || LocalFixedExpirationPolicy.IsExpired(item, now))
                 continue;
-            if (Matches(quest, item, catalog) && ++matched >= requiredCount)
+            if (Matches(quest, item, assets, catalog) && ++matched >= requiredCount)
                 return true;
         }
         return false;
     }
 
-    private static bool Matches(LocalQuestDefinition quest, LocalItemAsset item, ILocalQuestCatalog catalog)
+    private static bool Matches(LocalQuestDefinition quest, LocalItemAsset item, LocalAssetsSnapshot assets, ILocalQuestCatalog catalog)
     {
         var data = quest.Data.AsSpan();
         if (quest.Subtype == 5)
-            return item.Slot == data[1] && catalog.ReadEquipmentEnchantmentFame(item) >= data[3];
+            return item.Slot == data[1] && catalog.ReadEquipmentGrowthGuideCraftFame(item, assets) >= data[3];
         if (quest.Subtype == 3)
             return item.Slot == data[1];
         if (quest.Subtype == 4)

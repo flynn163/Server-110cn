@@ -30,6 +30,7 @@ public static class Client110HostPartyTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return("110CN late C13 in CharacterList keeps the failure ACK without N488",LateLeaveAfterReturn);
         yield return ("110CN Unknown Forest NPC826 waiting room and six-member automatic dungeon entry",UnknownForestSceneAndAutoEntry);
         yield return ("110CN Unknown Forest live C12 six-seat create joins six and rejects ordinary-channel expansion", UnknownForestSixSeatLiveCreate);
         yield return ("110CN PacketCodec trims C2(256B)/C10(11,13,15B)/C11(7,9B)/C12(3 variants+0xFFFFFFFF)/C13/C14/C121/C1396(76B)",
@@ -797,6 +798,7 @@ public static class Client110HostPartyTests
         public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
             => command switch
             {
+                LocalPartyLeaveCommand leave => LocalPartyLeave.ExecuteAsync(store, null, leave, context, token),
                 LocalPartyAuthorityCommand authority => LocalPartyAuthority.ExecuteAsync(store, authority, context, token),
                 LocalPartyPeerRegisterCommand peer => LocalPartyPeerRegistration.ExecuteAsync(store, peer, context, token),
                 LocalSpecialLobbyTeleportCommand teleport => ValueTask.FromResult(LocalSpecialChannelRules.Teleport(
@@ -820,6 +822,36 @@ public static class Client110HostPartyTests
             await player.Change(c => c with { Town = nextTown, Area = nextArea, X = nextX, Y = nextY, Direction = 5 }, store);
             return new("LocalEntryPositionSaved");
         }
+    }
+
+    private static async Task LateLeaveAfterReturn()
+    {
+        await using var fixture=await PartyHostFixture.CreateAsync(client110Bridge:true,playerCount:1);
+        var player=fixture.Players[0];
+        var returned=player.Account with {Phase=LocalEntryPhase.CharacterList,Selected=null};
+        await player.Publish(returned,new LocalChannelState(LocalChannelKind.Town,false));
+        await fixture.SendAsync(0,13,new byte[4],31);
+        var ack=fixture.Sent[0].Single();
+        Check.Equal((byte)1,ack.Class);
+        Check.Equal((ushort)13,ack.Opcode);
+        Check.Equal((ushort)31,ack.Sequence);
+        Check.Bytes([0,0,0],ack.Body);
+
+        fixture.ClearFrames();
+        await fixture.SendAsync(0,13,[1,0,0,0],32);
+        Check.True(fixture.Sent[0].Any(f=>f.Opcode==488));
+
+        // Special-channel fallback delegates C13 to the local entry handler.
+        fixture.ClearFrames();
+        fixture.Store.Accounts[returned.Account]=new(returned,fixture.Store.Accounts[returned.Account].Assets);
+        await player.Publish(new LocalChannelState(LocalChannelKind.SpecialLobby,false){SpecialChannelId=81});
+        using var entry=new LocalEntryModule(fixture.Store,[],()=>0);
+        var handler=entry.Routes(client110Bridge:true).Single(r=>r.Key==RouteTableBuilder.GameKey(13)).Value;
+        await handler.HandleAsync(ClientPacket(13,new byte[4],33),fixture.Contexts[0],default);
+        var fallbackAck=fixture.Sent[0].Single();
+        Check.Equal((ushort)13,fallbackAck.Opcode);
+        Check.Equal((ushort)33,fallbackAck.Sequence);
+        Check.Bytes([0,0,0],fallbackAck.Body);
     }
 
     private sealed class PartyHostFixture : IAsyncDisposable

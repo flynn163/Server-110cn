@@ -154,6 +154,24 @@ public static class LocalWeiyangModule
         var entryInfo=EntryInfo(outcome.Run);
         if(context.Client110Bridge)
         {
+            // 110CN 客户端的队友实体由 N2 建立，且必须早于 N27 的场景切换。
+            // 未央入场此前只下发自己的 N2，队友的 CDungeonCharacter 从未创建，
+            // 所以进本后互相看不到人。这里按普通组队 SelectorOpened 的实证做法，
+            // 为每位队友补发 Client110Mode0 + Client110PeerMode1；自己的 N2 由
+            // SendWeiyangEntryAsync 负责，绝不重复下发 PeerMode1（110CN Mode1 在
+            // 磨损槽为空时会清掉自己的 38 个已穿戴部位）。
+            if(roster is {Members.Length:>=2})
+                foreach(var member in roster.Members)
+                {
+                    if(member.Identity.Session==context.Session)continue;
+                    var peerCharacter=member.Identity.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                    if(peerCharacter is null)continue;
+                    var peerView=LocalEntryModule.View(peerCharacter);
+                    await Notice(context,packet.Sequence,2,
+                        LocalActorProjection.Client110Mode0(context,member.Identity.Session.Snapshot,peerView),token);
+                    await Notice(context,packet.Sequence,2,
+                        LocalActorProjection.Client110PeerMode1(context,member.Identity.Session.Snapshot,member.Identity.Session.Id,peerView),token);
+                }
             // 对齐巴卡尔与全服 110CN 铁律：首房加载态 N29 尾字节固定 0xFF（null），并在建房后补发全员 N3 State。
             await Client110DungeonModule.SendWeiyangEntryAsync(entryOutcome,entryInfo,context,packet.Sequence,token,recipientSlot:null);
             if(roster is {Members.Length:>=2})

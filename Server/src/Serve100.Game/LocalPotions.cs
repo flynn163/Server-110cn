@@ -597,9 +597,13 @@ public sealed class LocalPotionExecutor(ILocalAssetsStore store,ILocalPotionCata
         var townScene=LocalChannelTownScene.CaptureTown(context,account);
         var recovery=context.Snapshot.Get<LocalTownRecovery>();
         var settlement=context.Snapshot.Get<LocalDungeonSettlementState>();
-        if(LocalChannelTownScene.RequiresScene(context)&&townScene is null
+        bool unlimitedSettling=run is not null&&settlement?.Current(account,run)==true
+            &&LocalPotionRules.CanFeedPet(account,run,recovery,townScene)
+            &&catalog.GetPotion(use.TemplateId) is {Client110ClientEffect:true,PreserveStack:true};
+        if((LocalChannelTownScene.RequiresScene(context)&&townScene is null
                 &&(run?.Current(account)!=true||run.Phase!=LocalDungeonPhase.Ready)
             ||!LocalPotionRules.CanUse(account,run,recovery,settlement,townScene))
+            &&!unlimitedSettling)
         {
             if(recovery?.Current(account)==true)return Reject(LocalPotionStatus.Rejected,LocalPotionRules.ReturningToTown);
             if(run is not null&&settlement?.Current(account,run)==true)return Reject(LocalPotionStatus.Rejected,LocalPotionRules.DungeonSettling);

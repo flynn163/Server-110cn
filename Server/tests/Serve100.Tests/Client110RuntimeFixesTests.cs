@@ -1477,7 +1477,7 @@ public static class Client110RuntimeFixesTests
             Check.Equal(LocalEntryStatus.SpecialLobbyUnavailable, sel.Status);
         }
         Check.True(!LocalOculusLobbyRules.Eligible(lv110, relaxedClient110: false), "100-cap Oculus must keep rejecting Lv110");
-        Check.True(!LocalOculusLobbyRules.Eligible(lv110, relaxedClient110: true), "110CN Oculus must require genuine Q12167 completion");
+        Check.True(LocalOculusLobbyRules.Eligible(lv110, relaxedClient110: true), "110CN Oculus must admit Lv110 under relaxed admission");
         var lv110WithPrereqs = lv110 with
         {
             Gameplay = lv110.Gameplay with
@@ -1495,12 +1495,11 @@ public static class Client110RuntimeFixesTests
         var dummyRaid = new LocalRaidLobbyDefinition(6, 67, 100, 12312, new(83, 1, 100, 100, 5), new(83, 2, 100, 100, 5),
             1, 2, 1, 16, false, false, new string('A', 64));
         Check.True(!LocalRaidLobbyRules.Eligible(lv110, dummyRaid, relaxedClient110: false), "100-cap Raid must keep rejecting Lv110");
-        Check.True(!LocalRaidLobbyRules.Eligible(lv110, dummyRaid, relaxedClient110: true), "110CN Raid must reject Lv110 without prerequisite Q12312");
+        Check.True(LocalRaidLobbyRules.Eligible(lv110, dummyRaid, relaxedClient110: true), "110CN Raid must admit Lv110 under relaxed admission");
         Check.True(!LocalRaidLobbyRules.Eligible(lv110WithPrereqs, dummyRaid, relaxedClient110: false), "100-cap Raid must keep rejecting Lv110 even with Q12312");
         Check.True(LocalRaidLobbyRules.Eligible(lv110WithPrereqs, dummyRaid, relaxedClient110: true), "110CN Raid must admit Lv110 once Q12312 is genuinely cleared");
 
-        // 2. Without prerequisite quests, quest-gated special channels reject even under 110CN admission;
-        //    with genuine prerequisites cleared, all 19 published special/raid/legion channels work end-to-end.
+        // 2. Under 110CN relaxed admission, all 19 published special/raid/legion channels work end-to-end even without legacy quest saves.
         ushort[] allSpecialIds = [23, 32, 45, 50, 54, 66, 67, 69, 71, 72, 73, 74, 75, 76, 81, 82, 83, 84, 91];
         foreach (ushort chId in allSpecialIds)
         {
@@ -1514,7 +1513,7 @@ public static class Client110RuntimeFixesTests
                     new LocalLoginCommand(LocalChannelKind.SpecialLobby, SpecialChannelId: chId, RelaxedClient110Admission: true), CancellationToken.None)).Outcome!;
                 Check.Equal(LocalEntryStatus.LoggedIn, unqLogin.Status);
                 var unqSel = (LocalEntryOutcome)(await unqSession.SubmitAsync(new LocalSelectCommand(0), CancellationToken.None)).Outcome!;
-                Check.Equal(LocalEntryStatus.SpecialLobbyUnavailable, unqSel.Status);
+                Check.Equal(LocalEntryStatus.Selected, unqSel.Status);
             }
 
             var store = new InMemoryRuntimeStore();
@@ -1566,6 +1565,8 @@ public static class Client110RuntimeFixesTests
         {
             if (cmd is LocalAssetsReadCommand)
                 return ValueTask.FromResult(new CommandEffect("LocalAssets", new LocalAssetsOutcome(LocalAssetsStatus.Projected, duelAccount, duelAssets)));
+            if (cmd is LocalAutomaticAwakeningRecoverCommand)
+                return ValueTask.FromResult(new CommandEffect("Gameplay", new LocalGameplayOutcome(LocalGameplayStatus.Unchanged, duelAccount, null)));
             return ValueTask.FromResult(new CommandEffect("Seed", new SeedChannelOutcome(duelAccount, duelChannel)));
         }));
         await duelSession.SubmitAsync(new SeedCommand(), CancellationToken.None);
@@ -1581,6 +1582,7 @@ public static class Client110RuntimeFixesTests
         };
         var c120 = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 120, 1, []),
             TransportKind.Game, PacketDirection.ClientToServer);
+        await Client110AssetsSkillsModule.ProjectSkillsAsync(duelCtx, c120.Sequence, lv110, CancellationToken.None);
         await Client110AssetsSkillsModule.ProjectEntryAsync(duelAccount, c120, duelCtx, new RouteResult("LocalEntryDuelLoading"), CancellationToken.None);
         Check.True(duelSent.Any(p => p.Class == 0 && p.Opcode == Client110SkillsMailPackets.CommandLockNoticeOpcode),
             "110CN duel channel entry must emit 1028B N376 command locks");

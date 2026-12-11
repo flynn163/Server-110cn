@@ -458,7 +458,7 @@ public static class LocalClient110AccountFlagRules
         {
             if (templateId == 0 || required == 0) return true;
             uint remaining = required;
-            byte[] searchOrder = [LocalItemRules.CommonInventoryLocation, 0, AccountCargoLocation];
+            byte[] searchOrder = [LocalAccountMaterialInventory.Location, LocalItemRules.CommonInventoryLocation, 0, AccountCargoLocation];
             var allRows = LocalItemRules.All(before);
             foreach (byte loc in searchOrder)
             {
@@ -477,7 +477,7 @@ public static class LocalClient110AccountFlagRules
                     consumedByInstance[row.InstanceId] = already + take;
                     remaining -= take;
                     if (loc == 0) touchedOrdinary = true;
-                    else if (loc == LocalItemRules.CommonInventoryLocation) touchedCommon = true;
+                    else if (loc is LocalItemRules.CommonInventoryLocation or LocalAccountMaterialInventory.Location) touchedCommon = true;
                     else if (loc == AccountCargoLocation) touchedAccountCargo = true;
                     if (remaining == 0) return true;
                 }

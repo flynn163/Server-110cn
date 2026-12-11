@@ -121,6 +121,7 @@ public static class LocalSpecialChannelRules
     public static bool Eligible(LocalSpecialChannel channel,LocalCharacter character,bool relaxedClient110=false)
     {
         if(!character.Gameplay.Initialized||LocalTutorialRules.Pending(character))return false;
+        if(IsClient110(channel.Id)||relaxedClient110)return character.Level>=1;
         return character.Level>=channel.MinimumLevel
             &&(channel.RequiredQuest==0||character.Gameplay.Quests.Cleared.GetValueOrDefault(channel.RequiredQuest)!=0);
     }
@@ -181,13 +182,17 @@ public static class LocalSpecialChannelRules
         var target=new LocalTownPoint(origin.Town,change.Area,change.X,change.Y,change.Direction);
         bool unsetPrevious=change.PreviousTown==uint.MaxValue||change.PreviousArea==byte.MaxValue;
         bool replay=channel.LastTransition is {} prior&&prior.CharacterId==account.Selected!.Id
-            &&prior.To==target&&origin==target&&(unsetPrevious||prior.From.Town==change.PreviousTown&&prior.From.Area==change.PreviousArea);
+            &&prior.To==target
+            &&(origin==target||isClient110&&LocalTownRules.SameArea(origin,target)
+                &&prior.TransitionKind==change.TransitionKind&&prior.TargetNpcId==change.TargetNpcId)
+            &&(unsetPrevious||prior.From.Town==change.PreviousTown&&prior.From.Area==change.PreviousArea);
         if(!replay&&!unsetPrevious&&(change.PreviousTown!=origin.Town||change.PreviousArea!=origin.Area)
             ||(routes?.AllowsTransition(account.Selected!,replay?channel.LastTransition!.From:origin,target)!=true
                 &&!IsClient110(channel.SpecialChannelId)&&!channel.RelaxedClient110Admission))
             return Outcome(LocalEntryStatus.Invalid,account);
-        return Outcome(LocalEntryStatus.SpecialLobbyAreaChanged,account,channel with {Position=target,PendingPlacement=false,
-            LastTransition=replay?channel.LastTransition:new(account.Selected!.Id,origin,target,false)});
+        return Outcome(LocalEntryStatus.SpecialLobbyAreaChanged,account,channel with {Position=replay?origin:target,PendingPlacement=false,
+            LastTransition=replay?channel.LastTransition:new(account.Selected!.Id,origin,target,false)
+                {TransitionKind=change.TransitionKind,TargetNpcId=change.TargetNpcId}});
     }
 
     public static CommandEffect Teleport(LocalAccountSnapshot account,LocalChannelState channel,LocalSpecialLobbyTeleportCommand teleport)

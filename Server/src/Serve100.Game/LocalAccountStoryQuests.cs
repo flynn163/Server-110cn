@@ -23,17 +23,22 @@ public static class LocalAccountStoryRules
 {
     public const ushort Client110SeonHiddenQuest = 21304;
     public const string Client110SeonHiddenQuestHash = "2240CC27FAC7426A69EE8BBBFD8D6BF688072D4C5674C9370622A71AEB81D46A";
+    public const ushort Client110StrangeAuraQuest = 21321;
+    public static readonly ImmutableDictionary<ushort,string> Client110HiddenQuests =
+        ImmutableDictionary<ushort,string>.Empty
+            .Add(Client110SeonHiddenQuest,Client110SeonHiddenQuestHash)
+            .Add(Client110StrangeAuraQuest,"B337C020B28A103DB1485648FC10DA28A279BE5AEB878D18769EF55A0B267AF8");
 
-    public static bool Known(ushort id)=>id is 3100 or 3101 or Client110SeonHiddenQuest;
+    public static bool Known(ushort id)=>id is 3100 or 3101 || Client110HiddenQuests.ContainsKey(id);
 
     public static bool Client110HiddenSource(ushort id, string hash)
-        => id == Client110SeonHiddenQuest && hash == Client110SeonHiddenQuestHash;
+        => Client110HiddenQuests.TryGetValue(id,out var expected) && hash == expected;
     public static void Validate(LocalAdventureState state)
     {
-        if(state.StoryClaims is null||state.StoryClaims.Count>3)throw new InvalidDataException("Invalid account story claims");
+        if(state.StoryClaims is null)throw new InvalidDataException("Invalid account story claims");
         foreach(var (id,claim) in state.StoryClaims)
         {
-            if(!Known(id)||claim is null||id==Client110SeonHiddenQuest&&!Client110HiddenSource(id,claim.ObjectiveHash)||claim.Character==0||string.IsNullOrEmpty(claim.ObjectiveHash)||claim.ObjectiveHash.Length!=64||!claim.ObjectiveHash.All(Uri.IsHexDigit)
+            if(!Known(id)||claim is null||Client110HiddenQuests.ContainsKey(id)&&!Client110HiddenSource(id,claim.ObjectiveHash)||claim.Character==0||string.IsNullOrEmpty(claim.ObjectiveHash)||claim.ObjectiveHash.Length!=64||!claim.ObjectiveHash.All(Uri.IsHexDigit)
                 ||claim.Input is null||claim.Result is null||claim.Input.Length>256||claim.Result.Length>8192)
                 throw new InvalidDataException("Invalid permanent account story identity");
             var request=JsonSerializer.Deserialize<LocalQuestCompleteCommand>(claim.Input);
@@ -57,11 +62,12 @@ public static class LocalAccountStoryRules
     public static void ValidatePlan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAccountStoryPlan plan)
     {
         var q=plan.Quest;
-        if(!q.AccountStory||!Known(q.Id)||q.Id==Client110SeonHiddenQuest&&!Client110HiddenSource(q.Id,q.Hash)||q.HasUnsupportedEligibility||q.UnsupportedReason is not null
+        if(!q.AccountStory||!Known(q.Id)||Client110HiddenQuests.ContainsKey(q.Id)&&!Client110HiddenSource(q.Id,q.Hash)||q.HasUnsupportedEligibility||q.UnsupportedReason is not null
             ||account.Selected is not {} previous||previous.Id!=plan.Character.Id||account.Adventure.StoryClaims.ContainsKey(q.Id)
             ||account.Characters.Any(c=>c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)!=0)
             ||!previous.Gameplay.Quests.Active.TryGetValue(q.Id,out var active)||active.ObjectiveHash!=q.Hash||active.Remaining.Any(n=>n!=0)
             ||q.Id==Client110SeonHiddenQuest&&!LocalQuestTownRange.HasArrival(active,q)
+            ||q.Id==Client110StrangeAuraQuest&&!active.NpcMet
             ||plan.Character.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)!=1||plan.Character.Gameplay.Quests.Active.ContainsKey(q.Id)
             ||before.Receipts.ContainsKey("quest:"+q.Id)||!plan.Assets.Receipts.ContainsKey("quest:"+q.Id))
             throw new InvalidDataException("Account story has no fresh qualified completion");

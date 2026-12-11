@@ -136,7 +136,7 @@ internal static class BattlePassCloudBoundaryTests
                     var accepted=(LocalDungeonCombatOutcome)effect.Prepared!.Success.Outcome!;Check.Equal(25U,accepted.ExperienceAward);
                     Check.True(effect.Prepared.Commit() is null);f.Account=accepted.Account;f.Assets=accepted.Assets!;run=accepted.Run;
                 }
-                bool targetDeath=report.ActorKey!=first;bool clear=targetDeath&&remaining==1;
+                bool targetDeath=report.ActorKey!=first;bool clear=targetDeath;
                 Check.Equal(clear,run.DungeonCleared);Check.Equal(clear,run.ClearedRooms.Contains((0,0)));
                 Check.Equal(targetDeath?remaining-1:remaining,f.Account.Selected!.Gameplay.Quests.Active[101].Remaining[0]);
                 Check.Equal(targetDeath?2:1,Progress(1));Check.Equal(targetDeath?1:0,Progress(2));Check.Equal(clear?1:0,Progress(3));

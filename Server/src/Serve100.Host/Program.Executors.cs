@@ -136,6 +136,8 @@ public static partial class Program
             ?[..LocalServerActivities.Current,(ushort)2636]
             :LocalServerActivities.Current;
         executor=new LocalRandomBoxExecutor(assets,services.GetRequiredService<LocalPvfRandomBoxCatalog>(),executor,activities:randomBoxActivities);
+        if(services.GetService<ILocalSewingMachineCatalog>() is {} sewingCatalog)
+            executor=new LocalSewingMachineExecutor(assets,sewingCatalog,executor);
         executor=new LocalAncientHeroLuckyBoxExecutor(assets,services.GetRequiredService<LocalPvfAncientHeroLuckyBoxCatalog>(),
             services.GetRequiredService<ILocalTownRoutes>(),executor);
         executor=new LocalAutomaticRepairExecutor(assets,services.GetRequiredService<LocalCommerceCatalog>(),executor);

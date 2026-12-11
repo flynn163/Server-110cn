@@ -9,7 +9,7 @@ namespace Serve100.Host;
 public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusCatalog? oculus=null,TimeProvider? timeProvider=null,
     ILocalDungeonDropCatalog? dropSource=null,int maximumConnections=2,LocalBlackExileModule? raids=null,
     LocalEvildomWarHost? evildomWar=null,LocalEvildomChallengeHost? evildomChallenge=null,LocalGuildDungeonModule? guildDungeons=null,
-    LocalPartyWorld? parties=null) : IConnectionLifecycle
+    LocalPartyWorld? parties=null,Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null) : IConnectionLifecycle
 {
     private readonly int _maximumConnections=maximumConnections is >=1 and <=128?maximumConnections
         :throw new ArgumentOutOfRangeException(nameof(maximumConnections));
@@ -128,7 +128,7 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
                     &&HasSharedPartyRunPeers(parties,context,sharedRunId))
                 {
                     sharedPartyDeathManaged=true;
-                    await TryExpireSharedPartyDeathAsync(parties,context,sharedRunId,Stopwatch.GetTimestamp(),Stopwatch.Frequency,token);
+                    await TryExpireSharedPartyDeathAsync(parties,context,sharedRunId,Stopwatch.GetTimestamp(),Stopwatch.Frequency,token,bakalRaid);
                 }
                 if(sharedPartyDeathManaged&&!ritualDue&&!countdownDue&&!cardDue&&!abaddonDue)continue;
                 await projectionGate.WaitAsync(token);
@@ -204,11 +204,15 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
                         &&run.ExileEntry is null&&run.BlackPurgatoryEntry is null)
                     {
                         var beforeAssets=context.Session.Snapshot.Get<LocalAssetsSnapshot>();
+                        uint expiredDungeonId=run.Definition?.Id??0u;
+                        Guid expiredRunId=run.RunId;
                         var result=await context.Session.SubmitAsync(new LocalDeathExpiryCommand(run.RunId,run.DeathCycle),token);
                         if(result.Outcome is LocalRevivalOutcome {Result:LocalRevivalStatus.Returned or LocalRevivalStatus.Revived} outcome)
                         {
                             if(context.Client110Bridge)await Client110DungeonModule.ProjectRevivalAsync(outcome,context,0,42,token,beforeAssets);
                             else await LocalRevivalModule.SendAsync(outcome,context,0,42,token);
+                            if(outcome.Result==LocalRevivalStatus.Returned&&bakalRaid is not null&&Client110BakalRaidModule.IsBakalDungeon(expiredDungeonId))
+                                await bakalRaid.HandleDungeonDeathReturnAsync(context,expiredDungeonId,expiredRunId,token);
                         }
                         else if(result.Outcome is LocalOculusOutcome returned)
                         {
@@ -296,7 +300,8 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
         Guid runId,
         long now,
         long frequency,
-        CancellationToken token)
+        CancellationToken token,
+        Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null)
     {
         var (initialMembers,gateAnchor)=CollectSharedRunMembers(parties,context,runId);
         if(initialMembers.Count<2||gateAnchor is null)
@@ -318,6 +323,7 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
             }
 
             // 全员阵亡且全部到期 -> 全队同步团灭回城
+            uint wipedDungeonId=activeMembers[0].Run.Definition?.Id??0u;
             var peers=context.OnlinePeers?.Invoke();
             bool anyReturned=false;
             foreach(var (session,memberRun) in activeMembers)
@@ -352,6 +358,8 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
                     foreach(byte[] frame in frames)
                         await recipient.SendAsync(frame,token);
             }
+            if(anyReturned&&bakalRaid is not null&&Client110BakalRaidModule.IsBakalDungeon(wipedDungeonId))
+                await bakalRaid.HandleDungeonDeathReturnAsync(context,wipedDungeonId,runId,token);
             return anyReturned;
         }
         finally{leaderGate.Release();}

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.RegularExpressions;
 using Serve100.Game;
 
 namespace Serve100.Infrastructure.Resources;
@@ -50,6 +51,8 @@ public sealed partial class LocalDungeonCatalog
                 try
                 {
                     string dgnText = NormalizeBakalGreedGrid(resources.ReadText(dgnPath, scriptBudget));
+                    if (id == PreBakalDungeonId)
+                        dgnText = SelectPreBakalNamedRoomMaps(dgnText);
                     var parsed = ParseDefinition(
                         id,
                         dgnText,
@@ -99,6 +102,22 @@ public sealed partial class LocalDungeonCatalog
 
         return byGate.ToImmutable();
     }
+
+    // MachineRevolution.cos [named] selects a dedicated map for each regional
+    // marker. The ordinary DGN cells contain only trash, not the named actor.
+    // Keep the existing deterministic board positions in sync with that choice.
+    internal static string SelectPreBakalNamedRoomMaps(string text)
+        => Regex.Replace(text, @"`map`\s+(?<x>\d+)\s+(?<y>\d+)\s+\d+", match =>
+        {
+            uint map = (match.Groups["x"].Value, match.Groups["y"].Value) switch
+            {
+                ("1", "2") => 100007903u, // region 1: Swan
+                ("4", "3") => 100007901u, // region 2: Steich
+                ("1", "4") => 100007902u, // region 3: Rotund
+                _ => 0u
+            };
+            return map == 0 ? match.Value : $"`map` {match.Groups["x"].Value} {match.Groups["y"].Value} {map}";
+        });
 
     /// <summary>
     /// 原生伊斯大陆（100002985~2988）与次元回廊（100003180~3200）的阻塞 Boss（t=3）均位于 Start 房，

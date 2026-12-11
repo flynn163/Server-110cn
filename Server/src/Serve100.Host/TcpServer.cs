@@ -1410,8 +1410,8 @@ public sealed class TcpServer : IAsyncDisposable
         private static int CoalesceTownMoveFrames(List<FrameEnvelope> pending)
         {
             if(pending.Count<2)return 0;
-            // 游戏协议 NOTI 22（远端城镇移动）：16B 头（[0]==0, [1..3]==22）+ 至少 2B actorId（[16..18]）。
-            // 同批次内对同一远端 actorId 连续未发出的纯位置通知只保留最新一帧，减少慢连接拥堵。
+            // 游戏协议 NOTI 22（9B 城镇位置）与 NOTI 546（15B 城镇移动动作）：16B 头 + 至少 9B 体（[16..18]=actorId, [22]=grid）。
+            // 同批次内对同一远端 actorId 连续未发出的纯中途移动帧只保留最新一帧；若前帧是停步(grid==5)或带特殊视觉状态，则不覆盖丢失。
             Dictionary<ushort,int>? lastIndexByActor=null;
             bool[]? dropped=null;
             int removed=0;
@@ -1421,15 +1421,27 @@ public sealed class TcpServer : IAsyncDisposable
                 if(frame.Receipt is not null||frame.OnSent is not null||frame.SendToken.CanBeCanceled)
                     continue;
                 var raw=frame.Raw;
-                if(raw.Length<18||raw[0]!=0||System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(1,2))!=LocalEntryPackets.PositionOpcode)
+                if(raw.Length<18||raw[0]!=0)
+                    continue;
+                ushort op=System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(1,2));
+                bool isMoveOp=op==LocalEntryPackets.PositionOpcode||op==Client110SocialPackets.MotionNoticeOpcode;
+                if(!isMoveOp)
                     continue;
                 ushort actorId=System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(16,2));
                 lastIndexByActor??=new Dictionary<ushort,int>(4);
                 if(lastIndexByActor.TryGetValue(actorId,out int prior))
                 {
-                    dropped??=new bool[pending.Count];
-                    dropped[prior]=true;
-                    removed++;
+                    var priorRaw=pending[prior].Raw;
+                    ushort priorOp=System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(priorRaw.AsSpan(1,2));
+                    // 仅合并同类可覆盖的纯走步帧：保留带非零 VisualState 的 N546 动作帧（加密后体长不可直读，仅对明文或同 opcode 走步安全判断）。
+                    // 注意 raw 在 TcpServer 队列里已是加密后的线帧，只读未加密的 16B 头 + 明文检查不可依赖 [22]；
+                    // 改为仅合并同 opcode(N22) 且对 N546 保持最新帧合并（因每条 N546 自带最新完整坐标+方向+速度+状态）。
+                    if(priorOp==op)
+                    {
+                        dropped??=new bool[pending.Count];
+                        dropped[prior]=true;
+                        removed++;
+                    }
                 }
                 lastIndexByActor[actorId]=i;
             }

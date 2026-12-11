@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace Serve100.Game;
 
@@ -42,6 +43,24 @@ public sealed partial record LocalItemTemplate(uint TemplateId,LocalItemKind Kin
     // Event collection44 and account common inventory45 are fixed, nonordinary containers.
     public bool FateCollection { get; init; }
     public bool AccountCommonInventory { get; init; }
+    // Frozen receipts compare exact JSON. Releases wrote both an absent flag and explicit false.
+    // Preserve the input shape, while both forms describe the same ordinary inventory item.
+    private readonly AccountMaterialFlag _accountMaterial;
+    [JsonIgnore]
+    public bool AccountMaterialInventory { get=>_accountMaterial.Stored is true; init=>_accountMaterial=new(value); }
+    [JsonInclude,JsonPropertyName(nameof(AccountMaterialInventory)),JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    private bool? StoredAccountMaterialInventory
+    {
+        get=>_accountMaterial.Stored;
+        init=>_accountMaterial=new(value??throw new JsonException("Account inventory flag must be boolean"));
+    }
+    private readonly struct AccountMaterialFlag(bool? stored):IEquatable<AccountMaterialFlag>
+    {
+        public bool? Stored {get;}=stored;
+        public bool Equals(AccountMaterialFlag other)=>Stored.GetValueOrDefault()==other.Stored.GetValueOrDefault();
+        public override bool Equals(object? obj)=>obj is AccountMaterialFlag other&&Equals(other);
+        public override int GetHashCode()=>Stored.GetValueOrDefault().GetHashCode();
+    }
     public bool PetConsumable { get; init; }
     // Energy items must never be repaired as ordinary equipment.
     public bool CharmEnergy { get; init; }
@@ -176,18 +195,18 @@ public static class LocalItemRules
         {Kind:LocalItemKind.Equipment,WornSlotIsNative:true,WornSlot:13 or 19 or 20 or 21 or 22 or 23 or 25};
     public const byte PetConsumableLocation=7;
     public const ushort FirstPetConsumableSlot=216,LastPetConsumableSlot=271;
-    public static byte BagLocation(LocalItemTemplate template)=>LocalWeiyangAssetRules.IsWeiyang(template)?LocalWeiyangAssetRules.Inventory(template):LocalMedalInventory.Owns(template)?LocalMedalInventory.Location:template.PetConsumable?PetConsumableLocation:(byte)0;
-    public static ushort BagFirstSlot(LocalItemTemplate template)=>LocalMedalInventory.IsGuardianGem(template)?LocalMedalInventory.FirstGemSlot:LocalMedalInventory.IsMedal(template)?LocalMedalInventory.FirstSlot:template.FirstBagSlot;
+    public static byte BagLocation(LocalItemTemplate template)=>template.AccountMaterialInventory?LocalAccountMaterialInventory.Location:LocalWeiyangAssetRules.IsWeiyang(template)?LocalWeiyangAssetRules.Inventory(template):LocalMedalInventory.Owns(template)?LocalMedalInventory.Location:template.PetConsumable?PetConsumableLocation:(byte)0;
+    public static ushort BagFirstSlot(LocalItemTemplate template)=>template.AccountMaterialInventory?LocalAccountMaterialInventory.FirstSlot:LocalMedalInventory.IsGuardianGem(template)?LocalMedalInventory.FirstGemSlot:LocalMedalInventory.IsMedal(template)?LocalMedalInventory.FirstSlot:template.FirstBagSlot;
     public const byte CommonInventoryLocation=45;
     public const byte ExtendedPersonalCargoLocation=0x31;
     public const ushort ExtendedPersonalCargoCapacity=8;
     public const ushort CommonInventorySlotCount=50;
     public const uint CommonInventoryMaximumCount=int.MaxValue;
     public static bool SharedLocation(byte location)=>location is 12 or 44 or CommonInventoryLocation or LocalWeiyangAssetRules.CompassInventory;
-    public static uint StackCapacity(LocalItemTemplate template)=>template.AccountCommonInventory
+    public static uint StackCapacity(LocalItemTemplate template)=>template.AccountCommonInventory||template.AccountMaterialInventory
         ?Math.Min(template.StackLimit,CommonInventoryMaximumCount):template.StackLimit;
     public static ushort BagLastSlot(LocalItemTemplate template,LocalAssetsSnapshot assets)
-        =>LocalWeiyangAssetRules.IsWeiyang(template)?LocalWeiyangAssetRules.LastBagSlot(template):LocalMedalInventory.IsGuardianGem(template)?LocalMedalInventory.LastGemSlot:LocalMedalInventory.IsMedal(template)?LocalMedalInventory.LastSlot:template.PetConsumable?LastPetConsumableSlot:LocalEmblemRules.IsEmblem(template)?(ushort)360:checked((ushort)Math.Min(template.LastBagSlot,template.FirstBagSlot+31+assets.BagExpansion));
+        =>template.AccountMaterialInventory?LocalAccountMaterialInventory.LastSlot:LocalWeiyangAssetRules.IsWeiyang(template)?LocalWeiyangAssetRules.LastBagSlot(template):LocalMedalInventory.IsGuardianGem(template)?LocalMedalInventory.LastGemSlot:LocalMedalInventory.IsMedal(template)?LocalMedalInventory.LastSlot:template.PetConsumable?LastPetConsumableSlot:LocalEmblemRules.IsEmblem(template)?(ushort)360:checked((ushort)Math.Min(template.LastBagSlot,template.FirstBagSlot+31+assets.BagExpansion));
     public static ushort BagLastSlot(LocalItemAsset row,LocalAssetsSnapshot assets)=>LocalSharedMaterialRules.IsShared(row)?row.Slot:BagLastSlot(row.Template,assets);
     public static readonly ImmutableArray<ushort> OrdinaryWearSlots=[12,13,14,15,16,17,18,19,20,21,22,23,25,32];
     public static bool WearSlot(LocalItemAsset item)=>item.Template.Kind==LocalItemKind.Weapon
@@ -221,13 +240,16 @@ public static class LocalItemRules
         && (t.Kind!=LocalItemKind.Weapon || !t.WornSlotIsNative)
         && (!t.FateCollection || t.Kind==LocalItemKind.Stackable && t.StackLimit==1)
         && (!t.AccountCommonInventory || t.Kind==LocalItemKind.Stackable && !t.FateCollection)
+        && (!t.AccountMaterialInventory || LocalAccountMaterialInventory.Valid(t))
         && (!t.GuardianGem || LocalMedalInventory.ValidGuardianGem(t))
         && (!t.PetConsumable || t.Kind==LocalItemKind.Stackable && !t.AccountCommonInventory && !t.FateCollection
             && t.FirstBagSlot==FirstPetConsumableSlot && t.LastBagSlot==LastPetConsumableSlot)
         && (t.Kind==LocalItemKind.Stackable ? t.WornSlot==ushort.MaxValue && t.MaximumDurability==0
             : t.StackLimit==1 && (t.MaximumDurability>0 || DurabilityFreeEquipment(t) || t.Kind==LocalItemKind.Weapon || t is {Kind:LocalItemKind.Equipment,WornSlotIsNative:true,WornSlot:32})
                 && t.WornSlot is >=12 and <=32);
-    public static bool Position(LocalItemAsset item,LocalAssetsSnapshot assets)=>LocalWeiyangAssetRules.IsWeiyang(item.Template)?LocalWeiyangAssetRules.Position(item):item.Template.FateCollection
+    public static bool Position(LocalItemAsset item,LocalAssetsSnapshot assets)=>item.Template.AccountMaterialInventory
+        ?item.Location==LocalAccountMaterialInventory.Location&&item.Slot is >=LocalAccountMaterialInventory.FirstSlot and <=LocalAccountMaterialInventory.LastSlot&&item.Count<=LocalAccountMaterialInventory.MaximumCount
+        :LocalWeiyangAssetRules.IsWeiyang(item.Template)?LocalWeiyangAssetRules.Position(item):item.Template.FateCollection
         ?item.Location==44 && item.Slot<24 && item.Count==1
         :item.Template.AccountCommonInventory
         ?item.Location==CommonInventoryLocation && item.Slot<CommonInventorySlotCount && item.Count<=CommonInventoryMaximumCount
@@ -611,7 +633,7 @@ public static class LocalAssetMutations
             bool shared=LocalSharedMaterialRules.TrySlot(grant.Template.TemplateId,out ushort sharedSlot);
             if(shared){if(!LocalSharedMaterialRules.Plain(sample))throw new InvalidDataException("Shared material requires an ordinary frozen core");sample=sample with {Location=0,Slot=sharedSlot};}
             if(!LocalItemRules.ValidTemplate(grant.Template) || grant.Count==0
-                || grant.Template.AccountCommonInventory && grant.Count>LocalItemRules.CommonInventoryMaximumCount
+                || (grant.Template.AccountCommonInventory||grant.Template.AccountMaterialInventory) && grant.Count>LocalItemRules.CommonInventoryMaximumCount
                 || grant.PreserveIdentity==Guid.Empty && !LocalItemRules.SupportedNew(sample)&&!LocalExpertJobProductRules.SupportedBead(sample,expertJobBeads))
                 throw new InvalidDataException("New asset has unsupported special attributes, opaque core or detail");
             if(grant.PreserveIdentity!=Guid.Empty)
@@ -655,7 +677,7 @@ public static class LocalAssetMutations
                 // change the slot carried by the native pickup result packet.  Medal
                 // templates also use a synthetic template first slot, so always use
                 // their actual medal range here.
-                bool useQuickSlots=preferQuickSlots&&!LocalMedalInventory.Owns(grant.Template);
+                bool useQuickSlots=preferQuickSlots&&!grant.Template.AccountMaterialInventory&&!LocalMedalInventory.Owns(grant.Template);
                 int slot=shared?(items.Any(x=>x.Location==destination&&x.Slot==sharedSlot)?-1:sharedSlot):
                     (grant.Template.AccountCommonInventory||!useQuickSlots?Enumerable.Range(first,last-first+1):LocalItemQuickSlots.AcquisitionSlots(grant.Template,before))
                     .FirstOrDefault(n=>items.All(x=>x.Location!=destination || x.Slot!=n),-1);

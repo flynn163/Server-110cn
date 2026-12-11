@@ -73,7 +73,7 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
             string cacheKind = title ? isClient110?"ordinary-title-template-110-v1":"ordinary-title-template-v1"
                 : id == LocalClient110GrowthRules.BakalWeaponEffectTicketTemplate
                 ? "ordinary-template-bakal-effect-v1" : masteryCapsule ? "ordinary-template-110-achievement-capsule-v2"
-                : isClient110 ? "ordinary-template-110-v8" : "ordinary-template";
+                : isClient110 ? "ordinary-template-110-v9" : "ordinary-template";
             var parsed=_resources.Cached(cacheKind,id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
             {
                 string hash=Hash();

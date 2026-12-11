@@ -119,7 +119,7 @@ public sealed class LocalPvfGiftBoxCatalog
                 PreparedGiftTemplate cachedTemplate;
                 try
                 {
-                    cachedTemplate=_resources.Cached(_resources.BudgetPolicy.IsClient110?"gift-template-v8":"gift-template-v4",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
+                    cachedTemplate=_resources.Cached(_resources.BudgetPolicy.IsClient110?"gift-template-v9":"gift-template-v4",id.ToString(CultureInfo.InvariantCulture)+"|"+path,()=>
                     {
                         string rawText=_resources.Text(path),rawHash=_resources.Hash(path);
                         if(_resources.BudgetPolicy.IsClient110)rawText=LocalPvfItemTemplates.NormalizeGmFields(rawText);

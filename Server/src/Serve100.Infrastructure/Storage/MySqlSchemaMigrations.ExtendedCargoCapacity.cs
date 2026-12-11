@@ -43,7 +43,8 @@ internal static partial class MySqlSchemaMigrations
                     """
             };
             await ExecuteAsync(db, alter, token);
-            await MySqlSchemaValidator.ValidateTableAsync(db, current, token);
+            var expanded = MySqlSchemaDefinition.BeforeAccountMaterials.Single(t => t.Name == name);
+            await MySqlSchemaValidator.ValidateTableAsync(db, expanded, token);
         }
     }
 }

@@ -1,0 +1,52 @@
+{
+  "flows": [
+    {
+      "flow_id": "client110_special_lobby_c36_replay_after_c35",
+      "domain": "dungeon_combat",
+      "title": "110CN特殊频道到达后移动再重发C36",
+      "sequence_summary": "伊斯大陆146/0→146/1的实际序列为C36成功，C35更新落点，约0.75至1.7秒后原C36重发。13:44:41 UTC的原始正文为9200000001000000AE02000105920000000000000000000000。旧路径因当前位置X/Y变化发出11B ACK36失败，并出现C862或C120。重放按当前城镇和区域匹配已记录目标，重发场景投影使用移动后的当前位置。",
+      "pitfalls": "仍校验所选角色、原声明区域和精确重发目标。移动后接受的重发还须匹配原切换类型和NPC。拒绝包仍使用11B ACK36。",
+      "related_opcodes": [
+        "C36",
+        "C35",
+        "ACK36",
+        "N23",
+        "N24",
+        "C862",
+        "C120"
+      ],
+      "verified_source": "2026-12-10 Antigravity交接中记载的21:44:41和21:53:31 CST历史服日志及轨迹24747/24763，LocalSpecialChannelRules.cs，SpecialChannelTownUseTests.cs。修复后客户端UI未观察。"
+    },
+    {
+      "flow_id": "client110_seon_warp_gate_c36_source_sentinel",
+      "domain": "town_quests",
+      "title": "110CN晴烟传送门C36源38/1占位值",
+      "sequence_summary": "历史服日志记录晴烟168/1点击传送门发出25B C36，原始正文4E00000000000000AC03360105260000000100000000000005。目标78/0(940,310)，方向5，previousTown=38，previousArea=1，偏移19至23全零，warpKind=5。匹配客户端PVF etc/warpgatebuttonlist.cos [button list] 第12项，目标矩形0×0，等级94，任务12122。晴烟168/1也是该菜单第13项目标。",
+      "pitfalls": "兼容只用于原生25B kind5、无NPC、确实位于168/1的角色。目标须匹配精确菜单落点且两端区域有效；保留PVF级别任务条件，并匹配原包朝向5。",
+      "related_opcodes": [
+        "C36",
+        "ACK36",
+        "N23",
+        "N24"
+      ],
+      "verified_source": "2026-12-10 Antigravity交接中记载的19:37:47 CST历史服拒绝及轨迹24743/24752原包；本地客户端PVF SHA256 FA18F62A05DF6F092041BE24EE5E94B262155D82154213BEBB8B0A9BB1DD6A1E；TownRouteCatalog.cs，TownRouteCatalogTests.cs。修复后客户端UI未观察。"
+    },
+    {
+      "flow_id": "client110_c7_late_c13_character_list",
+      "domain": "entry_assets",
+      "title": "110CN返回选角后迟到的C13保留失败ACK",
+      "sequence_summary": "C7已进入CharacterList时，迟到的4B全零C13仍发送同请求序号的失败ACK13（00 00 00）。已无所选角色的当前会话省略N488。",
+      "pitfalls": "C1396无当前角色时仍用失败ACK1396；C623阶段失败沿用静默处理。其他阶段及非零C13维持原拒绝提示。",
+      "related_opcodes": [
+        "C7",
+        "C13",
+        "ACK13",
+        "N488",
+        "C1396",
+        "ACK1396",
+        "C623"
+      ],
+      "verified_source": "Antigravity交接；LocalPartyModule.cs，LocalEntryModule.cs，LocalPartySearch.cs，Client110HostPartyTests.cs。修复后客户端UI未观察。"
+    }
+  ]
+}

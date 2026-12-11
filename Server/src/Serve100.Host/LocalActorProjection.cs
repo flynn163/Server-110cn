@@ -7,6 +7,7 @@ namespace Serve100.Host;
 public static class LocalActorProjection
 {
     internal static Func<LocalAccountSnapshot?, LocalCharacter, LocalAssetsSnapshot?, uint>? Client110FameResolver;
+    internal static Func<string, IReadOnlyList<ushort>, CancellationToken, Task<IReadOnlyDictionary<ushort, uint>>>? Client110RosterWeaponSkinsResolver;
     internal static Func<ILocalClient110GrowthCatalog?>? Client110GrowthCatalogResolver;
     internal static Func<ILocalPetHatchCatalog?>? Client110PetHatchCatalogResolver;
 

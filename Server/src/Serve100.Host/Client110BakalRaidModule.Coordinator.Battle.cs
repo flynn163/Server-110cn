@@ -15,6 +15,10 @@ public static partial class Client110BakalRaidModule
         public async ValueTask<RouteResult> HandleRequestRaidInfoAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             var req = Client110BakalRaidPackets.ReadRequestRaidInfo(packet.Body);
+            if (req.Mode == 1)
+                await CaptureRecruitmentPreviewAsync(context, req.RaidId, token);
+            else
+                lock (_gate) _recruitmentPreviews.Remove(context.Session);
             await context.RecordResultAsync("Client110RaidInfoObserved", $"mode={req.Mode}; raidId={req.RaidId}");
             return new("Client110RaidInfoObserved", $"mode={req.Mode}; raidId={req.RaidId}");
         }
@@ -96,6 +100,82 @@ public static partial class Client110BakalRaidModule
                 }
             }
             return updated;
+        }
+
+        private ReadOnlySpan<uint> ResolveRetreatPenaltySchedule()
+            => !_options.RetreatPenaltySeconds.IsDefaultOrEmpty
+                ? _options.RetreatPenaltySeconds.AsSpan()
+                : RevivalWaitSeconds;
+
+        private bool ShouldApplyRetreatPenaltyLocked(BakalRaidInstance raid, uint dungeonId, bool runCleared)
+        {
+            if (!_options.EnableRetreatPenaltyCooldown)
+                return false;
+            if (dungeonId == 0u || dungeonId == BakalFinalStrikeDungeonId || !_dungeonsById.ContainsKey(dungeonId))
+                return false;
+            if (raid.LastBlowPending
+                || raid.ClearedDungeons.Contains(BakalPalaceDungeonId)
+                || raid.Symbols.GetValueOrDefault(SymbolBakalHp) == 0u)
+            {
+                return false;
+            }
+            if (runCleared || IsCoreBakalBossDefeatedLocked(raid, dungeonId))
+                return false;
+            return true;
+        }
+
+        /// <summary>
+        /// 对齐 bakal.etc [REVIVAL TIME] 15 30 45 60 与 DNF.exe 0x11fefb0 / 0x120a5b2：
+        /// 撤退或死亡回城时按成员累计惩罚次数递增记录营地复活等待冷却截止时间，经 N578 Status.Raw7C 下发并由 C2061 拦截。
+        /// </summary>
+        private bool RecordRetreatOrDeathPenaltyCooldownLocked(BakalRaidInstance raid, byte partyIndex, long nowUnixSec)
+        {
+            if (!_options.EnableRetreatPenaltyCooldown)
+                return false;
+            var schedule = ResolveRetreatPenaltySchedule();
+            if (schedule.IsEmpty)
+                return false;
+
+            bool updated = false;
+            foreach (var m in raid.Members)
+            {
+                if (m.PartyIndex != partyIndex)
+                    continue;
+                int idx = (int)Math.Min(m.RetreatOrDeathPenaltyCount, (uint)(schedule.Length - 1));
+                uint cooldown = schedule[idx];
+                if (cooldown == 0u)
+                    continue;
+                m.RetreatOrDeathPenaltyCount++;
+                long readyAt = nowUnixSec + cooldown;
+                if (m.RevivalPenaltyAvailableUnixSec < readyAt)
+                {
+                    m.RevivalPenaltyAvailableUnixSec = readyAt;
+                    updated = true;
+                }
+            }
+            return updated;
+        }
+
+        private static bool ClearAllRetreatPenaltiesLocked(BakalRaidInstance raid)
+        {
+            bool cleared = false;
+            for (int i = 0; i < raid.Members.Count; i++)
+            {
+                if (raid.Members[i].RevivalPenaltyAvailableUnixSec > 0)
+                {
+                    raid.Members[i].RevivalPenaltyAvailableUnixSec = 0;
+                    cleared = true;
+                }
+            }
+            foreach (var held in raid.DisconnectedSlots.Values)
+            {
+                if (held.Member.RevivalPenaltyAvailableUnixSec > 0)
+                {
+                    held.Member.RevivalPenaltyAvailableUnixSec = 0;
+                    cleared = true;
+                }
+            }
+            return cleared;
         }
 
         private static void ResetDragonAngerTimerOnRetreatLocked(BakalRaidInstance raid, uint dragonDungeonId, long nowUnixSec)
@@ -305,6 +385,7 @@ public static partial class Client110BakalRaidModule
                 bool isPartyLeader = true;
                 bool occupiedByOtherParty = false;
                 bool campTeleportCooling = false;
+                uint retreatPenaltyRemain = 0u;
                 uint palaceCooldownRemain = 0u;
                 long nowUtcMs = _clock.GetUtcNow().ToUnixTimeMilliseconds();
                 long nowUnixSec = nowUtcMs / 1000L;
@@ -352,8 +433,23 @@ public static partial class Client110BakalRaidModule
                                     campTeleportCooling = true;
                             }
 
+                            // 巴卡尔撤退/死亡回城复活等待惩罚冷却校验（bakal.etc [REVIVAL TIME] 15/30/45/60s -> N578 Status.Raw7C）
+                            if (!campTeleportCooling && targetDungeonId != BakalFinalStrikeDungeonId)
+                            {
+                                for (int i = 0; i < partyMembers.Count; i++)
+                                {
+                                    long readyAt = partyMembers[i].RevivalPenaltyAvailableUnixSec;
+                                    if (readyAt > nowUnixSec)
+                                    {
+                                        uint remain = (uint)(readyAt - nowUnixSec);
+                                        if (remain > retreatPenaltyRemain)
+                                            retreatPenaltyRemain = remain;
+                                    }
+                                }
+                            }
+
                             // 巴卡尔正殿再入场冷却校验（[MEMBER RETRY TIME]：普通 300s / 困难 480s）
-                            if (!campTeleportCooling && targetDungeonId == BakalPalaceDungeonId)
+                            if (!campTeleportCooling && retreatPenaltyRemain == 0u && targetDungeonId == BakalPalaceDungeonId)
                             {
                                 for (int i = 0; i < partyMembers.Count; i++)
                                 {
@@ -370,9 +466,9 @@ public static partial class Client110BakalRaidModule
                             // 国服 bakal.etc [PARTY MAX] 1：核心 Boss 存活作战期间同一时间仅允许 1 支队伍作战；
                             // 门将/三龙已击破进入 (0,0) 安全通行房期间允许多队自由路过补给与过门进正殿。
                             bool exclusive = !targetBossDefeated && IsExclusiveBakalDungeon(targetDungeonId);
-                            if (!campTeleportCooling && palaceCooldownRemain == 0u)
+                            if (!campTeleportCooling && retreatPenaltyRemain == 0u && palaceCooldownRemain == 0u)
                                 occupiedByOtherParty = DirectMovePendingLocked(raid, party, targetDungeonId, exclusive);
-                            if (!campTeleportCooling && palaceCooldownRemain == 0u && !occupiedByOtherParty && exclusive)
+                            if (!campTeleportCooling && retreatPenaltyRemain == 0u && palaceCooldownRemain == 0u && !occupiedByOtherParty && exclusive)
                             {
                                 foreach (var otherParty in raid.Parties)
                                 {
@@ -402,7 +498,7 @@ public static partial class Client110BakalRaidModule
                                 }
                             }
 
-                            if (!campTeleportCooling && palaceCooldownRemain == 0u && !occupiedByOtherParty)
+                            if (!campTeleportCooling && retreatPenaltyRemain == 0u && palaceCooldownRemain == 0u && !occupiedByOtherParty)
                             {
                                 partySnap = CapturePartyProjectionLocked(raid, member.PartyIndex)!;
                                 reservation!.ReserveLocked(raid, party, partySnap, exclusive, targetBossDefeated);
@@ -471,6 +567,14 @@ public static partial class Client110BakalRaidModule
                     await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
                         LocalServerNoticePackets.Announcement("小队正在切换营地，请稍候再进入。"), token);
                     return new("Client110BakalDirectMoveRejected", "Party camp teleport cooldown active");
+                }
+
+                if (retreatPenaltyRemain > 0u)
+                {
+                    await SendAckAsync(context, packet, Client110BakalRaidPackets.Ack2061DirectMoveRejected(10), token);
+                    await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
+                        LocalServerNoticePackets.Announcement($"小队撤退/复活惩罚冷却中，剩余 {retreatPenaltyRemain} 秒。"), token);
+                    return new("Client110BakalDirectMoveRejected", $"Retreat penalty cooldown remaining={retreatPenaltyRemain}s");
                 }
 
                 if (palaceCooldownRemain > 0u)
@@ -1916,6 +2020,7 @@ public static partial class Client110BakalRaidModule
             Guid retreatAttempt = Guid.Empty;
             uint dungeonId = 0;
             Guid runId = Guid.Empty;
+            bool anyRunCleared = false;
             List<(RouteContext Peer, Guid RunId)> retreatMembers = [];
 
             lock (_gate)
@@ -1947,6 +2052,11 @@ public static partial class Client110BakalRaidModule
 
                                 // 经 C16 入图的旧入口可能还没有建立共享 RunId，按该成员已经加载的副本抓取具体 run。
                                 var peerRun = peer.Session.Snapshot.Get<LocalDungeonState>();
+                                if (peerRun is { DungeonCleared: true, Definition.Id: var clearedDungeonId }
+                                    && clearedDungeonId == dungeonId)
+                                {
+                                    anyRunCleared = true;
+                                }
                                 Guid memberRunId = runId == Guid.Empty && peerRun is { Definition.Id: var peerDungeonId }
                                     && peerDungeonId == dungeonId
                                     ? peerRun.RunId
@@ -2038,9 +2148,19 @@ public static partial class Client110BakalRaidModule
                     if (!activeRunRemains && RetreatRaidCurrentLocked() && (sameRun || alreadyReleased))
                     {
                         long nowSec = _clock.GetUtcNow().ToUnixTimeSeconds();
+                        bool memberCooldownUpdated = false;
                         if (dungeonId == BakalPalaceDungeonId
                             && !retreatRaid.ClearedDungeons.Contains(BakalPalaceDungeonId)
                             && RecordPalaceRetryCooldownLocked(retreatRaid, retreatParty.PartyIndex, nowSec))
+                        {
+                            memberCooldownUpdated = true;
+                        }
+                        if (ShouldApplyRetreatPenaltyLocked(retreatRaid, dungeonId, anyRunCleared)
+                            && RecordRetreatOrDeathPenaltyCooldownLocked(retreatRaid, retreatParty.PartyIndex, nowSec))
+                        {
+                            memberCooldownUpdated = true;
+                        }
+                        if (memberCooldownUpdated)
                         {
                             n578Members = Client110BakalRaidPackets.RaidChanged110Members(retreatRaid.WireRaidId, BuildMembers110(retreatRaid));
                         }
@@ -4315,6 +4435,9 @@ public static partial class Client110BakalRaidModule
                     raid.DungeonStates[BakalFinalStrikeDungeonId] = DungeonStateOpen;
                     raid.LastBlowUnlockedUnixSec = nowSec;
                     raid.PalaceClearSettledSessions.Add(context.Session.Id);
+                    if (ClearAllRetreatPenaltiesLocked(raid))
+                        outbound.Add((Client110BakalRaidPackets.RaidChangedNoticeOpcode,
+                            Client110BakalRaidPackets.RaidChanged110Members(raid.WireRaidId, BuildMembers110(raid))));
                     outbound.Add((Client110BakalRaidPackets.DungeonStatesNoticeOpcode, BuildDungeonStatesN572(raid)));
                     if (BuildChangedSymbolsN570Locked(raid) is { } palaceClearSymbolsN570)
                         outbound.Add((Client110BakalRaidPackets.SymbolsNoticeOpcode, palaceClearSymbolsN570));
@@ -5736,7 +5859,8 @@ public static partial class Client110BakalRaidModule
 
             List<Guid> followers = [];
             List<Guid> palaceTimerClearMembers = [];
-            byte[]? palaceRetryN578 = null;
+            List<Guid> memberSessionsForN578 = [];
+            byte[]? memberCooldownN578 = null;
             byte leaderPartyIndex = 0;
             lock (_gate)
             {
@@ -5746,10 +5870,11 @@ public static partial class Client110BakalRaidModule
                     && TryGetMemberParty(raid, actor, out var party))
                 {
                     long nowSec = _clock.GetUtcNow().ToUnixTimeSeconds();
+                    bool memberCooldownUpdated = false;
                     if (exitedDungeonId == BakalPalaceDungeonId && !raid.ClearedDungeons.Contains(BakalPalaceDungeonId))
                     {
                         if (RecordPalaceRetryCooldownLocked(raid, actor.PartyIndex, nowSec))
-                            palaceRetryN578 = Client110BakalRaidPackets.RaidChanged110Members(raid.WireRaidId, BuildMembers110(raid));
+                            memberCooldownUpdated = true;
                         party.PalaceEnteredUnixSec = 0;
                         palaceTimerClearMembers = raid.Members.Select(m => m.SessionId).ToList();
                     }
@@ -5760,6 +5885,12 @@ public static partial class Client110BakalRaidModule
 
                     if (raid.IsPartyLeader(actor))
                     {
+                        if (party.ActiveDungeonId == exitedDungeonId
+                            && ShouldApplyRetreatPenaltyLocked(raid, exitedDungeonId, beforeRun?.DungeonCleared == true)
+                            && RecordRetreatOrDeathPenaltyCooldownLocked(raid, actor.PartyIndex, nowSec))
+                        {
+                            memberCooldownUpdated = true;
+                        }
                         leaderPartyIndex = actor.PartyIndex;
                         party.ActiveDungeonId = 0;
                         party.ActiveRunId = Guid.Empty;
@@ -5772,6 +5903,11 @@ public static partial class Client110BakalRaidModule
                             .Select(m => m.SessionId)
                             .ToList();
                     }
+                    if (memberCooldownUpdated)
+                    {
+                        memberCooldownN578 = Client110BakalRaidPackets.RaidChanged110Members(raid.WireRaidId, BuildMembers110(raid));
+                        memberSessionsForN578 = raid.Members.Select(m => m.SessionId).ToList();
+                    }
                 }
             }
             if (palaceTimerClearMembers.Count > 0)
@@ -5779,11 +5915,11 @@ public static partial class Client110BakalRaidModule
                 byte[] clearTimer = BuildClearPalaceCombatTimerN583();
                 await SendNoticeAsync(context, Client110BakalRaidPackets.TimerNoticeOpcode, 0, clearTimer, token);
                 BroadcastNoticeToMembers(context, palaceTimerClearMembers, Client110BakalRaidPackets.TimerNoticeOpcode, clearTimer);
-                if (palaceRetryN578 is not null)
-                {
-                    await SendNoticeAsync(context, Client110BakalRaidPackets.RaidChangedNoticeOpcode, 0, palaceRetryN578, token);
-                    BroadcastNoticeToMembers(context, palaceTimerClearMembers, Client110BakalRaidPackets.RaidChangedNoticeOpcode, palaceRetryN578);
-                }
+            }
+            if (memberCooldownN578 is not null)
+            {
+                await SendNoticeAsync(context, Client110BakalRaidPackets.RaidChangedNoticeOpcode, 0, memberCooldownN578, token);
+                BroadcastNoticeToMembers(context, memberSessionsForN578, Client110BakalRaidPackets.RaidChangedNoticeOpcode, memberCooldownN578);
             }
             if (followers.Count == 0)
             {
@@ -7186,6 +7322,121 @@ public static partial class Client110BakalRaidModule
             }
             if (restoredPotions.Count > 0)
                 await SyncPartyPotionCountsAsync(context, sequence, restoredPotions, token);
+        }
+
+        /// <summary>
+        /// 巴卡尔副本内单人阵亡倒计时到期或多人全队团灭 10 秒到期由 <see cref="LocalDeathLifecycle"/> 送回营地时的收尾闭环：
+        /// 立即释放小队独占副本占用、重置三龙狂暴计时、登记正殿侵蚀与递增复活等待冷却（N578 Status.Raw7C）、
+        /// 回补营地保底复活币与药水，并向全团同步 N2293/N571/N578/N583/N2299。
+        /// </summary>
+        public async ValueTask HandleDungeonDeathReturnAsync(
+            RouteContext anchorContext,
+            uint exitedDungeonId,
+            Guid exitedRunId,
+            CancellationToken token)
+        {
+            if (exitedDungeonId == 0u || !_dungeonsById.ContainsKey(exitedDungeonId))
+                return;
+
+            ushort effectiveArea = anchorContext.Session.Snapshot.Get<LocalChannelState>() is
+            {
+                Kind: LocalChannelKind.SpecialLobby,
+                Position: { } pos
+            } && pos.Town == _options.TownId
+                ? pos.Area
+                : Client110BakalRaidPackets.MainBaseAreaId;
+
+            uint campLoc = effectiveArea switch
+            {
+                Client110BakalRaidPackets.NorthBaseAreaId => Client110BakalRaidPackets.NorthBaseLocationId,
+                Client110BakalRaidPackets.SouthBaseAreaId => Client110BakalRaidPackets.SouthBaseLocationId,
+                _ => Client110BakalRaidPackets.MainBaseLocationId
+            };
+
+            byte[]? n2293 = null;
+            byte[]? n571 = null;
+            byte[]? clearPalaceTimerN583 = null;
+            byte[]? n578Members = null;
+            List<Guid> memberSessions = [];
+            List<(Guid SessionId, uint RemainingPotionCount)> restoredPotions = [];
+
+            lock (_gate)
+            {
+                if (TryFindSessionRaidLocked(anchorContext.Session.Id, out var raid)
+                    && raid.StateRaw is RaidStateRunning or RaidStateStandbyVote
+                    && raid.FindMember(anchorContext.Session.Id) is { } member
+                    && TryGetMemberParty(raid, member, out var party))
+                {
+                    bool sameDungeon = party.ActiveDungeonId == exitedDungeonId;
+                    bool sameRun = exitedRunId == Guid.Empty || party.ActiveRunId == Guid.Empty || party.ActiveRunId == exitedRunId;
+                    if (sameDungeon && sameRun)
+                    {
+                        long nowSec = _clock.GetUtcNow().ToUnixTimeSeconds();
+                        bool memberCooldownUpdated = false;
+                        if (exitedDungeonId == BakalPalaceDungeonId
+                            && !raid.ClearedDungeons.Contains(BakalPalaceDungeonId)
+                            && RecordPalaceRetryCooldownLocked(raid, party.PartyIndex, nowSec))
+                        {
+                            memberCooldownUpdated = true;
+                        }
+                        if (ShouldApplyRetreatPenaltyLocked(raid, exitedDungeonId, runCleared: false)
+                            && RecordRetreatOrDeathPenaltyCooldownLocked(raid, party.PartyIndex, nowSec))
+                        {
+                            memberCooldownUpdated = true;
+                        }
+                        if (IsDragonLordDungeon(exitedDungeonId))
+                            ResetDragonAngerTimerOnRetreatLocked(raid, exitedDungeonId, nowSec);
+                        if (exitedDungeonId == BakalPalaceDungeonId || party.PalaceEnteredUnixSec > 0)
+                            clearPalaceTimerN583 = BuildClearPalaceCombatTimerN583();
+
+                        party.CurrentLocation = campLoc;
+                        party.ActiveDungeonId = 0;
+                        party.ActiveRunId = Guid.Empty;
+                        party.RoomGeneration = 0;
+                        party.CreatedRoomsBySession.Clear();
+                        party.PendingPeerMovesBySession.Clear();
+                        party.ClearPendingPhase2Publish();
+                        party.PalaceEnteredUnixSec = 0;
+                        party.TryEnsureGuaranteeReviveCoins(raid.IsHard, _options.GuaranteePartyCoinCount);
+                        foreach (var pm in raid.Members)
+                        {
+                            if (pm.PartyIndex == party.PartyIndex && pm.RemainingPotionCount < _options.GuaranteePartyPotionCount)
+                            {
+                                pm.RemainingPotionCount = _options.GuaranteePartyPotionCount;
+                                restoredPotions.Add((pm.SessionId, pm.RemainingPotionCount));
+                            }
+                        }
+
+                        n2293 = BuildPartyInfoN2293(raid);
+                        n571 = BuildParticipationN571(raid);
+                        if (memberCooldownUpdated)
+                            n578Members = Client110BakalRaidPackets.RaidChanged110Members(raid.WireRaidId, BuildMembers110(raid));
+                        memberSessions = raid.Members.Select(m => m.SessionId).ToList();
+                    }
+                }
+            }
+
+            if (n2293 is null)
+                return;
+
+            var outbound = new List<(ushort Opcode, byte[] Body)>(4)
+            {
+                (Client110BakalRaidPackets.PartyInfoNoticeOpcode, n2293),
+                (Client110BakalRaidPackets.ParticipationNoticeOpcode, n571!)
+            };
+            if (clearPalaceTimerN583 is not null)
+                outbound.Add((Client110BakalRaidPackets.TimerNoticeOpcode, clearPalaceTimerN583));
+            if (n578Members is not null)
+                outbound.Add((Client110BakalRaidPackets.RaidChangedNoticeOpcode, n578Members));
+
+            if (anchorContext.Session.Snapshot.Active)
+            {
+                for (int i = 0; i < outbound.Count; i++)
+                    await SendNoticeAsync(anchorContext, outbound[i].Opcode, 0, outbound[i].Body, token);
+            }
+            BroadcastBatchToMembers(anchorContext, memberSessions, outbound);
+            if (restoredPotions.Count > 0)
+                await SyncPartyPotionCountsAsync(anchorContext, 0, restoredPotions, token);
         }
 
         // ---------------------------------------------------------------------

@@ -71,7 +71,8 @@ public static partial class Client110FestivalItemsModule
         Client110NightmareCloisterCatalogData? nightmareCloisterCatalog = null,
         Client110ChnWeeklyMissionCatalogData? chnWeeklyMissionCatalog = null,
         ILocalExpertJobCatalog? expertJobs = null,
-        ILocalDisguiseCatalog? disguises = null)
+        ILocalDisguiseCatalog? disguises = null,
+        Action<uint, uint>? prepareEpicDesign = null)
     {
         var collectHandler = new CollectBoxHandler(catalog, collectBoxes, clock);
         var disguiseFollowUpHandler = new DisguiseFollowUpHandler();
@@ -91,7 +92,7 @@ public static partial class Client110FestivalItemsModule
             [Client110FestivalItemsPackets.BeadEnchantOpcode] = new BeadEnchantHandler(prepareCraft),
             [Client110FestivalItemsPackets.ForgeOpcode] = new Forge430Handler(prepareCraft),
             [Client110FestivalItemsPackets.ItemActionOpcode] = new ItemAction507Handler(
-                battlePass, quests, unlockSpecialChannelQuests, battlePassExpCatalog, backgroundCatalog, epicOptionCrystalHandler, prepareAvatarConversion, preparePetSkin, monsterCollectionCatalog, skinStorageEnabled, attendanceCatalog),
+                battlePass, quests, unlockSpecialChannelQuests, battlePassExpCatalog, backgroundCatalog, epicOptionCrystalHandler, prepareAvatarConversion, preparePetSkin, monsterCollectionCatalog, skinStorageEnabled, attendanceCatalog, prepareEpicDesign),
             [Client110FestivalItemsPackets.CashPackageOpenOpcode] = new CashPackage510Handler(catalog, commerce),
             [Client110FestivalItemsPackets.PetEvolutionOpcode] = new PetEvolution874Handler(preparePetEvolution),
             [Client110FestivalItemsPackets.EquipmentEmblemOpcode] = new EquipmentEmblemHandler(quests, unlockSpecialChannelQuests),
@@ -103,8 +104,16 @@ public static partial class Client110FestivalItemsModule
             [Client110FestivalItemsPackets.TextureChangeOpcode] = new Texture1538Handler(prepareCraft),
             [Client110FestivalItemsPackets.InheritanceOpcode] = new Inheritance1722Handler(prepareCraft),
             [Client110FestivalItemsPackets.MythologyQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologyQualityBoxOpcode),
+            [Client110FestivalItemsPackets.RemodelOpcode] = new Remodel1734Handler(prepareCraft),
             [Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode),
+            [Client110FestivalItemsPackets.SirocoConvertOpcode] = new RaidConvert110Handler(Client110FestivalItemsPackets.SirocoConvertOpcode, prepareCraft),
+            [Client110FestivalItemsPackets.BlackSelectionRandomOpcode] = new BlackSelection110Handler(Client110FestivalItemsPackets.BlackSelectionRandomOpcode, prepareCraft),
+            [Client110FestivalItemsPackets.BlackSelectionApplyOpcode] = new BlackSelection110Handler(Client110FestivalItemsPackets.BlackSelectionApplyOpcode, prepareCraft),
+            [Client110FestivalItemsPackets.OzmaConvertOpcode] = new RaidConvert110Handler(Client110FestivalItemsPackets.OzmaConvertOpcode, prepareCraft),
+            [Client110FestivalItemsPackets.MythologyTransformOpcode] = new MythologyTransform1931Handler(prepareCraft),
             [Client110FestivalItemsPackets.FestivalLotteryOpcode] = new FestivalLottery1934Handler(),
+            [Client110FestivalItemsPackets.BlackSelectionSelectOpcode] = new BlackSelection110Handler(Client110FestivalItemsPackets.BlackSelectionSelectOpcode, prepareCraft),
+            [Client110FestivalItemsPackets.BlackSelectionTransferOpcode] = new BlackSelection110Handler(Client110FestivalItemsPackets.BlackSelectionTransferOpcode, prepareCraft),
             [Client110FestivalItemsPackets.EventRewardOpcode] = new EventReward680Handler(attendanceCatalog, growthSupportCatalog, nightmareCloisterCatalog, chnWeeklyMissionCatalog, catalog, battlePass, clock),
             [Client110FestivalItemsPackets.EpicTheoryOpcode] = new EpicTheory1873Handler(clock),
             [Client110FestivalItemsPackets.CardLotteryOpcode] = Client110CardLotteryModule.CommandHandler(),

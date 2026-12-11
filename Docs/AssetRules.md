@@ -16,7 +16,7 @@
 
 ## owner、钱包与共同事务
 
-[命运活动](Modules/Fate.md)收藏44是账号共有的专用容器，复用完整资产实例和AccountRevision。固定24格只接受该活动冻结的收藏模板，普通背包/仓库移动不得进入或移出；三格活动装备保存的是对应effect选择，不是普通穿戴实例。该容器仍由原资产事务保存，不建立另一个库存owner。
+[命运活动](Modules/Fate.md)收藏44复用完整资产实例和AccountRevision，其中0..23固定24格只接受该活动冻结的收藏模板；110CN已核实账号材料使用同一原生库存的24..63，冻结`AccountMaterialInventory`许可并与收藏、通用材料45互斥。普通背包/仓库移动不得进入或移出；三格活动装备保存的是对应effect选择，不是普通穿戴实例。该容器仍由原资产事务保存，不建立另一个库存owner。材料清单与旧档维护边界见[资产](Modules/Assets.md)。
 
 账号共用材料45同样复用完整实例、AccountRevision和既有资产事务。冻结AccountCommonInventory许可只允许stackable、非收藏、50格与保守int.MaxValue数量；普通移动/出售/玩家邮件不能变更其容器。授予、扣除与原业务资格/receipt一次提交；当前资源许可和具体玩法边界见[命运阶段礼盒](Modules/Fate.md#阶段礼盒与共用材料)，不能从通用标记推导其它资源或兑换玩法已开放。
 

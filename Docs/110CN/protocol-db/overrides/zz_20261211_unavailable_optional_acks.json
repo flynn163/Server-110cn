@@ -1,0 +1,104 @@
+{
+  "domain": "auxiliary",
+  "packets": [
+    {
+      "transport": "game",
+      "opcode": 2147,
+      "name_en": "ENUM_CMDPACKET_EXPANDING_PARTY_MATCHING_USER_INFO",
+      "crypto_slot": 5,
+      "block_size": 8,
+      "server_handler": "Client110BridgeModule.StaticAckHandler",
+      "server_status": "implemented",
+      "direction": "C2S",
+      "logical_len": "56",
+      "expects_ack": 1,
+      "notes": "2026-12-10 110CN 云服记录的解码请求边界。仅回复对应的失败回执，业务数据保持原权威状态。",
+      "verified_source": "2026-12-10 110CN server frame diagnostics, read-only local handoff transcript",
+      "domain": "party_coop"
+    },
+    {
+      "transport": "game",
+      "opcode": 2147,
+      "name_en": "ENUM_CMDPACKET_EXPANDING_PARTY_MATCHING_USER_INFO",
+      "crypto_slot": 5,
+      "block_size": 8,
+      "server_handler": "Client110BridgeModule.StaticAckHandler",
+      "server_status": "implemented",
+      "direction": "ACK",
+      "logical_len": "3 failure",
+      "wire_layout": "U8(0) + U16(dispatchError=0)",
+      "client_rvas": [
+        "0x3f80570"
+      ],
+      "notes": "客户端失败分支无额外业务正文。此路由用于返回功能暂不可用，不提供成功查询或发布。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B failure branch 0x3F80C3F–0x3F80CBE",
+      "domain": "party_coop"
+    },
+    {
+      "transport": "game",
+      "opcode": 1984,
+      "name_en": "ENUM_CMDPACKET_PARTY_PROMOTION",
+      "crypto_slot": 10,
+      "block_size": 4,
+      "server_handler": "Client110BridgeModule.StaticAckHandler",
+      "server_status": "implemented",
+      "direction": "C2S",
+      "logical_len": "0",
+      "expects_ack": 1,
+      "notes": "2026-12-10 110CN 云服记录的解码请求边界。仅回复对应的失败回执，业务数据保持原权威状态。",
+      "verified_source": "2026-12-10 110CN server frame diagnostics, read-only local handoff transcript",
+      "domain": "party_coop"
+    },
+    {
+      "transport": "game",
+      "opcode": 1984,
+      "name_en": "ENUM_CMDPACKET_PARTY_PROMOTION",
+      "crypto_slot": 10,
+      "block_size": 4,
+      "server_handler": "Client110BridgeModule.StaticAckHandler",
+      "server_status": "implemented",
+      "direction": "ACK",
+      "logical_len": "3 failure",
+      "wire_layout": "U8(0) + U16(dispatchError=0)",
+      "client_rvas": [
+        "0x3f8e180"
+      ],
+      "notes": "客户端失败分支无额外业务正文。此路由用于返回功能暂不可用，不提供成功查询或发布。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B failure branch 0x3F8E188–0x3F8E1D7",
+      "domain": "party_coop"
+    },
+    {
+      "transport": "game",
+      "opcode": 375,
+      "name_en": "ENUM_CMDPACKET_FAIR_PVP_SCORE",
+      "crypto_slot": 11,
+      "block_size": 8,
+      "server_handler": "Client110BridgeModule.StaticAckHandler",
+      "server_status": "implemented",
+      "direction": "C2S",
+      "logical_len": "8",
+      "expects_ack": 1,
+      "notes": "2026-12-10 110CN 云服记录的解码请求边界。仅回复对应的失败回执，业务数据保持原权威状态。",
+      "verified_source": "2026-12-10 110CN server frame diagnostics, read-only local handoff transcript",
+      "domain": "dungeon_combat"
+    },
+    {
+      "transport": "game",
+      "opcode": 375,
+      "name_en": "ENUM_CMDPACKET_FAIR_PVP_SCORE",
+      "crypto_slot": 11,
+      "block_size": 8,
+      "server_handler": "Client110BridgeModule.StaticAckHandler",
+      "server_status": "implemented",
+      "direction": "ACK",
+      "logical_len": "3 failure",
+      "wire_layout": "U8(0) + U16(dispatchError=0)",
+      "client_rvas": [
+        "0x59030e0"
+      ],
+      "notes": "客户端失败分支无额外业务正文。此路由用于返回功能暂不可用，不提供成功查询或发布。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B failure branch 0x59030E0→0x5903635",
+      "domain": "dungeon_combat"
+    }
+  ]
+}

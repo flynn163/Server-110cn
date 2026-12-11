@@ -16,6 +16,7 @@ internal static class PvfPreparationCacheTests
         yield return ("PVF prepared cache bounds admission, preserves failures and does not publish unfinished snapshots",Boundaries);
         yield return ("PVF prepared cache prunes stale categories on flush and evicts unused categories under byte pressure",PruneAndEvictStaleCategories);
         yield return ("MySQL slow diagnostic reports threshold breaches and isolates callback exceptions",MySqlSlowDiagnosticThresholdAndSafety);
+        yield return ("MySQL slow diagnostic lazy stage metrics and expanded receipt cache limit prevent thrashing",MySqlSlowStageMetricsAndReceiptCacheLimit);
     }
     private static Task Roundtrip()
     {
@@ -165,6 +166,68 @@ internal static class PvfPreparationCacheTests
         // 诊断回调抛出异常时必须被安全隔离
         factory.AttachSlowDiagnostic(_=>throw new InvalidOperationException("sink failure"),thresholdMilliseconds:0);
         factory.ObserveSlow("commit",slowStart,"lock-b");
+        return Task.CompletedTask;
+    }
+    private static Task MySqlSlowStageMetricsAndReceiptCacheLimit()
+    {
+        // 1) 回执缓存上限扩至 256 MB / 96 条，4 个 16 MB 大号同时在线不应互相踢出
+        Check.Equal(256*1024*1024,MySqlStateStore.ReceiptJsonCacheLimit);
+        Check.Equal(96,MySqlStateStore.ReceiptJsonCacheEntryLimit);
+        var cache=new MySqlStateStore.ReceiptJsonMemoCache(MySqlStateStore.ReceiptJsonCacheLimit,MySqlStateStore.ReceiptJsonCacheEntryLimit);
+        for(long cid=1;cid<=4;cid++)
+        {
+            var memo=new MySqlStateStore.ReceiptJson(cid,16*1024*1024,200,"digest",
+                System.Collections.Immutable.ImmutableDictionary<string,LocalRewardReceipt>.Empty,[],16*1024*1024);
+            cache.Put(memo);
+        }
+        Check.Equal(4,cache.Count);
+        Check.Equal(64*1024*1024,cache.RetainedBytes);
+        for(long cid=1;cid<=4;cid++)
+            Check.True(cache.Get(cid) is not null);
+
+        // 2) 惰性 detailFactory 在未超过阈值时绝不执行，超阈值时输出分阶段耗时
+        var factory=new MySqlConnectionFactory(
+            "Server=127.0.0.1;Port=3306;Database=dnf100_test;User ID=tester;Password=secret;SslMode=Required;",
+            "dnf100_test",Guid.NewGuid());
+        var events=new List<MySqlSlowEvent>();
+        factory.AttachSlowDiagnostic(ev=>events.Add(ev),thresholdMilliseconds:500);
+        int factoryCalls=0;
+        factory.ObserveSlow("write_transaction",Stopwatch.GetTimestamp(),factoryCalls,_=>{factoryCalls++;return "never";});
+        Check.Equal(0,factoryCalls);
+        Check.Equal(0,events.Count);
+
+        long freq=Stopwatch.Frequency;
+        long t0=Stopwatch.GetTimestamp()-freq;
+        var inactive=new MySqlWriteTransaction.WriteStageMetrics();
+        Check.Equal("BeginLocalAccountWriteAsync(lock)",inactive.FormatDetail("BeginLocalAccountWriteAsync(lock)",t0,t0+freq));
+
+        var metrics=new MySqlWriteTransaction.WriteStageMetrics
+        {
+            Active=true,
+            CharacterId=49,
+            Flags=MySqlWriteTransaction.WriteStageMetrics.FlagFastReused|MySqlWriteTransaction.WriteStageMetrics.FlagSelectedOnly,
+            ReceiptCount=7080,
+            NewReceipts=1,
+            GameplayBytes=144229,
+            BeginDone=t0+freq/1000*2,
+            LockDone=t0+freq/1000*3,
+            ReadDone=t0+freq/1000*8,
+            ValidateDone=t0+freq/1000*28,
+            ReceiptDone=t0+freq/1000*528,
+            WriteDone=t0+freq/1000*548,
+            ObserveDone=t0+freq/1000*553,
+            CommitStart=t0+freq/1000*554,
+        };
+        long tEnd=t0+freq/1000*560;
+        factory.ObserveSlow("write_transaction",t0,(Metrics:metrics,Start:t0,End:tEnd),
+            static s=>s.Metrics.FormatDetail("BeginLocalAccountWriteAsync(lock)",s.Start,s.End));
+        Check.Equal(1,events.Count);
+        string detail=events[0].Detail!;
+        Check.True(detail.Contains("char=49",StringComparison.Ordinal),detail);
+        Check.True(detail.Contains("fast=1 sel=1 scope=full",StringComparison.Ordinal),detail);
+        Check.True(detail.Contains("rcpt=7080(+1) gp=144229B",StringComparison.Ordinal),detail);
+        Check.True(detail.Contains("rcpt_w=500ms",StringComparison.Ordinal),detail);
+        Check.True(detail.Contains("commit=6ms",StringComparison.Ordinal),detail);
         return Task.CompletedTask;
     }
 }

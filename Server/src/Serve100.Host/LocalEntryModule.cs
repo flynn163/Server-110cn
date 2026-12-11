@@ -12,6 +12,10 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
     LocalChannelCatalog? channels=null,Func<int,int>? channelPort=null,bool raidLobbies=false,LocalAdventureDirectory? adventureDirectory=null,
     LocalAradConquestCatalog? aradConquest=null,bool client110AutoResumeOrdinaryDungeon=true,bool relaxedClient110Channels=false) : IConnectionLifecycle, IDisposable
 {
+    internal static bool IsLateClient110PartyLeave(RouteContext context,uint raw,LocalAccountSnapshot? account)
+        =>context.Client110Bridge&&raw==0&&account is {Phase:LocalEntryPhase.CharacterList,Selected:null}
+            &&LocalEntryRules.Owns(account,context.Session.Id);
+
     internal static bool IsInitialRaidProjection(RouteResult result)
         =>result.Outcome is "LocalEntryRaidLoading" or "LocalEntryRaidEntered";
 
@@ -434,7 +438,8 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                     return new("LocalPing");
                 case 35:
                     var position=LocalEntryPackets.ReadPositionRequest(packet.Body);
-                    command=new LocalPositionCommand(position.X,position.Y,position.GridDirection,position.Speed);break;
+                    command=new LocalPositionCommand(position.X,position.Y,position.GridDirection,position.Speed)
+                        {SkipTransientPersistence=context.Client110Bridge&&position.GridDirection!=5};break;
                 case LocalEntryPackets.TownChangeOpcode:
                     var townChange=context.Client110Bridge
                         ?Client110EntryPackets.ReadTownChangeRequest(packet.Body)
@@ -449,13 +454,21 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                         throw new ProtocolException("Special lobby transfer requires the native zero extended fields");
                     command=new LocalTownChangeCommand(townChange.Town,townChange.Area,townChange.X,townChange.Y,
                         townChange.Direction,townChange.PreviousTown,townChange.PreviousArea)
-                        {TransitionKind=townChange.CanonicalSeriaWarpKind,TargetNpcId=townChange.CanonicalTargetNpcId};break;
+                        {
+                            TransitionKind=townChange.CanonicalSeriaWarpKind,
+                            TargetNpcId=townChange.CanonicalTargetNpcId,
+                            Client110WarpGateButton=context.Client110Bridge
+                                &&packet.Body.Length==Client110EntryPackets.TownChangeRequestBytes
+                                &&packet.Body[23]==0
+                                &&townChange.CanonicalSeriaWarpKind==5
+                        };break;
                 case LocalEntryPackets.RoomReturnOpcode:
                     LocalEntryPackets.ReadRoomReturnRequest(packet.Body);command=new LocalRoomReturnCommand();break;
                 case LocalEntryPackets.MotionOpcode:
                     var motion=LocalEntryPackets.ReadMotionRequest(packet.Body);
                     command=new LocalMotionCommand(motion.X,motion.Y,motion.GridDirection,motion.Speed,
-                        motion.VisualState,motion.StateParameter);break;
+                        motion.VisualState,motion.StateParameter)
+                        {SkipTransientPersistence=context.Client110Bridge&&motion.GridDirection!=5};break;
                 case 7: LocalEntryPackets.ReadEmptyRequest(packet.Body);command=new LocalReturnCommand();break;
                 case 3: command=new LocalExitCommand(LocalEntryPackets.ReadExitRequest(packet.Body).Reason);break;
                 case LocalEntryPackets.QuestAcceptOpcode:
@@ -471,7 +484,8 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
             if(result.Outcome is LocalPartyLeaveOutcome leave)
             {
                 await Reply(13,LocalPartyPackets.LeaveReply(leave.Accepted));
-                if(!leave.Accepted)await Notice(LocalServerNoticePackets.Opcode,LocalServerNoticePackets.Announcement(
+                if(!leave.Accepted&&!IsLateClient110PartyLeave(context,((LocalPartyLeaveCommand)command).Raw,leave.Account))
+                    await Notice(LocalServerNoticePackets.Opcode,LocalServerNoticePackets.Announcement(
                     "当前无法退出队伍，请先结束挑战、返回城镇并等待加载完成。"));
                 if(leave.Accepted&&leave.PartyIndex is {} index)
                     await Notice(9,context.Client110Bridge
@@ -880,22 +894,41 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
             byte[] PositionBody(LocalCharacterView v)=>context.Client110Bridge?Client110EntryPackets.Position(v):LocalEntryPackets.Position(v);
             byte[] AreaBody(LocalCharacterView v)=>context.Client110Bridge?Client110EntryPackets.Area(v):LocalEntryPackets.Area(v);
             byte[] TownBody(LocalCharacterView v)=>context.Client110Bridge?Client110EntryPackets.Town(v):LocalEntryPackets.Town(v);
-            ValueTask Roster()
+            async ValueTask Roster()
             {
                 var showcase=LocalRosterLayoutRules.ShowcasePositions(state.Characters);
                 var currentAssets=context.Client110Bridge?context.Session.Snapshot.Get<LocalAssetsSnapshot>():null;
+                IReadOnlyDictionary<ushort,uint>? rosterWeaponSkins=null;
+                if(context.Client110Bridge && state.Characters.Length>0 && LocalActorProjection.Client110RosterWeaponSkinsResolver is {} weaponSkinResolver)
+                {
+                    try
+                    {
+                        rosterWeaponSkins=await weaponSkinResolver(state.Account,state.Characters.Select(c=>c.Id).ToArray(),token);
+                    }
+                    catch(OperationCanceledException) { throw; }
+                    catch
+                    {
+                        rosterWeaponSkins=null;
+                    }
+                }
                 var views=state.Characters.Select(c=>
                 {
                     var view=View(c) with {ShowcasePosition=showcase[c.Id]};
-                    if(context.Client110Bridge && view.Fame==0)
+                    if(context.Client110Bridge)
                     {
-                        var charAssets=currentAssets is not null && currentAssets.CharacterId==c.Id ? currentAssets : null;
-                        view=view with {Fame=LocalActorProjection.ResolveClient110Fame(state,c,charAssets)};
+                        uint fame=view.Fame;
+                        if(fame==0)
+                        {
+                            var charAssets=currentAssets is not null && currentAssets.CharacterId==c.Id ? currentAssets : null;
+                            fame=LocalActorProjection.ResolveClient110Fame(state,c,charAssets);
+                        }
+                        uint weaponSkin=rosterWeaponSkins is not null && rosterWeaponSkins.TryGetValue(c.Id,out uint ws) ? ws : view.WeaponSkinId;
+                        view=view with {Fame=fame,WeaponSkinId=weaponSkin};
                     }
                     return view;
                 }).ToArray();
                 byte capacity=LocalCharacterSlots.Capacity(state.Premium);
-                return Notice(2,context.Client110Bridge
+                await Notice(2,context.Client110Bridge
                     ?Client110EntryPackets.Roster(views,capacity)
                     :LocalEntryPackets.Roster(views,capacity));
             }

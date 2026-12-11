@@ -8,7 +8,7 @@ public static partial class LocalAssetsRules
         ILocalCommerceCatalog? repairCatalog=null,ILocalEquipmentCraftCatalog? craftCatalog=null,ILocalItemTemplates? craftTemplates=null,
         LocalCashFreePurchaseProof? freePurchase=null,ILocalCommerceCatalog? freeCatalog=null,ILocalItemTemplates? freeTemplates=null,LocalSeriaExchangeProof? seriaPurchase=null,ILocalCommerceCatalog? seriaCatalog=null,LocalNpcTradeProof? npcPurchase=null,ILocalCommerceCatalog? npcCatalog=null,
         ImmutableHashSet<Guid>? socketedAvatars=null,ImmutableHashSet<Guid>? socketedItems=null,LocalContractGrantProof? contractGrant=null,bool rentalGrant=false,bool expertJobOperation=false,ImmutableHashSet<uint>? expertJobBeads=null,
-        LocalChannelTownScene? townScene=null,bool allowSpecialRemoval=false)
+        LocalChannelTownScene? townScene=null,bool allowSpecialRemoval=false,bool allowPetArtifactDisassembly=false)
     {
         if(expertJobBeads is not null&&!expertJobOperation)throw new InvalidDataException("Expert bead products require a dedicated operation proof");
         LocalExpertJobRules.ValidateTransition(account,before,character,next,expertJobOperation);
@@ -61,7 +61,7 @@ public static partial class LocalAssetsRules
         LocalSharedMaterialRules.ValidateImports(previous,character,before,next);
         LocalFateExchangeRules.ValidateTransition(account,before,character,next);
         LocalFateRules.ValidateCollectionTransition(account,before,character,next);
-        LocalSpecialAssetsRules.ValidateSpecialTransition(previous.Gameplay,character.Gameplay,socketedAvatars,allowRemoval:allowSpecialRemoval);
+        LocalSpecialAssetsRules.ValidateSpecialTransition(previous.Gameplay,character.Gameplay,socketedAvatars,allowRemoval:allowSpecialRemoval,allowPetArtifactDisassembly:allowPetArtifactDisassembly);
         LocalCashCargoRules.ValidateTransition(account,before,character,next);
         LocalCashAccountCargoRules.ValidateTransition(account,before,character,next);
         LocalCashAvatarCapacityRules.ValidateTransition(account,before,character,next);

@@ -16,6 +16,8 @@ internal static class InventoryDiscardTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Inventory discard independent native18 protobuf request and deletion callback",Wire);
+        yield return("110CN title drop matches its same-resource historical box template", BoxTitleDiscard);
+        yield return("110CN C26 parses the observed 21 pet artifacts with isolated list range", PetArtifactWire);
         yield return("Inventory discard separates native equipment material operation3 without discard announcement",MaterialRouting);
         yield return("Inventory discard preserves explicit restrictions and admits known account-bound lifetimes",ResourceRules);
         yield return("Inventory discard missing attach field requires the complete account-after-trade source",DefaultTradeAttachment);
@@ -30,6 +32,50 @@ internal static class InventoryDiscardTests
     }
     public static IEnumerable<(string,Func<Task>)> FullCases()
     {yield return("Inventory discard actual PVF gift-registered weapon binder coupons and zero sale values",Actual);}
+    private static Task PetArtifactWire()
+    {
+        var frame = new PacketWriter().U8(7).U16(ushort.MaxValue).U32(100001747).U8(21);
+        for (ushort slot = 160; slot <= 180; slot++)
+            frame.U16(slot);
+        byte[] body = frame.Bytes();
+        var parsed = Client110FestivalItemsPackets.ReadDisassembly110(body);
+        Check.Equal(50, body.Length);
+        Check.Equal((byte)7, parsed.List);
+        Check.True(parsed.Slots.SequenceEqual(Enumerable.Range(160, 21).Select(i => (ushort)i)));
+        Check.Throws<ProtocolException>(() => LocalCommercePackets.ReadDisassembly(body));
+        foreach (ushort slot in new ushort[]{159,216,271})
+        {
+            byte[] invalid = new PacketWriter().U8(7).U16(ushort.MaxValue).U32(100001747).U8(1).U16(slot).Bytes();
+            Check.Throws<ProtocolException>(() => Client110FestivalItemsPackets.ReadDisassembly110(invalid));
+        }
+        return Task.CompletedTask;
+    }
+
+    private sealed class TitleItems(LocalItemTemplate title, bool canDiscard = true) : ILocalItemTemplates, ILocalInventoryDiscardCatalog
+    {
+        public LocalItemTemplate? Get(uint id) => id == title.TemplateId ? title : null;
+        public LocalInventoryDiscardDefinition? GetDiscard(uint id)
+            => canDiscard && id == title.TemplateId ? new(id, title.ResourceHash) : null;
+    }
+
+    private static Task BoxTitleDiscard()
+    {
+        var title = new LocalItemTemplate(400330537, LocalItemKind.Equipment, 9, 64, 13, 1, 0, 1,
+            ushort.MaxValue, "DF3294A8383D128E405BC941E57E25257136C199CDF5CDE40BB9DE603F5B844D")
+            { WornSlotIsNative = true, WeaponQualification = LocalWeaponQualification.None };
+        var character = new LocalCharacter(1, 0, "TEST", 0, 1, 0, 0, new(ImmutableDictionary<string,long>.Empty), 38, 0, 0, 0, 0, 0, "");
+        var account = new LocalAccountSnapshot(LocalAccountSnapshot.LocalAccount, Guid.NewGuid(), 1, LocalEntryPhase.TownReady, [character], character, 0);
+        var saved = title with { PvfGiftItem = true, MaximumDurability = 45, WeaponQualification = LocalWeaponQualification.Unknown };
+        var row = new LocalItemAsset(Guid.NewGuid(), saved, 1, 0, 57, new(0, 0), new byte[119].ToImmutableArray(), []);
+        var before = LocalItemRules.WithItems(new LocalAssetsSnapshot(account.OwnerGuid, account.Epoch, character.Id, character.Revision, []), [row]);
+        LocalInventoryDiscardCommand discard = new(19, 0, 0, 0, [new(1, 57, title.TemplateId, 1)]) { AllowClient110Lists = true };
+        var changed = LocalInventoryDiscardRules.Plan(account, before, discard, new TitleItems(title));
+        Check.True(!LocalItemRules.All(changed).Any());
+        Check.Throws<InvalidDataException>(() => LocalInventoryDiscardRules.Plan(account, before, discard, new TitleItems(title, false)));
+        foreach (var unrelated in new[]{title with { ResourceHash = new('B', 64) }, title with { WornSlot = 14 }, title with { MinimumLevel = 10 }})
+            Check.Throws<InvalidDataException>(() => LocalInventoryDiscardRules.Plan(account, before, discard, new TitleItems(unrelated)));
+        return Task.CompletedTask;
+    }
     private static Task Wire()
     {
         byte[] body=Convert.FromHexString("1200000010001A0C0801102B18CFD5E9BE012001200000");
@@ -105,11 +151,14 @@ internal static class InventoryDiscardTests
         var template=new Items().Get(20)!;const string plain="[attach type]\n`[free]`\n";
         Check.Equal(new LocalInventoryDiscardDefinition(20,template.ResourceHash),LocalPvfInventoryDiscard.Parse(template,plain)!);
         Check.Throws<InvalidDataException>(()=>LocalPvfInventoryDiscard.Parse(template,plain+plain));
+        Check.True(LocalPvfInventoryDiscard.Parse(template,plain+plain,isClient110:true) is not null);
         string trade=plain.Replace("[free]","[trade]",StringComparison.Ordinal);
         Check.True(LocalPvfInventoryDiscard.Parse(template,trade) is not null);
         Check.True(LocalPvfInventoryDiscard.Parse(new Items().Get(10)!,trade) is not null);
         Check.Throws<InvalidDataException>(()=>LocalPvfInventoryDiscard.Parse(template,trade+trade));
-        Check.Throws<InvalidDataException>(()=>LocalPvfInventoryDiscard.Parse(template,plain+plain.Replace("[free]","[account]")));
+        string conflicting=plain+plain.Replace("[free]","[account]");
+        Check.Throws<InvalidDataException>(()=>LocalPvfInventoryDiscard.Parse(template,conflicting));
+        Check.Throws<InvalidDataException>(()=>LocalPvfInventoryDiscard.Parse(template,conflicting,isClient110:true));
         foreach(string restriction in new[]{"[cant delete]\n1","[drop permission]\n0","[quest]\n1","[lock]\n1","[usable period]\n1"})
             Check.True(LocalPvfInventoryDiscard.Parse(template,plain+restriction) is null);
         Check.True(LocalPvfInventoryDiscard.Parse(template,"[attach type]\n`[sealing]`\n") is not null);
@@ -135,7 +184,9 @@ internal static class InventoryDiscardTests
         foreach(string changed in new[]{source.Replace("1 `[account]`","2 `[account]`"),source.Replace("[trade limit]\n1 `[account]`\n",""),
             source+"[cant delete]\n1\n",source+"[drop permission]\n0\n",source+"[attach type]\n"})
             Check.True(LocalPvfInventoryDiscard.Parse(template,changed) is null);
-        Check.Throws<InvalidDataException>(()=>LocalPvfInventoryDiscard.Parse(template,source+"[trade limit]\n1 `[account]`\n"));
+        string duplicate=source+"[trade limit]\n1 `[account]`\n";
+        Check.Throws<InvalidDataException>(()=>LocalPvfInventoryDiscard.Parse(template,duplicate));
+        Check.True(LocalPvfInventoryDiscard.Parse(template,duplicate,isClient110:true) is not null);
         var request=LocalInventoryDiscardPackets.Read(Convert.FromHexString("1200000010001A0C0801105818DFBCFEE9012001200000"));
         Check.Equal(new LocalDiscardRow(1,88,490708575,1),request.Rows.Single());
         return Task.CompletedTask;
@@ -256,7 +307,7 @@ internal static class InventoryDiscardTests
         var stoneTemplate=wisdomItems.Get(490020105)!;
         Check.Equal((byte?)4,stoneTemplate.WeeklyDeletionDay);
         Check.True(stoneTemplate.PvfGiftItem&&wisdomItems.GetDiscard(490020105) is not null);
-        var now=new DateTimeOffset(2026,11,17,12,0,0,TimeSpan.FromHours(8));
+        var now=DateTimeOffset.UtcNow;
         var stoneGrant=LocalGiftBoxRules.Grant(stoneTemplate,2,now);
         var character=new LocalCharacter(1,0,"DISCARD",0,100,0,0,new CommerceIntegrationTests.Characters().Get(0)!.Stats,38,0,0,0,0,0,"");
         var account=new LocalAccountSnapshot("local",Guid.NewGuid(),1,LocalEntryPhase.TownReady,[character],character);
