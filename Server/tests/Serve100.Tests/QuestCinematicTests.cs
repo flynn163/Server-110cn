@@ -310,8 +310,9 @@ internal static class QuestCinematicTests
         public required LocalAccountSnapshot Account {get;set;}
         public required LocalAssetsSnapshot Assets {get;set;}
         public LocalQuestAcceptReplay Replay {get;set;}=LocalQuestAcceptReplay.Empty;
+        public ILocalProgressionCatalog Progression { get; set; } = new LocalGameplayRulesTests.ProgressionCatalog();
         public LocalQuestsExecutor Executor(ILocalQuestCatalog? catalog=null)=>new(AssetsStore,catalog??Catalog,
-            new LocalGameplayRulesTests.ProgressionCatalog(),_=>null,new FoundationExecutor());
+            Progression,_=>null,new FoundationExecutor());
         public CommandContext Context(LocalAccountSnapshot? account=null)=>QuestCinematicTests.Context(account??Account,Assets,Replay);
         public async Task<LocalGameplayOutcome> Apply(SessionCommand command,LocalGameplayStatus expected)
         {
@@ -404,7 +405,7 @@ internal static class QuestCinematicTests
         }
 
         public static async Task<Fixture> CreateMySql(Guid? owner = null, ILocalQuestCatalog? catalog = null,
-            MySqlTestDatabase? database = null)
+            MySqlTestDatabase? database = null, byte job = 0)
         {
             bool ownsDatabase = database is null;
             var target = database ?? await MySqlTestDatabase.CreateAsync();
@@ -420,7 +421,7 @@ internal static class QuestCinematicTests
                         throw new InvalidOperationException("A borrowed MySQL seed target must be a fresh empty schema.");
                 }
                 lease = await MySqlLocalEntryTests.Activate(target);
-                var fixture = await CreateCore(new MySqlStateStore(lease), "", owner, catalog);
+                var fixture = await CreateCore(new MySqlStateStore(lease), "", owner, catalog, job);
                 fixture._database = target;
                 fixture._lease = lease;
                 fixture._ownsDatabase = ownsDatabase;
@@ -434,20 +435,20 @@ internal static class QuestCinematicTests
             }
         }
 
-        public static async Task<Fixture> Create(string name,Guid? owner=null,ILocalQuestCatalog? catalog=null)
+        public static async Task<Fixture> Create(string name,Guid? owner=null,ILocalQuestCatalog? catalog=null,byte job=0)
         {
             string file=Path.Combine(Program.Work,"quest-cinematic-"+name+"-"+Guid.NewGuid().ToString("N")+".db");
-            return await CreateCore(new SqliteStateStore(file), file, owner, catalog);
+            return await CreateCore(new SqliteStateStore(file), file, owner, catalog, job);
         }
 
-        private static async Task<Fixture> CreateCore(ILocalEntryStore store, string file, Guid? owner, ILocalQuestCatalog? catalog)
+        private static async Task<Fixture> CreateCore(ILocalEntryStore store, string file, Guid? owner, ILocalQuestCatalog? catalog, byte job=0)
         {
             var assetsStore = (ILocalAssetsStore)store;
             await store.InitializeLocalEntryAsync(default);LocalAccountSnapshot account;
             using(var login=await store.PrepareLoginAsync(owner??Guid.NewGuid(),default)){login.Commit();account=login.Proposed;}
             using(var list=await store.PrepareSaveAsync(account,account with {Phase=LocalEntryPhase.CharacterList},false,default)){list.Commit();account=list.Proposed;}
             var template=new LocalEntryTests.SyntheticTemplates().Get(0)! with
-                {Gameplay=new([],new(0,13,0,0,156,156,0,100,80),LocalQuestState.Empty with {Cleared=ImmutableDictionary<ushort,byte>.Empty.Add(3156,1)},true)};
+                {Job=job,Gameplay=new([],new(0,13,0,0,156,156,0,100,80),LocalQuestState.Empty with {Cleared=ImmutableDictionary<ushort,byte>.Empty.Add(3156,1)},true)};
             using(var create=await store.PrepareCreateAsync(account,"Cinema",template,1,default)){create.Commit();account=create.Proposed;}
             using(var select=await store.PrepareSaveAsync(account,account with {Phase=LocalEntryPhase.TownReady,Selected=account.Characters.Single()},false,default))
             {select.Commit();account=select.Proposed;}

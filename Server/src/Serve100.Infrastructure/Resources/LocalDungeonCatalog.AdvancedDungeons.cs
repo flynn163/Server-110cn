@@ -79,6 +79,11 @@ public sealed partial class LocalDungeonCatalog
         (351, [100003305u, 100003395u])  // WM 351 晴烟灯塔 <-> 均衡仲裁者
     ];
 
+    // 部分高级本按频道处理资格，在构建运行定义时会把最低入场等级改为 1。
+    // 保留注册表中的满级路线，排除可从 17 级进入的艾尔文泪湖。
+    internal static readonly ImmutableHashSet<uint> Client110EndgameDungeonIds =
+        Client110AdvancedDungeonGateMap.SelectMany(row => row.DungeonIds).Where(id => id != ElvenmereDungeonId).ToImmutableHashSet();
+
     internal const uint GaeBolgF4DungeonId = 100003325u;
     internal const uint ArbitratorDungeonId = LocalDungeonCombatRules.ArbitratorDungeonId;
 

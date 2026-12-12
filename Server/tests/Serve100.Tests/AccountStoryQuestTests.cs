@@ -68,7 +68,7 @@ internal static class AccountStoryQuestTests
         return Task.CompletedTask;
     }
 
-    private sealed class HiddenQuestCatalog : ILocalQuestCatalog
+    internal sealed class HiddenQuestCatalog : ILocalQuestCatalog
     {
         private const ushort Quest = LocalAccountStoryRules.Client110SeonHiddenQuest;
         private readonly LocalQuestDefinition _prerequisite = LocalQuestCatalog.Parse(21237, LocalGameplayRulesTests.MeetNpc);

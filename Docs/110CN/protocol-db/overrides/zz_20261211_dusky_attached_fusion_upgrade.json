@@ -1,0 +1,14 @@
+{
+  "domain": "equipment_growth",
+  "flows": [
+    {
+      "flow_id": "client110_dusky_attached_fusion_upgrade",
+      "title": "幽暗岛贴膜未分离时，C1721 的两个预览编号可以同为装备本体",
+      "sequence_summary": "C1721 type 2 的来源为穿戴栏 3、槽 20、魔力抑制手镯 100313202，目标为槽 65535、同一本体 100313202。发送函数 RVA 0x6b3500 从界面左右预览对象分别读取编号，发送 26 字节请求。服务端按实际槽位上的融合状态查 PVF 升级配方。天界联合军：意志不灭由 100313311 升至 100313468，本体编号不变。",
+      "pitfalls": "直接拿右侧预览编号与新贴膜编号比对会返回错误 19。相同本体的预览只适用于该实例确有可升级贴膜的情形。独立贴膜仍按自身模板匹配配方。",
+      "related_opcodes": ["C1721", "ACK1721"],
+      "related_rvas": ["0x6b3500", "0x3f7f3d0"],
+      "verified_source": "三次相同的 C1721 请求及对应拒绝原因；当前 PVF 的 amalgamationupgrade.cos 与装备名称；配套 DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B。RVA 0x6b35c2 写入类型 2，0x6b35fb 和 0x6b3634 分别写入两个物品编号，0x6b3604 写入目标槽位哨兵。"
+    }
+  ]
+}

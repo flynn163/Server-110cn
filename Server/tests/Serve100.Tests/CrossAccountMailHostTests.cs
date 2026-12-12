@@ -13,6 +13,7 @@ internal static class CrossAccountMailHostTests
         yield return("CrossAccountMailHostTests disconnect between lookup and reservation preserves the requester",RecipientLeavesDuringLookup);
         yield return ("Cross account online mail resolves the exact owner without listing connections", IndexedRecipient);
         yield return ("Cross account mail publishes both live owners before ACK bag and mailbox alarm and replays once", Online);
+        yield return ("110CN cross-account mail retry after recipient activity cannot charge the sender twice",RecipientChangedBeforeRetry);
         yield return ("Cross account mail updates an online unselected recipient roster without touching selected assets", OtherSelected);
         yield return ("Cross account mail supports offline recipients without a second online owner", Offline);
         yield return ("Cross account mail preserves same account fallback outside coordinated locks", SameAccount);
@@ -88,6 +89,26 @@ internal static class CrossAccountMailHostTests
         Check.Equal(99795L, f.Sender.Snapshot.Get<LocalAssetsSnapshot>()!.Gold);
     }
 
+    private static async Task RecipientChangedBeforeRetry()
+    {
+        await using var f=await Fixture.Create(offline:true);
+        f.SenderContext=f.SenderContext with {Client110Bridge=true};
+        await f.Handle(server:1,attachment:true);
+        Check.Equal(1,f.Store.Commits);
+        var before=f.Sender.Snapshot.Get<LocalAssetsSnapshot>()!;
+        var recipient=f.Store.Recipient.Account;
+        var target=recipient.Characters[0];
+        var changed=target with {Revision=target.Revision+1};
+        f.Store.Recipient=f.Store.Recipient with {Account=recipient with {Characters=recipient.Characters.SetItem(0,changed)}};
+        await f.Handle(server:0,attachment:true);
+        Check.Equal(1,f.Store.Commits);
+        Check.True(LocalItemRules.SameAssets(before,f.Sender.Snapshot.Get<LocalAssetsSnapshot>()!));
+        Check.Equal(1,f.Store.Recipient.Account.Characters[0].Gameplay.Mailbox.Mails.Length);
+        Check.Equal(2,f.SenderPackets.Count(p=>p.Class==1&&p.Opcode==94&&p.Body[0]==1));
+        await f.Handle(server:1,attachment:true,sequence:41);
+        Check.Equal(2,f.Store.Commits);
+        Check.Equal(2,f.Store.Recipient.Account.Characters[0].Gameplay.Mailbox.Mails.Length);
+    }
     private static async Task OtherSelected()
     {
         foreach (bool list in new[] { false, true })
@@ -303,11 +324,11 @@ internal static class CrossAccountMailHostTests
             return f;
         }
 
-        public async Task Handle(string recipient = "MailReceiver", byte server = 6, uint special = 0, bool attachment = false)
+        public async Task Handle(string recipient = "MailReceiver", byte server = 6, uint special = 0, bool attachment = false, ushort sequence = 40)
         {
             var writer = new PacketWriter().Block(Encoding.ASCII.GetBytes(recipient)).U32(100).U8(0).U16(attachment ? (ushort)121 : (ushort)0)
                 .U32(attachment ? 110u : 0u).U32(attachment ? 1u : 0u).Block("hello"u8).U32(special).U8(server);
-            await _handlers[94].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 94, 40, false, writer.Bytes(), []), SenderContext, _deadline.Token);
+            await _handlers[94].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 94, sequence, false, writer.Bytes(), []), SenderContext, _deadline.Token);
         }
         public async Task Query(string name, byte server)
             => await _handlers[324].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 324, 41, false,

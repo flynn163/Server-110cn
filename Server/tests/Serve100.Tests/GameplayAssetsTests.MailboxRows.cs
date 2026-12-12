@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using MySqlConnector;
@@ -9,6 +11,98 @@ namespace Serve100.Tests;
 
 internal static partial class GameplayAssetsTests
 {
+    private static async Task BatchMailboxClaim()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(50));
+        var token = deadline.Token;
+        await using var database = await MySqlTestDatabase.CreateAsync(token);
+        await using var lease = await MySqlLocalEntryTests.Activate(database);
+        var (setup, account) = await NewMySql(lease);
+        var before = await setup.ReadAssetsAsync(account, token);
+        LocalItemTemplate[] templates = Enumerable.Range(0, 20)
+            .Select(index => Stack with { TemplateId = (uint)(600 + index) }).ToArray();
+        var seeded = LocalAssetsRules.PlanChange(account, before, [],
+            templates.Select(item => new LocalAssetGrant(item, 1, new(0, 0))).ToImmutableArray(), new());
+        (account, before) = await Write(setup, account, before, seeded);
+        var mailbox = LocalMailboxState.Empty;
+        for (int i = 0; i < 75; i++)
+        {
+            var attachment = new LocalAssetGrant(templates[i % templates.Length], 1, new(0, 0));
+            mailbox = LocalMailboxRules.Deliver(account.Selected!.Id, mailbox, $"batch:{i}",
+                new("System", "Reward", new string('x', 300), 0, [attachment]), (uint)(1000 + i)).Next;
+        }
+        (account, before) = await Write(setup, account, before, before, account.Selected!.Gameplay with { Mailbox = mailbox });
+        var store = new MySqlStateStore(lease, fastRuntimePath: true);
+        account = await store.ReadLocalEntryAsync(account.OwnerGuid, account.Epoch, token);
+        before = await store.ReadAssetsAsync(account, token);
+        var ids = LocalMailboxRules.Project(account.Selected!.Gameplay.Mailbox).Mails
+            .Select(mail => mail.Attachments.Single().ClaimId).ToImmutableArray();
+        Check.Equal(20, ids.Length);
+        var (claim, after) = LocalMailboxRules.ClaimIntoInventory(account, before, ids);
+        var profile = account.Selected.Gameplay with { Mailbox = claim.Mailbox };
+        var commands = new System.Collections.Concurrent.ConcurrentQueue<(string Sql, double Ms)>();
+        using var capture = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "MySqlConnector",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if ((activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) is string sql)
+                    commands.Enqueue((sql, activity.Duration.TotalMilliseconds));
+            }
+        };
+        ActivitySource.AddActivityListener(capture);
+        database.Factory.AttachSlowDiagnostic(row =>
+        {
+            if (row.Stage == "write_transaction") Console.WriteLine($"MAIL_STAGES {row.ElapsedMilliseconds}ms {row.Detail}");
+        }, thresholdMilliseconds: 0);
+        var timer = Stopwatch.StartNew();
+        var planned = account.Selected with { Gameplay = profile };
+        using var write = await store.PrepareGameplayChangeAsync(account, before, planned, after, token);
+        double prepareMs = timer.Elapsed.TotalMilliseconds;
+        var savedAccount = write.ProposedAccount;
+        var savedAssets = write.ProposedAssets;
+        LocalCommerceExecutor.ValidatePrepared(account, before, planned, after, savedAccount, savedAssets);
+        double beforeCommitMs = timer.Elapsed.TotalMilliseconds;
+        write.Commit();
+        Console.WriteLine($"MAIL_SAVE prepare={prepareMs:F2}ms prepared_proof={beforeCommitMs-prepareMs:F2}ms total={timer.Elapsed.TotalMilliseconds:F2}ms");
+        foreach (var (sql, ms) in commands)
+        {
+            var firstLine = sql.Split('\n', 2)[0].Trim();
+            Console.WriteLine($"MAIL_SQL {ms:F2}ms {firstLine[..Math.Min(110, firstLine.Length)]}");
+        }
+        database.Factory.AttachSlowDiagnostic(null);
+        capture.Dispose();
+        Check.True(savedAssets.Items.All(row => row.Count == 2));
+        var cold = await new MySqlStateStore(lease).ReadLocalEntryAsync(savedAccount.OwnerGuid, savedAccount.Epoch, token);
+        Check.Equal(20, cold.Selected!.Gameplay.Mailbox.ClaimTransfers.Count);
+        Check.Equal(75, cold.Selected.Gameplay.Mailbox.Mails.Length);
+        Check.Equal(20, cold.Selected.Gameplay.Mailbox.Mails.Count(mail => mail.FullyClaimed));
+        var identity = commands.Single(command => command.Sql.Contains("@identityScope", StringComparison.Ordinal)).Sql;
+        Check.True(identity.Contains("@currentProfileSha", StringComparison.Ordinal),
+            "The changed-identity query must offer the already read raw profile and exact mailbox generation");
+
+        await using var db = await database.Factory.OpenAsync(token);
+        using var query = db.CreateCommand();
+        query.Parameters.AddWithValue("@id", savedAccount.Selected!.Id);
+        async Task<int> ProfileBytes()
+        {
+            using var command = db.CreateCommand();
+            command.Parameters.AddWithValue("@id", savedAccount.Selected.Id);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            const string sql = "SELECT gameplay_json,level,job FROM local_entry_characters c WHERE c.id=@id";
+            command.CommandText = (string)typeof(MySqlStateStore).GetMethod("GlobalIdentityQuery", flags)!
+                .Invoke(store, [command, null, sql, savedAccount.Selected])!;
+            await using var reader = await command.ExecuteReaderAsync(token);
+            Check.True(await reader.ReadAsync(token));
+            return reader.IsDBNull(0) ? 0 : checked((int)reader.GetBytes(0, 0, null, 0, 0));
+        }
+        Check.Equal(0, await ProfileBytes());
+        query.CommandText = "UPDATE local_character_mail_rows SET payload=LOWER(REPLACE(UUID(),'-','')) WHERE character_id=@id AND kind=0";
+        await query.ExecuteNonQueryAsync(token);
+        Check.True(await ProfileBytes() > 100_000);
+    }
+
     private static async Task MailboxHistoryRows()
     {
         await using var database=await MySqlTestDatabase.CreateAsync();

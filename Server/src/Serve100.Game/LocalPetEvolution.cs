@@ -37,6 +37,11 @@ public sealed record LocalPetEvolutionOutcome(LocalPetEvolutionStatus Result, Lo
 
 public static class LocalPetEvolutionRules
 {
+    public const uint AutumnAuraTicket = 490713704;
+    private const uint AutumnAuraBox = 490713667;
+
+    public static bool IsAutumnAura(uint id) => id is >= 401590233 and <= 401590236;
+
     public static LocalSpecialAsset? FindTarget(LocalSpecialAssetsState state, LocalPetEvolutionDefinition definition, LocalPetEvolutionCommand request)
     {
         if (request.Argument0 is 3 or 7 && request.Argument1 <= ushort.MaxValue)
@@ -91,6 +96,34 @@ public static class LocalPetEvolutionRules
             || LocalFixedExpirationPolicy.EffectiveResourceExpiration(source.Template) is { } resExp && resExp <= now
             || character.Level < source.Template.MinimumLevel || !LocalItemRules.PermitsJob(source.Template.UsableJobs, character.Job))
             throw new InvalidDataException("Pet evolution source identity or qualification changed");
+        if (source.Template.TemplateId == AutumnAuraTicket)
+        {
+            // 2023 金秋券使用装扮栏指定的光环，产物为普通背包的自选礼盒。
+            if (request.Argument0 != 1 || request.Argument1 >= 480 || request.ExpectedTargetTemplate is not { } id
+                || !IsAutumnAura(id) || !definition.EquipmentInputs.Contains(id)
+                || definition.EquipmentOutputs is not [(AutumnAuraBox, > 0)])
+                throw new InvalidDataException("Autumn aura conversion requires a listed avatar and the single box reward");
+            var avatars = character.Gameplay.SpecialAssets;
+            LocalSpecialAssetsRules.Validate(avatars);
+            var aura = avatars.Items.SingleOrDefault(x => x.Location == 1 && x.Slot == request.Argument1);
+            if (aura is not { Avatar: not null, Template: { Kind: LocalSpecialItemKind.Avatar, WornSlot: 9 } }
+                || aura.InstanceId == Guid.Empty || aura.Template.TemplateId != id
+                || aura.Template.ResourceHash != catalog.GetTarget(id)?.Template.ResourceHash
+                || aura.Attributes.Locked || aura.Attributes.Binding != 0 || LocalFixedExpirationPolicy.IsExpired(aura, now)
+                || LocalFixedExpirationPolicy.EffectiveResourceExpiration(aura.Template) is { } expiry && expiry <= now)
+                throw new InvalidDataException("Selected Autumn aura is unavailable or changed");
+            if (catalog.GetEquipmentTemplate(AutumnAuraBox) is not
+                { TemplateId: AutumnAuraBox, Kind: LocalItemKind.Stackable, FirstBagSlot: 65 } box)
+                throw new InvalidDataException("Autumn aura box template is unavailable");
+            var remaining = avatars with { Items = avatars.Items.Remove(aura) };
+            LocalSpecialAssetsRules.Validate(remaining);
+            var changed = character with { Gameplay = character.Gameplay with { SpecialAssets = remaining } };
+            var assets = LocalAssetMutations.PlanChange(account, before, [new(source.InstanceId, 1, source)],
+                [LocalGiftBoxRules.Grant(box, 1, DateTimeOffset.FromUnixTimeSeconds(now))], new());
+            var received = assets.Items.Single(x => x.Location == 0 && x.Template.TemplateId == AutumnAuraBox
+                && !before.Items.Any(old => old.InstanceId == x.InstanceId && old.Count == x.Count));
+            return new(request, now, changed, assets, catalog, 0, received.Slot, townScene);
+        }
         if (definition.IsEquipmentConverter)
         {
             var equipTarget = FindEquipmentTarget(before, definition, request)

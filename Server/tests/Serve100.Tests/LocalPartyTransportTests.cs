@@ -18,7 +18,8 @@ internal static class LocalPartyTransportTests
 
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
-        yield return("Party real TCP blocked recipient overflow retires only that connection and preserves publisher ACKs",SlowRecipient);
+        yield return("Party real TCP blocked recipient overflow retires only that connection and preserves publisher ACKs",()=>SlowRecipient(8));
+        yield return("Party real TCP queue slot overflow isolates a blocked recipient below its byte budget",()=>SlowRecipient(1));
         yield return("Party real TCP rechecks queued and prewrite guards without closing the usable connection",SupersededBeforeWrite);
         yield return("Party real TCP enqueues a required multi-frame projection atomically within its byte bound",AtomicBatch);
         yield return("Party real TCP queues a guarded projection in one slot and calls Sent only on its final frame",AtomicProjection);
@@ -102,9 +103,9 @@ internal static class LocalPartyTransportTests
         await f.StopAndAssert(1);
     }
 
-    private static async Task SlowRecipient()
+    private static async Task SlowRecipient(int sendQueueCapacity)
     {
-        await using var f=await Fixture.Create();
+        await using var f=await Fixture.Create(sendQueueCapacity);
         var publisher=await f.Open();var healthy=await f.Open();var slow=await f.Open(smallReceiveBuffer:true);
         Check.Equal(3,publisher.Context.OnlinePeers!().Count);
         Check.True(publisher.Context.OnlinePeers!().All(peer=>peer.TrySendBatch is not null));
@@ -141,7 +142,9 @@ internal static class LocalPartyTransportTests
 
         // No further reads from slow: the current socket write owns one frame and every
         // following publication now consumes the existing bounded recipient queue.
-        for(int queued=0;queued<f.Options.SendQueueCapacity;queued++)
+        int capacity=Math.Min(f.Options.SendQueueCapacity,f.Options.MaxOutboundPendingBytes/WireRules.MaximumFrameBytes);
+        Check.True(capacity>0);
+        for(int queued=0;queued<capacity;queued++)
         {
             Check.True(!f.Sink.Has(slow.Context.Session.Id,"Sent",NoticeOpcode,blocked),"The observed blocked frame unexpectedly completed before overflow");
             await Publish(publisher,healthy,++sequence,queued:2,rejected:0,f.Token);
@@ -257,21 +260,23 @@ internal static class LocalPartyTransportTests
         private readonly CancellationTokenSource _deadline=new(TimeSpan.FromSeconds(40));
         private readonly List<Socket> _clients=[];
         public CancellationToken Token=>_deadline.Token;
-        public ServerOptions Options {get;}=new(){ChannelPort=0,GamePort=0};
+        public ServerOptions Options {get;}
         public ContextLifecycle Lifecycle {get;}=new();
         public ProbeSink Sink {get;}
         public TcpServer Server {get;}
-        private Fixture()
+        private Fixture(int sendQueueCapacity)
         {
+            // Keep the slot limit below the native 32-frame batch limit, independent of production defaults.
+            Options=new(){ChannelPort=0,GamePort=0,SendQueueCapacity=sendQueueCapacity};
             Sink=new(Token);var handler=new SyntheticPublisher();
             Server=new(Options,new RouteRegistry([
                 new(new(TransportKind.Game,PacketDirection.ClientToServer,1,PublishOpcode),handler),
                 new(new(TransportKind.Game,PacketDirection.ClientToServer,1,BarrierOpcode),handler)]),Sink,NullLogger.Instance,
                 lifecycle:Lifecycle);
         }
-        public static async Task<Fixture> Create()
+        public static async Task<Fixture> Create(int sendQueueCapacity=8)
         {
-            var fixture=new Fixture();
+            var fixture=new Fixture(sendQueueCapacity);
             try {await fixture.Server.StartAsync(fixture.Token);return fixture;}
             catch {await fixture.DisposeAsync();throw;}
         }

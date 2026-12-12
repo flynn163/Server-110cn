@@ -34,6 +34,7 @@ internal static partial class GameplayAssetsTests
         yield return("Gameplay daily inventory expiry is atomic audited and stable across restart",DailyExpiry);
         yield return("Gameplay account cargo has one account owner across two characters and rejects stale owner",SharedCargo);
         yield return("Gameplay mailbox allocates attachment identity once and claims that exact instance",MailboxIdentity);
+        yield return("Gameplay batch mail claim validates current mailbox identity without reloading its full history",BatchMailboxClaim);
         yield return("Gameplay unknown stored asset fields survive moves and new opaque creation is rejected",OpaqueAndSplit);
         yield return("Gameplay unknown root JSON survives bag cargo save rollback and cold reconnect",GameplayUnknownRoot);
         yield return("Gameplay unknown root JSON never restores removed known dictionary entries or omitted nullable state",GameplayKnownReplacement);

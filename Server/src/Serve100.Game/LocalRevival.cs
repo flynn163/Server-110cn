@@ -18,7 +18,10 @@ public sealed record LocalCoinRevivalCommand(ushort Target) : SessionCommand
     public string? SponsoredDeathInput { get; init; }
 }
 public sealed record LocalPhaseRevivalCommand(ushort Target) : SessionCommand;
-public sealed record LocalDungeonReturnCommand(bool Expired=false) : SessionCommand;
+public sealed record LocalDungeonReturnCommand(bool Expired=false) : SessionCommand
+{
+    public bool Client110Native {get;init;}
+}
 public sealed record LocalDungeonSelectionReturnCommand : SessionCommand;
 public sealed record LocalRestoreTownVitalsCommand : SessionCommand;
 public sealed record LocalDeathExpiryCommand(Guid Run,uint Cycle) : SessionCommand;
@@ -180,8 +183,11 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
             // still needs the same 23/24 teardown and real C35 barrier.
             var client110Lobby=context.Snapshot.Get<LocalChannelState>() is {Kind:LocalChannelKind.SpecialLobby,Ready:true} specialLobby
                 &&LocalSpecialChannelRules.IsClient110(specialLobby.SpecialChannelId)?specialLobby:null;
+            bool reservedSelector=LocalWeiyangEntryScene.ReservedExit(context.Snapshot) is not null;
+            bool weiyangChannel=reservedSelector&&context.Snapshot.Get<LocalChannelState>() is
+                {Kind:LocalChannelKind.SpecialLobby,SpecialChannelId:69,Ready:true,PendingPlacement:false,Position:{Town:126,Area:2}};
             bool unopened=run==LocalDungeonState.Empty
-                &&(account.Phase==LocalEntryPhase.TownReady||account.Phase==LocalEntryPhase.Selected&&client110Lobby is not null);
+                &&(account.Phase==LocalEntryPhase.TownReady||account.Phase==LocalEntryPhase.Selected&&(client110Lobby is not null||weiyangChannel));
             if(!LocalEntryRules.Owns(account,context.SessionId) || !unopened && (!run.Current(account)
                 || run.Phase!=LocalDungeonPhase.Selecting || run.Definition is not null || run.RunId!=Guid.Empty))
                 return Result(LocalRevivalStatus.Rejected,"No current dungeon selector to cancel");
@@ -195,7 +201,7 @@ public sealed class LocalRevivalExecutor(ILocalAssetsStore store,ICommandExecuto
             // A selector has no run identity. This token identifies only its
             // pending native scene teardown and cannot qualify dungeon events.
             var recovery=new LocalTownRecovery(account.OwnerGuid,account.Epoch,selected.Id,Guid.NewGuid())
-                {SelectorOnly=run.Phase==LocalDungeonPhase.Selecting,RaidChannel=client110Lobby?.SpecialChannelId??0};
+                {SelectorOnly=reservedSelector||run.Phase==LocalDungeonPhase.Selecting,WeiyangChannel=weiyangChannel,RaidChannel=client110Lobby?.SpecialChannelId??0};
             try
             {
                 LocalPreparedGameplayProof.Validate(cancelled,account,assets,next,assets);

@@ -17,6 +17,8 @@ internal static class MainlineApcTests
     {
         yield return ("Mainline APC mixed enemy friend rows retain AIC indices and combat blocker ownership",Mixed);
         yield return ("Mainline APC native category5 and8 rows keep actor keys distinct from script indices",Wire);
+        yield return ("110CN quest 3551 sends cinematic APCs in scene order with the real boss in slot one", PursuitBoss);
+        yield return ("110CN PVF quest 3551 requires Langke and keeps earlier attempts separate", PursuitResource);
         yield return ("Mainline APC rejects unknown templates tags invalid byte fields and ambiguous identities",Rejected);
     }
     private static Task Mixed()
@@ -64,6 +66,69 @@ internal static class MainlineApcTests
             Check.Equal(codes[i],BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(at+8)));Check.Equal(kinds[i],body[at+13]);
         }
         Check.Bytes(Convert.FromHexString("0000002A0000000200010000000000FF"),LocalDungeonPackets.Start(run with {CreateRoom=false}));
+        return Task.CompletedTask;
+    }
+    private static Task PursuitBoss()
+    {
+        // Map 92452. Cinematic 2234 moves APC 0 offscreen and disables its AI.
+        var run = new LocalDungeonWireRun(85, 2, 5, 1, 5, 1, 92452, 42,
+            [new(63821, 61, 3), new(11502, 61, 3) { AiScriptIndex = 1 }], 450)
+            { Companions = [new(27013, 61, 5, 0), new(11000, 61, 5, 2)] };
+        foreach (var body in new[] { Client110DungeonPackets.RoomStateN29(run), Client110DungeonPackets.RoomStateSharedN29(run, 2) })
+        {
+            Check.Equal(41 + 4 * 22, body.Length);
+            Check.Equal((byte)4, body[36]);
+            uint[] codes = [63821, 27013, 11502, 11000];
+            ushort[] actorKeys = [450, 452, 451, 453];
+            byte[] categories = [3, 5, 8, 5];
+            for (int i = 0; i < 4; i++)
+            {
+                int at = 37 + 22 * i;
+                Check.Equal(codes[i], BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(at + 8)));
+                Check.Equal((uint)Math.Max(0, i - 1), BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(at + 2)));
+                Check.Equal(actorKeys[i], BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(at + 6)));
+                Check.Equal(categories[i], body[at + 13]);
+                Check.Equal((byte)0xff, body[at + 16]);
+            }
+        }
+        return Task.CompletedTask;
+    }
+    private static Task PursuitResource()
+    {
+        string? pvf = Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        string? profile = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if (!File.Exists(pvf) || !File.Exists(profile)) return Task.CompletedTask;
+        using var provider = new PvfResourceProvider(pvf, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
+        const int budget = 1024 * 1024;
+        var maps = provider.ReadIndex("map", budget).Entries;
+        var monsters = provider.ReadIndex("monster", budget).Entries;
+        var aics = provider.ReadIndex("aicharacter", budget).Entries;
+        var dungeon = provider.ReadText(provider.ReadIndex("dungeon", budget).Entries[85], budget);
+        var d = LocalDungeonCatalog.ParseDefinition(85, dungeon,
+            id => provider.ReadText(maps[id], budget), id => monsters.ContainsKey(id), 2, mainline: true,
+            knownAic: id => aics.ContainsKey(id), isClient110: true)!;
+        Check.True(d.QuestConnections.SetEquals([3551]));
+        var room = d.Rooms.Single(r => r.X == d.BossX && r.Y == d.BossY);
+        Check.Equal(92452u, room.MapId);
+        Check.True(room.Monsters is [{ Code: 63821, Dummy: true, BlocksRoom: false },
+            { Code: 11502, Type: 3, AiScriptIndex: 1, BlocksRoom: true, Dummy: false }]);
+        Check.True(room.Companions is [{ Code: 27013, ScriptIndex: 0 }, { Code: 11000, ScriptIndex: 2 }]);
+        Guid owner = Guid.NewGuid();
+        var allocation = new LocalDungeonActorSpace(owner).Reserve(owner, d);
+        ushort previous = 0;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var run = new LocalDungeonState(owner, 1, 7, LocalDungeonPhase.Ready, 61, [85], d)
+                { Room = room, RunId = Guid.NewGuid(), ActorFirst = allocation.First, InitializedRooms = [(room.X, room.Y)] };
+            ushort first = LocalDungeonNavigation.ActorBase(run);
+            Check.True(first > previous);
+            Check.True(!LocalDungeonCombatRules.RoomCleared(run with { DeadActors = [first, previous] }, room));
+            previous = checked((ushort)(first + 1));
+            var killed = run with { DeadActors = [previous] };
+            Check.True(LocalDungeonCombatRules.RoomCleared(killed, room));
+            Check.True(LocalDungeonCombatRules.IsDungeonClearedAfterRoomClear(run, killed, room, true, false));
+            allocation = allocation.Next.Reserve(owner, d);
+        }
         return Task.CompletedTask;
     }
     private static Task Rejected()

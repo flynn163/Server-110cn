@@ -125,6 +125,16 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 &&account.Selected?.Id==run.CharacterId&&snapshot.Get<LocalChannelState>() is {Ready:true,PendingPlacement:false};
         return currentScene&&command switch
         {
+            // 流放者和黑鸦各成员的材料和击杀凭据归个人。拾取执行器仍按房间和凭据验收。
+            LocalDungeonPickupCommand or LocalDungeonPickupBatchCommand =>
+                run.Phase == LocalDungeonPhase.Ready
+                && snapshot.Get<LocalChannelState>() is { PendingPlacement: false } lobby
+                && (lobby.SpecialChannelId switch
+                {
+                    72 => run.ExileEntry?.Matches(run) == true,
+                    73 => run.BlackPurgatoryEntry?.Matches(run) == true,
+                    _ => false
+                }),
             LocalSkillSlotCommand or LocalSkillQuickSlotSortCommand or LocalComboChainSaveCommand or LocalSpecialAssetsReadCommand=>true,
             LocalPotionUseCommand or LocalExperienceItemCommand or LocalSkillMaterialConsumeCommand
                 or LocalEquipmentMaterialConsumeCommand or LocalEquipmentDurabilityCommand or LocalEquipmentRepairCommand

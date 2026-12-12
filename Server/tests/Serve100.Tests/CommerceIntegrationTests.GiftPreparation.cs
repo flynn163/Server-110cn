@@ -30,16 +30,18 @@ internal static partial class CommerceIntegrationTests
                 equipment[GiftUseEgg]="equipment/gift-use-egg.equ";equipment[GiftUsePet]="equipment/gift-use-pet.equ";
                 equipment[GiftUseUnsupportedEgg]="equipment/gift-use-unsupported-egg.equ";
             });
-            if(prepareBeforeGifts){commerce.PreparePetHatches([]);Check.True(commerce.PetHatches.Get(GiftUseEgg) is null);}
+            // Get resolves a known egg on demand. Compare bulk preparation counts without priming its cache.
+            int? before=prepareBeforeGifts?commerce.PreparePetHatches([]):null;
             commerce.PrepareGiftBoxes([GiftUseOuter]);
             Check.True(commerce.FindGiftBox(GiftUseOuter) is not null);
             var rewards=commerce.FindGiftBox(GiftUseInner)!.Categories.Single().Rewards;
             Check.True(rewards.Single(reward=>reward.TemplateId==GiftUseEgg).SpecialProduct is {Template.Kind:LocalSpecialItemKind.Pet});
             Check.True(!commerce.GiftTemplateIds.Contains(GiftUseEgg),"Special gifts must not become ordinary item roots");
-            commerce.PreparePetHatches([]);
+            int prepared=commerce.PreparePetHatches([]);
+            if(before is int count)Check.Equal(count+1,prepared);
             Check.Equal(GiftUsePet,commerce.PetHatches.Get(GiftUseEgg)!.Pet.TemplateId);
             Check.True(commerce.PetHatches.Get(GiftUseUnsupportedEgg) is null);
-            commerce.PreparePetHatches([]);
+            Check.Equal(prepared,commerce.PreparePetHatches([]));
             Check.Equal(GiftUsePet,commerce.PetHatches.Get(GiftUseEgg)!.Pet.TemplateId);
         }
         return Task.CompletedTask;

@@ -26,6 +26,23 @@ internal static class AvatarDisassemblyTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Avatar disassembly independent C202 ACK vectors and every avatar part",Rules);
+        yield return("110CN PVF disassembly accepts repeated matching grades and ignores gift-only option tables",Client110AvatarResources);
+    }
+    private static Task Client110AvatarResources()
+    {
+        string? pvf = Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        string? profile = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if (!File.Exists(pvf) || !File.Exists(profile)) return Task.CompletedTask;
+        using var provider = new PvfResourceProvider(pvf, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
+        var catalog = new LocalAvatarDisassemblyCatalog(provider, new LocalPlayerMailPolicy(provider, new LocalPvfItemTemplates(provider)));
+        foreach (uint id in new uint[] { 405600035, 108502046, 52757 })
+        {
+            catalog.Prepare(0, id, []);
+            Check.Equal(20, catalog.Get(id)!.Points);
+        }
+        Check.Throws<InvalidDataException>(() => catalog.Prepare(0, 404510118, []));
+        Check.Throws<InvalidDataException>(() => catalog.Prepare(0, 106580486, []));
+        return Task.CompletedTask;
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
@@ -220,14 +237,17 @@ internal static class AvatarDisassemblyTests
 
         var result = await handler.HandleAsync(request, context, default);
         Check.Equal("Client110AvatarDisassemblyUsed", result.Outcome);
+        // A successful ACK removes the costume. Only the granted item needs a delta.
+        // Replaying that ACK could reward twice, so a replay uses absolute bags.
         Check.True(frames.Select(frame => (frame.Class, frame.Opcode))
-            .SequenceEqual(new (byte, ushort)[] { (1, 202), (0, 13), (0, 13) }));
+            .SequenceEqual(new (byte, ushort)[] { (1, 202), (0, 14) }));
         Check.Equal((byte)1, frames[0].Body[0]);
-        var committedBags = frames.Skip(1).Select(frame => frame.Body).ToArray();
         var committed = owner.Snapshot.Get<LocalAssetsSnapshot>()!;
         var account = owner.Snapshot.Get<LocalAccountSnapshot>()!;
         Check.Equal(0, account.Selected!.Gameplay.SpecialAssets.Items.Length);
         Check.Equal(3u, committed.Items.Single().Count);
+        Check.Bytes(Client110AssetsPackets.OrdinaryBagDelta(0, [LocalAssetsModule.ItemView(committed.Items.Single())], []),
+            frames[1].Body);
 
         frames.Clear();
         result = await handler.HandleAsync(request, context, default);
@@ -235,8 +255,8 @@ internal static class AvatarDisassemblyTests
         Check.Equal(3, frames.Count);
         Check.Bytes([0, 19, 0], frames[0].Body);
         Check.True(frames.Skip(1).All(frame => frame is { Class: 0, Opcode: 13 }));
-        Check.Bytes(committedBags[0], frames[1].Body);
-        Check.Bytes(committedBags[1], frames[2].Body);
+        Check.Bytes(Client110FestivalItemsModule.OrdinaryBagPacket188(committed), frames[1].Body);
+        Check.Bytes(Client110FestivalItemsModule.AvatarBagPacket188(account.Selected!), frames[2].Body);
         Check.Equal(1, preparations);
 
         frames.Clear();

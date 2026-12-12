@@ -210,22 +210,14 @@ public static partial class LocalClient110GrowthRules
         if (source.Attributes.Locked)
             throw NativeError(214, "Fusion upgrade equipment is locked");
 
-        // 两种合法对象：(a) 已贴在主装备上的 105 贴膜直接升神；(b) 背包中独立的 105 贴膜本体直接升神
-        bool upgradeAttached = source.Attributes.Amalgamation is { } attached
-            && catalog.FindFusionUpgrade(attached.SourceTemplateId) is not null;
+        var attached = source.Attributes.Amalgamation;
+        var rule = catalog.FindFusionUpgrade(attached?.SourceTemplateId ?? source.Template.TemplateId)
+            ?? throw new InvalidDataException("Equipment or attached fusion is ineligible for fusion upgrade");
 
-        Client110FusionUpgradeRule rule;
-        if (upgradeAttached)
-        {
-            rule = catalog.FindFusionUpgrade(source.Attributes.Amalgamation!.SourceTemplateId)!;
-        }
-        else
-        {
-            rule = catalog.FindFusionUpgrade(source.Template.TemplateId)
-                ?? throw new InvalidDataException("Equipment or attached fusion is ineligible for fusion upgrade");
-        }
-
-        if (cmd.TargetItemId != 0 && cmd.TargetItemId != rule.TargetFusionId)
+        // 已融合时，原生预览的前后两栏可以都是承载贴膜的装备本体。
+        bool sameBasePreview = attached is not null && cmd.TargetSlot == ushort.MaxValue
+            && cmd.SourceItemId == source.Template.TemplateId && cmd.TargetItemId == source.Template.TemplateId;
+        if (cmd.TargetItemId != 0 && cmd.TargetItemId != rule.TargetFusionId && !sameBasePreview)
             throw new InvalidDataException("Requested fusion upgrade target differs from PVF mapping");
 
         RequireGold(before, rule.GoldCost);
@@ -233,7 +225,7 @@ public static partial class LocalClient110GrowthRules
         DebitMaterials(before, rows, debits, rule.Materials, now);
 
         LocalItemAsset updated;
-        if (upgradeAttached)
+        if (attached is not null)
         {
             byte nextGroup = catalog.FindFusionRecipe(rule.TargetFusionId)?.Group
                 ?? (rule.Group == 1 ? (byte)15 : (byte)16);
@@ -257,7 +249,8 @@ public static partial class LocalClient110GrowthRules
         ValidatePlannedAssets(account, character, next);
         return new LocalClient110GrowthPlan(
             cmd, now, seed, character, next,
-            new LocalClient110GrowthResult(ResultFlag: cmd.CarvingType, ResultItemId: rule.TargetFusionId, ResultSlot: updated.Slot)
+            new LocalClient110GrowthResult(ResultFlag: cmd.CarvingType,
+                ResultItemId: sameBasePreview ? updated.Template.TemplateId : rule.TargetFusionId, ResultSlot: updated.Slot)
             { ResultList = cmd.SourceList },
             catalog);
     }

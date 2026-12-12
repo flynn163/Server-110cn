@@ -1480,9 +1480,11 @@ public static class Client110HostWeiyangTests
 
             var acc = h.Session.Snapshot.Get<LocalAccountSnapshot>()!;
             var run = MakeWeiyangRun(acc, compass, common: 1, followers: 0, loading: false, cleared: false);
+            var entrance = h.Session.Snapshot.Get<LocalChannelState>()!.Position;
+            run = run with { WeiyangEntry = run.WeiyangEntry! with { ChannelEntrance = entrance } };
             await h.PublishAsync(run, LocalDungeonSettlementState.Empty);
 
-            var routes = new RouteRegistry(Client110DungeonModule.CommandRoutes());
+            var routes = new RouteRegistry(LocalWeiyangModule.Routes(Client110DungeonModule.CommandRoutes()));
 
             // C39 击杀未央 Boss：提交 DungeonClearCommitted，但不得在 C39 抢发 N31
             h.Executor.OnCommand = (cmd, ctx) =>
@@ -1529,13 +1531,41 @@ public static class Client110HostWeiyangTests
                 }
                 if (cmd is LocalDungeonSettlementExitCommand exit)
                 {
-                    var exitState = ctx.Snapshot.Get<LocalDungeonSettlementState>()! with { ExitOption = exit.Option, WeiyangExit = true };
+                    var prior = LocalWeiyangEntryScene.ReservedExit(ctx.Snapshot);
+                    if (prior is not null)
+                        return new LocalDungeonSettlementOutcome(LocalDungeonSettlementStatus.ExitReplay, curAcc, curRun, prior, curAssets)
+                        {
+                            Return = new LocalRevivalOutcome(LocalRevivalStatus.Returned, curAcc, curAssets, curRun)
+                        };
+                    var exitState = ctx.Snapshot.Get<LocalDungeonSettlementState>()! with {
+                        ExitOption = exit.Option, WeiyangExit = true, WeiyangReservedReturn = exit.WeiyangReservedReturn };
                     var ret = new LocalRevivalOutcome(LocalRevivalStatus.Returned, curAcc, curAssets, LocalDungeonState.Empty, Apply: true);
                     return new LocalDungeonSettlementOutcome(LocalDungeonSettlementStatus.Exited, curAcc, LocalDungeonState.Empty, exitState, curAssets, Apply: true)
                     {
                         Return = ret
                     };
                 }
+                if (cmd is LocalWeiyangPrepareSelectorCommand selector)
+                {
+                    var exitState = ctx.Snapshot.Get<LocalDungeonSettlementState>()!;
+                    Check.Equal(exitState.RunId, selector.ExitedRun);
+                    return new LocalWeiyangSelectorOutcome(true,
+                        exitState.WeiyangSelectorPrepared ? null : exitState with { WeiyangSelectorPrepared = true });
+                }
+                if (cmd is LocalWeiyangDungeonCommand { Operation: 2, CompassSlot: 3 })
+                {
+                    var next = MakeWeiyangRun(curAcc, compass, common: 21, followers: 2, loading: true);
+                    next = next with { WeiyangEntry = next.WeiyangEntry! with { ChannelEntrance = entrance } };
+                    return new LocalWeiyangDungeonOutcome(LocalWeiyangDungeonStatus.Admitted, curAcc,
+                        curAssets with { Items = curAssets.Items.Remove(compass) }, next, compass, Apply: true)
+                    {
+                        ActorSpace = new LocalDungeonActorSpace(ctx.SessionId),
+                        SelectorPrepared = LocalWeiyangEntryScene.ReservedExit(ctx.Snapshot)?.WeiyangSelectorPrepared == true
+                    };
+                }
+                if (cmd is LocalDungeonSelectionReturnCommand)
+                    return new LocalRevivalOutcome(LocalRevivalStatus.Returned, curAcc, curAssets, curRun, Apply: true)
+                        { CancelledSelector = true };
                 if (cmd is LocalDungeonSpecialRewardCountCommand)
                 {
                     throw new NotSupportedException("Synthetic harness skips special reward count projection");
@@ -1578,7 +1608,60 @@ public static class Client110HostWeiyangTests
             Check.Equal(17, h.Sent.Single(p => p.Class == 1 && p.Opcode == 70).Body.Length);
             Check.Bytes([5], h.Sent.Single(p => p.Class == 0 && p.Opcode == 261).Body);
 
-            // C72(action=1, option=2) -> ACK72 + N23(126/2) + N24 + N13
+            // The same option 1 selects another dungeon unless this run previewed a new compass.
+            var cleared = h.Session.Snapshot.Get<LocalDungeonState>()!;
+            var settlement = h.Session.Snapshot.Get<LocalDungeonSettlementState>()!;
+            foreach (var previewRun in new[] { Guid.NewGuid(), cleared.RunId })
+            {
+                await h.PublishAsync(cleared, settlement, new LocalWeiyangCompassPreview(previewRun));
+                h.Sent.Clear();
+                await h.DispatchAsync(routes, 72, [1, 1, 1], seq: 105);
+                bool reserved = previewRun == cleared.RunId;
+                Check.Bytes([1, 1, 1], h.Sent.Single(p => p.Class == 1 && p.Opcode == 72).Body);
+                Check.True(h.Sent.Take(3).Select(p => (p.Class, p.Opcode)).SequenceEqual(
+                    new (byte, ushort)[] { (1, 72), (0, 23), (0, 24) }));
+                Check.Equal(126u, BinaryPrimitives.ReadUInt32LittleEndian(h.Sent[2].Body));
+                Check.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(h.Sent[2].Body.AsSpan(4)));
+                Check.True(h.Sent.All(p => p.Opcode is not (27 or 1782)));
+                Check.Equal(reserved, LocalWeiyangEntryScene.ReservedExit(h.Session.Snapshot) is not null);
+                if (reserved)
+                {
+                    var pending = h.Session.Snapshot.Get<LocalDungeonSettlementState>()!;
+                    h.Sent.Clear();
+                    await h.DispatchAsync(routes, 72, [1, 1, 1], seq: 106);
+                    Check.Equal((ushort)72, h.Sent.Single().Opcode);
+                    Check.Bytes([1, 1, 1], h.Sent.Single().Body);
+
+                    // ESC from the result window before the native selector request must still exit.
+                    h.Sent.Clear();
+                    await h.DispatchAsync(routes, 42, [], seq: 107);
+                    Check.True(h.Sent.Select(p => p.Opcode).Take(2).SequenceEqual(new ushort[] { 23, 24 }));
+                    Check.True(LocalWeiyangEntryScene.ReservedExit(h.Session.Snapshot) is null);
+
+                    await h.PublishAsync(pending);
+                    for (int attempt = 0; attempt < 2; attempt++)
+                    {
+                        h.Sent.Clear();
+                        await h.DispatchAsync(routes, 15, [0, 0, 0, 0], seq: (ushort)(108 + attempt));
+                        Check.Bytes([1], h.Sent[0].Body);
+                        Check.Equal((ushort)15, h.Sent[0].Opcode);
+                        Check.Equal(attempt == 0 ? 2 : 1, h.Sent.Count);
+                        if (attempt == 0)
+                        {
+                            Check.Equal((ushort)27, h.Sent[1].Opcode);
+                            Check.Bytes(new byte[44], h.Sent[1].Body);
+                        }
+                    }
+                    h.Sent.Clear();
+                    await h.DispatchAsync(routes, 1782, BuildDungeonBody(op: 2, slot: 3), seq: 110);
+                    Check.True(h.Sent.All(p => p.Opcode is not (23 or 24 or 27)));
+                    Check.True(h.Sent.Take(3).Select(p => p.Opcode).SequenceEqual(new ushort[] { 14, 1782, 1926 }));
+                    Check.True(h.Sent.Where(p => p.Opcode is 28 or 29).Select(p => p.Opcode).SequenceEqual(new ushort[] { 28, 29 }));
+                    Check.True(h.Session.Snapshot.Get<LocalDungeonState>() is { Phase: LocalDungeonPhase.Loading });
+                }
+            }
+            // Manual return remains available even when a compass has been previewed.
+            await h.PublishAsync(cleared, settlement);
             h.Sent.Clear();
             await h.DispatchAsync(routes, 72, [1, 2, 1], seq: 105);
             Check.Bytes([1, 1, 2], h.Sent.Single(p => p.Class == 1 && p.Opcode == 72).Body);

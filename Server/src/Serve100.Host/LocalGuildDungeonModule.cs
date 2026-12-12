@@ -159,7 +159,8 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                     }
                 }
                 var pendingBeforeCard=packet.Opcode==71?context.Session.Snapshot.Get<LocalDungeonSettlementState>():null;
-                var command=Read(packet,LocalOperationHopeAdmission.CardMember(liveRun),context.Client110Bridge,pendingBeforeCard,liveRun);
+                var command=Read(packet,LocalOperationHopeAdmission.CardMember(liveRun),context.Client110Bridge,pendingBeforeCard,liveRun,
+                    packet.Opcode==72?context.Session.Snapshot.Get<LocalWeiyangCompassPreview>():null);
                 var pickupBefore=command is LocalDungeonPickupCommand?context.Session.Snapshot.Get<LocalAssetsSnapshot>():null;
                 // Capture each recipient before the shared command publishes its
                 // return. The sender's inventory is never a peer's baseline.
@@ -405,7 +406,8 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
         if(context.TrySendBatch is {} queue)queue([frame],Current);
         else if(Current())await context.SendAsync(frame,token);
     }
-    private static SessionCommand Read(WirePacket packet,byte member,bool client110Bridge,LocalDungeonSettlementState? pendingBeforeCard,LocalDungeonState? activeRun=null)
+    private static SessionCommand Read(WirePacket packet,byte member,bool client110Bridge,LocalDungeonSettlementState? pendingBeforeCard,
+        LocalDungeonState? activeRun,LocalWeiyangCompassPreview? preview)
     {
         switch(packet.Opcode)
         {
@@ -453,7 +455,8 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                 var card=LocalDungeonSettlementPackets.ReadMemberCard(cardBody,member);
                 return card.Paid?new LocalDungeonPaidCardCommand(card.Member,card.CompleteBody):new LocalDungeonFreeCardCommand(card.Member,card.Automatic,card.CompleteBody){Client110Bridge=client110Bridge};
             case 72:
-                var exit=client110Bridge?Client110DungeonPackets.ReadExit110(packet.Body):LocalDungeonSettlementPackets.ReadExit(packet.Body);
+                if(client110Bridge)return Client110DungeonModule.SettlementExit110(Client110DungeonPackets.ReadExit110(packet.Body),activeRun,preview);
+                var exit=LocalDungeonSettlementPackets.ReadExit(packet.Body);
                 return new LocalDungeonSettlementExitCommand(exit.Action,exit.Option,exit.CompleteBody);
             default:throw new ProtocolException("Unsupported shared guild dungeon event");
         }

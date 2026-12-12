@@ -193,7 +193,7 @@ internal static partial class WeiyangGroundRewardTests
             var entryProof=LocalWeiyangEntryRules.RequireCommitted(p.Account,assets,own);
             Check.Equal(p.Identity.Character,entryProof.Character);
             Check.Equal(ticket,entryProof.Compass.InstanceId);
-            Check.Equal((ushort)(p==leader?155:99),p.Account.Selected!.Gameplay.Progression.Fatigue);
+            Check.Equal((ushort)(p==leader?156:100),p.Account.Selected!.Gameplay.Progression.Fatigue);
         }
         async Task LoadBoth()
         {

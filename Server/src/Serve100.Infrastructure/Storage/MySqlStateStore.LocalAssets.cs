@@ -35,6 +35,10 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         =>PrepareGameplayChangeCore(expected,before,character,next,null,token,townScene:scene,inventoryAction:action,
             pickupScope:action is LocalInventoryAction.Move or LocalInventoryAction.Sort
                 ?OrdinaryMoveScope(expected,before,character,next,scene is not null):ScopedAssetRead.Full);
+    public ValueTask<IPreparedLocalAssetsWrite> PrepareClient110WorkshopAsync(LocalAccountSnapshot expected,
+        LocalAssetsSnapshot before, LocalClient110WorkshopPlan plan, CancellationToken token)
+        =>PrepareGameplayChangeCore(expected,before,expected.Selected!,plan.Assets,null,token,
+            townScene:plan.TownScene,workshop110:plan);
     public ValueTask<IPreparedLocalAssetsWrite> PrepareAncientHeroLuckyBoxAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,
         LocalAncientHeroLuckyBoxPlan plan,ILocalTownRoutes towns,CancellationToken token)
         =>PrepareGameplayChangeCore(expected,before,plan.Character,plan.Assets,null,token,luckyBox:plan,luckyBoxTowns:towns,contractGrant:plan.ContractGrant,townScene:plan.TownScene);
@@ -216,7 +220,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         LocalAvatarDrillPlan? drill=null,LocalAvatarConversionPlan? conversion=null,LocalAvatarDisassemblyPlan? avatarDisassembly=null,LocalEmblemCompoundPlan? emblemCompound=null,LocalAuraSkinPlan? auraSkin=null,
         LocalQualityBoxPlan? qualityBox=null,LocalClient110GrowthPlan? client110Growth=null,Client110ExchangePaymentItemPlan? client110ExchangePaymentItem=null,LocalContainerCouponPlan? containerCoupon=null,LocalCargoStageGiftPlan? cargoStageGift=null,LocalSeriaExchangeProof? seriaPurchase=null,ILocalCommerceCatalog? seriaCatalog=null,LocalNpcTradeProof? npcPurchase=null,ILocalCommerceCatalog? npcCatalog=null,LocalAvatarCloneMovePlan? cloneMove=null,LocalAccountCargoGoldCommand? accountCargoGold=null,
         LocalEmblemPlan? emblem=null,LocalEquipmentEmblemPlan? equipmentEmblem=null,LocalEquipmentSocketPlan? equipmentSocket=null,LocalEmblemUpgradePlan? emblemUpgrade=null,
-        LocalContractGrantProof? contractGrant=null,LocalTutorialCompletionPlan? tutorial=null,LocalMileageItemPlan? mileageItem=null,LocalMidsummer2021Plan? midsummer=null,LocalDamageFontPlan? damageFont=null,LocalEpicDesignPlan? epicDesign=null,LocalAuraEmblemMovePlan? auraEmblemMove=null,LocalBackgroundUnlockPlan? backgroundUnlock=null,
+        LocalContractGrantProof? contractGrant=null,LocalTutorialCompletionPlan? tutorial=null,LocalMileageItemPlan? mileageItem=null,LocalMidsummer2021Plan? midsummer=null,LocalDamageFontPlan? damageFont=null,LocalEpicDesignPlan? epicDesign=null,LocalClient110WorkshopPlan? workshop110=null,LocalAuraEmblemMovePlan? auraEmblemMove=null,LocalBackgroundUnlockPlan? backgroundUnlock=null,
         MySqlWriteTransaction? sharedWrite=null,LocalWeiyangMovePlan? weiyangMove=null,Action<LocalAccountSnapshot,LocalAssetsSnapshot>? weiyangProof=null,
         ScopedAssetRead pickupScope=default,DeathReadScope deathScope=DeathReadScope.Full,
         LocalCargoTransportPlan? cargoTransport=null,LocalAuctionPlan? auction=null,ILocalAuctionPolicy? auctionPolicy=null,LocalGuildCreatePlan? guildCreate=null,
@@ -281,6 +285,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 ||!LocalAssetsRules.SameAccountFacts(expected with {Selected=nextCharacter},expected with {Selected=auraEmblemMove.Character}))
                 throw new InvalidDataException("Aura transfer writer differs from its complete frozen proof");
         }
+        if(workshop110 is not null)LocalClient110RecipeEnchantExecutor.ValidatePlan(expected,before,workshop110);
         if(epicDesign is not null)
         {
             LocalEpicDesignRules.ValidatePlan(expected,before,epicDesign);
@@ -426,6 +431,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(cargoStageGift is not null)verifiedAssets=verifiedAssets with {PersonalCargoCapacity=before.PersonalCargoCapacity};
         if(qualityBox is not null)verifiedAssets=LocalQualityBoxRules.RestoreTarget(before,verifiedAssets,qualityBox);
         if(epicDesign is not null)verifiedAssets=LocalEpicDesignRules.RestoreTarget(before,verifiedAssets,epicDesign);
+        if(workshop110 is not null)verifiedAssets=LocalClient110RecipeEnchantExecutor.RestoreEnchantTarget(before,verifiedAssets,workshop110);
         if(durability is not null)verifiedAssets=LocalEquipmentDurabilityRules.RestoreTarget(before,verifiedAssets,durability);
         if(accountCargoGold is not null)verifiedAssets=verifiedAssets with {AccountCargoGold=before.AccountCargoGold};
         if(accountCargoOpen is not null||allowAccountCargoUpgrade)verifiedAssets=verifiedAssets with {AccountCargoCapacity=before.AccountCargoCapacity};
@@ -505,9 +511,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             write.StageMetrics.LockDone = Stopwatch.GetTimestamp();
             var db = write.Connection;
             var transaction = write.Transaction;
-            // Mail changes a second character; pet serial allocation validates
-            // the global profile index. All other plans mutate only the selected
-            // character and account-shared assets in this same locked transaction.
+            // Mail changes a second character. Preserve the complete account
+            // roster projection for pet acquisitions and other multi-profile plans.
             bool needsPetSerial = NeedsNewPetSerial(nextCharacter);
             bool selectedCharacterOnly=accountStory is null&&arad is null&&collection?.Definition.Enabled!=true&&gmGrant is null&&playerMail is null&&cargoRecipient is null&&!needsPetSerial;
             if (selectedCharacterOnly)
@@ -552,6 +557,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             if(damageFont is not null)LocalDamageFontRules.ValidatePlan(current,actual,damageFont);
             if(cargoTransport is not null)LocalCargoTransportRules.ValidatePlan(current,actual,cargoTransport);
             if(epicDesign is not null)LocalEpicDesignRules.ValidatePlan(current,actual,epicDesign);
+            if(workshop110 is not null)LocalClient110RecipeEnchantExecutor.ValidatePlan(current,actual,workshop110);
             if(auraEmblemMove is not null)LocalAuraEmblemMoveRules.ValidatePlan(current,actual,auraEmblemMove);
             if(tutorial is not null)LocalTutorialRules.Validate(current,actual,tutorial);
             else if(nextCharacter.Gameplay.Tutorial!=current.Selected!.Gameplay.Tutorial)
@@ -645,17 +651,12 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             }
             if(unchanged)
             {token.ThrowIfCancellationRequested();return new AssetsWrite(write,expected,before);}
-            // Native pet serials depend on existing profiles. Fresh GUIDs are
-            // reserved by the registry's unique INSERT in this transaction.
-            var identityIndex = !pickupScope.IsScoped && needsPetSerial
-                ? await ReadGlobalAssetIdentityIndex(db, transaction, current, token)
-                : (Identities: new HashSet<Guid>(), Serials: new HashSet<uint>());
-            var allocated = new List<Guid>();
+            // The registry's unique INSERT reserves fresh GUIDs in this transaction.
+            var allocated = new HashSet<Guid>();
             Guid Allocate()
             {
                 Guid id;
-                do { id = Guid.NewGuid(); } while (!identityIndex.Identities.Add(id));
-                allocated.Add(id);
+                do { id = Guid.NewGuid(); } while (!allocated.Add(id));
                 return id;
             }
 
@@ -663,7 +664,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             long nextPet = 0;
             if (needsPetSerial)
             {
-                (petStart, nextPet) = await LockPetSequenceAsync(write, identityIndex.Serials, token);
+                (petStart, nextPet) = await LockPetSequenceAsync(write, token);
             }
 
             uint AllocatePetSerial()
@@ -720,6 +721,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                     if(x.InstanceId==Guid.Empty||!reservedIds.Add(x.InstanceId)||materializedIds.Contains(x.InstanceId))
                         throw new InvalidDataException("Reserved assets duplicate an inventory identity");
             }
+            write.StageMetrics.AssetPlanDone = Stopwatch.GetTimestamp();
             if (petStart is long firstPet)
                 await AdvancePetSequenceAsync(write, firstPet, nextPet, token);
             await RegisterAssetUidsAsync(write, allocated, token);
@@ -736,6 +738,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             // final business-row check and the registry reservation above.
             await ValidateRelatedAssetIdentitiesAsync(db,transaction,current,
                 new(identities.Identities.Except(allocated).ToHashSet(),identities.Serials),token);
+            write.StageMetrics.AssetIdentityDone = Stopwatch.GetTimestamp();
             if (before.Weapons != materialized.Weapons || before.Items != materialized.Items)
                 await UpdateAssetPositionsAsync(write, before, materialized, token, expected.Account);
             write.StageMetrics.ValidateDone = Stopwatch.GetTimestamp();
@@ -753,6 +756,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 // serialize and rewrite unrelated profile/stat documents.
                 byte[]? writtenGameplay=pickupScope.IsScoped?null:
                     await PrepareProfileDocuments(db,transaction,character.Id,current.Selected!.Gameplay,character.Gameplay,token);
+                if(!pickupScope.IsScoped)write.StageMetrics.ProfileWriteDone=Stopwatch.GetTimestamp();
                 if (writtenGameplay is not null)
                     write.StageMetrics.GameplayBytes = writtenGameplay.Length;
                 bool gameplayChanged=writtenGameplay is not null;
@@ -830,7 +834,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                     // Physical profiles of normalized mailboxes omit their row-owned contents.
                     bool writtenRowMailbox=writtenGameplay.AsSpan().IndexOf("\"RowsVersion\":1"u8)>=0;
                     CacheWrittenGameplayJson(writtenGameplay,
-                        writtenRowMailbox ? character.Gameplay with { Mailbox = LocalMailboxState.Empty } : character.Gameplay);
+                        writtenRowMailbox ? character.Gameplay with { Mailbox = LocalMailboxState.Empty } : character.Gameplay,
+                        partial:writtenRowMailbox);
                     RememberGameplayBlobDigest(character.Gameplay,
                         Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(writtenGameplay)),
                         writtenRowMailbox,
@@ -880,9 +885,11 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             }
             if(before.Weapons!=materialized.Weapons||before.Items!=materialized.Items)
             {
+                write.StageMetrics.AssetRowsStarted=Stopwatch.GetTimestamp();
                 await SaveAssetRows(db,transaction,before,materialized,token,expected.Account);
                 if(inventoryAction is {} action)
                     await RecordInventoryAuditAsync(db,transaction,expected.Account,before,materialized,action,_clock.GetUtcNow().ToUnixTimeSeconds(),token);
+                write.StageMetrics.AssetRowsDone=Stopwatch.GetTimestamp();
             }
             if(epicBook is not null)
             {

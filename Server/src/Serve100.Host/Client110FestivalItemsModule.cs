@@ -361,7 +361,7 @@ public static partial class Client110FestivalItemsModule
                 SourceTemplateId = sourceItem?.Template.TemplateId,
                 SpringWhitelistHit = springWhitelistHit,
                 outcome.Reason,
-                outcome.Error,
+                Error = outcome.FailureError,
                 outcome.GiftFailure,
                 Revision = outcome.Account.Selected?.Revision
             }));

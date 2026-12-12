@@ -3,6 +3,7 @@ using System.Collections.Immutable;
 using Serve100.Game;
 using Serve100.Host;
 using Serve100.Infrastructure.Resources;
+using Serve100.Infrastructure.Storage;
 using Serve100.Protocol;
 
 namespace Serve100.Tests;
@@ -17,6 +18,7 @@ public static class Client110EquipmentCraftTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN C25 and C1928 prove native requests and protect all recipe and enchant assets", RecipeAndPortableEnchant);
         yield return ("110CN 105/110 equipment destruction rules allow +11/+13 reinforce/amplify with 100-cap zero regression",
             Destruction105And110ZeroRegression);
         yield return ("110CN portable devices, protection & tickets obey DisableFixedExpirations while strictly enforcing original item level cap",
@@ -31,7 +33,136 @@ public static class Client110EquipmentCraftTests
             WornBookWornInheritanceAndNpcRoles);
     }
 
-    // ======================== 辅助构造 ========================
+    internal static IEnumerable<(string, Func<Task>)> WorkshopMySqlCases()
+    {
+        yield return ("110CN C25 craft then C1928 enchant rollback, commit and cold inventory read", WorkshopStorage);
+    }
+
+    private static async Task WorkshopStorage()
+    {
+        await using var db = await MySqlTestDatabase.CreateAsync();
+        await using var lease = await MySqlLocalEntryTests.Activate(db);
+        var store = new MySqlStateStore(lease);
+        var account = await MySqlLocalEntryTests.Roster(store, Guid.NewGuid());
+        var character = new LocalEntryTests.SyntheticTemplates().Get(0)! with { Gameplay = ReadyAccount().Selected!.Gameplay };
+        using (var create = await store.PrepareCreateAsync(account, "CraftTest", character, 1, default))
+        { create.Commit(); account = create.Proposed; }
+        using (var select = await store.PrepareSaveAsync(account,
+            account with { Phase = LocalEntryPhase.TownReady, Selected = account.Characters.Single() }, false, default))
+        { select.Commit(); account = select.Proposed; }
+        var now = DateTimeOffset.UtcNow;
+        var before = await store.ReadAssetsAsync(account, default);
+        var ring = MakeEquip(100322784, 0, 9, LocalItemKind.Equipment, 21, 100).Template;
+        var card = MakeStack(3616, 122, 1, 121, 176).Template with { MonsterCard = true };
+        var seeded = LocalAssetMutations.PlanChange(account, before, [], [
+            LocalGiftBoxRules.Grant(MakeStack(10313442, 65, 1).Template, 1, now),
+            LocalGiftBoxRules.Grant(MakeStack(10312876, 121, 5, 121, 176).Template, 5, now),
+            LocalGiftBoxRules.Grant(MakeStack(10332685, 66, 1).Template, 1, now),
+            LocalGiftBoxRules.Grant(card, 1, now)], new(), preferQuickSlots: false);
+        using (var write = await store.PrepareGameplayChangeAsync(account, before, account.Selected! with { Level = 110 }, seeded, default))
+        { write.Commit(); account = write.ProposedAccount; before = write.ProposedAssets; }
+        LocalItemAsset Item(uint id) => LocalItemRules.All(before).Single(i => i.Template.TemplateId == id);
+        var design = Item(10313442);
+        var craft = new LocalClient110RecipeCommand(1, design.Slot, 1, design,
+            new(10313442, 1, [(10312876u, 5u)], ring, 1));
+        var crafted = LocalClient110RecipeEnchantExecutor.PlanRecipe(account, before, craft, now).Assets;
+        using (var write = await store.PrepareClient110WorkshopAsync(account, before, new(craft, crafted, now, null), default))
+        { write.Commit(); account = write.ProposedAccount; before = write.ProposedAssets; }
+        var target = Item(100322784);
+        Check.True(target.InstanceId != Guid.Empty);
+        Check.True(!LocalItemRules.All(before).Any(i => i.Template.TemplateId is 10312876 or 10313442));
+        var use = new LocalClient110PortableEnchantCommand(2, Item(3616), target, Item(10332685),
+            new(0, 3616, [0], ["[ring]"], [], [], HashA, HashB), new(100322784, HashA, "[ring]", 21, 100, 100, 4));
+        var enchanted = LocalClient110RecipeEnchantExecutor.PlanEnchant(account, before, use, now).Assets;
+        var plan = new LocalClient110WorkshopPlan(use, enchanted, now, null);
+        using (await store.PrepareClient110WorkshopAsync(account, before, plan, default)) { }
+        Check.True(LocalItemRules.SameAssets(before, await store.ReadAssetsAsync(account, default)));
+        using (var write = await store.PrepareClient110WorkshopAsync(account, before, plan, default))
+        { write.Commit(); account = write.ProposedAccount; }
+        await db.Factory.ClearPoolAsync();
+        before = await new MySqlStateStore(lease).ReadAssetsAsync(account, default);
+        Check.Equal(target.InstanceId, Item(100322784).InstanceId);
+        Check.Equal(3616u, Item(100322784).Attributes.Enchantment);
+        Check.True(!LocalItemRules.All(before).Any(i => i.Template.TemplateId is 10332685 or 3616));
+    }
+
+    private static Task RecipeAndPortableEnchant()
+    {
+        var recipeBody = Convert.FromHexString("4100000000020000000000");
+        Check.Equal(((ushort)65, (ushort)2), Client110RecipeEnchantPackets.ReadRecipe(recipeBody));
+        Check.Throws<ProtocolException>(() => Client110RecipeEnchantPackets.ReadRecipe(recipeBody[..10]));
+        recipeBody[4] = 1;
+        Check.Throws<ProtocolException>(() => Client110RecipeEnchantPackets.ReadRecipe(recipeBody));
+        var enchantBody = Convert.FromHexString("790000000900000042000000000000000000000000000000");
+        Check.Equal(((ushort)121, (ushort)9, (ushort)66, (byte)0),
+            Client110RecipeEnchantPackets.ReadPortableEnchant(enchantBody));
+        Check.Equal("01000000", Convert.ToHexString(Client110RecipeEnchantPackets.PortableEnchantSucceeded()));
+        Check.Equal("001300", Convert.ToHexString(Client110RecipeEnchantPackets.Rejected(19)));
+
+        var account = ReadyAccount();
+        var now = DateTimeOffset.UtcNow;
+        var design = MakeStack(10313442, 65, 3);
+        var first = MakeStack(10312876, 121, 7, 121, 176);
+        var second = MakeStack(10312876, 122, 5, 121, 176);
+        var device = MakeStack(10332685, 66, 2);
+        var target = MakeEquip(100322784, 0, 9, LocalItemKind.Equipment, 21, 100, reinforce: 5);
+        var cardBase = MakeStack(10001000, 123, 1, 121, 176);
+        var card = cardBase with
+        {
+            Template = cardBase.Template with { MonsterCard = true },
+            Attributes = cardBase.Attributes with { EnchantUpgradeCount = 1 },
+            Raw119 = cardBase.Raw119.SetItem(18, 1)
+        };
+        var before = MakeAssets(account, 100, design, first, second, device, target, card);
+        var definition = new LocalClient110RecipeDefinition(design.Template.TemplateId, 1,
+            [(first.Template.TemplateId, 5)], target.Template, 1);
+        var request = new LocalClient110RecipeCommand(17, design.Slot, 2, design, definition);
+        var planned = LocalClient110RecipeEnchantExecutor.PlanRecipe(account, before, request, now);
+        Check.Equal(3, planned.Debits.Length);
+        Check.Equal(2u, LocalItemRules.All(planned.Assets).Single(row => row.InstanceId == second.InstanceId).Count);
+        Check.Equal(1u, LocalItemRules.All(planned.Assets).Single(row => row.InstanceId == design.InstanceId).Count);
+        Check.Equal(2, LocalItemRules.All(planned.Assets).Count(row => row.InstanceId == Guid.Empty
+            && row.Template.TemplateId == target.Template.TemplateId));
+        Check.Equal(before.Gold, planned.Assets.Gold);
+        LocalAssetsRules.ValidateGameplayPlan(account, before, account.Selected!, planned.Assets);
+        var locked = second with { Attributes = second.Attributes with { Locked = true } };
+        var missing = MakeAssets(account, 100, design, first, locked, device, target, card);
+        Check.Throws<InvalidDataException>(() => LocalClient110RecipeEnchantExecutor.PlanRecipe(account, missing, request, now));
+        Check.Equal(3u, LocalItemRules.All(missing).Single(row => row.InstanceId == design.InstanceId).Count);
+        Check.Equal(7u, LocalItemRules.All(missing).Single(row => row.InstanceId == first.InstanceId).Count);
+        var full = MakeAssets(account, 100, [design, first, second,
+            ..Enumerable.Range(9, LocalItemRules.BagLastSlot(target.Template, before) - 8).Select(slot => MakeEquip(100322784, 0, (ushort)slot, LocalItemKind.Equipment, 21, 100))]);
+        Check.Throws<InvalidDataException>(() => LocalClient110RecipeEnchantExecutor.PlanRecipe(account, full, request, now));
+        Check.Equal(3u, LocalItemRules.All(full).Single(row => row.InstanceId == design.InstanceId).Count);
+
+        var enchant = new LocalEquipmentEnchantDefinition(0, card.Template.TemplateId, [0, 1], ["[ring]"], [], [], HashA, HashB);
+        var targetRule = new LocalEquipmentCraftEquipmentDefinition(target.Template.TemplateId, HashA, "[ring]", 21, 100, 100, 4);
+        var use = new LocalClient110PortableEnchantCommand(18, card, target, device, enchant, targetRule);
+        var enchanted = LocalClient110RecipeEnchantExecutor.PlanEnchant(account, before, use, now).Assets;
+        var persistencePlan = new LocalClient110WorkshopPlan(use, enchanted, now, null);
+        LocalClient110RecipeEnchantExecutor.ValidatePlan(account, before, persistencePlan);
+        Check.Throws<InvalidDataException>(() => LocalClient110RecipeEnchantExecutor.ValidatePlan(account, before,
+            persistencePlan with { Assets = enchanted with { Gold = 101 } }));
+        LocalAssetsRules.ValidateGameplayPlan(account, before, account.Selected!,
+            LocalClient110RecipeEnchantExecutor.RestoreEnchantTarget(before, enchanted, persistencePlan));
+        var resulting = LocalItemRules.All(enchanted);
+        var changed = resulting.Single(row => row.InstanceId == target.InstanceId);
+        Check.Equal((byte)5, changed.Attributes.Reinforcement);
+        Check.Equal(card.Template.TemplateId, changed.Attributes.Enchantment);
+        Check.Equal((byte)1, changed.Attributes.EnchantUpgradeCount);
+        Check.Equal(card.Template.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(changed.Raw119.AsSpan(14, 4)));
+        Check.Equal(1u, resulting.Single(row => row.InstanceId == device.InstanceId).Count);
+        Check.True(!resulting.Any(row => row.InstanceId == card.InstanceId));
+        Check.Throws<InvalidDataException>(() => LocalClient110RecipeEnchantExecutor.PlanEnchant(account, before,
+            use with { Enchant = enchant with { EquipmentTypes = ["[weapon]"] } }, now));
+        Check.Throws<InvalidDataException>(() => LocalClient110RecipeEnchantExecutor.PlanEnchant(account, before,
+            use with { Device = device with { Count = 99 } }, now));
+        Check.Equal(2u, LocalItemRules.All(before).Single(row => row.InstanceId == device.InstanceId).Count);
+        Check.Equal(1u, LocalItemRules.All(before).Single(row => row.InstanceId == card.InstanceId).Count);
+        return Task.CompletedTask;
+    }
+
+
 
     private static LocalAccountSnapshot ReadyAccount(params LocalItemAsset[] worn)
     {

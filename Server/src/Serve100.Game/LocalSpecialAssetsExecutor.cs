@@ -17,7 +17,9 @@ public sealed record LocalSpecialAssetsOutcome(LocalSpecialAssetsStatus Result,L
     LocalAssetMoveResult? Move=null,bool Apply=false,LocalSpecialMoveReplay? Replay=null,string? Reason=null) : IModuleOutcome
 {
     public string Status=>Result.ToString();
-    public ImmutableArray<IModuleState> StateChanges=>!Apply || Assets is null?[]:Replay is null?[Account,Assets]:[Account,Assets,Replay];
+    internal LocalUniqueAvatarActionState? AvatarReset {get;init;}
+    public ImmutableArray<IModuleState> StateChanges=>!Apply || Assets is null?[]:Replay is null?[Account,Assets]
+        :AvatarReset is null?[Account,Assets,Replay]:[Account,Assets,Replay,AvatarReset];
 }
 /// <summary>The existing account owner commits complete special profile state with ordinary wallets and inventory.</summary>
 public sealed class LocalSpecialAssetsExecutor(ILocalAssetsStore store,ICommandExecutor inner,ILocalAvatarCloneCatalog? clones=null) : ICommandExecutor
@@ -68,7 +70,8 @@ public sealed class LocalSpecialAssetsExecutor(ILocalAssetsStore store,ICommandE
             var write=clonePlan is not null?await store.PrepareAvatarCloneMoveAsync(account,before,clonePlan,token)
                 :townScene is not null?await store.PrepareTownSceneGameplayChangeAsync(account,before,character,before,townScene,token)
                 :await store.PrepareGameplayChangeAsync(account,before,character,before,token);
-            try{return new("LocalSpecialAssets",Prepared:new Prepared(write,account,before,character,request,plan.Result,native,townScene?.TownIdentity));}catch{write.Dispose();throw;}
+            try{return new("LocalSpecialAssets",Prepared:new Prepared(write,account,before,character,request,plan.Result,native,townScene?.TownIdentity,
+                context.Snapshot.Get<LocalUniqueAvatarActionState>()));}catch{write.Dispose();throw;}
         }
         catch(LocalEntryLeaseException){return Failure(LocalSpecialAssetsStatus.LeaseLost);}
         catch(LocalEntryPersistenceException ex){return Failure(LocalSpecialAssetsStatus.PersistenceFailure,ex.Phase);}
@@ -79,7 +82,8 @@ public sealed class LocalSpecialAssetsExecutor(ILocalAssetsStore store,ICommandE
         private readonly IPreparedLocalAssetsWrite _write;private readonly CommandEffect _failure;private int _disposed;
         public CommandEffect Success {get;}
         public Prepared(IPreparedLocalAssetsWrite write,LocalAccountSnapshot beforeAccount,LocalAssetsSnapshot before,
-            LocalCharacter planned,LocalAssetMove? request,LocalAssetMoveResult? move,LocalRuneSocketCommand? native,string? scene)
+            LocalCharacter planned,LocalAssetMove? request,LocalAssetMoveResult? move,LocalRuneSocketCommand? native,string? scene,
+            LocalUniqueAvatarActionState? action=null)
         {
             _write=write;var account=write.ProposedAccount;var assets=write.ProposedAssets;
             var expected=LocalAssetsRules.ProposedGameplayAccount(beforeAccount,before,planned,assets);
@@ -87,10 +91,14 @@ public sealed class LocalSpecialAssetsExecutor(ILocalAssetsStore store,ICommandE
                 || !LocalSpecialAssetsRules.MatchesSpecialMaterialization(planned.Gameplay,account.Selected!.Gameplay))
                 throw new InvalidDataException("Prepared special move differs from its complete frozen plan");
             LocalAssetsRules.Validate(assets,account);LocalSpecialAssetsRules.Validate(account.Selected!.Gameplay.SpecialAssets);
+            // Publish only with the committed move. Re-equipping the same instance must not restore a ride.
+            var reset=action is {Client110Selection:not null,Action:>1}
+                &&request is {SourceList:3,SourceSlot:<8} or {DestinationList:3,DestinationSlot:<8}
+                ?action with {Action=1,Kind=0,Parts=[]}:null;
             Success=request is null?new("LocalSpecialAssets",new LocalSpecialAssetsOutcome(LocalSpecialAssetsStatus.Projected,account,assets,Apply:true))
                 :new("LocalSpecialAssets",new LocalSpecialAssetsOutcome(LocalSpecialAssetsStatus.Moved,account,assets,move,true,
                     new(request,assets.Revision,assets.AccountRevision,move!)
-                        {RuneRequest=native,Owner=account.OwnerGuid,Epoch=account.Epoch,CharacterId=account.Selected!.Id,Scene=scene}));
+                        {RuneRequest=native,Owner=account.OwnerGuid,Epoch=account.Epoch,CharacterId=account.Selected!.Id,Scene=scene}){AvatarReset=reset});
             _failure=new("LocalSpecialAssets",new LocalSpecialAssetsOutcome(LocalSpecialAssetsStatus.PersistenceFailure,beforeAccount,before,Reason:"Commit"));
         }
         public CommandEffect? Commit(){try{_write.Commit();return null;}catch(LocalEntryPersistenceException){Dispose();return _failure;}}

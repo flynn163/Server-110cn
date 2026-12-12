@@ -1,0 +1,21 @@
+{
+  "domain": "dungeon_combat",
+  "flows": [
+    {
+      "flow_id": "quest3551_cinematic_apc_order",
+      "domain": "dungeon_combat",
+      "title": "追击歼灭战主线 3551 无名女士的剧情人物顺序与击杀归属",
+      "sequence_summary": "副本 85 迷宫 2 的终点 92452 先生成展示占位 63821，再按地图 [ai character] 顺序放置 27013、11502、11000。开场 2234 将 APC 0 移到 2168,315 并关闭 AI。ACT 检查 11502 消失后播放 2235。N29 仍使用原脚本索引 0/1/2，角色编号沿用服务端战斗表，依次为首号+2、首号+1、首号+3。只有 11502 的战斗死亡满足阻塞清除。",
+      "pitfalls": "不要将剧情演员的排列序号当成 C39 的 actorKey。单人和组队共用 N29 序列化。云服三次挑战均有 92451 击杀、无 92452 死亡收据。旧服先发敌方演员的顺序与地图不符，脚本在客户端实际选中谁尚待实机验证。不能以占位死亡、进房或超时直接清图。",
+      "related_opcodes": [
+        "N29",
+        "C39"
+      ],
+      "related_rvas": [
+        "0x3fbf740",
+        "0x46be050"
+      ],
+      "verified_source": "110CN Script.pvf 任务 3551、CounterAttack_r.dgn、3551_92452.map/act、电影 2234/2235 与 11502 joker.aic。服务端 MainlineApcTests。客户端画面未观察。"
+    }
+  ]
+}

@@ -39,7 +39,8 @@ internal sealed partial class MySqlStateStore
                 retainedRestored = node.Value.Restored;
             }
         }
-        var profile = parsed ?? (json == "{}" ? LocalGameplayProfile.Empty : JsonSerializer.Deserialize<LocalGameplayProfile>(json, rowMailbox ? MySqlMailboxReadJson.Options : null)
+        var options = partial ? MySqlMailboxReadJson.GameplayWithoutMailbox : rowMailbox ? MySqlMailboxReadJson.Options : null;
+        var profile = parsed ?? (json == "{}" ? LocalGameplayProfile.Empty : JsonSerializer.Deserialize<LocalGameplayProfile>(json, options)
             ?? throw new InvalidDataException("Gameplay aggregate is absent"));
         var restored = !restoreWeapons ? retainedRestored : profile.ReservedAssets().IsEmpty ? profile : profile.MapReservedAssets(RestoreReservedWeapon);
         if (json.Length <= GameplayJsonCharacterLimit)
@@ -96,7 +97,7 @@ internal sealed partial class MySqlStateStore
             databaseFingerprint: fingerprint, rowMailbox: rowMailbox);
     }
 
-    internal void CacheWrittenGameplayJson(byte[] utf8, LocalGameplayProfile profile)
+    internal void CacheWrittenGameplayJson(byte[] utf8, LocalGameplayProfile profile, bool partial = false)
     {
         if (utf8.Length > GameplayJsonCharacterLimit) return;
         string json = StrictUtf8.GetString(utf8);
@@ -117,7 +118,7 @@ internal sealed partial class MySqlStateStore
                 _gameplayJsonLru.RemoveFirst();
                 _gameplayJsonCharacters -= oldest.Value.Json.Length;
             }
-            _gameplayJson.Add(json, _gameplayJsonLru.AddLast(new GameplayJsonMemo(json, templates, profile, restored, null, false, false)));
+            _gameplayJson.Add(json, _gameplayJsonLru.AddLast(new GameplayJsonMemo(json, templates, profile, restored, null, false, partial)));
             _gameplayJsonCharacters += json.Length;
         }
     }
@@ -149,7 +150,8 @@ internal sealed partial class MySqlStateStore
     // Profiles with omitted mail have a separate fingerprint namespace and are offered only for account scope.
     // Eviction or another read cannot change what a NULL payload means here.
     private string GlobalIdentityQuery(MySqlCommand command,
-        out IReadOnlyDictionary<string, LocalGameplayProfile> profiles, string? scopedSql = null)
+        out IReadOnlyDictionary<string, LocalGameplayProfile> profiles, string? scopedSql = null,
+        LocalCharacter? currentCharacter = null)
     {
         string sourceSql=scopedSql??GlobalAssetIdentitySql;
         bool accountScope=ReferenceEquals(scopedSql,ScopedAssetIdentitySql);
@@ -169,6 +171,21 @@ internal sealed partial class MySqlStateStore
         string fingerprint=accountScope
             ? $"CASE WHEN {omitUnrelatedMail} THEN CONCAT('{PartialIdentityProfile}',{completeFingerprint}) ELSE {completeFingerprint} END"
             : completeFingerprint;
+        // The writer already loaded this role's base profile and row mailbox. Offer that
+        // exact pair and let SQL verify both current facts before reusing it.
+        if (currentCharacter is not null
+            && _gameplayBlobDigests.TryGetValue(currentCharacter.Gameplay, out var digest) && digest.RowMailbox
+            && _mailVersions.TryGetValue(currentCharacter.Gameplay.Mailbox, out var mail)
+            && mail.Character == currentCharacter.Id)
+        {
+            const string currentKey = "current-write-profile";
+            captured.Add(currentKey, currentCharacter.Gameplay);
+            command.Parameters.AddWithValue("@currentProfileId", currentCharacter.Id);
+            command.Parameters.AddWithValue("@currentProfileSha", digest.Sha256Hex);
+            command.Parameters.AddWithValue("@currentMailboxGeneration", System.Text.Encoding.ASCII.GetBytes(mail.Value));
+            fingerprint = $"CASE WHEN c.id=@currentProfileId AND SHA2(c.gameplay_json,256)=@currentProfileSha "
+                + $"AND mh.payload=@currentMailboxGeneration THEN '{currentKey}' ELSE {fingerprint} END";
+        }
         string profileProjection = accountScope
             ? "SELECT gameplay_json,level,job,NULL" : "SELECT gameplay_json,level,job";
         if (captured.Count == 0)

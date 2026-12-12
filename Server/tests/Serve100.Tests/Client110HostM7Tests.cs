@@ -485,7 +485,16 @@ public static class Client110HostM7Tests
         var n108 = harness.Sent.Single(p => p.Class == 0 && p.Opcode == Client110FestivalItemsPackets.EventVisibilityOpcode);
         var activeIds = catalog.GetActiveEventIds();
         var expectedEvents = activeIds.Concat(Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds).Distinct().ToArray();
-        Check.Equal(3 + 15 * expectedEvents.Length + Client110FestivalItemsPackets.EventParamEntryBytes, n108.Body.Length);
+        int paramOffset = 2 + 15 * expectedEvents.Length;
+        bool attendance = expectedEvents.Contains(Client110AttendanceEventPackets.DailyAttendanceEventId);
+        byte expectedParams = attendance ? (byte)2 : (byte)1;
+        Check.Equal(paramOffset + 1 + expectedParams * Client110FestivalItemsPackets.EventParamEntryBytes, n108.Body.Length);
+        Check.Equal(expectedParams, n108.Body[paramOffset]);
+        Check.Equal(Client110FestivalItemsPackets.AuctionCooldownEventId,
+            BinaryPrimitives.ReadUInt16LittleEndian(n108.Body.AsSpan(paramOffset + 1)));
+        if (attendance)
+            Check.Equal(Client110AttendanceEventPackets.DailyAttendanceEventId, BinaryPrimitives.ReadUInt16LittleEndian(
+                n108.Body.AsSpan(paramOffset + 1 + Client110FestivalItemsPackets.EventParamEntryBytes)));
         Check.Equal((ushort)expectedEvents.Length, BinaryPrimitives.ReadUInt16LittleEndian(n108.Body));
         Check.Equal(Client110FestivalItemsPackets.FestivalLotteryEventId, BinaryPrimitives.ReadUInt16LittleEndian(n108.Body.AsSpan(2)));
 
@@ -505,6 +514,8 @@ public static class Client110HostM7Tests
         Check.Equal(0x0002, BinaryPrimitives.ReadInt32LittleEndian(n2105.Body.AsSpan(5)));
         Check.Equal((byte)0, n2105.Body[9]);
         Check.Bytes([0, 0, 0], n2105.Body.AsSpan(10, 3).ToArray());
+        var card = harness.Sent.Single(p => p.Class == 0 && p.Opcode == Client110FestivalItemsPackets.CardLotteryNoticeOpcode);
+        Check.Equal(79, card.Body.Length);
 
         // 3) Repeated C143 for the same character does not duplicate entry projections.
         harness.ClearSent();
@@ -642,6 +653,7 @@ public static class Client110HostM7Tests
         bad[11] = 1;
         var refused = await harness.DispatchAsync(507, bad, seq: 1324);
         Check.Equal("Client110ArbitratorGaugeRejected", refused.Outcome);
+        Check.True(!harness.Sent.Any(p => p.Opcode is 2441 or 488), "Invalid arguments must not report a full gauge");
         Check.Equal(42, LocalArbitratorGaugeRules.Read(store.Account.Selected!.Gameplay));
         Check.Equal(2u, store.CurrentAssets.Items.Single().Count);
 
@@ -667,6 +679,14 @@ public static class Client110HostM7Tests
         Check.Equal(142u, BinaryPrimitives.ReadUInt32LittleEndian(harness.Sent.Single(packet => packet.Opcode == 2441).Body));
         harness.ClearSent();
         Check.Equal("Client110ArbitratorGaugeRejected", (await harness.DispatchAsync(507, body, seq: 1326)).Outcome);
+        Check.True(harness.Sent.Select(p => (p.Class, p.Opcode)).SequenceEqual(new (byte, ushort)[] { (1, 507), (0, 2441), (0, 488) }),
+            "At 100% show the current gauge and explain why the potion was not used");
+        Check.Bytes(Convert.FromHexString("00000004000067010000"), harness.Sent[0].Body);
+        Check.Bytes(Convert.FromHexString("8E000000"), harness.Sent[1].Body);
+        var notice = harness.Sent[2].Body;
+        Check.Equal((byte)0, notice[0]);
+        Check.Equal(notice.Length - 5, BinaryPrimitives.ReadInt32LittleEndian(notice.AsSpan(1)));
+        Check.Equal("仲裁者的天平已达到100%，请先通关均衡仲裁者。药剂未消耗。", System.Text.Encoding.GetEncoding(936).GetString(notice, 5, notice.Length - 5));
         Check.Equal(1u, store.CurrentAssets.Items.Single().Count);
         Check.Equal(142, LocalArbitratorGaugeRules.Read(store.Account.Selected!.Gameplay));
 
@@ -919,11 +939,12 @@ public static class Client110HostM7Tests
         var emblem = Harness.MakeStackable(slot: 345, templateId: 2500001u, count: 2u);
         var drill = Harness.MakeStackable(slot: 67, templateId: 2601005u, count: 2u);
         var evoStone = Harness.MakeStackable(slot: 68, templateId: 2601006u, count: 1u);
+        var auraTicket = Harness.MakeStackable(slot: 69, templateId: 490713704u, count: 1u);
         var avatar = Harness.MakeAvatarAsset(location: 1, slot: 0, templateId: 5000001u);
         var bagPet = Harness.MakePetAsset(location: 7, slot: 0, templateId: 3300001u, nativeSerial: 88003u, satiety: 100);
 
         await using var harness = await Harness.CreateAsync(
-            initialItems: [equip, book, qBox, emblem, drill, evoStone, worn, wornEmblem],
+            initialItems: [equip, book, qBox, emblem, drill, evoStone, auraTicket, worn, wornEmblem],
             initialSpecials: [avatar, bagPet]);
 
         // 1) C80 (17+DSTR with trailing 1B U8) -> 37B ACK80 (27B + 10B visual effect) + 188B N14
@@ -1028,6 +1049,13 @@ public static class Client110HostM7Tests
         var ack874 = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 874);
         Check.Equal(Client110FestivalItemsPackets.PetEvolutionAcceptedBytes, ack874.Body.Length);
         Check.Bytes([1, 0, 7, 0, 0, 0], ack874.Body);
+
+        harness.ClearSent();
+        byte[] auraRequest = new PacketWriter(10).U8(1).U16(0).U32(401590233u).U16(69).U8(0xFF).Bytes();
+        Check.Equal("Client110PetEvolutionUsed", (await harness.DispatchAsync(874, auraRequest, seq: 51)).Outcome);
+        Check.True(harness.Sent.Any(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 1));
+        Check.True(harness.Sent.Any(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 0));
+        Check.True(!harness.Sent.Any(p => p.Opcode == 105));
 
         // 7) 3B failure red line (ACK490 / ACK451 must never emit 1B [0])
         Check.Bytes([0, 0, 0], Client110FestivalItemsPackets.AvatarDyeRejected());
@@ -2047,6 +2075,9 @@ public static class Client110HostM7Tests
 
             switch (command)
             {
+                case Client110CardLotteryCommand { Action: Client110CardLotteryCommand.ProjectAction } projection:
+                    return ValueTask.FromResult(new CommandEffect("CardLottery",
+                        new Client110CardLotteryOutcome(true, Client110CardLotteryState.Empty, projection.Action, projection.Param)));
                 case LocalCashPackageOpenCommand open:
                 {
                     if (open.Slot == 112)

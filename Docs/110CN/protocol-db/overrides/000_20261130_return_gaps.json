@@ -206,6 +206,9 @@
       "opcode": 1723,
       "domain": "quest_adventure",
       "logical_len": "2",
+      "server_status": "implemented",
+      "server_handler": "LocalEntryModule.Handler -> LocalAdventureModule.HandleAsync -> LocalAdventureRules.ExecuteAsync",
+      "notes": "生产 110CN 组合表实际注册。非零 U16 类别由现有账号 owner 检查城镇、冒险团名称和解锁条件，变更时先持久化；失败发送公共失败 ACK。现场 UI 尚未验收。",
       "name_en": "ENUM_CMDPAKCET_ADVENTURE_CHALLENGE_SET_MAIN_CATEGORY",
       "client_rvas": [
         "0x160b7a0",

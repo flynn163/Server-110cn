@@ -98,6 +98,36 @@ internal static partial class LocalTownResourceTests
         return Task.CompletedTask;
     }
 
+    private static Task DrLiAreaMoves()
+    {
+        using var provider=new PvfResourceProvider(Environment.GetEnvironmentVariable("DNF110_PVF_PATH")!,
+            Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH")!,budgetPolicy:ResourceBudgetPolicy.Client110);
+        var routes=new LocalTownRoutes(provider);
+        routes.Prepare();
+        var actor=ConnectionCharacter(100,8717) with {Town=122,Area=0,X=510,Y=263,Direction=5};
+        var origin=LocalTownRules.Point(actor);
+        var hall=new LocalTownPoint(121,0,358,270,5);
+        var weiyang=new LocalTownPoint(125,0,673,305,5);
+        foreach(bool relaxed in new[]{false,true})
+        {
+            routes.RelaxedClient110QuestGates=relaxed;
+            Check.True(routes.AllowsNpcWarp(actor,origin,hall,400001092),"Dr Li returns to the hall");
+            Check.True(routes.AllowsNpcWarp(actor,origin,weiyang,400001114),"Dr Li takes a qualified player to Huaiyin");
+            Check.True(!routes.AllowsNpcWarp(actor,origin,hall,400001114));
+            Check.True(!routes.AllowsNpcWarp(actor,origin,weiyang with {Y=304},400001114));
+            Check.True(!routes.AllowsNpcWarp(actor with {Level=99},origin,weiyang,400001114));
+            Check.True(routes.AllowsNpcWarp(actor with {Level=99},origin,hall,400001092));
+            var outside=actor with {Town=121,X=hall.X,Y=hall.Y};
+            Check.True(routes.AllowsNpcWarp(outside,hall,origin,400001093));
+            Check.True(!routes.AllowsNpcWarp(outside,hall,weiyang,400001114));
+        }
+        routes.RelaxedClient110QuestGates=false;
+        var beforeLetter=ConnectionCharacter(100) with {Town=122,Area=0,X=origin.X,Y=origin.Y};
+        Check.True(!routes.AllowsNpcWarp(beforeLetter,origin,weiyang,400001114));
+        Check.True(routes.AllowsNpcWarp(beforeLetter,origin,hall,400001092));
+        return Task.CompletedTask;
+    }
+
     private static Task ActualNpcAreaMoves()
     {
         using var effective=EffectiveConfiguration.Load(Program.Root);

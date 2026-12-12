@@ -1,0 +1,121 @@
+{
+  "domain": "dungeon_settlement",
+  "functions": [
+    {
+      "rva": "0x5645910",
+      "name": "ResultUI_DispatchInputByPhase",
+      "domain": "dungeon_settlement",
+      "summary_cn": "结算逐帧处理先检查 ResultUI+0x0C。仅阶段10进入菜单输入，其余分支中阶段8受+0x1558约束，阶段9转10；阶段2不进入此菜单输入路径。资格+0x1500=9或解锁+0x1488=0均不能代替阶段10。",
+      "related_opcodes": [
+        "C72",
+        "N261",
+        "ACK69"
+      ],
+      "key_offsets": "056461DB 418B470C 读阶段，056461DF 83F80A，056461E2 0F853A020000 跳至05646422，0564623F E81C020100 调05656460；05646436 83F809，05646441 E83A960100 调0565FA80。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000。以 Capstone 5.0.7 和 pefile 2024.8.26 对原 PE x64 目标函数有界反汇编并核对指令字节。"
+    },
+    {
+      "rva": "0x5656460",
+      "name": "ResultUI_HandleExitMenuInput",
+      "domain": "dungeon_settlement",
+      "summary_cn": "右上结算菜单的鼠标和快捷键共用此入口。检查选择锁和队长、遍历+1420/+1430/+1440，悬停发送预选、点击或快捷键发送执行请求。按钮识别到点击不等于此处理器已执行。",
+      "related_opcodes": [
+        "C72",
+        "N261",
+        "ACK69"
+      ],
+      "key_offsets": "05657717 83BE8814000001 检查+1488，05657724 E8E73340FF 调04A5AB10；05657736 4C8DBE20140000，05657743 E8288D3F00，056577EF E86C4E0000 action2；05657807 E8448A3F00，05657829 E8324E0000 点击，05657AF5 E8664B0000 快捷键，均调0565C660。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000。以 Capstone 5.0.7 和 pefile 2024.8.26 对原 PE x64 目标函数有界反汇编并核对指令字节。"
+    },
+    {
+      "rva": "0x5231320",
+      "name": "ResultUI_GetFromManager",
+      "domain": "dungeon_settlement",
+      "summary_cn": "从 UI 管理器取当前结算界面。ACK69 普通处理分支按此取对象，阶段字段为返回对象+0x0C。",
+      "related_opcodes": [
+        "C72",
+        "N261",
+        "ACK69"
+      ],
+      "key_offsets": "05231320 488B8160870200 C3，管理器指针全局 RVA 0xB498EB8。03F5FBF6 E825172D01 调此函数，03F5FBFE BA02000000，03F5FC03 E878FE6F01 调0565FA80；0565FAF1 895F0C 写阶段。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000。以 Capstone 5.0.7 和 pefile 2024.8.26 对原 PE x64 目标函数有界反汇编并核对指令字节。"
+    },
+    {
+      "rva": "0x5a50250",
+      "name": "UIControl_MatchesClickId",
+      "domain": "dungeon_settlement",
+      "summary_cn": "结算按钮使用的点击匹配。控件+0x81 非零且+0x218 等于全局点击 ID 才为真。",
+      "related_opcodes": [
+        "C72",
+        "N261",
+        "ACK69"
+      ],
+      "key_offsets": "05A50250 80B98100000000，05A5025C 8B8118020000，05A50262 3905D45F5B05 比较 RVA 0xB00623C。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000。以 Capstone 5.0.7 和 pefile 2024.8.26 对原 PE x64 目标函数有界反汇编并核对指令字节。"
+    },
+    {
+      "rva": "0x5a50470",
+      "name": "UIControl_MatchesHoverId",
+      "domain": "dungeon_settlement",
+      "summary_cn": "结算按钮使用的悬停匹配。控件+0x81 非零且+0x218 等于全局悬停 ID 才为真。",
+      "related_opcodes": [
+        "C72",
+        "N261",
+        "ACK69"
+      ],
+      "key_offsets": "05A50470 80B98100000000，05A5047C 8B8118020000，05A50482 3905C05D5B05 比较 RVA 0xB006248。05A42410 0FB68180000000 读+0x80，05A37C20 0FB68181000000 读+0x81，05A38040 889181000000 写+0x81。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000。以 Capstone 5.0.7 和 pefile 2024.8.26 对原 PE x64 目标函数有界反汇编并核对指令字节。"
+    },
+    {
+      "rva": "0x4a5ab10",
+      "name": "Party_IsLocalLeaderForResultInput",
+      "domain": "dungeon_settlement",
+      "summary_cn": "菜单遍历前比较当前队长位置和本地成员位置。普通路径读队伍+0x120，按成员指针在8个槽位查本地位置。",
+      "related_opcodes": [
+        "C72",
+        "N261",
+        "ACK69"
+      ],
+      "key_offsets": "04A5AB5C 8BB720010000，04A5AB69 E88281FFFF 调04A52CF0，04A5AB97 4883C018 步长0x18，04A5ABA9 3BF3 比较两位置，04A5ABB7 B001。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000。以 Capstone 5.0.7 和 pefile 2024.8.26 对原 PE x64 目标函数有界反汇编并核对指令字节。"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "client110_storm_wrath_one_result_window_per_session",
+      "domain": "dungeon_settlement",
+      "title": "普通风暴逆鳞重复 C46 与结算菜单停在阶段2",
+      "sequence_summary": "普通风暴逆鳞的四组完整结算样本均出现两次不同序号的 C46，各自引出 N34/N35，随后两次 C69/ACK69 和一次 C70。三组第二个 ACK69 到 C70 间隔超过 1 秒并出现 C72，另一组间隔约 3 毫秒，之后无 C72，最终 C42。另一次勇士难度的结算中，服务端在两次 C46、C70、C1426 和超时翻牌后均允许再挑战。关闭商店后，按钮可用且匹配鼠标悬停与点击，结果面板仍处于阶段 2，选择值为 -1、动作值为 0、资格值为 9，服务端未收到 C72。",
+      "pitfalls": "输入门槛和停留阶段已确认。重复评分应答导致阶段回退是时序推断，后一次事件日志未记录成功的 C69。110 Host 仅对 100003295..100003297 禁用通关奖励的本会话重复 C46 停止重投完整窗口。Game 仍验证结果收据，新会话首次恢复照常投影，C69 按原规则应答。保留原有 C72 预选、执行和重试资格检查。",
+      "related_opcodes": [
+        "C46",
+        "N34",
+        "N35",
+        "C69",
+        "ACK69",
+        "C70",
+        "ACK70",
+        "C1426",
+        "ACK71",
+        "N261",
+        "C72",
+        "C42"
+      ],
+      "related_rvas": [
+        "0x5645910",
+        "0x5656460",
+        "0x5231320",
+        "0x5a50250",
+        "0x5a50470",
+        "0x4a5ab10",
+        "0x3f5fb10",
+        "0x565fa80",
+        "0x565c660",
+        "0x5a42410",
+        "0x5a37c20",
+        "0x5a38040"
+      ],
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000。以 Capstone 5.0.7 和 pefile 2024.8.26 对原 PE x64 目标函数有界反汇编并核对指令字节。结算时序样本、只读客户端状态、LocalDungeonSettlement.Executor.cs、Client110DungeonModule.Settlement.cs 与 LocalDungeonSettlementTests.StormWrathReturn.cs。"
+    }
+  ]
+}

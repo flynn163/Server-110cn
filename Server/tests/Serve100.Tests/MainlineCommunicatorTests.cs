@@ -20,10 +20,13 @@ internal static class MainlineCommunicatorTests
     private static LocalQuestTriggerCommand Meet=>new(Id,0x20,0){HasExplicitTrigger=true};
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN actual communicator Q12122 binds the use-only objective to item10312154 and Q13595", Actual110Resources);
         yield return("Mainline communicator native507 bounded nineteen-byte request and success failure consumers",Wire);
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN communicator action236 commits use and opens claim without a second NPC objective", UseOnlyTransaction);
+        yield return("110CN communicator retains historical client-action claim and allows the first genuine use", Previous110Claim);
         yield return("Mainline communicator use and meeting survive transaction rollback real recovery barrier and new owner",Transaction);
         yield return("Mainline communicator completion preserves unlimited repeat transport and persisted cooldown",RepeatAfterClaim);
         yield return("Mainline communicator owner rejects forged progress stale routes receipts and unrelated replay",Rejections);
@@ -47,6 +50,83 @@ internal static class MainlineCommunicatorTests
         Check.Throws<InvalidDataException>(()=>LocalPvfItemTemplates.Parse(10312155,false,item,template.ResourceHash));
         Check.Throws<InvalidDataException>(()=>LocalPvfItemTemplates.Parse(10312154,false,item.Replace("3000","3001"),template.ResourceHash));
         return Task.CompletedTask;
+    }
+    private static LocalQuestDefinition? Load110Definition()
+    {
+        string? pvf=Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        string? profile=Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if(string.IsNullOrWhiteSpace(pvf)||string.IsNullOrWhiteSpace(profile))return null;
+        using var provider=new PvfResourceProvider(pvf,profile,budgetPolicy:ResourceBudgetPolicy.Client110);
+        var quests=new LocalQuestCatalog(provider);quests.Prepare([12122,12123,13595]);
+        var quest=quests.Get(Id)!;
+        Check.True(LocalCommunicatorRules.Supported(quest),quest.UnsupportedReason??"110CN communicator owner is absent");
+        Check.True(LocalCommunicatorRules.Client110UseOnly(quest));
+        Check.True(quests.Get(13595)!.Rewards.Any(r=>r.Template==10312154&&r.Count==1));
+        Check.True(quests.Get(12123)!.Required.Any(group=>group.Contains(Id)));
+        var items=new LocalPvfItemTemplates(provider);items.Prepare([10312154]);
+        var item=items.Get(10312154)!;
+        Check.Equal((byte)93,item.MinimumLevel);
+        Check.Equal(quest.CommunicatorTarget!.ItemHash,item.ResourceHash);
+        Check.Equal(new LocalTownPoint(76,0,1783,300,5),quest.CommunicatorTarget.Arrival);
+        return quest;
+    }
+
+    private static Task Actual110Resources()
+    {
+        _=Load110Definition();
+        return Task.CompletedTask;
+    }
+
+    private static async Task UseOnlyTransaction()
+    {
+        if(Load110Definition() is not { } quest)return;
+        await using var fixture=await Fixture.Create(definition:quest);
+        fixture.Towns.Present=false;
+        Check.Equal(1u,fixture.Remaining());
+        await fixture.QuestCommand(Echo,LocalGameplayStatus.Rejected);
+        await fixture.QuestCommand(new LocalQuestCompleteCommand(Id),LocalGameplayStatus.Rejected);
+        await fixture.Use(LocalCommunicatorStatus.Rejected,fixture.Request with {Slot=(ushort)(fixture.Request.Slot+1)});
+        var source=fixture.F.Assets.Items.Single();
+        await fixture.Use();
+        Check.Equal(0u,fixture.Remaining());
+        Check.Equal(quest.CommunicatorTarget!.Arrival,await fixture.ReadPositionAsync());
+        Check.True(LocalItemRules.Same(source,fixture.F.Assets.Items.Single()));
+        var saved=await fixture.ReadFactsAsync();
+        await fixture.Use(LocalCommunicatorStatus.Replay);
+        Check.Equal(saved,await fixture.ReadFactsAsync());
+        await fixture.QuestCommand(Echo,LocalGameplayStatus.Progressed);
+        fixture.Recovery=LocalTownRecovery.Empty;
+        var complete=new LocalQuestCompleteCommand(Id);
+        await fixture.QuestCommand(complete,LocalGameplayStatus.Completed);
+        var revision=fixture.F.Assets.Revision;
+        await fixture.QuestCommand(complete,LocalGameplayStatus.Completed);
+        Check.Equal(revision,fixture.F.Assets.Revision);
+        Check.Equal((byte)1,fixture.F.Account.Selected!.Gameplay.Quests.Cleared[Id]);
+    }
+    private static async Task Previous110Claim()
+    {
+        if(Load110Definition() is not { } quest)return;
+        var previous=quest with
+        {
+            Kind=LocalQuestKind.ClientAction,Hash=quest.CommunicatorTarget!.PreviousObjectiveHash!,CommunicatorTarget=null
+        };
+        await using var fixture=await Fixture.Create(definition:previous,itemHash:quest.CommunicatorTarget.ItemHash);
+        var claim=new LocalQuestCompleteCommand(Id);
+        await fixture.QuestCommand(claim,LocalGameplayStatus.Completed);
+        long completedRevision=fixture.F.Assets.Revision;
+        fixture.Quest=quest;
+        fixture.BindExecutor();
+
+        await fixture.QuestCommand(claim,LocalGameplayStatus.Completed);
+        Check.Equal(completedRevision,fixture.F.Assets.Revision);
+        Check.Equal(1,fixture.F.Assets.Receipts.Count);
+        await fixture.Use();
+        Check.Equal(2,fixture.F.Assets.Receipts.Count);
+        Check.Equal(quest.CommunicatorTarget.Arrival,await fixture.ReadPositionAsync());
+        fixture.Recovery=LocalTownRecovery.Empty;
+        long usedRevision=fixture.F.Assets.Revision;
+        await fixture.QuestCommand(claim,LocalGameplayStatus.Completed);
+        Check.Equal(usedRevision,fixture.F.Assets.Revision);
     }
     private static byte[] Body(ushort slot)=>new PacketWriter(19).U16(slot).U8(0).U32(0).U32(239).U32(0).U32(0).Bytes();
     private static Task Wire()
@@ -81,7 +161,8 @@ internal static class MainlineCommunicatorTests
         public LocalGameplayRulesTests.QuestCatalog Catalog=null!;public ICommandExecutor Executor=null!;public long Now=10000;
         public LocalTownRecovery Recovery=LocalTownRecovery.Empty;public LocalDungeonState Run=LocalDungeonState.Empty;
         public LocalCommunicatorReplay? Replay;
-        public LocalCommunicatorCommand Request=>new(F.Assets.Items.Single().Slot,0,0,239,0,0);
+        public LocalCommunicatorCommand Request=>new(F.Assets.Items.Single().Slot,0,0,
+            LocalCommunicatorRules.Client110UseOnly(Quest)?236u:239u,0,0);
         public CommandContext Context(LocalAccountSnapshot? account=null,LocalAssetsSnapshot? assets=null)
         {
             var states=ImmutableDictionary<Type,IModuleState>.Empty.Add(typeof(LocalAccountSnapshot),account??F.Account)
@@ -126,24 +207,33 @@ internal static class MainlineCommunicatorTests
             Check.Equal(LocalTownRules.Point(F.Account.Selected!),position);
             return (await F.ReadFactsAsync(),position);
         }
-        public static async Task<Fixture> Create(Guid? owner=null)
+        public static async Task<Fixture> Create(Guid? owner=null,LocalQuestDefinition? definition=null,string? itemHash=null)
         {
-            var x=new Fixture();x.Catalog=new(LocalQuestCatalog.Parse(12121,LocalGameplayRulesTests.MeetNpc),x.Quest){Award=25};
-            x.F=await QuestCinematicTests.Fixture.CreateMySql(owner:owner,catalog:x.Catalog);
+            var x=new Fixture {Quest=definition??Definition()};
+            bool useOnly=LocalCommunicatorRules.Client110UseOnly(x.Quest);
+            ushort prerequisite=useOnly?(ushort)13595:(ushort)12121;
+            x.F=await QuestCinematicTests.Fixture.CreateMySql(owner:owner);
             try
             {
                 var c=x.F.Account.Selected!;
-                await x.F.Save(c with {Level=96,Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with {Cleared=c.Gameplay.Quests.Cleared.SetItem(12121,1)}}});
-                var item=new LocalItemTemplate(10312154,LocalItemKind.Stackable,65,120,ushort.MaxValue,1,0,96,ushort.MaxValue,new('A',64));
+                await x.F.Save(c with {Level=useOnly?(byte)94:(byte)96,Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with {Cleared=c.Gameplay.Quests.Cleared.SetItem(prerequisite,1)}}});
+                var item=new LocalItemTemplate(10312154,LocalItemKind.Stackable,65,120,ushort.MaxValue,1,0,useOnly?(byte)93:(byte)96,ushort.MaxValue,itemHash??x.Quest.CommunicatorTarget!.ItemHash);
                 var next=LocalAssetsRules.PlanGrant(x.F.Account,x.F.Assets,new LocalAssetGrant(item,1,new(0,0)));
                 var store=x.F.AssetsStore;
                 using(var w=await store.PrepareGameplayChangeAsync(x.F.Account,x.F.Assets,x.F.Account.Selected!,next,default))
                 {w.Commit();x.F.Account=w.ProposedAccount;x.F.Assets=w.ProposedAssets;}
-                var quests=new LocalQuestsExecutor(store,x.Catalog,new LocalGameplayRulesTests.ProgressionCatalog(),_=>null,new FoundationExecutor(),x.Towns);
-                x.Executor=new LocalRevivalExecutor(store,new LocalCommunicatorExecutor(store,x.Catalog,x.Towns,quests,()=>x.Now));
+                x.BindExecutor();
                 await x.QuestCommand(new LocalQuestAcceptCommand(Id),LocalGameplayStatus.Accepted);return x;
             }
             catch { await x.DisposeAsync();throw; }
+        }
+        public void BindExecutor()
+        {
+            ushort prerequisite=LocalCommunicatorRules.Client110UseOnly(Quest)?(ushort)13595:(ushort)12121;
+            Catalog=new(LocalQuestCatalog.Parse(prerequisite,LocalGameplayRulesTests.MeetNpc),Quest){Award=25};
+            var store=F.AssetsStore;
+            var quests=new LocalQuestsExecutor(store,Catalog,new LocalGameplayRulesTests.ProgressionCatalog(),_=>null,new FoundationExecutor(),Towns);
+            Executor=new LocalRevivalExecutor(store,new LocalCommunicatorExecutor(store,Catalog,Towns,quests,()=>Now));
         }
         public ValueTask DisposeAsync()=>F.DisposeAsync();
     }

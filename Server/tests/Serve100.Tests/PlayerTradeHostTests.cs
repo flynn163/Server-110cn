@@ -10,6 +10,7 @@ internal static class PlayerTradeHostTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("PlayerTradeHostTests disconnect between lookup and reservation preserves the requester",RecipientLeavesDuringLookup);
+        yield return("110CN trade refuses an invitation when the target switches characters during reservation",SelectionDuringInvite);
         yield return("Player trade binds an accepted invitation by a single indexed session lookup",IndexedResponse);
         yield return("Weiyang trade real C19 quotation withdrawal cancellation rollback and complete preserve native cores",WeiyangTrade);
         yield return("Player trade invitation projects actors and preserves mode0 fallback",Invitation);
@@ -107,6 +108,25 @@ internal static class PlayerTradeHostTests
             Check.Equal(kind==2?1L:0L,f.Store.Participants["cloud:2"].Account.AssetRevision);
             if(kind==2){await f.Accept();await f.Move(f.Right,48,received.Slot,received.Template.TemplateId,1,4,0);Check.True(f.State(f.Right)!.Offers.IsEmpty);}
         }
+    }
+    private sealed record SwitchTrader : SessionCommand;
+    private static async Task SelectionDuringInvite()
+    {
+        await using var f=await Fixture.Create(client110:true);
+        var gate=LocalSessionProjectionGate.For(f.Right.Session);
+        await gate.WaitAsync();
+        var invite=f.Invite();
+        try
+        {
+            Check.True(!invite.IsCompleted);
+            await f.Right.Session.SubmitAsync(new SwitchTrader());
+        }
+        finally {gate.Release();}
+        await invite;
+        Check.True(f.State(f.Left) is not {Active:true} && f.State(f.Right) is not {Active:true});
+        Check.Equal((byte)0,f.Frames[f.Left.Session.Id].Single(p=>p.Class==1&&p.Opcode==10).Body[0]);
+        Check.Equal(0,f.Frames[f.Right.Session.Id].Count);
+        Check.Equal(0,f.Store.Commits);
     }
     private sealed record EnterPrivateRoom : SessionCommand;
     private static async Task PrivateRoomTrades()
@@ -486,7 +506,8 @@ internal static class PlayerTradeHostTests
             await f.Send(f.Left,10,new PacketWriter().U16(2).U8(15).U32(0).U32(0).Bytes());
             foreach(ushort op in new ushort[]{140,666,1438,1841,1842,1907,2078,Client110PartyPackets.ConnectReportOpcode})
                 await f.Send(f.Left,op,[]);
-            Check.Equal(beforeFallback+9,f.Fallback);
+            await f.Send(f.Left,1786,new PacketWriter(20).Raw(new byte[16]).U32(3).Bytes());
+            Check.Equal(beforeFallback+10,f.Fallback);
             Check.True(f.State(f.Left) is {Active:true,Accepted:true}&&f.State(f.Right) is {Active:true,Accepted:true});
 
             // 小晶块上架交易栏 -> 撤回兼容 dstSlot=0 与 dstSlot=0xFFFF 自动归位原槽 367
@@ -530,7 +551,7 @@ internal static class PlayerTradeHostTests
                 f.Frames[s.Id].Add(decoded);return ValueTask.CompletedTask;
             },(_,_)=>ValueTask.CompletedTask){OnlinePeers=()=>[f.Left,f.Right],Client110Bridge=client110,ChannelId=channelId};
             f.Left=Context(left);f.Right=Context(right);
-            f.Routes=module.Routes(new ushort[]{2,10,11,17,19,24,35,101,140,416,623,666,100,585,1270,1438,1841,1842,1907,1930,1952,2078,Client110PartyPackets.ConnectReportOpcode}.Select(op=>new KeyValuePair<RouteKey,IFrameHandler>(new(TransportKind.Game,PacketDirection.ClientToServer,1,op),new FallbackHandler(f)))).ToDictionary();
+            f.Routes=module.Routes(new ushort[]{2,10,11,17,19,24,35,101,140,416,623,666,100,585,1270,1438,1786,1841,1842,1907,1930,1952,2078,Client110PartyPackets.ConnectReportOpcode}.Select(op=>new KeyValuePair<RouteKey,IFrameHandler>(new(TransportKind.Game,PacketDirection.ClientToServer,1,op),new FallbackHandler(f)))).ToDictionary();
             await left.SubmitAsync(new ObserveFrameCommand("Boot"));await right.SubmitAsync(new ObserveFrameCommand("Boot"));return f;
         }
         public LocalPlayerTradeState? State(RouteContext c)=>c.Session.Snapshot.Get<LocalPlayerTradeState>();
@@ -548,6 +569,17 @@ internal static class PlayerTradeHostTests
     {
         public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
         {
+            if(command is SwitchTrader)
+            {
+                var current=context.Snapshot.Get<LocalAccountSnapshot>()!;
+                var replacement=current.Selected! with {Id=3,Name="Trader3",StorageSlot=1};
+                var next=current with {Selected=replacement,Characters=current.Characters.Add(replacement)};
+                var inventory=new LocalAssetsSnapshot(context.SessionId,next.Epoch,3,0,[]){Gold=10000};
+                store.Participants[next.Account]=new(next,inventory);
+                var channel=context.Snapshot.Get<LocalChannelState>()!;
+                return ValueTask.FromResult(new CommandEffect("Reselect",new LocalSocialOutcome("Reselect",
+                    [next,inventory,channel with {SelectionGeneration=channel.SelectionGeneration+1}])));
+            }
             if(command is EnterPrivateRoom)
             {
                 var current=context.Snapshot.Get<LocalAccountSnapshot>()!;

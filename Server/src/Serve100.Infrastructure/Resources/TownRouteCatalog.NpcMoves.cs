@@ -39,7 +39,7 @@ internal sealed partial class TownRouteCatalog
         }
         catch(Exception ex) when(ex is FileNotFoundException or InvalidDataException)
         {gaps.Add(Outdoor,"npc index",ex.Message+"; NPC transfers stay closed");return ([],null,[]);}
-        var roles=new Dictionary<uint,uint>();
+        var roles=new Dictionary<uint,uint[]>();
         var scripts=new Dictionary<uint,string>();
         bool isClient110=resources.BudgetPolicy.IsClient110;
         foreach(uint id in placements.Select(row=>row.Npc).Distinct().Order())
@@ -70,25 +70,26 @@ internal sealed partial class TownRouteCatalog
                         || token.Equals("`[exit town]`",StringComparison.OrdinalIgnoreCase)));
                 if(!tokens.Any(tok=>IsTransferRole(tok,isClient110)))continue;
                 if(tokens.Length%2!=0)throw new InvalidDataException("NPC roles have an incomplete action/argument pair");
-                var targets=new List<uint>();
-                bool hasEnterOrExitRole=false;
+                var targets=new Dictionary<string,uint>(StringComparer.OrdinalIgnoreCase);
                 for(int at=0;at<tokens.Length;at+=2)
                 {
                     if(!Regex.IsMatch(tokens[at],@"\A`\[[^\[\]`]+\]`\z",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1))
                         || !uint.TryParse(tokens[at+1],out uint argument))throw new InvalidDataException("NPC role argument is malformed");
-                    if(IsTransferRole(tokens[at],isClient110))
-                    {
-                        if(!tokens[at].Equals("`[move town]`",StringComparison.OrdinalIgnoreCase))hasEnterOrExitRole=true;
-                        targets.Add(argument);
-                    }
+                    if(IsTransferRole(tokens[at],isClient110)&&!targets.TryAdd(tokens[at],argument))
+                        throw new InvalidDataException("NPC declares the same transfer action more than once");
                 }
-                if(targets.Count!=1||(targets[0]==0&&!hasEnterOrExitRole))throw new InvalidDataException("NPC move-town target is missing or ambiguous");
+                bool paired=targets.Count==2&&targets.TryGetValue("`[move town]`",out uint moveTarget)
+                    &&targets.TryGetValue("`[enter town]`",out uint enterTarget)
+                    &&moveTarget!=0&&enterTarget!=0&&moveTarget!=enterTarget;
+                if(!paired&&(targets.Count!=1||targets.GetValueOrDefault("`[move town]`",1u)==0))
+                    throw new InvalidDataException("NPC move-town target is missing or ambiguous");
                 var fields=Fields(text);
                 if(fields.TryGetValue("move town gold",out var gold)
                     &&(BareTagCount(text,"move town gold")!=1||gold.Count!=1||!uint.TryParse(gold[0],out uint fee)||fee!=0))
                     throw new InvalidDataException("Paid NPC transfer requires the wallet transaction policy");
                 var data=Blocks(text,"npc role data");
                 if(data.Count!=BareTagCount(text,"npc role data")||data.Count!=BareTagCount(text,"/npc role data")
+                    ||paired&&data.Count!=0
                     ||data.Any(block=>Match(block.Groups[1].Value,@"\A\s*`\[move town\]`").Success)
                         &&!(isClient110&&(id==353&&EricaEntryRole(text)||id==618&&FiendwarEntryRole(text))))
                     throw new InvalidDataException("NPC move-town has additional role conditions requiring a dedicated policy");
@@ -96,10 +97,7 @@ internal sealed partial class TownRouteCatalog
                     throw new InvalidDataException("Death Valley return NPC differs from the supported pair");
                 if(isClient110&&id==619&&!FiendwarReturnRole(text))
                     throw new InvalidDataException("Fiendwar episode return NPC differs from the supported pair");
-                if(targets[0]!=0)
-                    roles.Add(id,targets[0]);
-                else if(isClient110&&hasEnterOrExitRole)
-                    roles.Add(id,0);
+                roles.Add(id,targets.Values.ToArray());
             }
             catch(Exception ex) when(ex is FileNotFoundException or InvalidDataException or RegexMatchTimeoutException)
             {
@@ -119,8 +117,8 @@ internal sealed partial class TownRouteCatalog
         var destinations=ReadNpcNavigation(resources,AddProbe,TryReadProviderText,gaps);
         var result=ImmutableArray.CreateBuilder<NpcMove>();
         foreach(var row in placements.Where(row=>roles.ContainsKey(row.Npc)))
+        foreach(uint target in roles[row.Npc])
         {
-            uint target=roles[row.Npc];
             if(target==0&&isClient110)
             {
                 // [exit town] 0 语义：离开活动/特殊城镇回到赛丽亚房间；
@@ -140,7 +138,8 @@ internal sealed partial class TownRouteCatalog
                 // 110CN 活动城镇（如新春福气饺子馆 Town 127/0）在目标城镇放有静态 [enter town] NPC（如 500000036），
                 // 其配对 NPC（如 500000035）动态投放在赛丽亚房 (38,1)，静态 new_seria_room.map 并不包含该活动 NPC。
                 // 为该配对双向补建赛丽亚房 <-> 活动城镇的 NPC 路由，落点坐标仍由运行时 Position() 严格校验。
-                if(isClient110&&areas.ContainsKey(Home)&&areas.ContainsKey(row.Area)&&row.Area!=Home
+                if(isClient110&&roles[row.Npc].Length==1&&row.Npc is not (400001092 or 400001093)
+                    &&areas.ContainsKey(Home)&&areas.ContainsKey(row.Area)&&row.Area!=Home
                     &&maps.Values.Any(m=>m.Npcs.Any(n=>n.Id==row.Npc)))
                 {
                     result.Add(new(Home,target,row.Npc,new LocalTownPoint(row.Area.Town,row.Area.Area,0,0,0)));
@@ -151,13 +150,13 @@ internal sealed partial class TownRouteCatalog
             }
             bool erica=isClient110&&EricaRoute(row.Area,row.Npc,target,point);
             if(isClient110&&row.Npc is 353 or 100000257
-                &&(!erica||!roles.TryGetValue(353,out uint entry)||entry!=100000257
-                    ||!roles.TryGetValue(100000257,out uint leave)||leave!=353||!EricaEntryRole(scripts[353])))
+                &&(!erica||roles.GetValueOrDefault(353u) is not [100000257]
+                    ||roles.GetValueOrDefault(100000257u) is not [353]||!EricaEntryRole(scripts[353])))
             {gaps.Add(row.Area,$"npc/{row.Npc}","Death Valley NPC pair or role conditions changed; transfer stays closed");continue;}
             bool fiendwar=isClient110&&FiendwarRoute(row.Area,row.Npc,target,point);
             if(isClient110&&row.Npc is 618 or 619
-                &&(!fiendwar||!roles.TryGetValue(618,out uint fwEntry)||fwEntry!=619
-                    ||!roles.TryGetValue(619,out uint fwLeave)||fwLeave!=618||!FiendwarEntryRole(scripts[618])))
+                &&(!fiendwar||roles.GetValueOrDefault(618u) is not [619]
+                    ||roles.GetValueOrDefault(619u) is not [618]||!FiendwarEntryRole(scripts[618])))
             {gaps.Add(row.Area,$"npc/{row.Npc}","Fiendwar episode NPC pair or role conditions changed; transfer stays closed");continue;}
             result.Add(new(row.Area,row.Npc,target,point){EricaEpisode=erica,FiendwarEpisode=fiendwar});
         }

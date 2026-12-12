@@ -453,6 +453,7 @@ internal sealed class FoundationService(TcpServer server,IStateStore store,IReso
                 // 110CN 下开服前只登记契约全表(1ms 命中缓存)、玩家已有道具及 2024 测神界天气奖池礼盒（固定静态根集防缓存穿透）；
                 // 全量 5 万静态礼盒延后到开服后后台预热，玩家开服瞬间打开任意未预热礼盒由 EnsureGiftBox 按需毫秒级解析。
                 giftBoxes=commerce.PrepareGiftBoxes(existingIds,items);
+                TryRunLegacyCatalog(true,log,"Client110DuskyIslandFirecracker",()=>commerce.PrepareClient110Firecracker(items!));
                 if(summerRoots.Length>0)giftBoxes=commerce.PrepareGiftBoxes(summerRoots,items);
             }
             else

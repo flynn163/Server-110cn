@@ -641,6 +641,14 @@ public static partial class Client110FestivalItemsModule
                 frames.Add((0,Client110AdvancedDungeonPackets.ArbitratorGaugeNoticeOpcode,
                     Client110AdvancedDungeonPackets.N2441ArbitratorGauge((uint)LocalArbitratorGaugeRules.Read(character.Gameplay))));
             }
+            else if(outcome is {Result:LocalPotionStatus.Rejected,Reason:LocalPotionRules.ArbitratorGaugeFull,
+                Account.Selected:{} selected})
+            {
+                frames.Add((0,Client110AdvancedDungeonPackets.ArbitratorGaugeNoticeOpcode,
+                    Client110AdvancedDungeonPackets.N2441ArbitratorGauge((uint)LocalArbitratorGaugeRules.Read(selected.Gameplay))));
+                frames.Add((0,LocalServerNoticePackets.Opcode,LocalServerNoticePackets.Announcement(
+                    "仲裁者的天平已达到100%，请先通关均衡仲裁者。药剂未消耗。")));
+            }
             await SendAllAsync(context,sequence,frames,token);
             return new("Client110ArbitratorGauge"+outcome.Result,outcome.Reason);
         }
@@ -993,7 +1001,8 @@ public static partial class Client110FestivalItemsModule
                 return new("Client110PetEvolutionRejected", ex.Message);
             }
 
-            if (dto.TemplateId is 0 or > int.MaxValue || dto.List is not (0 or 7))
+            if (dto.TemplateId is 0 or > int.MaxValue || dto.List is not (0 or 7)
+                && !(dto.List == 1 && LocalPetEvolutionRules.IsAutumnAura(dto.TemplateId)))
             {
                 await SendAckAsync(context, Client110FestivalItemsPackets.PetEvolutionOpcode, packet.Sequence,
                     Client110FestivalItemsPackets.Rejected3B(22), token);
@@ -1027,6 +1036,8 @@ public static partial class Client110FestivalItemsModule
             }
 
             await SendOrdinaryBag188Async(context, packet.Sequence, saved, token);
+            if (dto.List == 1)
+                await SendNoticeAsync(context, 13, packet.Sequence, AvatarBagPacket188(character), token);
             if (outcome.TargetLocation == 7)
             {
                 await SendNoticeAsync(context, 13, packet.Sequence, PetBagPacket188(character, saved), token);

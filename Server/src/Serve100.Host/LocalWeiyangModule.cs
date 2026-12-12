@@ -173,7 +173,8 @@ public static class LocalWeiyangModule
                         LocalActorProjection.Client110PeerMode1(context,member.Identity.Session.Snapshot,member.Identity.Session.Id,peerView),token);
                 }
             // 对齐巴卡尔与全服 110CN 铁律：首房加载态 N29 尾字节固定 0xFF（null），并在建房后补发全员 N3 State。
-            await Client110DungeonModule.SendWeiyangEntryAsync(entryOutcome,entryInfo,context,packet.Sequence,token,recipientSlot:null);
+            await Client110DungeonModule.SendWeiyangEntryAsync(entryOutcome,entryInfo,context,packet.Sequence,token,
+                recipientSlot:null,selectorPrepared:outcome.SelectorPrepared);
             if(roster is {Members.Length:>=2})
             {
                 foreach(var member in roster.Members)

@@ -9,6 +9,7 @@ internal static class Client110QuestStoryContinuationTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return ("110CN Northmyre independent classes may prove their own connected unchained awakening objective", IndependentAwakeningObjectives);
         yield return ("110CN already-awakened Northmyre story opens its fourteen branches and quest 21095", ActualResources);
     }
 
@@ -69,6 +70,25 @@ internal static class Client110QuestStoryContinuationTests
         return Task.CompletedTask;
     }
 
+    private static Task IndependentAwakeningObjectives()
+    {
+        foreach ((ushort id, int job) in new (ushort, int)[] { (3423, 9), (3424, 10) })
+        {
+            var quest = new LocalQuestDefinition(id, LocalQuestKind.ClearMap, -1, [100008696], "quest", 50, 110,
+                -1, -1, -1, "epic", 0, [[3355]], [], [], [new(job, 0, -1)], [], [], [], [],
+                new(job, 0), null) { DestinationDungeons = [7123], Client110Verified = true };
+            var room = new LocalDungeonRoom(0, 0, 100008696, []);
+            var maze = new LocalDungeonDefinition(7123, 50, 1, 0, 0, room)
+                { Rooms = [room], QuestConnections = ImmutableHashSet.Create(id) };
+            var run = LocalDungeonState.Empty with { Definition = maze };
+            LocalQuestsRules.RequireDungeonObjective(quest, run);
+            Check.Throws<InvalidDataException>(() => LocalQuestsRules.RequireDungeonObjective(quest with { Client110Verified = false }, run));
+            Check.Throws<InvalidDataException>(() => LocalQuestsRules.RequireDungeonObjective(quest, run with
+                { Definition = maze with { QuestConnections = ImmutableHashSet<ushort>.Empty } }));
+            Check.Throws<InvalidDataException>(() => LocalQuestsRules.RequireDungeonObjective(quest with { AwakeningAward = new(job == 9 ? 10 : 9, 0) }, run));
+        }
+        return Task.CompletedTask;
+    }
     private static LocalCharacter WithStage(LocalCharacter c,byte stage)
         =>c with {Gameplay=c.Gameplay with {Progression=c.Gameplay.Progression with {GrowType=(byte)((stage<<4)|1)}}};
 }

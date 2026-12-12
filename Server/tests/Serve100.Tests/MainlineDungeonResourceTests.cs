@@ -132,7 +132,7 @@ internal static partial class MainlineDungeonResourceTests
 
         var ch=TownRouteCatalogTests.Character(29,[]) with
         {
-            Gameplay=LocalGameplayProfile.Empty with {Initialized=true,Quests=LocalQuestState.Empty with
+            Gameplay=LocalGameplayProfile.Empty with {Initialized=true,Progression=LocalProgressionState.Empty with {Hp=100},Quests=LocalQuestState.Empty with
             {
                 Active=ImmutableDictionary<ushort,LocalActiveQuest>.Empty
                     .Add(3215,new(q3215.Hash,[1],ImmutableHashSet<string>.Empty))
@@ -209,6 +209,24 @@ internal static partial class MainlineDungeonResourceTests
         var load2=(LocalDungeonOutcome)(await exec.ExecuteAsync(new LocalDungeonLoadedCommand(),Ctx(step2.Run),default)).Outcome!;
         Check.Equal(LocalDungeonStatus.Loaded,load2.Result);
         Check.Equal(LocalDungeonPhase.Ready,load2.Run.Phase);
+
+        // 14948.act 在 70160 移除后触发 14949。必须按镜像层的 actor 回 N38，不能结算基础房。
+        var combat=new LocalDungeonCombatExecutor(store,quests,null!,null!,new FoundationExecutor(),enabled:true);
+        ushort mirrorActor=LocalDungeonNavigation.SceneActorBase(load2.Run);
+        var mirrorDeath=LocalDungeonSettlementTests.StormAttributedDeath(mirrorActor,ch.Id);
+        async Task<LocalDungeonCombatOutcome> Report(LocalDungeonState state,LocalDungeonDeathCommand death)
+            =>(LocalDungeonCombatOutcome)(await combat.ExecuteAsync(death,Ctx(state),default)).Outcome!;
+        var mirror=await Report(load2.Run,mirrorDeath);
+        Check.Equal(LocalDungeonCombatStatus.Accepted,mirror.Result);
+        Check.Equal(mirrorActor,mirror.Actor);
+        Check.True(!mirror.Run.DungeonCleared&&!mirror.DungeonClearCommitted&&!mirror.QuestChanged&&mirror.Drops.IsEmpty&&mirror.ExperienceAward==0);
+        Check.True(mirror.Run.ClearedRooms.IsEmpty&&mirror.Run.DeadActors.IsEmpty);
+        Check.Equal(mirrorActor,(await Report(load2.Run,mirrorDeath)).Actor);
+        Check.Equal((ushort)0,(await Report(load1.Run,mirrorDeath)).Actor);
+        Check.Equal((ushort)0,(await Report(step2.Run,mirrorDeath)).Actor);
+        Check.Equal((ushort)0,(await Report(load2.Run,mirrorDeath with {CompleteBody=[]})).Actor);
+        Check.Equal((ushort)0,(await Report(load2.Run with {InitializedLayers=[]},mirrorDeath)).Actor);
+        Check.Equal((ushort)0,(await Report(load2.Run,LocalDungeonSettlementTests.StormAttributedDeath((uint)(mirrorActor+3),ch.Id))).Actor);
 
         // 切层 3: 100008697 -> 53543 (回到基础房缓存场景)
         var step3=(LocalDungeonOutcome)(await exec.ExecuteAsync(new LocalDungeonMoveCommand(3,0){Layer=true,Sequence=12},Ctx(load2.Run),default)).Outcome!;

@@ -46,6 +46,7 @@ internal static class ExileCoordinatorTests
         }
         Check.Equal(1,f.Store.Commits);
         await LocalPartyDungeonPersonalActionsTests.Verify(f.Players[0].Session);
+        await LocalPartyDungeonPersonalActionsTests.PersonalMaterialPickup(f.Players[0].Session, f.Memory);
         foreach(var p in f.Players)Check.Equal((byte)1,LocalExileEntryRules.Read(f.Memory.Accounts[p.Account.Account].Assets,100000381,DateTimeOffset.UtcNow).WeeklyUsed);
         var closed=await f.Coordinator.CloseAsync(f.Leader.Session.Id);Check.True(closed.Accepted);Check.True(f.Players.All(p=>p.Session.Snapshot.Get<LocalDungeonState>()!.Phase==LocalDungeonPhase.Idle));
         foreach(var member in closed.Members)AssertRecovery((LocalRevivalOutcome)member.Outcome,entry.State!.Run.RunId);

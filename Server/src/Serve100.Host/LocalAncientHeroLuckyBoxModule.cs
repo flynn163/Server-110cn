@@ -36,9 +36,17 @@ public static class LocalAncientHeroLuckyBoxModule
             void Add(byte cls,ushort opcode,byte[] body)=>frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient,cls,opcode,packet.Sequence,body));
             if(outcome.Assets is {} assets)
             {
-                // ACK1829 / ACK2039 reads the source count from inventory while updating the UI.
-                // Publish committed inventories first; no local grant is inferred.
-                if(context.Client110Bridge)
+                // The ACK uses the source count from inventory while updating the UI.
+                if(client110Open&&request.SourceSlot is >=3 and <=374&&outcome.SourceRejection?.Issue is
+                    LocalLuckyBoxSourceIssue.Missing or LocalLuckyBoxSourceIssue.Changed or LocalLuckyBoxSourceIssue.InsufficientQuantity)
+                {
+                    var source=LocalItemRules.All(assets).SingleOrDefault(row=>row.Location==0&&row.Slot==request.SourceSlot);
+                    if(source is null||source.Template.TemplateId!=request.SourceTemplateId)
+                        Add(0,14,Client110WeiyangPackets.OrdinaryBagDelta(null,[],[request.SourceSlot]));
+                    if(source is not null)
+                        Add(0,14,Client110WeiyangPackets.OrdinaryBagDelta(null,[LocalAssetsModule.ItemView(source)],[]));
+                }
+                else if(context.Client110Bridge)
                 {
                     foreach(var bagFrame in Client110AssetsSkillsModule.BuildOrdinaryBagChangePackets110(beforeAssets,assets))
                         Add(0,bagFrame.Opcode,bagFrame.Body);
@@ -80,7 +88,8 @@ public static class LocalAncientHeroLuckyBoxModule
             }
             if(outcome.Result is LocalAncientHeroLuckyBoxStatus.Rejected or LocalAncientHeroLuckyBoxStatus.PersistenceFailure)
                 Add(0,LocalServerNoticePackets.Opcode,LocalServerNoticePackets.Announcement(
-                    Failure(outcome.Result,outcome.Reason,client110Open,outcome.DestinationCapacity)));
+                    Failure(outcome.Result,outcome.Reason,client110Open,outcome.DestinationCapacity,
+                        outcome.SourceRejection,request.Mode)));
             foreach(var frame in frames)await context.SendAsync(frame,token);
             if(opened&&context.Client110Bridge&&outcome.Assets is {} updatedAssets
                 &&(beforeAssets is null||beforeAssets.Premium!=updatedAssets.Premium))
@@ -90,7 +99,9 @@ public static class LocalAncientHeroLuckyBoxModule
             }
             await context.RecordResultAsync("LocalAncientHeroLuckyBox"+outcome.Result,System.Text.Json.JsonSerializer.Serialize(new
             {packet.Opcode,request.Mode,request.SourceSlot,request.SourceTemplateId,request.SelectedBoxIndex,outcome.Reason,
-                outcome.DestinationCapacity,TreasureGauge=outcome.Assets?.TreasureGauge,ClientUI="NOT_OBSERVED"}));
+                outcome.DestinationCapacity,SourceIssue=outcome.SourceRejection?.Issue.ToString(),
+                SourceCount=outcome.SourceRejection?.AvailableCount,RequestedCount=request.Mode==0?1:10,
+                TreasureGauge=outcome.Assets?.TreasureGauge,ClientUI="NOT_OBSERVED"}));
             return new("LocalAncientHeroLuckyBox"+outcome.Result,outcome.Reason);
         }
     }
@@ -169,10 +180,24 @@ public static class LocalAncientHeroLuckyBoxModule
         return true;
     }
 
-    private static string Failure(LocalAncientHeroLuckyBoxStatus status,string? reason,bool danjin,LocalAssetDestinationCapacity? capacity)
+    private static string Failure(LocalAncientHeroLuckyBoxStatus status,string? reason,bool danjin,LocalAssetDestinationCapacity? capacity,
+        LocalLuckyBoxSourceRejection? source,byte mode)
     {
         string item=danjin?"土罐的袖珍罐":"圣者遗物箱";
-        return item+"开启失败："+
+        string prefix=item+"开启失败：";
+        if(source is not null)
+            return prefix+(source.Issue switch
+            {
+                LocalLuckyBoxSourceIssue.Missing => "所选背包格已空，请重新选择"+item+"。",
+                LocalLuckyBoxSourceIssue.Changed => "所选背包格的物品已变化，请重新选择"+item+"。",
+                LocalLuckyBoxSourceIssue.Unavailable => "请从已开放的消耗品栏选择可使用的箱子。",
+                LocalLuckyBoxSourceIssue.Locked => "所选箱子已锁定，请解锁后再开启。",
+                LocalLuckyBoxSourceIssue.Expired => "所选箱子已过期。",
+                LocalLuckyBoxSourceIssue.Ineligible => "当前角色的等级或职业不符合使用条件。",
+                LocalLuckyBoxSourceIssue.InsufficientQuantity => $"所选格只有 {source.AvailableCount} 个，本次开启需要 {(mode==0?1:10)} 个。",
+                _ => "当前无法开启该箱子。"
+            });
+        return prefix+
             (status==LocalAncientHeroLuckyBoxStatus.PersistenceFailure&&reason!="Commit rolled back"
                 ?"保存失败，请稍后再试。"
                 :reason switch
@@ -181,8 +206,6 @@ public static class LocalAncientHeroLuckyBoxModule
                     "Carried inventory weight would exceed the character limit" => "获得奖励后会超过角色负重上限。",
                     "Complete lucky-box resources are unavailable" => item+"奖池或奖励配置尚未准备完整。",
                     "Lucky-box opening requires Seria's resource-backed room" => "请在赛丽亚房间开启。",
-                    "Lucky-box source identity, quantity, expiry or qualification is unavailable" => "箱子的数量、期限或使用资格不符合要求。",
-                    "Lucky-box source is absent" => "背包中没有对应的"+item+"。",
                     "Lucky-box account gauge exceeds the PVF maximum" => "账号宝物能量超出配置范围，请联系服主处理。",
                     "Lucky-box source, mode or selected index is invalid" => "箱子来源、开启方式或所选位置不正确。",
                     "Commit rolled back" => "保存失败，本次开启已回滚。",

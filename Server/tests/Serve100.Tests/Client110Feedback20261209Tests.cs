@@ -204,6 +204,17 @@ internal static class Client110Feedback20261209Tests
         Check.True(townRoutes.AllowsNpcWarp(chHome, new(38, 1, 560, 260, 5), new(107, 0, 916, 224, 5), 400001081));
         Check.True(townRoutes.AllowsNpcWarp(chHome with { Town = 107, Area = 0, X = 916, Y = 224 }, new(107, 0, 916, 224, 5), new(38, 1, 560, 260, 5), 400001081));
 
+        // Dr Lee's secret room NPC offers a move back to the hall and a separate enter-town action.
+        var secret = chHome with { Town = 122, Area = 0, X = 510, Y = 263 };
+        var from = LocalTownRules.Point(secret);
+        var hall = new LocalTownPoint(121, 0, 358, 270, 5);
+        Check.True(townRoutes.AllowsNpcWarp(secret, from, hall, 400001092), "Dr Lee must return from the secret room to the hall");
+        Check.True(townRoutes.AllowsNpcWarp(secret with { Town = 121, X = 358, Y = 270 }, hall, from, 400001093));
+        Check.True(!townRoutes.AllowsNpcWarp(secret, from, hall with { Y = 269 }, 400001092));
+        Check.True(!townRoutes.AllowsNpcWarp(secret, from, hall, 400001114));
+        Check.True(!townRoutes.AllowsNpcWarp(secret with { Level = 16 }, from, hall, 400001092));
+        Check.True(!townRoutes.AllowsNpcWarp(chHome, new(38, 1, 560, 260, 5), hall, 400001092));
+
         // R7: Q8662 Board NPC 15 resolves to HendonMyre 39/0 (838, 156)
         var quests = new LocalQuestCatalog(provider);
         quests.Prepare();

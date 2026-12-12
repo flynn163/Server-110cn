@@ -56,7 +56,7 @@ public sealed partial class LocalPlayerTradeModule(ILocalSocialTransferStore sto
                         ||LocalClientReportModule.Opcodes.Contains(packet.Opcode)
                         ||LocalInformNoticeModule.Opcodes.Contains(packet.Opcode)
                         ||context.Client110Bridge&&(Client110BridgeModule.ObservedNoReplyOpcodes.Contains(packet.Opcode)
-                            ||packet.Opcode is 140 or 415 or 666 or 798 or 1438 or 1526 or 1527 or 1528 or 1529 or 1531 or 1676 or 1841 or 1842 or 1907 or 2078 or Client110PartyPackets.ConnectReportOpcode);
+                            ||packet.Opcode is 140 or 415 or 666 or 798 or 1438 or 1526 or 1527 or 1528 or 1529 or 1531 or 1676 or 1786 or 1841 or 1842 or 1907 or 2078 or Client110PartyPackets.ConnectReportOpcode);
                     if(!background||module.LivePeer(context,active) is null)
                         await module.CancelAsync(context,active.TradeId,token);
                 }
@@ -159,14 +159,24 @@ public sealed partial class LocalPlayerTradeModule(ILocalSocialTransferStore sto
         catch(Exception ex) when(ex is LocalEntryLeaseException or LocalEntryPersistenceException or InvalidDataException)
         {throw new Rejected("Player trade owner could not be revalidated: "+ex.GetType().Name);}
     }
+    private static (string Account,Guid Owner,long Epoch,ushort? Character,long? Selection) InviteIdentity(SessionSnapshot snapshot)
+    {
+        var account=Account(snapshot);
+        return (account.Account,account.OwnerGuid,account.Epoch,account.Selected?.Id,snapshot.Get<LocalChannelState>()?.SelectionGeneration);
+    }
     private async ValueTask<RouteResult> InviteAsync(WirePacket packet,RouteContext context,LocalPlayerTradeInviteRequest request,CancellationToken token)
     {
-        var candidates=context.OnlinePeers?.Invoke().Where(p=>p.Session!=context.Session&&p.ChannelId==context.ChannelId
-            &&p.Session.Snapshot.Active&&p.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id==request.TargetId).ToArray()??[];
+        var inviter=InviteIdentity(context.Session.Snapshot);
+        var candidates=context.OnlinePeers?.Invoke().Where(p=>p.Session!=context.Session&&p.ChannelId==context.ChannelId)
+            .Select(p=>(Peer:p,Snapshot:p.Session.Snapshot))
+            .Where(p=>p.Snapshot.Active&&p.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id==request.TargetId).Take(2).ToArray()??[];
         if(candidates.Length!=1)throw new Rejected("对方当前不在线或不在同一频道。",showNotice:true);
-        var peer=candidates[0];
+        var peer=candidates[0].Peer;
+        var target=InviteIdentity(candidates[0].Snapshot);
         await using var owners=await ReservePeerAsync(context,peer,token);
         var first=owners.Snapshot(context);var second=owners.Snapshot(peer);var account=Account(first);var other=Account(second);
+        if(InviteIdentity(first)!=inviter||InviteIdentity(second)!=target)
+            throw new Rejected("交易双方的角色已变更，请重新发起交易。",showNotice:true);
         if(account.Account==other.Account)throw new Rejected("同一账号下的角色无法进行面对面交易。",showNotice:true);
         if(!Eligible(context,first)||!Eligible(peer,second)||!SamePlace(context,first,account,peer,second,other))
             throw new Rejected("双方需处于同一城镇公共区域且不在副本中才能交易。",showNotice:true);

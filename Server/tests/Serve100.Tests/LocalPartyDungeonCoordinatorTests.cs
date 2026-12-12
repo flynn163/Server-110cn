@@ -249,8 +249,12 @@ internal static partial class LocalPartyDungeonCoordinatorTests
     private static async Task StormLaneSelection()
     {
         await using var f=await Fixture.Create(2);
+        string[] stats=["hp_max","mp_max","strength","vitality","intelligence","spirit","fire_resistance","water_resistance",
+            "dark_resistance","light_resistance","inventory_limit","hp_regen_speed","mp_regen_speed","move_speed","attack_speed",
+            "cast_speed","hit_recovery","jump_power","weight"];
         foreach(var player in f.Players)
-            await player.Change(character=>character with {Gameplay=character.Gameplay with
+            await player.Change(character=>character with {Stats=new(stats.ToImmutableDictionary(k=>k,k=>k is "hp_max" or "mp_max"?100L:1L)),
+                Gameplay=character.Gameplay with
                 {Quests=LocalQuestState.Empty with {Cleared=ImmutableDictionary<ushort,byte>.Empty.Add(12172,1)}}},f.Store);
         var towns=new StormLaneTowns();
         var catalog=StormLaneTests.Catalog();
@@ -274,6 +278,26 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         var run=coordinator.For(f.Leader)!.Run;
         ushort actor=checked((ushort)LocalDungeonNavigation.ActorBase(run));
         var follower=f.Players[1].Identity;
+        await using(var host=new LocalPartyDungeonHost(f.World,coordinator))
+        {
+            var output=new List<ushort>();
+            void Capture(byte[] raw)=>output.Add(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient).Opcode);
+            var peer=new RouteContext(follower.Session,(raw,_)=>{Capture(raw);return ValueTask.CompletedTask;},(_,_)=>ValueTask.CompletedTask)
+            {
+                Client110Bridge=true,ChannelId=follower.Channel,
+                TrySendBatch=(frames,current)=>{Check.True(current());foreach(var raw in frames)Capture(raw);return true;}
+            };
+            foreach(ushort opcode in new ushort[]{42,72})
+            {
+                output.Clear();
+                var packet=new WirePacket(TransportKind.Game,PacketDirection.ClientToServer,1,opcode,1,false,opcode==42?[]:[1,2,0],[]);
+                var denied=await host.HandleAsync(packet,peer,default);
+                Check.Equal("LocalPartyDungeonExitDenied",denied?.Outcome);
+                Check.True(output.SequenceEqual(opcode==42?new ushort[]{488}:new ushort[]{72,488}));
+                Check.Equal(run.RunId,coordinator.For(follower)!.Run.RunId);
+                Check.Equal(2,coordinator.For(f.Leader)!.Roster.Members.Length);
+            }
+        }
         var death=LocalGuildPartyDungeonTests.Death(actor,follower.Character);
         Check.True(!(await coordinator.ExecuteAsync(follower,LocalGuildPartyDungeonTests.Death(actor,65534))).Accepted);
         var kill=await coordinator.ExecuteAsync(follower,death);

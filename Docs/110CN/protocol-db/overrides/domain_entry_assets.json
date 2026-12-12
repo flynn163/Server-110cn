@@ -396,9 +396,9 @@
       ],
       "server_status": "implemented",
       "server_handler": "LocalEntryModule + LocalActorProjection + Client110EntryPackets.(Mode0/Mode1/Roster/Mode3)",
-      "wire_layout": "Mode2(Roster): U8(2)+头部+N*[U16(idx)+DSTR(name)+U8*2+job/grow/lv+35B装备摘要数组+80B尾(+64展示位,+67名望U32,+71增益名望U32)]; Mode0: 196B头部(+0x8a名望)+35B装备摘要; Mode1: 61B头部(+0x02精通等级,+0x06精通经验,+0x15名望)+U64经验+92B属性+穿戴/宠物/辟邪玉(0x3fc9220)+双技能树; Mode3: 67B头部(+0x00冒险团等级,+0x1b名望)+共享0x3fc9220穿戴块",
+      "wire_layout": "Mode2(Roster): U8(2)+头部+N*[U16(idx)+DSTR(name)+U8*2+job/grow/lv+35B装备摘要数组+80B尾(+64展示位,+67名望U32,+71增益名望U32)]; Mode0: 196B头部(+0x7a神器动作I8,+0x7b形态I8,-1无套装,+0x8a名望)+35B装备摘要; Mode1: 61B头部(+0x02精通等级,+0x06精通经验,+0x15名望)+U64经验+92B属性+穿戴/宠物/辟邪玉(0x3fc9220)+双技能树; Mode3: 67B头部(+0x00冒险团等级,+0x1b名望)+共享0x3fc9220穿戴块",
       "notes": "重要顺序红线：Mode0 必须在 Mode1 之前，且 Mode1 后必须紧跟 188B N14(list=3) 穿戴恢复；Mode1 穿戴循环内 stack 复用 MistGear(188B[119]) 与 ExtraFlags(188B[187]) 需脏位清零。",
-      "verified_source": "Client110EntryPackets.cs:21-33,176-685; Client110AssetsSkillsModule.cs:320-343"
+      "verified_source": "Client110EntryPackets.cs:21-33,176-685; Client110AssetsSkillsModule.cs:320-343; DNF.exe 0x4307823/0x4307845 -> 0x4784048..0x4784157"
     },
     {
       "transport": "game",
@@ -1285,11 +1285,29 @@
       "client_rvas": [
         "0x474e640"
       ],
-      "server_status": "silent",
-      "server_handler": "Client110BridgeModule.SilentObserveHandler(op=1786)",
+      "server_status": "implemented",
+      "server_handler": "LocalUniqueAvatarActionModule.Handler + Client110SocialModule.WrapAvatarAppearance",
       "wire_layout": "Slot 8(LittleEndianXtea, bs=8B): Raw(16B 前缀) + U32(action @ +0x10) = 20B（线缆填充至 24B，TrimKnownC2SPadding 裁剪至 20B）",
-      "notes": "反汇编证实(0x474e640)为 110CN 神器装扮特殊动作请求，无 ACK 消费者；列入 ObservedNoReplyOpcodes 静默观测。",
-      "verified_source": "Client110PacketCodec.cs:366; Client110BridgeModule.cs:12-16,39-40; Disasm verified 0x474e640"
+      "notes": "成功通过 N2 Mode0 同步本人和同场景可见玩家。失败可回 ACK1786 的错误 19。0x37d0b7e..0x37d0c2d 产生动作 1/2/3，0x15d9a75 还会发送 0。服务端将 0 和兼容值 4 归一为 1。形态取自实际穿戴，前 16B 不参与判断。",
+      "verified_source": "Client110PacketCodec.TrimKnownC2SPadding, LocalUniqueAvatarActionPackets.Read, LocalUniqueAvatarActionModule, DNF.exe 0x474e640/0x37d0afc/0x15d9870"
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 1786,
+      "name_cn": "神器装扮动作失败提示",
+      "name_en": "UniqueAvatarActionRejected",
+      "domain": "entry_assets",
+      "logical_len": "3B",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x3f75a70"
+      ],
+      "server_status": "implemented",
+      "server_handler": "LocalUniqueAvatarActionModule.Handler",
+      "wire_layout": "U8(0) + U16(19)",
+      "notes": "0x3f75a74..0x3f75aa4 仅失败且错误 19 时显示提示。成功状态通过 N2 Mode0 同步。",
+      "verified_source": "DNF.exe ACK_REG + 0x3f75a70, LocalUniqueAvatarActionPackets.Rejected"
     },
     {
       "transport": "game",
@@ -2904,14 +2922,15 @@
       "name": "dnf110_op2_noti_mode0_profile",
       "class_or_module": "ActorNotice",
       "domain": "entry_assets",
-      "summary_cn": "N2 Mode 0 角色外观与基础资料消费者，ReadRaw(196B) 含冒险团名(+41)与名望(+0x8a)，调用 0x4301710 读 35B 装备摘要。",
+      "summary_cn": "N2 Mode 0 角色外观与基础资料消费者，ReadRaw(196B) 含冒险团名(+41)与名望(+0x8a)，调用 0x4301710 读 35B 装备摘要。 0x4307823/0x4307845 把动作和形态写入角色资料 +0x527/+0x528。",
       "related_opcodes": [
         "N2",
         "C120",
-        "C19"
+        "C19",
+        "C1786"
       ],
-      "key_offsets": "header=196B(0xC4), +0x8a=U32(fame)",
-      "verified_source": "Client110EntryPackets.cs:21-22,491-553; symbols-110cn-export.json"
+      "key_offsets": "header=196B(0xC4), +0x8a=U32(fame), +0x7a=I8(action), +0x7b=I8(kind)",
+      "verified_source": "Client110EntryPackets.cs:21-22,491-553; symbols-110cn-export.json; 0x4307823..0x4307861"
     },
     {
       "rva": "0x4304e60",
@@ -3454,12 +3473,112 @@
       "name": "dnf110_op1786_c2s_unique_avatar_special_action",
       "class_or_module": "Avatar",
       "domain": "entry_assets",
-      "summary_cn": "反汇编证实的 C1786 生产者：110CN 神器装扮特殊动作请求，逻辑 20B，+0x10 为 U32 action，走 Slot 8 (LittleEndianXtea 8B)，无 ACK 消费者。",
+      "summary_cn": "神器装扮动作发送器，将动作值写在 20B 请求末尾。成功后由 N2 刷新，错误 19 由 ACK1786 提示。",
+      "related_opcodes": [
+        "C1786",
+        "N2",
+        "ACK1786"
+      ],
+      "key_offsets": "logical_len=20B, +0x10=U32(action), cipher=Slot 8(LittleEndianXtea, bs=8B), wire=24B",
+      "verified_source": "Client110PacketCodec.TrimKnownC2SPadding, LocalUniqueAvatarActionPackets.Read, LocalUniqueAvatarActionModule, DNF.exe 0x474e640/0x37d0afc/0x15d9870"
+    },
+    {
+      "rva": "0x3f75a70",
+      "name": "dnf110_ack1786_rejected",
+      "class_or_module": "Avatar",
+      "domain": "entry_assets",
+      "summary_cn": "仅失败且错误 19 时显示本地提示。",
+      "related_opcodes": [
+        "ACK1786"
+      ],
+      "key_offsets": "DL=success, R8W=error",
+      "verified_source": "DNF.exe 110CN x64 mapped image, static disassembly 0x3f75a70"
+    },
+    {
+      "rva": "0x37d0afc",
+      "name": "dnf110_unique_avatar_hotkeys",
+      "class_or_module": "Avatar",
+      "domain": "entry_assets",
+      "summary_cn": "按形态查询支持的动作。首键 1 转 2、2/3 转 1，次键 1/2 转 3、3 转 2。",
       "related_opcodes": [
         "C1786"
       ],
-      "key_offsets": "logical_len=20B, +0x10=U32(action), cipher=Slot 8(LittleEndianXtea, bs=8B), wire=24B",
-      "verified_source": "Client110PacketCodec.cs:366; Client110BridgeModule.cs:14; Disasm verified 0x474e640"
+      "key_offsets": "0x476ef50/0x476ef70 -> 0x474e640",
+      "verified_source": "DNF.exe 110CN x64 mapped image, static disassembly 0x37d0afc"
+    },
+    {
+      "rva": "0x15d9870",
+      "name": "dnf110_unique_avatar_reset_callsite",
+      "class_or_module": "Avatar",
+      "domain": "entry_assets",
+      "summary_cn": "动作 2 时存在传入 0 的收起路径。",
+      "related_opcodes": [
+        "C1786"
+      ],
+      "key_offsets": "0x15d9a44..0x15d9a77",
+      "verified_source": "DNF.exe 110CN x64 mapped image, static disassembly 0x15d9870"
+    },
+    {
+      "rva": "0x4783840",
+      "name": "dnf110_unique_avatar_projection",
+      "class_or_module": "Avatar",
+      "domain": "entry_assets",
+      "summary_cn": "比较角色资料与当前动作和形态。形态 -1 代表无套装，有形态且动作 0 归一为 1，变化时调用 0x4786660。",
+      "related_opcodes": [
+        "N2",
+        "C1786"
+      ],
+      "key_offsets": "0x4784048..0x4784157, userInfo+0x527/+0x528, actor+0x216c/+0x2170",
+      "verified_source": "DNF.exe 110CN x64 mapped image, static disassembly 0x4783840"
+    },
+    {
+      "rva": "0x47806c0",
+      "name": "dnf110_unique_avatar_equipment",
+      "class_or_module": "Avatar",
+      "domain": "entry_assets",
+      "summary_cn": "从穿戴计算角色形态和启用标志。",
+      "related_opcodes": [
+        "N2"
+      ],
+      "key_offsets": "0x4780b1f..0x4780b26 actor+0x2170/+0x2148",
+      "verified_source": "DNF.exe 110CN x64 mapped image, static disassembly 0x47806c0"
+    },
+    {
+      "rva": "0x476ef50",
+      "name": "dnf110_unique_avatar_state",
+      "class_or_module": "Avatar",
+      "domain": "entry_assets",
+      "summary_cn": "启用时返回动作，否则返回 -1。",
+      "related_opcodes": [
+        "C1786"
+      ],
+      "key_offsets": "actor+0x2148/+0x216c",
+      "verified_source": "DNF.exe 110CN x64 mapped image, static disassembly 0x476ef50"
+    },
+    {
+      "rva": "0x476ef70",
+      "name": "dnf110_unique_avatar_kind",
+      "class_or_module": "Avatar",
+      "domain": "entry_assets",
+      "summary_cn": "读取当前形态。",
+      "related_opcodes": [
+        "C1786"
+      ],
+      "key_offsets": "actor+0x2170",
+      "verified_source": "DNF.exe 110CN x64 mapped image, static disassembly 0x476ef70"
+    },
+    {
+      "rva": "0x4786660",
+      "name": "dnf110_apply_unique_avatar_action",
+      "class_or_module": "Avatar",
+      "domain": "entry_assets",
+      "summary_cn": "应用动作 1/2/3。动作 2 匹配启用标志与形态，动作 4 归一为 1。",
+      "related_opcodes": [
+        "N2",
+        "C1786"
+      ],
+      "key_offsets": "0x4786699,0x478674b..0x4786819",
+      "verified_source": "DNF.exe 110CN x64 mapped image, static disassembly 0x4786660"
     }
   ],
   "flows": [
@@ -3613,11 +3732,10 @@
       "flow_id": "bridge_silent_observe_and_route_uniqueness",
       "domain": "entry_assets",
       "title": "Client110BridgeModule 静默观察列表与 GameplayRoutes 防重复路由原则",
-      "sequence_summary": "1. 静默观察列表(ObservedNoReplyOpcodes, 共 22 个): 212, 283, 284, 469, 495, 782, 1289(0x59a8e30 场景帧耗时采样均值 10B), 1462, 1465(选项保存遥测 20B), 1786(0x474e640 神器装扮特殊动作 20B), 1837, 1838, 1839, 1840, 1952(云登录检查 17B), 2059, 2068, 2077, 2154, 2155, 2159(AntiBot 变长), 2161(DProto 变长)。全部由 SilentObserveHandler 记录 Client110AuxiliaryObserved 且不回发 S2C 帧。\n2. 辅助业务/静态桩：C666(空好友), C1438(前情回顾持久化), C1841/C1842(拍卖行价格历史空成功 [1,0]), C2078(剧情纲要->N2318), C1907(生活引导->ACK1907+N2082), C101(宠物饱食度->10B N103)。\n3. 防重复路由原则(GameplayRoutes + RouteTableBuilder)：使用 AddUnique/AddRangeUnique 强制单归属，显式覆盖必须通过 Replace(..., expectedPreviousOwner) 声明（如 QuestsCommerce 替换 LocalEntry C31、MallGift 替换 QuestsCommerce C160、FestivalItems 替换 MallGift C507/C510）；对于与主模块冲突的兜底桩（C2 与 LocalRaidRecruitDelivery、C140 与 LocalGuildModule），调用 Client110BridgeModule.Routes(includeUdpReport, includeGuildMembersFallback) 条件关闭，严禁静默覆盖或重复注册。",
-      "pitfalls": "1) 对无 ACK 消费者的单向 C2S 包(如 C1289/C1786/C495/C1952/C2159/C2161) 误发 S2C ACK 会污染客户端状态机或触发断线；2) 新增观察包必须同时核查是否与已挂载功能路由冲突（避免 AddRangeUnique 抛重复键异常）及是否在 TrimKnownC2SPadding 中具备合法逻辑长度。",
+      "sequence_summary": "1. 静默观察列表以 Client110BridgeModule.ObservedNoReplyOpcodes 为准。C1289 等由 SilentObserveHandler 记录且不回复。C1786 归神器装扮模块独占。\n2. 辅助业务/静态桩：C666(空好友), C1438(前情回顾持久化), C1841/C1842(拍卖行价格历史空成功 [1,0]), C2078(剧情纲要->N2318), C1907(生活引导->ACK1907+N2082), C101(宠物饱食度->10B N103)。\n3. 防重复路由原则(GameplayRoutes + RouteTableBuilder)：使用 AddUnique/AddRangeUnique 强制单归属，显式覆盖必须通过 Replace(..., expectedPreviousOwner) 声明（如 QuestsCommerce 替换 LocalEntry C31、MallGift 替换 QuestsCommerce C160、FestivalItems 替换 MallGift C507/C510）；对于与主模块冲突的兜底桩（C2 与 LocalRaidRecruitDelivery、C140 与 LocalGuildModule），调用 Client110BridgeModule.Routes(includeUdpReport, includeGuildMembersFallback) 条件关闭，严禁静默覆盖或重复注册。",
+      "pitfalls": "1) 对无 ACK 消费者的单向 C2S 包(如 C1289/C495/C1952/C2159/C2161) 误发 S2C ACK 会污染客户端状态机或触发断线；2) 新增观察包必须同时核查是否与已挂载功能路由冲突（避免 AddRangeUnique 抛重复键异常）及是否在 TrimKnownC2SPadding 中具备合法逻辑长度。",
       "related_opcodes": [
         "C1289",
-        "C1786",
         "C495",
         "C1465",
         "C1952",
@@ -3635,7 +3753,6 @@
       ],
       "related_rvas": [
         "0x59a8e30",
-        "0x474e640",
         "0x42c5cb6",
         "0xaf3c56",
         "0x3f5ccdb",
@@ -3713,6 +3830,27 @@
         "0x45ca255"
       ],
       "verified_source": "Client110CommercePackets.cs; Client110MallGiftPackets.cs; Client110FestivalItemsPackets.cs; Client110GrowthPackets.cs; Client110EquipmentBookPackets.cs"
+    },
+    {
+      "flow_id": "unique_avatar_town_action",
+      "domain": "entry_assets",
+      "title": "神器装扮城镇特效与骑乘",
+      "sequence_summary": "登录和换装时用实际八件同套装的形态初始化 N2 Mode0。C1786 通过角色与资源校验后更新会话动作，刷新本人和同场景玩家，拒绝时 ACK1786 错误 19。",
+      "pitfalls": "形态 0 是有效的神兽装扮。无套装时形态应为 0xFF。110CN 不使用 100CN 的 140B 角色头。",
+      "related_opcodes": [
+        "N2",
+        "C19",
+        "C1786",
+        "ACK1786"
+      ],
+      "related_rvas": [
+        "0x43063e0",
+        "0x4783840",
+        "0x474e640",
+        "0x3f75a70",
+        "0x4786660"
+      ],
+      "verified_source": "LocalUniqueAvatarActionModule, Client110EntryPackets.Mode0, UniqueAvatarActionTests"
     }
   ]
 }

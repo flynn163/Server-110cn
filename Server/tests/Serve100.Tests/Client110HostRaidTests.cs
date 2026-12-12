@@ -765,6 +765,27 @@ public static class Client110HostRaidTests
             Check.Equal(legacyParty2.Length + 13 + 2, applicantN9.Body.Length);
             Check.Equal((byte)Client110ChannelDirectoryPackets.DefaultServerGroup, leaderN9.Body[6]);
             Check.Equal((byte)Client110ChannelDirectoryPackets.DefaultServerGroup, applicantN9.Body[6]);
+            foreach (byte chatKind in new byte[] { 9, 2, 3 })
+            {
+                var current = await QueueChat(f, leader, applicant, chatKind);
+                Check.True(current?.Invoke() == true, $"active raid must deliver chat kind {chatKind} to a nearby teammate");
+            }
+            bool sawMovement = false;
+            var observer = applicant.Context with
+            {
+                TrySendBatch = (frames, valid) =>
+                {
+                    sawMovement = valid() && frames.Any(raw => PacketCodec.Decode(raw, TransportKind.Game,
+                        PacketDirection.ServerToClient).Opcode == LocalEntryPackets.PositionOpcode);
+                    return sawMovement;
+                }
+            };
+            var movement = Client110SocialModule.WrapVisibility(new PassThroughHandler("LocalEntryRaidMovementObserved"), raids: f.Raids);
+            var point = f.Catalog.Rules.WaitingPoint;
+            byte[] move = new PacketWriter(7).U16(point.X).U16(point.Y).U8(5).U16(100).Bytes();
+            await movement.HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 35, 8, false, move, []),
+                leader.Context with { OnlinePeers = () => [observer] }, default);
+            Check.True(sawMovement, "active raid members in the same area must see each other move");
         }
         else
         {
@@ -788,6 +809,22 @@ public static class Client110HostRaidTests
         await f2.MovePlayerToWaitingAsync(guest);
         Check.Equal(f2.Catalog.Rules.WaitingPoint.Area, guest.Session.Snapshot.Get<LocalChannelState>()!.Position!.Area);
 
+        static async Task<Func<bool>?> QueueChat(RaidHostFixture lobby, TestPlayer from, TestPlayer to, byte kind)
+        {
+            Func<bool>? queued = null;
+            var target = to.Context with { TrySendBatch = (_, guard) => { queued = guard; return true; } };
+            var sender = from.Context with { FindOnlinePeer = id => id == to.Session.Id ? target : null, OnlinePeers = () => [target] };
+            var chat = Client110SocialModule.CommandRoutes(raids: lobby.Raids).Single(r => r.Key.Opcode == Client110SocialPackets.ChatOpcode);
+            byte[] body = new PacketWriter().U8(kind).U16(ushort.MaxValue).U32(0).Block("test"u8.ToArray()).Bytes();
+            var packet = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, Client110SocialPackets.ChatOpcode, 9, body),
+                TransportKind.Game, PacketDirection.ClientToServer);
+            await chat.Value.HandleAsync(packet, sender, default);
+            return queued;
+        }
+        var queuedChat = client110Bridge ? await QueueChat(f2, host, guest, 9) : null;
+        if (client110Bridge)
+            Check.True(queuedChat?.Invoke() == true, "raid chat must reach a current member");
+
         // Kick guest from waiting area via C657 -> guest returns to recruiting lobby with 16B N23 / 19B N24 + 8B N578 Removed
         guest.ClearAll();
         await f2.SendAsync(host, LocalRaidPackets.LeaveOpcode, new PacketWriter(2).U16(guest.Identity.Uid).Bytes(), 4);
@@ -796,6 +833,8 @@ public static class Client110HostRaidTests
         Check.Equal(client110Bridge ? 16 : 13, guest.Push.Last(23).Body.Length);
         Check.Equal(client110Bridge ? 19 : 12, guest.Push.Last(24).Body.Length);
         Check.Equal(8, guest.Push.Last(LocalRaidPackets.ModifyOpcode).Body.Length);
+        if (client110Bridge)
+            Check.True(queuedChat?.Invoke() == false, "queued raid chat must expire when guest leaves raid");
 
         // Also verify 12B N9 Remove body produced for solo waiting leave carries group=1 in 110CN vs group=0 in 100-cap
         byte[] remove110 = Client110PartyPackets.Remove110(1, (byte)Client110ChannelDirectoryPackets.DefaultServerGroup, f2.ChannelId);

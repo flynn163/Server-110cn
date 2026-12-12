@@ -2,6 +2,15 @@ namespace Serve100.Game;
 
 public static class LocalWeiyangEntryScene
 {
+    public static LocalDungeonSettlementState? ReservedExit(SessionSnapshot snapshot)
+    {
+        var account=snapshot.Get<LocalAccountSnapshot>();
+        var run=snapshot.Get<LocalDungeonState>();
+        var exit=snapshot.Get<LocalDungeonSettlementState>();
+        return account is not null && run is not null && exit is {WeiyangExit:true,WeiyangReservedReturn:true,ExitOption:1}
+            && exit.RunId!=Guid.Empty && exit.Exited(account,run) ? exit : null;
+    }
+
     public static bool ChannelEntrance(LocalTownPoint? point)=>point is {Town:126,Area:2,Direction:<=7};
 
     public static bool PartyLobby(LocalAccountSnapshot? account,LocalChannelState? channel,bool requirePlacement=true)

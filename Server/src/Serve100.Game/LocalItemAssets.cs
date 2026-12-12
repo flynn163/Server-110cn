@@ -198,6 +198,8 @@ public static class LocalItemRules
     public static byte BagLocation(LocalItemTemplate template)=>template.AccountMaterialInventory?LocalAccountMaterialInventory.Location:LocalWeiyangAssetRules.IsWeiyang(template)?LocalWeiyangAssetRules.Inventory(template):LocalMedalInventory.Owns(template)?LocalMedalInventory.Location:template.PetConsumable?PetConsumableLocation:(byte)0;
     public static ushort BagFirstSlot(LocalItemTemplate template)=>template.AccountMaterialInventory?LocalAccountMaterialInventory.FirstSlot:LocalMedalInventory.IsGuardianGem(template)?LocalMedalInventory.FirstGemSlot:LocalMedalInventory.IsMedal(template)?LocalMedalInventory.FirstSlot:template.FirstBagSlot;
     public const byte CommonInventoryLocation=45;
+    internal static byte GrantLocation(LocalItemTemplate template)
+        =>template.AccountCommonInventory?CommonInventoryLocation:BagLocation(template);
     public const byte ExtendedPersonalCargoLocation=0x31;
     public const ushort ExtendedPersonalCargoCapacity=8;
     public const ushort CommonInventorySlotCount=50;
@@ -625,7 +627,7 @@ public static class LocalAssetMutations
             // option. Transfers and already selected variants remain frozen.
             if(grant.PreserveIdentity==Guid.Empty&&grant.Template.OzmaFilmVariants is {} film&&raw.Length==119&&raw[114]==0)
                 raw=raw.SetItem(114,film.Option(grant.Attributes.QualitySeed));
-            byte destination=grant.Template.AccountCommonInventory?LocalItemRules.CommonInventoryLocation:LocalItemRules.BagLocation(grant.Template);
+            byte destination=LocalItemRules.GrantLocation(grant.Template);
             ushort first=grant.Template.AccountCommonInventory?(ushort)0:LocalItemRules.BagFirstSlot(grant.Template);
             ushort last=grant.Template.AccountCommonInventory?(ushort)(LocalItemRules.CommonInventorySlotCount-1):LocalItemRules.BagLastSlot(grant.Template,before);
             uint capacity=LocalItemRules.StackCapacity(grant.Template);

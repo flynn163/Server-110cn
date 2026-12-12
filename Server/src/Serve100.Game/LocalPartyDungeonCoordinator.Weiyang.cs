@@ -110,7 +110,11 @@ public sealed partial class LocalPartyDungeonCoordinator
                 var run=LocalWeiyangEntryExecutor.Start(result.Account,entry.Plan,allocations[i].First,startedAt);
                 _=LocalWeiyangEntryRules.RequireCommitted(result.Account,result.Assets,run);
                 var outcome=new LocalWeiyangDungeonOutcome(LocalWeiyangDungeonStatus.Admitted,result.Account,result.Assets,run,
-                    id==sender?compass:null,true){ActorSpace=allocations[i].Next};
+                    id==sender?compass:null,true)
+                {
+                    ActorSpace=allocations[i].Next,
+                    SelectorPrepared=LocalWeiyangEntryScene.ReservedExit(participants[i].Snapshot)?.WeiyangSelectorPrepared==true
+                };
                 projections.Add(new(id,outcome));
             }
             if(participants.Any(p=>!PeerReady(p.Member.Identity)))return Rejected(roster,"A party member endpoint changed before admission");

@@ -7,6 +7,7 @@ public sealed record LocalGameplayOutcome(LocalGameplayStatus Result,LocalAccoun
     LocalSkillTrainingPlan? Training=null,ushort QuestId=0,uint Remaining=0,uint ExperienceAward=0,ushort Error=7,string? Reason=null,bool Apply=false) : IModuleOutcome
 {
     public string Status=>Result.ToString();
+    public ushort? FailureError => Result is LocalGameplayStatus.Rejected or LocalGameplayStatus.PersistenceFailure or LocalGameplayStatus.LeaseLost ? Error : null;
     public LocalQuestAcceptReplay? QuestReplay { get; init; }
     public LocalDuelTrainingSkills? TrainingSkills {get;init;}
     public LocalDuelAutoAllocation? AutoAllocation {get;init;}

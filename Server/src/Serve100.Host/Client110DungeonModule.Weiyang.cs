@@ -17,7 +17,8 @@ public static partial class Client110DungeonModule
         RouteContext context,
         ushort sequence,
         CancellationToken token,
-        byte? recipientSlot = null)
+        byte? recipientSlot = null,
+        bool selectorPrepared = false)
     {
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentNullException.ThrowIfNull(info);
@@ -48,8 +49,9 @@ public static partial class Client110DungeonModule
                 wornAssets = snapshotAssets;
         }
 
-        // 1) Loader scene preparation (44B N27) + active Weiyang ticket/buff info (18B N1926)
-        await SendWeiyangNoticeAsync(ctx110, 27, sequence, Client110DungeonPackets.EmptyN27(), token);
+        // C15 has already opened the loader for a reserved compass on this session.
+        if (!selectorPrepared)
+            await SendWeiyangNoticeAsync(ctx110, 27, sequence, Client110DungeonPackets.EmptyN27(), token);
         await SendWeiyangNoticeAsync(ctx110, Client110WeiyangPackets.DungeonInfoNotification, sequence, activeTicket, token);
 
         // 2) Native 110CN dungeon entry sequence (matching Client110DungeonModule.SendEntryAsync without ACK16)

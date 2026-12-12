@@ -649,7 +649,11 @@ public static class Client110ResourceCompatibilityTests
             Check.True(festCatalog.IsCollectBoxEnabled(boxId), $"Collect box {boxId} must be enabled in festival_catalog_110.json");
         var activeEvents = festCatalog.GetActiveEventIds();
         foreach (ushort ev in new ushort[] { 2677, 2682, 428, 4123, 349, 389, 2696, 2693, 426, 10006 })
-            Check.True(activeEvents.Contains(ev), $"2023 event {ev} must be enabled in festival_catalog_110.json");
+        {
+            // Expired campaigns stay in the package catalog but are not advertised at login.
+            var campaign = festCatalog.EnabledEvents.Single(entry => entry.EventId == ev);
+            Check.True(!campaign.Enabled && !activeEvents.Contains(ev), $"Retired campaign {ev} became visible");
+        }
 
         // 2) CollectBoxCatalog unlocks #14/#15/#16 only on Client110 while keeping 100-cap restricted to #10/#11
         const string collectBoxText = """
@@ -795,7 +799,8 @@ public static class Client110ResourceCompatibilityTests
 """;
         var dupTpl = LocalPvfItemTemplates.ParseGm(490712447u, false, dupTradeLimitBox, SampleHash)!;
         Check.Equal(1, LocalPvfGiftBoxCatalog.Parse(dupTpl, dupTradeLimitBox, ResolveDummy, null, isClient110: true).SelectionCount);
-        Check.True(LocalPvfInventoryDiscard.Parse(dupTpl, dupTradeLimitBox) is not null);
+        Check.True(LocalPvfInventoryDiscard.Parse(dupTpl, dupTradeLimitBox, isClient110: true) is not null);
+        Check.Throws<InvalidDataException>(() => LocalPvfInventoryDiscard.Parse(dupTpl, dupTradeLimitBox, isClient110: false));
 
         string epicSelection105Box = """
 [name]

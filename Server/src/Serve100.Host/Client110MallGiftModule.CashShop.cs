@@ -89,7 +89,7 @@ public static partial class Client110MallGiftModule
                 Opcode = Client110MallGiftPackets.CashBuyOpcode,
                 Commodities = command.Commodities,
                 outcome.Reason,
-                outcome.Error,
+                Error = outcome.FailureError,
                 Character = outcome.Account.Selected?.Id,
                 Revision = outcome.Account.Selected?.Revision
             }));

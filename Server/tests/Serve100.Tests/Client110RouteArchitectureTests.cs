@@ -58,6 +58,18 @@ public static class Client110RouteArchitectureTests
             replies.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
             return ValueTask.CompletedTask;
         }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+        // C1723 used to be listed as missing in the protocol index despite
+        // reaching the adventure challenge owner through the 110CN entry route.
+        Check.True(registry.TryGet(RouteTableBuilder.GameKey(LocalAdventurePackets.SelectChallenge), out var selectChallenge));
+        var badChallenge = new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1,
+            LocalAdventurePackets.SelectChallenge, 11, false, [0, 0], []);
+        var challengeResult = await selectChallenge.HandleAsync(badChallenge, context, CancellationToken.None);
+        Check.Equal("LocalAdventureInvalidRequest", challengeResult.Outcome);
+        var challengeReply = replies.Single();
+        Check.Equal(((byte)1, LocalAdventurePackets.SelectChallenge, (ushort)11),
+            (challengeReply.Class, challengeReply.Opcode, challengeReply.Sequence));
+        Check.Equal("000300", Convert.ToHexString(challengeReply.Body));
+
         // Both systems must survive the complete bridge route assembly. Malformed
         // requests must reach their handlers and receive a native failure ACK.
         foreach (ushort opcode in new ushort[] { 1981, 1982 })

@@ -114,7 +114,7 @@ public static class LocalActorProjection
                 PartyFrameId=partyFrame,
                 WeaponSkinId=weaponSkin};
         }
-        var decorated = Bind(recipient, LocalUniqueAvatarActionModule.Decorate(subject, recipient.NativeTownProfile140,
+        var decorated = Bind(recipient, LocalUniqueAvatarActionModule.Decorate(recipient,subject,
             LocalDisguiseModule.Decorate(subject, character)));
         return recipient.Client110Bridge
             ? Client110EntryPackets.Mode0(decorated)
@@ -151,7 +151,7 @@ public static class LocalActorProjection
             };
         }
         byte channel=recipient.ChannelId is >=0 and <=byte.MaxValue?(byte)recipient.ChannelId:(byte)0;
-        var decorated=LocalUniqueAvatarActionModule.Decorate(subject,false,LocalDisguiseModule.Decorate(subject,character)) with
+        var decorated=LocalUniqueAvatarActionModule.Decorate(recipient,subject,LocalDisguiseModule.Decorate(subject,character)) with
         {
             ServerGroup=(byte)Client110ChannelDirectoryPackets.DefaultServerGroup,
             Channel=channel

@@ -220,8 +220,13 @@ public static class Client110HostRubyHopeBPTests
         var earned = LocalRubyTreasure.Read(host.Assets, DateTimeOffset.UtcNow);
         Check.True(LocalRubyTreasure.VisibleSlots(earned.Boxes).Length >= 2, "Must earn at least 2 Ruby boxes before claiming");
 
-        // Exit cleared Ruby run to town and clear town recovery barrier with C35.
-        Check.Equal("LocalDungeonSettlementExited", (await host.SendAsync(72, [1, 2, 1], seq++)).Result.Outcome);
+        // Ruby has no ordinary settlement board. C72 returns through the direct town path.
+        var (exit, notices) = await host.SendAsync(72, [1, 2, 1], seq++);
+        Check.Equal("LocalRevivalReturned", exit.Outcome);
+        Check.Equal(LocalDungeonPhase.Idle, host.Run.Phase);
+        Check.Equal(16, notices.Single(p => p.Class == 0 && p.Opcode == 23).Body.Length);
+        Check.Equal(19, notices.Single(p => p.Class == 0 && p.Opcode == 24).Body.Length);
+        Check.True(earned.Boxes.SequenceEqual(LocalRubyTreasure.Read(host.Assets, DateTimeOffset.UtcNow).Boxes));
         Check.Equal("LocalEntryPositionSaved", (await host.SendAsync(35, BuildPositionBody(84, 249, 5), seq++)).Result.Outcome);
 
         // 1) Query C1719 (20B all -1) establishes frozen treasury view.
@@ -447,12 +452,13 @@ public static class Client110HostRubyHopeBPTests
                 freeSent.Single(p => p.Class == 1 && p.Opcode == 34).Body);
             Check.Equal(60u, LocalItemRules.All(hopeHost.Assets).Where(i => i.Template.TemplateId == HopeMaterialId).Aggregate(0u, (s, i) => s + i.Count));
 
-            // C72 exit to town -> 16B N23 + 19B N24 + 188B N13.
+            // The free card already delivered N14 and N13. An unchanged bag has no further delta on exit.
             var (exitRes, exitSent) = await hopeHost.SendAsync(72, [1, 2, 1], seq++);
             Check.Equal("LocalDungeonSettlementExited", exitRes.Outcome);
             Check.Equal(16, exitSent.Single(p => p.Class == 0 && p.Opcode == 23).Body.Length);
             Check.Equal(19, exitSent.Single(p => p.Class == 0 && p.Opcode == 24).Body.Length);
-            Check.Equal(0, (exitSent.Single(p => p.Class == 0 && p.Opcode == 13).Body.Length - 5) % Client110AssetsPackets.ItemRowBytes);
+            Check.True(!exitSent.Any(p => p.Class == 0 && p.Opcode is 13 or 14 && p.Body[0] == 0));
+            Check.Equal(60u, LocalItemRules.All(hopeHost.Assets).Where(i => i.Template.TemplateId == HopeMaterialId).Aggregate(0u, (s, i) => s + i.Count));
         }
 
         // Part B: Black Purgatory Daily (Gate=162, 100000522..100000525)
@@ -528,12 +534,13 @@ public static class Client110HostRubyHopeBPTests
             Check.Equal(revAfterClaim, bpHost.Assets.Revision);
             Check.Equal(2u, LocalItemRules.All(bpHost.Assets).Single(i => i.Template.TemplateId == BlackPurgatoryMaterialId).Count);
 
-            // Exit to town -> 16B N23 + 19B N24 + 188B N13 + N1734.
+            // An unchanged bag does not need a second snapshot on return. Remaining rewards still refresh.
             var (exitRes, exitSent) = await bpHost.SendAsync(72, [1, 2, 1], seq++);
             Check.Equal("LocalDungeonSettlementExited", exitRes.Outcome);
             Check.Equal(16, exitSent.Single(p => p.Class == 0 && p.Opcode == 23).Body.Length);
             Check.Equal(19, exitSent.Single(p => p.Class == 0 && p.Opcode == 24).Body.Length);
-            Check.Equal(0, (exitSent.Single(p => p.Class == 0 && p.Opcode == 13).Body.Length - 5) % Client110AssetsPackets.ItemRowBytes);
+            Check.True(!exitSent.Any(p => p.Class == 0 && p.Opcode is 13 or 14 && p.Body[0] == 0));
+            Check.Equal(2u, LocalItemRules.All(bpHost.Assets).Single(i => i.Template.TemplateId == BlackPurgatoryMaterialId).Count);
             Check.True(exitSent.Any(p => p.Class == 0 && p.Opcode == LocalDungeonSpecialRewardPackets.CountNotification));
         }
     }

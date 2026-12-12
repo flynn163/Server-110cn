@@ -731,6 +731,15 @@ internal static class Client110SpecialChannelOperationsTests
             return LocalDungeonState.Empty with { RunId = Guid.NewGuid(), Seed = 12345u, Phase = LocalDungeonPhase.Ready, Definition = def, Room = room };
         }
 
+        // 旧剧情图也有 [difficulty dropitem group list]，不能据此追加满级史诗和储能器。
+        foreach (var (id, minimum) in new (uint, byte)[] { (14, 17), (26, 28), (35, 32), (100000492, 97), (100002983, 109) })
+        {
+            var story = MakeRun(id, 0, disableClear: false);
+            story = story with { Definition = story.Definition! with { MinimumLevel = minimum } };
+            var added = catalog.Roll(story, 1, boss, false);
+            Check.True(added.IsEmpty, $"Dungeon {id} level {minimum} received 110 drops: {string.Join(",", added.Select(r => $"{r.Template?.TemplateId} x{r.StackCount}"))}");
+        }
+
         // 1) 毁坏的寂静城普通(diff=0): 30..40 + 30..40（且真实 PvfGiftItem=true 必须通过 ValidateReward）
         var dcodDrops = catalog.Roll(MakeRun(100002627u, 0, disableClear: true), 1, boss, false);
         foreach (var r in dcodDrops) LocalDungeonDropRules.ValidateReward(r);
@@ -756,7 +765,7 @@ internal static class Client110SpecialChannelOperationsTests
         }
 
         // 4) 110 普通白图普通(diff=0): 10 个，无高效；非 Boss 小怪不掉落储能器
-        var whiteRun = MakeRun(100002620u, 0, disableClear: false);
+        var whiteRun = MakeRun(100002950u, 0, disableClear: false);
         var whiteDrops = catalog.Roll(whiteRun, 1, boss, false);
         Check.Equal(10u, whiteDrops.Single(r => r.Template?.TemplateId == battery.TemplateId).StackCount);
         Check.True(!whiteDrops.Any(r => r.Template?.TemplateId == efficient.TemplateId));
@@ -791,12 +800,18 @@ internal static class Client110SpecialChannelOperationsTests
         var seonNormal4 = seonCatalog.Roll(MakeRun(100003311u, 4, disableClear: false), 1, boss, false);
         Check.True(seonNormal4.Single(r => r.Template?.TemplateId == dimMist.TemplateId).StackCount is >= 14 and <= 18);
 
-        // 6b) 白云溪谷(100003312) / 索利达里斯(100003318): 精英怪 + 领主按难度掉落稀薄迷雾/精制迷雾/雾核
+        // 6b) 两个周常高级本仅领主掉落，和 Client110AdvancedClearCards 的限制保持一致。
         var elite = new LocalDungeonMonster(999997u, 110, 2, true);
-        var wcvElite1 = seonCatalog.Roll(MakeRun(100003312u, 1, disableClear: true), 3, elite, true);
-        foreach (var r in wcvElite1) LocalDungeonDropRules.ValidateReward(r);
-        Check.True(wcvElite1.Single(r => r.Template?.TemplateId == dimMist.TemplateId).StackCount is >= 8 and <= 9);
-        Check.True(wcvElite1.Single(r => r.Template?.TemplateId == refinedMist.TemplateId).StackCount is >= 1 and <= 2);
+        foreach (uint weeklyId in new[] { 100003312u, 100003318u })
+        {
+            var weekly = MakeRun(weeklyId, 1, disableClear: true);
+            weekly = weekly with { Definition = weekly.Definition! with { MinimumLevel = 1 } };
+            Check.True(seonCatalog.Roll(weekly, 3, elite, true).IsEmpty);
+            var weeklyBoss = seonCatalog.Roll(weekly, 1, boss, false);
+            foreach (var r in weeklyBoss) LocalDungeonDropRules.ValidateReward(r);
+            Check.True(weeklyBoss.Single(r => r.Template?.TemplateId == dimMist.TemplateId).StackCount is >= 79 and <= 81);
+            Check.True(weeklyBoss.Single(r => r.Template?.TemplateId == refinedMist.TemplateId).StackCount is >= 10 and <= 12);
+        }
 
         var wcvBoss0 = seonCatalog.Roll(MakeRun(100003312u, 0, disableClear: true), 1, boss, false);
         Check.True(wcvBoss0.Single(r => r.Template?.TemplateId == dimMist.TemplateId).StackCount is >= 38 and <= 40);

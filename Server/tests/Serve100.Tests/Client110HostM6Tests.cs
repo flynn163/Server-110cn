@@ -20,8 +20,17 @@ public static class Client110HostM6Tests
     private const uint FateBoxTemplateId = 490023500u;
     private const uint FateRewardTemplateId = 490023498u;
 
-    public static IEnumerable<(string, Func<Task>)> Cases()
+    public static IEnumerable<(string, Func<Task>)> Cases(bool full = false)
     {
+        if (Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is { Length: > 0 } pvf &&
+            Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") is { Length: > 0 } profile)
+        {
+            yield return ("110CN C160 actual PVF Mist Batteries and Autumn tokens refresh list 45 on open, stack and replay",
+                () => CommonGiftProjection(pvf, profile, mysql: false));
+            if (full)
+                yield return ("110CN C160 MySQL Mist Batteries and Autumn tokens refresh list 45 on open, stack and replay",
+                    () => CommonGiftProjection(pvf, profile, mysql: true));
+        }
         yield return ("110CN Host M6 entry C120 projects N53/N413/N68/N66/N1755/N889/N938, 188B special containers, Battle Pass N1850/419B N1851/25B N1852 (no N2090) and C63 appends N53",
             EntryC120ProjectsWalletContractsSpecialContainersAndBattlePass);
         yield return ("110CN Host M6 cash buy C64 with festival multi-buy bonus emits ACK64(24+8*n) + N53 + N413 + N68 + N843(13B) + N1026(4B) + N851 + 188B bags",
@@ -562,8 +571,8 @@ public static class Client110HostM6Tests
         byte[] c1767Action2 = new byte[32];
         c1767Action2[13] = 2; // action = 2, [14..28] = 0
         var res1767 = await harness.DispatchAsync(Client110MallGiftPackets.BattlePassMissionOpcode, c1767Action2, seq: 70);
-        Check.Equal("Client110BattlePassMissionsRefreshed", res1767.Outcome);
-        Check.True(harness.LastCommand is LocalBattlePassMissionRefreshCommand { CountLogin: false });
+        Check.Equal("Client110BattlePassMissionClaimed", res1767.Outcome);
+        Check.True(harness.LastCommand is LocalBattlePassMissionClaimAllCommand);
 
         var ack1767 = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 1767);
         Check.Equal(17, ack1767.Body.Length);
@@ -577,11 +586,14 @@ public static class Client110HostM6Tests
 
         var n1851 = harness.Sent.Single(p => p.Class == 0 && p.Opcode == 1851);
         Check.Equal(419, n1851.Body.Length);
-        // Row 0 at offset 0x100: mission id=2, progress=1, complete=1, claimed=0
-        Check.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(n1851.Body.AsSpan(0x100, 2)));
-        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(n1851.Body.AsSpan(0x104, 4)));
-        Check.Equal((byte)1, n1851.Body[0x108]);
-        Check.Equal((byte)0, n1851.Body[0x109]);
+        // The first completed daily mission must already be claimed in the reply to action 2.
+        Check.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(n1851.Body.AsSpan(0, 2)));
+        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(n1851.Body.AsSpan(4, 4)));
+        Check.Equal((byte)1, n1851.Body[8]);
+        Check.Equal((byte)1, n1851.Body[9]);
+        // The repeat section starts at 0x100. Its last field is an Int32 count, not two flags.
+        Check.Equal((ushort)101, BinaryPrimitives.ReadUInt16LittleEndian(n1851.Body.AsSpan(0x100, 2)));
+        Check.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(n1851.Body.AsSpan(0x108, 4)));
         Check.Equal((byte)0, n1851.Body[0x1A2]); // weeklyBlocked=0 (1 < 3)
 
         var n1852 = harness.Sent.Single(p => p.Class == 0 && p.Opcode == 1852);
@@ -611,7 +623,9 @@ public static class Client110HostM6Tests
         c1772Padded[13] = 2;
         var res1772 = await harness.DispatchAsync(Client110MallGiftPackets.BattlePassSocialOpcode, c1772Padded, seq: 72);
         Check.Equal("Client110BattlePassSocialRead", res1772.Outcome);
-        Check.Equal(8, harness.Sent.Single(p => p.Class == 0 && p.Opcode == 1863).Body.Length);
+        Check.True(harness.LastCommand is Client110AttendanceEventsCommand
+            { Operation: Client110AttendanceOperation.BattlePassCommunity, Arg0: 2, Arg1: 0 });
+        Check.Bytes(new byte[8], harness.Sent.Single(p => p.Class == 0 && p.Opcode == 1863).Body);
         Check.Bytes([1], harness.Sent.Single(p => p.Class == 1 && p.Opcode == 1772).Body);
     }
 
@@ -740,6 +754,78 @@ public static class Client110HostM6Tests
             ArchivedEventReactivated: true);
     }
 
+    private sealed class GiftOwner : ICommandExecutor
+    {
+        public LocalCommerceExecutor Commerce { get; set; } = null!;
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+            => command is SeedCommand seed
+                ? ValueTask.FromResult(new CommandEffect("Seed", new SeedOutcome(seed.Account, seed.Assets)))
+                : Commerce.ExecuteAsync(command, context, token);
+    }
+
+    private static async Task CommonGiftProjection(string pvf, string profile, bool mysql)
+    {
+        bool previous = LocalFixedExpirationPolicy.DisableFixedExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations = true;
+            using var provider = new PvfResourceProvider(pvf, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
+            var catalog = new LocalCommerceCatalog(provider);
+            var items = new LocalPvfItemTemplates(provider);
+            (uint Box, uint Reward, uint Count)[] sources =
+                [(490714231, 490714282, 2), (490713666, 490713644, 200), (490713543, 490713643, 5)];
+            catalog.PrepareGiftBoxes(sources.Select(x => x.Box), items);
+            var owner = new GiftOwner();
+            await using var session = new GameSession(16, owner);
+            await using var fixture = mysql ? await QuestCinematicTests.Fixture.CreateMySql(session.Id)
+                : await QuestCinematicTests.Fixture.Create("110-common-gifts", session.Id);
+            owner.Commerce = new LocalCommerceExecutor(fixture.AssetsStore, catalog, items, new FoundationExecutor());
+            var grants = sources.Select(x => LocalGiftBoxRules.Grant(catalog.FindGiftBox(x.Box)!.Template, 2, DateTimeOffset.UtcNow));
+            var seeded = LocalAssetMutations.PlanChange(fixture.Account, fixture.Assets, [], grants.ToImmutableArray(), new());
+            using (var write = await fixture.AssetsStore.PrepareGameplayChangeAsync(fixture.Account, fixture.Assets,
+                       fixture.Account.Selected!, seeded, default))
+            {
+                write.Commit();
+                await session.SubmitAsync(new SeedCommand(write.ProposedAccount, write.ProposedAssets));
+            }
+            var sent = new List<WirePacket>();
+            var context = new RouteContext(session, (bytes, _) =>
+            {
+                sent.Add(PacketCodec.Decode(bytes, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+            var handler = Client110MallGiftModule.Routes([], catalog).Single(x => x.Key.Opcode == 160).Value;
+            ushort sequence = 10;
+            foreach (var source in sources)
+            for (uint opened = 1; opened <= 2; opened++)
+            {
+                var before = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+                var slot = before.Items.First(row => row.Template.TemplateId == source.Box).Slot;
+                var body = new PacketWriter(6).U16(slot).U32(1).Bytes();
+                var packet = new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 160, sequence++, false, body, body);
+                foreach (bool replay in new[] { false, true })
+                {
+                    sent.Clear();
+                    var result = await handler.HandleAsync(packet, context, default);
+                    Check.Equal(replay ? "Client110GiftBoxReplayed" : "Client110GiftBoxPackageOpened", result.Outcome);
+                    var after = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+                    var rows = after.Items.Where(x => x.Location == LocalItemRules.CommonInventoryLocation).OrderBy(x => x.Slot).ToArray();
+                    Check.Equal(opened * source.Count, rows.Single(x => x.Template.TemplateId == source.Reward).Count);
+                    Check.Equal(2L - opened, after.Items.Where(x => x.Template.TemplateId == source.Box).Sum(row => (long)row.Count));
+                    Check.True(!after.Items.Any(x => x.Location == 0 && x.Template.TemplateId == source.Reward));
+                    var ack = sent.FindIndex(p => p.Class == 1 && p.Opcode == 160);
+                    var common = sent.Where(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 45).ToArray();
+                    Check.True(common.Length == 1, $"C160 box {source.Box} committed {source.Reward} but sent {common.Length} common inventory notices");
+                    Check.True(ack >= 0 && sent.IndexOf(common[0]) > ack);
+                    Check.Bytes(Client110MallGiftPackets.PublicCargo188(rows.Select(LocalAssetsModule.ItemView).ToArray()), common[0].Body);
+                    var outcome = session.Snapshot.Get<LocalCommerceReplay>()!.Result;
+                    Check.Equal(source.Count, outcome.Grants.Single(g => g.Location == 45 && g.TemplateId == source.Reward).Granted);
+                }
+            }
+        }
+        finally { LocalFixedExpirationPolicy.DisableFixedExpirations = previous; }
+    }
+
     private sealed class Harness : IAsyncDisposable
     {
         private readonly GameSession _session;
@@ -776,7 +862,7 @@ public static class Client110HostM6Tests
             LocalBattlePassDefinition? battlePass = null,
             ILocalFateRewardBoxCatalog? fateRewards = null)
         {
-            var executor = new SyntheticExecutor();
+            var executor = new SyntheticExecutor(battlePass);
             var session = new GameSession(16, executor);
             Harness? holder = null;
 
@@ -1006,6 +1092,9 @@ public static class Client110HostM6Tests
             {
                 Schedule = LocalBattlePassSchedule.Permanent,
                 Missions = missionsBuilder.ToImmutable(),
+                DailyMissionRows = [Enumerable.Range(2, 6).ToImmutableArray()],
+                WeeklyMissionRows = [Enumerable.Range(101, 6).ToImmutableArray()],
+                SeasonMissionIds = Enumerable.Range(201, 30).ToImmutableArray(),
                 WeeklyMissionRewardLimit = 3
             };
         }
@@ -1049,7 +1138,7 @@ public static class Client110HostM6Tests
         public ImmutableArray<IModuleState> StateChanges => [Account, Assets];
     }
 
-    private sealed class SyntheticExecutor : ICommandExecutor
+    private sealed class SyntheticExecutor(LocalBattlePassDefinition? battlePass) : ICommandExecutor
     {
         public SessionCommand? LastCommand { get; private set; }
 
@@ -1243,6 +1332,14 @@ public static class Client110HostM6Tests
                     return ValueTask.FromResult(new CommandEffect("BattlePassRefresh",
                         new LocalBattlePassOutcome("MissionsRefreshed", account, assets)));
 
+                case LocalBattlePassMissionClaimAllCommand when battlePass is not null:
+                {
+                    var plan = LocalBattlePassMissionRules.PlanClaimAll(account, assets, battlePass, FixedNow);
+                    var (nextAcc, committed) = Advance(account with { Premium = plan.Assets.Premium }, plan.Assets, character);
+                    return ValueTask.FromResult(new CommandEffect("BattlePassClaimAll",
+                        new LocalBattlePassOutcome("MissionClaimed", nextAcc, committed)));
+                }
+
                 case LocalBattlePassClaimCommand claim:
                 {
                     byte[] bits = Convert.FromHexString(account.Premium.BattlePass.Claims);
@@ -1255,9 +1352,10 @@ public static class Client110HostM6Tests
                         new LocalBattlePassOutcome("Claimed", nextAcc, committed)));
                 }
 
-                case LocalBattlePassSocialReadCommand:
-                    return ValueTask.FromResult(new CommandEffect("BattlePassSocial",
-                        new LocalBattlePassOutcome("SocialRead", account, assets)));
+                case Client110AttendanceEventsCommand { Operation: Client110AttendanceOperation.BattlePassCommunity, Arg0: 2 }:
+                    return ValueTask.FromResult(new CommandEffect("Client110AttendanceEvents",
+                        new Client110AttendanceEventsOutcome(true, Client110AttendanceEventsState.Empty,
+                            Account: account, Before: assets, Assets: assets)));
 
                 default:
                     throw new InvalidOperationException("Unhandled synthetic command: " + command.GetType().Name);

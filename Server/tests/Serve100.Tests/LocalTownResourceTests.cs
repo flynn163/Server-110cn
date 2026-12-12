@@ -272,6 +272,9 @@ internal static partial class LocalTownResourceTests
         yield return ("NPC area move prepares role targets and native minimap arrivals without granting ordinary roads", NpcAreaMoves);
         yield return ("NPC area move isolates missing ambiguous conditional and unqualified destinations", NpcAreaMoveRefusals);
         yield return ("NPC area move honors quest visibility for both the source and the return destination", NpcAreaMoveVisibility);
+        if(!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DNF110_PVF_PATH"))
+            &&!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH")))
+            yield return ("110CN Dr Li NPC area move accepts both native destinations with their own area permissions", DrLiAreaMoves);
         foreach(var test in TownRouteCatalogTests.Cases()) yield return test;
         yield return ("Synthetic town resources: known edges native limits and room fallback without inferred collision", Boundaries);
         yield return ("Synthetic town resource parser rejects missing ambiguous conditional and truncated definitions", InvalidDefinitions);

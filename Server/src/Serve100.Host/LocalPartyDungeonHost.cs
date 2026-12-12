@@ -16,6 +16,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
         public CancellationTokenSource Cancellation {get;}=cancellation;
         public Task Work {get;set;}=Task.CompletedTask;
     }
+    private const string PartyRetreatNotice="需要队长带队撤退，请等待队长操作。";
+    private const string AdvancedRetreatNotice="当前处于高级地下城队伍中，请由队长带队撤退或返回等候区（如需单独离开可使用退队功能）。";
     private readonly object _gate=new();
     private readonly Dictionary<Guid,Deadline> _deadlines=[];
     private readonly HashSet<Deadline> _work=[];
@@ -47,6 +49,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
             return null;
         }
         bool admission=packet.Opcode is 15 or 16&&(active||world.RequiresSharedAdmission(source.Session.Id));
+        if(admission&&packet.Opcode==15&&await Client110DungeonModule.TryPrepareWeiyangSelectorAsync(packet,source,token) is {} reserved)
+            return reserved;
         if(active&&packet.Opcode is 13 or 14&&coordinator.ForSession(source.Session.Id) is {} ordinary&&LocalOperationHopeAdmission.IsOrdinaryPartyRun(ordinary.Run))
         {
             uint form=packet.Opcode==13?LocalPartyPackets.ReadLeave(packet.Body):0;
@@ -85,7 +89,7 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                 if(!isLeader&&multiMember&&semiRaid)
                 {
                     await source.SendAsync(Frame(1,72,packet.Sequence,Client110DungeonPackets.ExitRejected110(exit110.Option)),token);
-                    await source.SendAsync(Frame(0,488,0,LocalServerNoticePackets.Announcement("当前处于高级地下城队伍中，请由队长带队撤退或返回等候区（如需单独离开可使用退队功能）。")),token);
+                    await source.SendAsync(Frame(0,488,0,LocalServerNoticePackets.Announcement(AdvancedRetreatNotice)),token);
                     return new("LocalPartyDungeonExitDenied","Non-leader cannot retreat the whole semi-raid party");
                 }
                 retreatExitOption=exit110.Option;
@@ -146,7 +150,7 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
         var identity=LocalPartyIdentity.CaptureSelection(source.Session,source.ChannelId);
         if(identity is null)throw new LocalEntryLeaseException();
         SessionCommand command=(SessionCommand?)compass??(retreatExitOption is not null
-            ?new LocalDungeonReturnCommand()
+            ?new LocalDungeonReturnCommand {Client110Native=true}
             :packet.Opcode switch
             {
                 15=>new LocalDungeonSelectCommand(LocalDungeonPackets.ReadSelector(packet.Body)),
@@ -155,7 +159,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                 45=>Move(packet,source.Client110Bridge),
                 191=>Control(packet.Body),
                 132=>Return(packet.Body,true),
-                _=>Return(packet.Body,false)
+                42 when source.SharedMovieReturn is {} movie=>movie,
+                _=>Return(packet.Body,false,source.Client110Bridge)
             });
         if(packet.Opcode==45&&source.Client110Bridge&&coordinator.ForSession(source.Session.Id) is {} moveCohort)
         {
@@ -222,6 +227,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                     LocalDungeonRejection.OperationHopeCountUnavailable=>$"{name} 的代号：希望当日或本周入场次数已用完。",
                     LocalDungeonRejection.OperationHopeCountInvalid=>$"{name} 的代号：希望入场记录暂时无法校验。",
                     _ when result.Status=="AwaitingPartyRevival"=>"倒地后仍可随队过房。全队倒地且复活倒计时结束后，队伍才会一起回城。",
+                    _ when result.Status=="ExitDenied"=>PartyRetreatNotice,
+                    _ when result.Status=="MovieReturnDenied"=>"副本阶段已变化，本次过场已失效。",
                     _ when result.Status=="SelectorCancelDenied"=>"只有队长可以在选图时取消本次地下城选择。",
                     _ when compass is not null=>"未央入场失败，请确认队长持有组队司南，且全员已到入口并满足本阶玉荣力、任务和疲劳要求。",
                     _=>"当前无法共同进入或切换副本，请确认队长权限、全员位置、入场资格和网络连接。"
@@ -981,8 +988,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
     }
     private static SessionCommand Control(byte[] body)
     {var control=LocalDungeonPackets.ReadSceneControl(body);return new LocalDungeonSceneControlCommand(control.State,control.Kind);}
-    private static SessionCommand Return(byte[] body,bool selector)
-    {LocalEntryPackets.ReadEmptyRequest(body);return selector?new LocalDungeonSelectionReturnCommand():new LocalDungeonReturnCommand();}
+    private static SessionCommand Return(byte[] body,bool selector,bool client110=false)
+    {LocalEntryPackets.ReadEmptyRequest(body);return selector?new LocalDungeonSelectionReturnCommand():new LocalDungeonReturnCommand {Client110Native=client110};}
     private static bool TryParseMemberReason(string? reason,string prefix,out byte slot,out string name)
     {
         slot=0;name="";

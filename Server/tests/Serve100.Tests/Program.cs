@@ -14,6 +14,8 @@ internal static class Program
     {
         try
         {
+            if (args.Length > 0 && args[0] == "--audit-110cn-items")
+                return Client110ItemUsageAudit.Run(args);
             var options=TestOptions.Parse(args);string suite=options.Suite;bool evidenceSeen=options.EvidenceRoot!=null;
             if(evidenceSeen)ExternalFixtures=Path.GetFullPath(options.EvidenceRoot!);
             if(evidenceSeen && !Directory.Exists(ExternalFixtures))throw new DirectoryNotFoundException("Explicit external evidence directory is missing: "+ExternalFixtures);
@@ -64,7 +66,7 @@ internal static class Program
         .Concat(Group(nameof(Client110HostM4Tests),Client110HostM4Tests.Cases()))
         .Concat(Group(nameof(Client110HostM5Tests),Client110HostM5Tests.Cases()))
         .Concat(Group(nameof(Client110Wave5CodecTests),Client110Wave5CodecTests.Cases()))
-        .Concat(Group(nameof(Client110HostM6Tests),Client110HostM6Tests.Cases()))
+        .Concat(Group(nameof(Client110HostM6Tests),Client110HostM6Tests.Cases(suite == "full")))
         .Concat(Group(nameof(Client110HostM7Tests),Client110HostM7Tests.Cases()))
         .Concat(Group(nameof(Client110HostM8Tests),Client110HostM8Tests.Cases()))
         .Concat(Group(nameof(Client110NativePvfPhase3Tests),Client110NativePvfPhase3Tests.Cases()))
@@ -75,6 +77,8 @@ internal static class Program
         .Concat(Group(nameof(Client110HostSemiRaidTests),Client110HostSemiRaidTests.Cases()))
         .Concat(Group(nameof(Client110HostRaidTests),Client110HostRaidTests.Cases()))
 .Concat(Group(nameof(Client110MainlineQuestFixTests),Client110MainlineQuestFixTests.Cases()))
+                .Concat(Group(nameof(Client110MainlineAuditTests),Client110MainlineAuditTests.Cases()))
+                .Concat(suite=="full"?Group("Client110ArcherMainlineMySql",Client110MainlineAuditTests.ArcherMySqlCases()):[])
                 .Concat(Group(nameof(Client110QuestClearedProjectionTests),Client110QuestClearedProjectionTests.Cases()))
                 .Concat(Group(nameof(Client110QuestArrivalTests),Client110QuestArrivalTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(Client110QuestClearedProjectionTests),Client110QuestClearedProjectionTests.FullCases()):[])
@@ -104,6 +108,7 @@ internal static class Program
                 .Concat(Group(nameof(Client110SocialSuiteTests),Client110SocialSuiteTests.Cases()))
                 .Concat(Group(nameof(Client110ItemsAndGrowthTests),Client110ItemsAndGrowthTests.Cases()))
                 .Concat(Group(nameof(Client110EquipmentCraftTests),Client110EquipmentCraftTests.Cases()))
+                .Concat(suite=="full"?Group("Client110WorkshopMySql",Client110EquipmentCraftTests.WorkshopMySqlCases()):[])
                 .Concat(Group(nameof(Client110EquipmentBookTests),Client110EquipmentBookTests.Cases()))
                 .Concat(Group(nameof(LocalPartyTransportTests),LocalPartyTransportTests.Cases())).Concat(Group(nameof(LocalPartyWorldTests),LocalPartyWorldTests.Cases())).Concat(Group(nameof(LocalPartyProtocolTests),LocalPartyProtocolTests.Cases())).Concat(Group(nameof(LocalPartyTcpTests),LocalPartyTcpTests.Cases())).Concat(suite=="full"?Group(nameof(LocalPartyTcpTests),LocalPartyTcpTests.MySqlCases()):[]).Concat(Group(nameof(LocalPlayerTradeProtocolTests),LocalPlayerTradeProtocolTests.Cases())).Concat(Group(nameof(LocalPlayerTradeTests),LocalPlayerTradeTests.Cases())).Concat(Group(nameof(SessionCoordinationTests),SessionCoordinationTests.Cases())).Concat(Group(nameof(NpcPurchaseTests),NpcPurchaseTests.Cases())).Concat(suite=="full"?Group(nameof(NpcPurchaseTests),NpcPurchaseTests.FullCases()):[]).Concat(Group(nameof(SeriaExchangeTests),SeriaExchangeTests.Cases())).Concat(suite=="full"?Group(nameof(SeriaExchangeTests),SeriaExchangeTests.FullCases()):[]).Concat(Group(nameof(BuildIdentity),BuildIdentity.Cases())).Concat(Group(nameof(GoldExpansionTests),GoldExpansionTests.Cases())).Concat(Group(nameof(ArchitectureTests),ArchitectureTests.Cases())).Concat(Group(nameof(LocalProjectionGateTests),LocalProjectionGateTests.Cases())).Concat(Group(nameof(ProtocolTests),ProtocolTests.Cases())).Concat(Group(nameof(LifecycleTests),lifecycle)).Concat(Group(nameof(TcpTests),TcpTests.Cases())).Concat(Group(nameof(CounterTests),CounterTests.Cases(suite=="full"))).Concat(Group(nameof(LocalEntryTests),LocalEntryTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(LocalPlayerTradeTests),LocalPlayerTradeTests.FullCases()):[])
@@ -1041,6 +1046,14 @@ internal static class Program
                 // readiness deadline and process-tree cleanup. RaidCloudHostTests owns a 240-second
                 // cancellation/cleanup deadline; its outer wait must not abandon that child process.
                 int timeoutSeconds=test.Group is nameof(LocalEntryHostTests) or nameof(RaidCloudHostTests)?420:120;
+                if(test.Group==nameof(Client110MainlineAuditTests))timeoutSeconds=1200;
+                if(test.Group=="Client110ArcherMainlineMySql")timeoutSeconds=300;
+                // These cases each bootstrap and dispose two or three independent MySQL schemas.
+                if(test.Group=="FatigueItemMySql" && test.Name is FatigueItemTests.RollbackCase or FatigueItemTests.DailyUsesCase)
+                    timeoutSeconds=360;
+                // Each Storm Wrath case provisions and disposes six isolated MySQL schemas.
+                if(test.Group=="LocalDungeonSettlementMySql" && test.Name is LocalDungeonSettlementTests.StormWrathReturnCase or LocalDungeonSettlementTests.StormWrathMenuCase)
+                    timeoutSeconds=600;
                 if(test.Name==DungeonDropIntegrationTests.LargeHistoryEntryCase)timeoutSeconds=330;
                 if(test.Name==MySqlSchemaLifecycleTests.DdlPrefixesCase)
                     timeoutSeconds=checked((int)MySqlSchemaLifecycleTests.DdlPrefixesDeadline.TotalSeconds+30);

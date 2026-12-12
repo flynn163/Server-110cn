@@ -9,7 +9,11 @@ public sealed partial record LocalGameplayProfile
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public long CommunicatorUsedAt {get;init;}
 }
-public sealed record LocalCommunicatorTarget(string ItemHash,string SceneHash,LocalTownPoint Arrival);
+public sealed record LocalCommunicatorTarget(string ItemHash,string SceneHash,LocalTownPoint Arrival)
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? PreviousObjectiveHash {get;init;}
+}
 public sealed record LocalCommunicatorCommand(ushort Slot,byte List,uint Reserved,uint Action,uint Argument0,uint Argument1) : SessionCommand;
 public sealed record LocalCommunicatorPlan(LocalQuestDefinition Quest,LocalCommunicatorCommand Request,long UsedAt,
     LocalTownPoint Origin,LocalCharacter Character,LocalAssetsSnapshot Assets,ILocalTownRoutes Routes);
@@ -30,13 +34,17 @@ public static class LocalCommunicatorRules
     private sealed record Fact(ushort Character,ushort Quest,string QuestHash,string ItemHash,string SceneHash,
         Guid Instance,ushort Slot,LocalTownPoint Origin,LocalTownPoint Destination,long UsedAt);
     private static string Key(LocalQuestDefinition q)=>$"communicator:{q.Id}:{q.Hash}";
+    public static bool Client110UseOnly(LocalQuestDefinition q)
+        =>q.Client110Verified&&q.Id==QuestId&&q.ObjectiveType=="use item"&&q.Data.SequenceEqual([1,(int)ItemId,1]);
     public static bool Supported(LocalQuestDefinition q)=>q.Id==QuestId&&q.Kind==LocalQuestKind.UseItemAndMeetNpc
-        &&q.Subtype==1&&q.Grade=="epic"&&q.Data.SequenceEqual(new[]{1,(int)ItemId,1,100000198})
-        &&q.Materials.IsEmpty&&q.AwakeningAward is null&&q.UnsupportedReason is null
-        &&q.Required.Length==1&&q.Required[0].SequenceEqual(new ushort[]{12121})
+        &&q.Subtype==1&&q.Grade=="epic"&&q.Materials.IsEmpty&&q.AwakeningAward is null&&q.UnsupportedReason is null
+        &&q.Required.Length==1&&q.Required[0].SequenceEqual([Prerequisite(q)])
         &&q.CommunicatorTarget is {Arrival:{Town:76,Area:0,X:1783,Y:300,Direction:5}} target
         &&Hash(q.Hash)&&Hash(target.ItemHash)&&Hash(target.SceneHash)
-        &&q.NpcRangeTarget is {NpcId:100000198,Town:76,Area:0,X:1916,Y:292} npc&&Hash(npc.ResourceHash);
+        &&(Client110UseOnly(q)?target.PreviousObjectiveHash is {} previous&&Hash(previous)&&q.NpcRangeTarget is null:
+            q.Data.SequenceEqual([1,(int)ItemId,1,100000198])
+            &&q.NpcRangeTarget is {NpcId:100000198,Town:76,Area:0,X:1916,Y:292} npc&&Hash(npc.ResourceHash));
+    private static ushort Prerequisite(LocalQuestDefinition q)=>Client110UseOnly(q)?(ushort)13595:(ushort)12121;
     private static bool Hash(string value)=>value is {Length:64}&&value.All(Uri.IsHexDigit);
     public static bool ValidRequest(LocalCommunicatorCommand c)=>c.List==0&&c.Action is Action or Client110Action&&c.Reserved==0&&c.Argument0==0&&c.Argument1==0;
     public static void ValidateActive(LocalQuestDefinition q,LocalActiveQuest active)
@@ -44,7 +52,7 @@ public static class LocalCommunicatorRules
         if(!Supported(q)||active.ObjectiveHash!=q.Hash||active.Remaining.IsDefault||active.Remaining.Length!=1||active.Remaining[0]>1
             ||active.Answer is not null||active.UsedItemCount!=1-active.Remaining[0]||active.Receipts is null
             ||active.Receipts.Count!=(active.Remaining[0]==0?1:0)
-            ||active.Remaining[0]==0&&!active.Receipts.Contains(Key(q))||active.NpcMet&&active.Remaining[0]!=0)
+            ||active.Remaining[0]==0&&!active.Receipts.Contains(Key(q))||active.NpcMet&&(active.Remaining[0]!=0||Client110UseOnly(q)))
             throw new InvalidDataException("Communicator objective differs from its saved use fact");
     }
     public static void RequireUsed(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q,bool claimed=false)
@@ -60,7 +68,7 @@ public static class LocalCommunicatorRules
         }
         else if(c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)==0)throw new InvalidDataException("Communicator quest has no committed claim");
         _=Receipt(c,assets,q);
-        if(claimed)RequireClaim(c,assets,q);
+        if(claimed&&!HasPreviousClaim(c,assets,q))RequireClaim(c,assets,q);
     }
     private static Fact Receipt(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q)
     {
@@ -78,6 +86,25 @@ public static class LocalCommunicatorRules
             throw new InvalidDataException("Communicator receipt does not match this character and resource version");
         return fact;
     }
+    internal static bool HasPreviousClaim(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q)
+    {
+        string key="quest:"+q.Id;
+        if(!Client110UseOnly(q)||!Supported(q)||q.CommunicatorTarget?.PreviousObjectiveHash is not {} previous
+            ||c.Id!=assets.CharacterId||c.Revision!=assets.Revision||c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)!=1
+            ||c.Gameplay.Quests.Active.ContainsKey(q.Id)||!assets.Receipts.TryGetValue(key,out var receipt)
+            ||receipt.Key!=key||receipt.Revision<=0||receipt.Revision>assets.Revision
+            ||receipt.Input!=JsonSerializer.Serialize(new LocalQuestCompleteCommand(q.Id)))
+            return false;
+        try
+        {
+            return JsonSerializer.Deserialize<LocalQuestCompletionReceipt>(receipt.Result) is
+                {ObjectiveHash:var hash,QuestId:QuestId,QuestionAnswer:null,DungeonRunId:var run,
+                    ParentQuestId:0,TerminalQuestId:0} claim&&hash==previous&&run==Guid.Empty
+                    &&!claim.Rewards.IsDefault&&claim.Rewards.IsEmpty;
+        }
+        catch(JsonException){return false;}
+    }
+
     private static void RequireClaim(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q)
     {
         string key="quest:"+q.Id;
@@ -96,9 +123,10 @@ public static class LocalCommunicatorRules
     public static LocalCharacter Trigger(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q,byte trigger,
         byte increment,ILocalTownRoutes? towns)
     {
-        if(increment!=0||trigger is not (0x10 or 0x20))throw new InvalidDataException("Communicator requires native use/meet callbacks");
+        bool useOnly=Client110UseOnly(q);
+        if(increment!=0||trigger is not (0x10 or 0x20)&&!(useOnly&&trigger==0))throw new InvalidDataException("Communicator requires native use/meet callbacks");
         RequireUsed(c,assets,q);
-        if(trigger==0x10)return c; // Echo of the committed 507 event never creates use progress.
+        if(trigger==0x10||useOnly)return c; // Echo of the committed 507 event never creates use progress.
         RequireScene(c,q,towns);
         var active=c.Gameplay.Quests.Active[q.Id];
         return active.NpcMet?c:c with {Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with
@@ -106,13 +134,15 @@ public static class LocalCommunicatorRules
     }
     public static void RequireScene(LocalCharacter c,LocalQuestDefinition q,ILocalTownRoutes? towns)
     {
-        if(!Supported(q)||c.Level<93||c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12121)==0
+        if(!Supported(q)||c.Level<93||c.Gameplay.Quests.Cleared.GetValueOrDefault(Prerequisite(q))==0
             ||c.Town!=76||c.Area!=0||towns is null||!towns.AllowsPosition(c,LocalTownRules.Point(c))
             ||!towns.HasNpc(c,q.NpcRangeTarget!))throw new InvalidDataException("Communicator meeting requires the qualified airship NPC scene");
     }
     public static void RequireCompleted(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q,ILocalTownRoutes? towns)
     {
-        RequireUsed(c,assets,q);RequireScene(c,q,towns);
+        RequireUsed(c,assets,q);
+        if(Client110UseOnly(q))return;
+        RequireScene(c,q,towns);
         if(!c.Gameplay.Quests.Active[q.Id].NpcMet)throw new InvalidDataException("The captain has not been met after using the communicator");
     }
     public static LocalCommunicatorPlan Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalQuestDefinition q,
@@ -121,7 +151,7 @@ public static class LocalCommunicatorRules
         var c=account.Selected??throw new InvalidDataException("No selected communicator character");
         LocalAssetsRules.Validate(before,account);
         if(!Supported(q)||!ValidRequest(request)||account.Phase!=LocalEntryPhase.TownReady||c.Level<93||!c.Gameplay.Initialized
-            ||c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12121)==0||c.Town==76||towns.IsRoom(c.Town,c.Area)
+            ||c.Gameplay.Quests.Cleared.GetValueOrDefault(Prerequisite(q))==0||c.Town==76||towns.IsRoom(c.Town,c.Area)
             ||!towns.AllowsPosition(c,LocalTownRules.Point(c))||!towns.AllowsPosition(c,q.CommunicatorTarget!.Arrival))
             throw new InvalidDataException("Communicator origin, target or prerequisite is not qualified");
         return Build(account,before,q,request,now,towns);
@@ -130,19 +160,24 @@ public static class LocalCommunicatorRules
     {
         var c=account.Selected!;
         if(!Supported(q)||!ValidRequest(request)||!before.Current(account)||account.Phase!=LocalEntryPhase.TownReady
-            ||c.Level<93||!c.Gameplay.Initialized||c.Town==76||c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12121)==0
+            ||c.Level<93||!c.Gameplay.Initialized||c.Town==76||c.Gameplay.Quests.Cleared.GetValueOrDefault(Prerequisite(q))==0
             ||towns.IsRoom(c.Town,c.Area)||!towns.AllowsPosition(c,LocalTownRules.Point(c))
             ||!towns.AllowsPosition(c,q.CommunicatorTarget!.Arrival)||now<=0||c.Gameplay.CommunicatorUsedAt<0
             ||c.Gameplay.CommunicatorUsedAt!=0&&(now<c.Gameplay.CommunicatorUsedAt||now-c.Gameplay.CommunicatorUsedAt<3000))
             throw new InvalidDataException("Communicator active objective or cooldown is not ready");
         bool claimed=c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)!=0;
         var active=c.Gameplay.Quests.Active.GetValueOrDefault(q.Id);
-        if(claimed)RequireUsed(c,before,q,true);
-        else if(active is null)throw new InvalidDataException("Communicator quest is neither active nor completed");
-        else ValidateActive(q,active);
+        bool previousClaim=claimed&&HasPreviousClaim(c,before,q);
+        if(claimed&&(!previousClaim||before.Receipts.ContainsKey(Key(q))))RequireUsed(c,before,q,true);
+        if(!claimed)
+        {
+            if(active is null)throw new InvalidDataException("Communicator quest is neither active nor completed");
+            ValidateActive(q,active);
+        }
         var item=LocalItemRules.All(before).SingleOrDefault(i=>i.Location==request.List&&i.Slot==request.Slot);
         if(item is null||item.Template.TemplateId!=ItemId||item.Template.Kind!=LocalItemKind.Stackable
-            ||item.Template.ResourceHash!=q.CommunicatorTarget!.ItemHash||item.Template.MinimumLevel is not (93 or 96)||item.Count!=1
+            ||item.Template.ResourceHash!=q.CommunicatorTarget!.ItemHash||item.Template.MinimumLevel is not (93 or 96)
+            ||c.Level<item.Template.MinimumLevel||item.Count!=1
             ||item.Template.StackLimit!=1||item.Template.FirstBagSlot!=65||item.Template.LastBagSlot!=120||item.Template.UsableJobs!=ushort.MaxValue
             ||item.InstanceId==Guid.Empty||item.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000||item.Attributes.Locked)
             throw new InvalidDataException("Communicator slot does not contain its frozen usable item");
@@ -150,7 +185,7 @@ public static class LocalCommunicatorRules
         if(before.Receipts.ContainsKey(Key(q)))_=Receipt(c,before,q);
         else
         {
-            if(claimed||active!.Remaining[0]==0)throw new InvalidDataException("Communicator used objective has no receipt");
+            if(claimed&&!previousClaim||active?.Remaining[0]==0)throw new InvalidDataException("Communicator used objective has no receipt");
             receipt=new(Key(q),JsonSerializer.Serialize(new Fact(c.Id,q.Id,q.Hash,q.CommunicatorTarget.ItemHash,q.CommunicatorTarget.SceneHash,
                 item.InstanceId,item.Slot,LocalTownRules.Point(c),q.CommunicatorTarget.Arrival,now)),Result);
         }

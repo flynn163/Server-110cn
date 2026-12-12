@@ -299,6 +299,12 @@ public static class GameplayRoutes
                 cargoTransportCatalog110 is null ? null : ids => cargoTransportCatalog110.Prepare(ids)),
             "Client110CargoTransport");
         builder.Wrap(RouteTableBuilder.GameKey(Client110CargoTransportPackets.Opcode), LocalSessionProjectionGate.Serialize);
+        if (services.GetService<LocalClient110WorkshopCatalog>() is { } workshop110)
+        {
+            builder.AddRangeUnique(Client110RecipeEnchantModule.Routes(workshop110), "Client110RecipeEnchant");
+            builder.Wrap(RouteTableBuilder.GameKey(Client110RecipeEnchantPackets.RecipeOpcode), LocalSessionProjectionGate.Serialize);
+            builder.Wrap(RouteTableBuilder.GameKey(Client110RecipeEnchantPackets.PortableEnchantOpcode), LocalSessionProjectionGate.Serialize);
+        }
         foreach (var kvp in Client110ConsumablesModule.BuildCommandHandlers(services))
             builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110Consumables");
         if (services.GetService<LocalAuraEmblemMoveCatalog>() is { } auraEmblemMove110)
@@ -516,6 +522,9 @@ public static class GameplayRoutes
         builder.AddRangeUnique(
             Client110SocialModule.CommandRoutes(gmBridge110, parties110, guilds110, prepareGmItem110, bakalCoordinator110, raids110),
             "Client110Social");
+        builder.AddRangeUnique(LocalUniqueAvatarActionModule.Routes(), "Client110UniqueAvatarAction");
+        builder.WrapManyGame([19,1786],
+            inner => Client110SocialModule.WrapAvatarAppearance(inner, parties110, bakalCoordinator110, raids110));
         builder.WrapManyGame(
             Client110SocialModule.NonEntryVisibilityOpcodes,
             inner => Client110SocialModule.WrapVisibility(inner, parties110, bakalCoordinator110, raids110));

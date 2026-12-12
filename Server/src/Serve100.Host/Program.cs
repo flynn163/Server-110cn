@@ -23,6 +23,7 @@ public static partial class Program
         EventHandler<UnobservedTaskExceptionEventArgs>? unobservedHandler=null;
         try
         {
+            if(args.FirstOrDefault()=="--export-client110-routes")return await ExportClient110RoutesAsync(args);
             if(args.Contains("--raid-resources",StringComparer.Ordinal))return RaidResourceCommand.Run(args);
             if(args.Contains("--initialize-cloud-database",StringComparer.Ordinal)||args.Contains("--upgrade-cloud-database",StringComparer.Ordinal)
                 ||args.Contains("--upgrade-local-database",StringComparer.Ordinal))

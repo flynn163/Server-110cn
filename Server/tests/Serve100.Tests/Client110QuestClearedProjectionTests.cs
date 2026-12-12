@@ -19,6 +19,65 @@ internal static class Client110QuestClearedProjectionTests
     public static IEnumerable<(string, Func<Task>)> FullCases()
     {
         yield return ("110CN actual PVF Q3155 observed branch remains acceptable through common and return-town projection", ActualSeriaBranch);
+        yield return ("110CN GaeBolg introduction MySQL completion persists the real channel88 flag across reentry", GaeBolgIntroductionMySql);
+    }
+
+    private static async Task GaeBolgIntroductionMySql()
+    {
+        LocalQuestDefinition Reach(ushort id,ushort prerequisite,string grade,int[] target)=>Quest(id,grade) with
+        {
+            Kind=LocalQuestKind.ReachRange,Subtype=1,Data=target.ToImmutableArray(),MinimumLevel=110,
+            Required=[[prerequisite]]
+        };
+        // Independent vectors match the actual 110CN objective and prerequisite tuples.
+        var ending=Reach(21092,21091,"epic",[6,3,699,220,1500,130]);
+        var first=Reach(21244,21092,"side",[139,0,0,0,2000,1000]);
+        var second=Reach(21245,21244,"side",[176,1,0,0,1000,750]);
+        var catalog=new Catalog([Quest(21091,"epic"),ending,first,second]);
+        await using var f=await QuestCinematicTests.Fixture.CreateMySql(catalog:catalog);
+        var executor=new LocalQuestsExecutor(f.AssetsStore,catalog,new GaeBolgProgression(),_=>null,new FoundationExecutor());
+        await f.Save(f.Account.Selected! with {Level=110,Gameplay=f.Account.Selected.Gameplay with
+            {Quests=LocalQuestState.Empty with {Cleared=ImmutableDictionary<ushort,byte>.Empty.Add(21091,1)}}});
+        Check.True(!Client110QuestsCommerceModule.BuildAvailableQuestIds(f.Account.Selected!,catalog).Contains((ushort)21244));
+        Check.True(!Client110QuestsCommerceModule.BuildClearedQuestIds(f.Account.Selected!,true,catalog).Contains(21245u));
+        await f.Reject(new LocalQuestAcceptCommand(21244));
+        foreach(var (quest,town,area,x,y) in new[]{(ending,(ushort)6,(byte)3,(ushort)700,(ushort)250),
+            (first,(ushort)139,(byte)0,(ushort)500,(ushort)250),(second,(ushort)176,(byte)1,(ushort)500,(ushort)250)})
+        {
+            await f.Position(town,area,x,y);
+            await f.Apply(new LocalQuestAcceptCommand(quest.Id),LocalGameplayStatus.Accepted);
+            Check.True(LocalQuestTownRange.HasArrival(f.Account.Selected!.Gameplay.Quests.Active[quest.Id],quest));
+            Check.True(!Client110QuestsCommerceModule.BuildClearedQuestIds(f.Account.Selected,true,catalog).Contains((uint)quest.Id));
+            var completion=await executor.ExecuteAsync(new LocalQuestCompleteCommand(quest.Id),f.Context(),default);
+            using(var write=completion.Prepared)
+            {
+                Check.True(write?.Commit() is null);
+                var outcome=(LocalGameplayOutcome)(write?.Success??completion).Outcome!;
+                Check.True(outcome.Result==LocalGameplayStatus.Completed,$"Q{quest.Id}: {outcome.Result}: {outcome.Reason}");
+                if(outcome.Apply){f.Account=outcome.Account;f.Assets=outcome.Assets!;f.Replay=outcome.QuestReplay??f.Replay;}
+            }
+            Check.Equal((byte)1,f.Account.Selected!.Gameplay.Quests.Cleared.GetValueOrDefault(quest.Id));
+            Check.True(f.Assets.Receipts.ContainsKey("quest:"+quest.Id));
+        }
+        var completed=f.Assets;
+        await f.Reconnect(Guid.NewGuid());
+        Check.True(LocalItemRules.SameAssets(completed with {Owner=f.Assets.Owner,Epoch=f.Assets.Epoch},f.Assets));
+        using(var select=await f.EntryStore.PrepareSaveAsync(f.Account,f.Account with {Phase=LocalEntryPhase.Selected},false,default))
+        {select.Commit();f.Account=select.Proposed;}
+        Check.True(LocalSpecialChannelRules.Eligible(LocalSpecialChannelRules.Find(88)!,f.Account.Selected!));
+        var cleared=Client110QuestsCommerceModule.BuildClearedQuestIds(f.Account.Selected!,true,catalog);
+        Check.True(cleared.Contains(21245u));
+        byte[] packet=Client110QuestPackets.ClearedQuests(cleared);
+        uint count=BinaryPrimitives.ReadUInt32LittleEndian(packet);
+        Check.True(Enumerable.Range(0,(int)count).Any(i=>BinaryPrimitives.ReadUInt32LittleEndian(packet.AsSpan(4+i*4))==21245u));
+    }
+
+    private sealed class GaeBolgProgression:ILocalProgressionCatalog
+    {
+        public byte EffectiveMaxLevel=>110;
+        public long ThresholdForNext(byte level)=>level*100;
+        public ushort SkillPointsAtLevel(byte level)=>13;
+        public LocalCharacterStats Growth(byte job,byte level,byte grow,LocalCharacterStats saved)=>saved;
     }
 
     private static LocalCharacter Actor() => new(3, 0, "QuestProjection", 16, 15, 1, 0,

@@ -22,6 +22,12 @@ internal static class Client110CloudAuditBatch1Tests
             SettlementMaterialConsumeSilencedWithoutDebitAsync);
         yield return ("A7 C943 and C585 unknown subtypes observe quietly on 110CN without altering 100CN behavior",
             Client110ReportNoiseReductionPreserves100BehaviorAsync);
+        yield return ("Cloud log audit C2055 routine acknowledgements retain the native response while failures remain visible",
+            ReturnMissionSuccessfulDiagnostics);
+        yield return ("Cloud log audit C18 discard records an error only for failed operations",
+            DiscardOutcomeDiagnostics);
+        yield return ("Cloud log audit channel69 C15 acknowledges the Weiyang return handshake without admitting a dungeon",
+            WeiyangC15AfterReturn);
     }
 
     public static IEnumerable<(string Name, Func<Task> Run)> MySqlCases()
@@ -347,6 +353,142 @@ internal static class Client110CloudAuditBatch1Tests
         Check.True(InvokeIsQuiet(585, "DispatchCompleted", "{\"Result\":\"LocalClientReportObserved\",\"Reason\":\"SecurityStatus\",\"QueuedPackets\":0}"));
         Check.True(!InvokeIsQuiet(943, "DispatchCompleted", "{\"Result\":\"LocalClientFeatureUnavailable\",\"Reason\":\"IgaVersion business is not implemented\",\"QueuedPackets\":1}"));
         Check.True(!InvokeIsQuiet(585, "DispatchCompleted", "{\"Result\":\"LocalClientReportUnavailable\",\"Reason\":\"SecurityStatus subtype is not implemented\",\"QueuedPackets\":0}"));
+    }
+
+    private static Task ReturnMissionSuccessfulDiagnostics()
+    {
+        const string acknowledged = "Client110ReturnChnMissionAcknowledged";
+        const string rejected = "Client110ReturnChnMissionRejected";
+        Check.True(InvokeIsQuiet(2055, acknowledged, "op=1; mission=5; count=1"));
+        Check.True(InvokeIsQuiet(2055, "DispatchCompleted", acknowledged));
+        Check.True(!InvokeIsQuiet(2055, rejected, "len=24"));
+        Check.True(!InvokeIsQuiet(2055, "DispatchCompleted", rejected));
+        return Task.CompletedTask;
+    }
+
+    private static async Task DiscardOutcomeDiagnostics()
+    {
+        var executor = new DiscardOutcomeProbe();
+        await using var session = new GameSession(8, new SeedAndDelegateExecutor(executor));
+        var character = ReadyCharacter(50, "DiscardAudit");
+        var account = new LocalAccountSnapshot("cloud:50", session.Id, 1, LocalEntryPhase.TownReady, [character], character);
+        var assets = new LocalAssetsSnapshot(session.Id, 1, character.Id, character.Revision, []);
+        await session.SubmitAsync(new Seed(account, assets));
+
+        var handler = Client110AssetsSkillsModule.Routes([]).Single(r => r.Key.Opcode == 18).Value;
+        var sent = new List<WirePacket>();
+        var diagnostics = new List<string>();
+        var context = new RouteContext(session, (raw, _) =>
+        {
+            sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, detail) =>
+        {
+            diagnostics.Add(detail!);
+            return ValueTask.CompletedTask;
+        }) { Client110Bridge = true };
+        byte[] request = Convert.FromHexString("1200000010001A0C0801102B18CFD5E9BE012001200000");
+        Check.Equal("Client110DiscardInventoryDiscarded",
+            (await handler.HandleAsync(GamePacket(18, request), context, default)).Outcome);
+        using (var success = JsonDocument.Parse(diagnostics.Single()))
+            Check.Equal(JsonValueKind.Null, success.RootElement.GetProperty("Error").ValueKind);
+        Check.Equal((byte)1, sent.Single(frame => frame is { Class: 1, Opcode: 18 }).Body[0]);
+
+        executor.Status = LocalCommerceStatus.Rejected;
+        sent.Clear();
+        diagnostics.Clear();
+        Check.Equal("Client110DiscardRejected",
+            (await handler.HandleAsync(GamePacket(18, request), context, default)).Outcome);
+        using (var failure = JsonDocument.Parse(diagnostics.Single()))
+            Check.Equal(4, failure.RootElement.GetProperty("Error").GetInt32());
+        Check.Bytes(LocalInventoryDiscardPackets.Rejected(), sent.Single(frame => frame is { Class: 1, Opcode: 18 }).Body);
+    }
+
+    private sealed class DiscardOutcomeProbe : ICommandExecutor
+    {
+        public LocalCommerceStatus Status { get; set; } = LocalCommerceStatus.InventoryDiscarded;
+
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+        {
+            Check.True(command is LocalInventoryDiscardCommand);
+            var account = context.Snapshot.Get<LocalAccountSnapshot>()!;
+            var assets = context.Snapshot.Get<LocalAssetsSnapshot>()!;
+            return ValueTask.FromResult(new CommandEffect("LocalCommerce",
+                new LocalCommerceOutcome(Status, account, assets,
+                    Reason: Status == LocalCommerceStatus.Rejected ? "Inventory discard source is absent" : null)));
+        }
+    }
+
+    private static async Task WeiyangC15AfterReturn()
+    {
+        var store = new LocalPartyDungeonCoordinatorTests.MemoryStore();
+        var executor = new LocalDungeonExecutor(store, new LocalPartyDungeonCoordinatorTests.Towns(),
+            new LocalPartyDungeonCoordinatorTests.DungeonCatalog(), new FoundationExecutor());
+        await using var session = new GameSession(8, new SeedAndDelegateExecutor(executor));
+        var character = ReadyCharacter(51, "WeiyangAudit") with { Stats = new LocalEntryTests.SyntheticTemplates().Get(0)!.Stats };
+        var account = new LocalAccountSnapshot("cloud:51", session.Id, 1, LocalEntryPhase.Selected, [character], character);
+        var assets = new LocalAssetsSnapshot(session.Id, 1, character.Id, character.Revision, []);
+        store.Accounts[account.Account] = new(account, assets);
+        var channel = new LocalChannelState(LocalChannelKind.SpecialLobby, true, new(126, 2, 400, 260, 5))
+            { SpecialChannelId = 69, PendingPlacement = true };
+        var recovery = new LocalTownRecovery(session.Id, account.Epoch, character.Id, Guid.NewGuid())
+            { CommittedDungeonReturn = true, WeiyangChannel = true };
+        await session.SubmitAsync(new Seed(account, assets, [channel, recovery, LocalDungeonState.Empty]));
+
+        var routes = Client110DungeonModule.Routes([]).ToDictionary(r => r.Key.Opcode, r => r.Value);
+        var sent = new List<WirePacket>();
+        var context = new RouteContext(session, (raw, _) =>
+        {
+            sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true, ChannelId = 69 };
+        async Task Select(byte[] request, RouteContext routeContext, byte[] expected, LocalDungeonState? expectedRun = null)
+        {
+            sent.Clear();
+            var answer = await routes[15].HandleAsync(GamePacket(15, request), routeContext, default);
+            Check.Equal(expected[0] == 1 ? "LocalDungeonSelectorAcknowledged" : "LocalDungeonRejected", answer.Outcome);
+            var ack = sent.Single();
+            Check.Equal((byte)1, ack.Class);
+            Check.Equal((ushort)15, ack.Opcode);
+            Check.Bytes(expected, ack.Body);
+            Check.Equal(expectedRun ?? LocalDungeonState.Empty, session.Snapshot.Get<LocalDungeonState>());
+        }
+
+        await Select(new byte[4], context, [1]);
+        await Select(new byte[4], context, [1]);
+        await Select([42, 0, 0, 0], context, [0, 4, 0]);
+        await Select([255, 255, 255, 255], context, [0, 4, 0]);
+        await Select(new byte[4], context with { Client110Bridge = false }, [0, 4, 0]);
+        Check.Equal(recovery, session.Snapshot.Get<LocalTownRecovery>());
+        Check.Equal(channel, session.Snapshot.Get<LocalChannelState>());
+
+        await session.SubmitAsync(new Seed(account, assets, [channel, LocalTownRecovery.Empty]));
+        await Select(new byte[4], context, [0, 4, 0]);
+        await session.SubmitAsync(new Seed(account, assets, [channel with { PendingPlacement = false }]));
+        await Select(new byte[4], context, [1]);
+        await Select(new byte[4], context with { ChannelId = 82 }, [0, 4, 0]);
+
+        var ordinary = account with { Phase = LocalEntryPhase.TownReady };
+        store.Accounts[ordinary.Account] = new(ordinary, assets);
+        var definition = new LocalPartyDungeonCoordinatorTests.DungeonCatalog().Definition;
+        var loading = new LocalDungeonState(session.Id, ordinary.Epoch, character.Id,
+            LocalDungeonPhase.Loading, 1, [definition.Id], definition)
+        {
+            RunId = Guid.NewGuid(),
+            RequestedDungeon = definition.Id,
+            Room = definition.Start
+        };
+        var town = new LocalChannelState(LocalChannelKind.Town, true);
+        var ordinaryContext = context with { ChannelId = 11 };
+        await session.SubmitAsync(new Seed(ordinary, assets, [town, loading]));
+        await Select([42, 0, 0, 0], ordinaryContext, [1], loading);
+        await Select([43, 0, 0, 0], ordinaryContext, [0, 4, 0], loading);
+        await Select([42, 0, 0, 0], ordinaryContext with { Client110Bridge = false }, [0, 4, 0], loading);
+        var ready = loading with { Phase = LocalDungeonPhase.Ready };
+        await session.SubmitAsync(new Seed(ordinary, assets, [ready]));
+        await Select([42, 0, 0, 0], ordinaryContext, [0, 4, 0], ready);
+        Check.Equal(0, store.Prepares);
+        Check.Equal(0, store.Commits);
     }
 
     private static bool InvokeIsQuiet(ushort? op, string outcome, string? detail)

@@ -1,4 +1,6 @@
+using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Text.Json;
 using Serve100.Game;
 using Serve100.Host;
 using Serve100.Protocol;
@@ -10,6 +12,7 @@ internal static class LocalAncientHeroLuckyBoxHostTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Ancient hero lucky box host committed inventories precede result and failure has notice",Opening);
+        yield return("Danjin C2039 source failures refresh the exact slot before the failure response",DanjinSourceRefresh);
         yield return("Ancient hero lucky box window C1831 immediately projects the authoritative gauge",WindowGauge);
         yield return("Ancient hero lucky box does not send gauge on town heartbeat and still refreshes when opened",FinishAndHeartbeat);
         yield return("Ancient hero lucky box window drops a queued gauge for a retired selection",WindowSelectionFence);
@@ -21,6 +24,7 @@ internal static class LocalAncientHeroLuckyBoxHostTests
     {
         public LocalAncientHeroLuckyBoxStatus Status=LocalAncientHeroLuckyBoxStatus.Opened;
         public string? Reason;
+        public LocalLuckyBoxSourceRejection? SourceRejection;
         public int Opens,Reads;
         public LocalAssetsSnapshot? StoredAssets;
         public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
@@ -38,7 +42,7 @@ internal static class LocalAncientHeroLuckyBoxHostTests
             if(command is not LocalAncientHeroLuckyBoxOpenCommand)throw new InvalidOperationException("Unexpected host command");
             Opens++;
             return ValueTask.FromResult(new CommandEffect("LocalAncientHeroLuckyBox",new LocalAncientHeroLuckyBoxOutcome(Status,
-                account,context.Snapshot.Get<LocalAssetsSnapshot>(),[new(1,1,490709560,2,0,0)],Reason)));
+                account,context.Snapshot.Get<LocalAssetsSnapshot>(),[new(1,1,490709560,2,0,0)],Reason){SourceRejection=SourceRejection}));
         }
     }
     private static WirePacket Packet(ushort opcode,byte[] body)=>PacketCodec.Decode(
@@ -82,6 +86,74 @@ internal static class LocalAncientHeroLuckyBoxHostTests
         Check.Bytes([0,0,0],frames.Single(x=>x.Class==1).Body);
         executor.Status=LocalAncientHeroLuckyBoxStatus.LeaseLost;frames.Clear();
         await Check.ThrowsAsync<ProtocolException>(async()=>await handler.HandleAsync(request,context,default));Check.Equal(0,frames.Count);
+    }
+
+    private static async Task DanjinSourceRefresh()
+    {
+        const ushort sourceSlot=92;
+        const uint jarId=490711263;
+        var executor=new Executor
+        {
+            Status=LocalAncientHeroLuckyBoxStatus.Rejected,
+            Reason="Lucky-box source quantity is below requested count",
+            SourceRejection=new(LocalLuckyBoxSourceIssue.InsufficientQuantity,6)
+        };
+        await using var owner=new GameSession(8,executor);
+        var seed=TownSeed(owner.Id,0);
+        var jar=new LocalItemAsset(Guid.NewGuid(),LocalAncientHeroLuckyBoxTests.Template(jarId),6,0,sourceSlot,
+            new(0,0),new byte[119].ToImmutableArray(),[]);
+        var common=jar with {InstanceId=Guid.NewGuid(),Location=LocalItemRules.CommonInventoryLocation,Slot=0};
+        seed=seed with {Assets=seed.Assets with {Items=[common]}};
+        await owner.SubmitAsync(seed with {Assets=seed.Assets with {Items=[jar,common]}});
+        var sent=new List<WirePacket>();
+        string? recorded=null;
+        var context=new RouteContext(owner,(raw,_) =>
+        {
+            sent.Add(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        },(_,detail) => {recorded=detail;return ValueTask.CompletedTask;}) {Client110Bridge=true};
+        var handler=LocalAncientHeroLuckyBoxModule.Routes([]).Single(r=>r.Key.Opcode==2039).Value;
+        var packet=Packet(2039,new PacketWriter(20).Raw(new byte[13]).U8(1).U16(sourceSlot).U32(jarId).Bytes());
+
+        async Task<byte[]> Rejected(string notice,bool replaced=false)
+        {
+            sent.Clear();
+            Check.Equal("LocalAncientHeroLuckyBoxRejected",(await handler.HandleAsync(packet,context,default)).Outcome);
+            ushort[] opcodes=replaced?[14,14,2039,488]:[14,2039,488];
+            Check.True(sent.Select(p=>p.Opcode).SequenceEqual(opcodes));
+            Check.Bytes([0,0,0],sent[^2].Body);
+            Check.Bytes(LocalServerNoticePackets.Announcement("土罐的袖珍罐开启失败："+notice),sent[^1].Body);
+            byte[] body=sent[^3].Body;
+            Check.Equal(3+Client110AssetsPackets.ItemRowBytes,body.Length);
+            Check.Equal((ushort)1,BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(1)));
+            Check.Equal(sourceSlot,BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(3)));
+            return body;
+        }
+
+        var stock=await Rejected("所选格只有 6 个，本次开启需要 10 个。");
+        Check.Equal(jarId,BinaryPrimitives.ReadUInt32LittleEndian(stock.AsSpan(5)));
+        Check.Equal(6u,BinaryPrimitives.ReadUInt32LittleEndian(stock.AsSpan(9)));
+        using(var diagnostics=JsonDocument.Parse(recorded!))
+        {
+            Check.Equal("InsufficientQuantity",diagnostics.RootElement.GetProperty("SourceIssue").GetString());
+            Check.Equal(6,diagnostics.RootElement.GetProperty("SourceCount").GetInt32());
+            Check.Equal(10,diagnostics.RootElement.GetProperty("RequestedCount").GetInt32());
+        }
+
+        await owner.SubmitAsync(seed);
+        executor.Reason="Lucky-box source is absent";
+        executor.SourceRejection=new(LocalLuckyBoxSourceIssue.Missing,0);
+        var empty=await Rejected("所选背包格已空，请重新选择土罐的袖珍罐。");
+        Check.Equal(uint.MaxValue,BinaryPrimitives.ReadUInt32LittleEndian(empty.AsSpan(5)));
+
+        const uint replacementId=123;
+        var replacement=jar with {Template=LocalAncientHeroLuckyBoxTests.Template(replacementId)};
+        await owner.SubmitAsync(seed with {Assets=seed.Assets with {Items=[replacement,common]}});
+        executor.Reason="Lucky-box source template changed";
+        executor.SourceRejection=new(LocalLuckyBoxSourceIssue.Changed,null);
+        var replaced=await Rejected("所选背包格的物品已变化，请重新选择土罐的袖珍罐。",replaced:true);
+        Check.Equal(uint.MaxValue,BinaryPrimitives.ReadUInt32LittleEndian(sent[0].Body.AsSpan(5)));
+        Check.Equal(replacementId,BinaryPrimitives.ReadUInt32LittleEndian(replaced.AsSpan(5)));
     }
 
     private static async Task WindowGauge()

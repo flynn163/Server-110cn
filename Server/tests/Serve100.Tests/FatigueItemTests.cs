@@ -17,14 +17,16 @@ internal static class FatigueItemTests
         yield return("Fatigue resources finite add-fatigue lifecycle and purchase metadata never create a daily use limit",Resources);
         yield return("Fatigue monthly source without use count prepares complete unlimited definition",MonthlyUnlimitedResource);
     }
+    internal const string RollbackCase="Fatigue item cancellation rollback discarded prepare and uncertain COMMIT preserve durable facts";
+    internal const string DailyUsesCase="Fatigue item daily count persists with debit rejects replay bypass and resets at06";
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
         yield return("Online fatigue refresh at 06 persists once and keeps same-day spending across reconnect",DailyRefresh);
         yield return("Weiyang confirmed channel fatigue use retains saved town and rejects loading recovery and active runs",WeiyangChannel);
         yield return("Fatigue item native fixed156 exact boundary daily rollover level scene and source qualification",Rules);
         yield return("Fatigue item MySQL source debit fatigue shared cooldown immediate replay reconnect and final source",Lifecycle);
-        yield return("Fatigue item cancellation rollback discarded prepare and uncertain COMMIT preserve durable facts",Failures);
-        yield return("Fatigue item daily count persists with debit rejects replay bypass and resets at06",DailyUses);
+        yield return(RollbackCase,Failures);
+        yield return(DailyUsesCase,DailyUses);
         yield return("Fatigue unlimited resource refresh preserves old source count and ignores retired cooldown",UnlimitedSourceRefresh);
         yield return("Fatigue refreshed daily source preserves discard and expiry retirement with its original UID",RefreshedSourceRetirement);
         yield return("Fatigue item allows use after selector-only C132 teardown without C35 and rejects dungeon recovery",SelectorOnlyRecovery);

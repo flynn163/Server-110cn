@@ -600,6 +600,11 @@ public static class Client110EntryPackets
             BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0PartyFrameOffset, 4), character.PartyFrameId);
         if (character.WeaponSkinId != 0)
             BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0WeaponSkinOffset, 4), character.WeaponSkinId);
+        // 0x4307823/0x4307845 -> userInfo+0x527/0x528. Kind 0 is a real set, -1 means absent.
+        if (character.UniqueAvatarAction is { Action: < 1 or > 3 } or { Kind: > 42 })
+            throw new ProtocolException("Invalid 110CN unique avatar state");
+        raw[0x7a] = character.UniqueAvatarAction?.Action ?? 0;
+        raw[0x7b] = character.UniqueAvatarAction?.Kind ?? byte.MaxValue;
         BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0FameOffset, 4), character.Fame);
 
         var worn = Equipment(character);

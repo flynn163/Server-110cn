@@ -212,6 +212,8 @@ internal static class PvfPreparationCacheTests
             BeginDone=t0+freq/1000*2,
             LockDone=t0+freq/1000*3,
             ReadDone=t0+freq/1000*8,
+            AssetPlanDone=t0+freq/1000*14,
+            AssetIdentityDone=t0+freq/1000*25,
             ValidateDone=t0+freq/1000*28,
             ReceiptDone=t0+freq/1000*528,
             WriteDone=t0+freq/1000*548,
@@ -226,6 +228,7 @@ internal static class PvfPreparationCacheTests
         Check.True(detail.Contains("char=49",StringComparison.Ordinal),detail);
         Check.True(detail.Contains("fast=1 sel=1 scope=full",StringComparison.Ordinal),detail);
         Check.True(detail.Contains("rcpt=7080(+1) gp=144229B",StringComparison.Ordinal),detail);
+        Check.True(detail.Contains("val=20ms val_plan=6ms val_identity=11ms val_position=3ms",StringComparison.Ordinal),detail);
         Check.True(detail.Contains("rcpt_w=500ms",StringComparison.Ordinal),detail);
         Check.True(detail.Contains("commit=6ms",StringComparison.Ordinal),detail);
         return Task.CompletedTask;

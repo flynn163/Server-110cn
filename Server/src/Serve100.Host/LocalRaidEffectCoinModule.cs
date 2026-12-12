@@ -17,6 +17,8 @@ internal sealed class LocalRaidEffectCoinModule:IFrameHandler
         await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,251,packet.Sequence,ack),token);
         if(outcome.Used)
         {
+            if(request.Item==LocalRaidEffectCoinExecutor.DuskyIslandFirecracker&&outcome.Assets is {} assets)
+                await Client110FestivalItemsModule.SendOrdinaryBag188Async(context,packet.Sequence,assets,token);
             ushort character=outcome.Account.Selected!.Id;
             var effect=LocalRaidEffectCoinPackets.Shared(character,request.Item,outcome.Effect);
             await LocalChatModule.SendAreaEffect(context,character,PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,219,0,effect),token);

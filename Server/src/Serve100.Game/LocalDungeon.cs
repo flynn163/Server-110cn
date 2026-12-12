@@ -549,6 +549,8 @@ public sealed record LocalDungeonOutcome(LocalDungeonStatus Result, LocalAccount
 public sealed record LocalDungeonSelectCommand(uint Target) : SessionCommand
 {
     public bool DirectMoveReplaceActive { get; init; }
+    public bool Client110Native { get; init; }
+    public bool Client110WeiyangLobby { get; init; }
     [JsonIgnore] public LocalDungeonState? ExpectedPriorRun { get; init; }
 }
 public sealed record LocalOperationHopeSelectCommand : SessionCommand;
@@ -1079,11 +1081,24 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
         if(loading && command is LocalTownSyncCommand)return Result(LocalDungeonStatus.Sync,run);
         if(loading && command is LocalPositionCommand or LocalMotionCommand)
             return new("LocalDungeonMotion",new LocalEntryOutcome(LocalEntryStatus.DungeonMotionObserved,account));
-        var client110Special=context.Snapshot.Get<LocalChannelState>() is {Kind:LocalChannelKind.SpecialLobby,Ready:true,PendingPlacement:false,Position:{}} specialState
+        var channel=context.Snapshot.Get<LocalChannelState>();
+        var recovery=context.Snapshot.Get<LocalTownRecovery>();
+        bool pendingRecovery=recovery?.Current(account)==true;
+        // The native Weiyang selector can arrive immediately after the C72 return.
+        // Acknowledge the UI request while leaving placement and C1782 admission intact.
+        if(command is LocalDungeonSelectCommand {Client110WeiyangLobby:true,Target:0}
+            &&run==LocalDungeonState.Empty
+            &&channel is {Position:{} weiyangPoint}
+            &&LocalWeiyangEntryScene.ChannelEntrance(weiyangPoint)
+            &&LocalWeiyangEntryScene.PartyLobby(account,channel,requirePlacement:false)
+            &&(!pendingRecovery&&!channel.PendingPlacement
+                ||pendingRecovery&&recovery is {WeiyangChannel:true,CommittedDungeonReturn:true}))
+            return Result(LocalDungeonStatus.SelectorAcknowledged,run);
+        var client110Special=channel is {Kind:LocalChannelKind.SpecialLobby,Ready:true,PendingPlacement:false,Position:{}} specialState
             &&LocalSpecialChannelRules.IsClient110(specialState.SpecialChannelId)?specialState:null;
         bool client110LobbyReady=account.Phase==LocalEntryPhase.Selected&&client110Special is not null;
         if(account.Phase != LocalEntryPhase.TownReady&&!current&&!client110LobbyReady)return Result(LocalDungeonStatus.Rejected,run,reason:"Character is not ready in town");
-        if(!directMoveReplace&&context.Snapshot.Get<LocalTownRecovery>()?.Current(account)==true)
+        if(!directMoveReplace&&pendingRecovery)
             return Result(LocalDungeonStatus.Rejected,run,reason:"Awaiting the native town-position confirmation");
         switch(command)
         {
@@ -1109,6 +1124,12 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     return Result(LocalDungeonStatus.SelectorAcknowledged,run);
                 }
+                // A native retry of the selector can follow committed admission.
+                // C16 remains responsible for validating all entry replay options.
+                if(select is {Client110Native:true,DirectMoveReplaceActive:false,Target:>0}
+                    &&current&&run is {Phase:LocalDungeonPhase.Loading,Definition:{} replayDefinition}
+                    &&run.RunId!=Guid.Empty&&select.Target==(run.RequestedDungeon==0?replayDefinition.Id:run.RequestedDungeon))
+                    return Result(LocalDungeonStatus.SelectorAcknowledged,run);
                 if(loading&&!select.DirectMoveReplaceActive)return Result(LocalDungeonStatus.Rejected,run,reason:"A run is already active");
                 int? nativeTownGate=towns.DungeonGate(character.Town,character.Area);
                 int? gate=client110Special is {Position:{} specialPoint}

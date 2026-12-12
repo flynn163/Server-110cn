@@ -33,13 +33,34 @@ internal sealed partial class MySqlStateStore
     }
 
     private static async Task<(long Stored, long Next)> LockPetSequenceAsync(
-        MySqlWriteTransaction write, HashSet<uint> used, CancellationToken token)
+        MySqlWriteTransaction write, CancellationToken token)
     {
         using var sequence = LocalCommand(write, "SELECT `next` FROM local_asset_sequences WHERE name='pet_serial' FOR UPDATE");
         if (await sequence.ExecuteScalarAsync(token) is not long stored)
             throw new InvalidDataException("Native pet serial allocator is absent");
-        long minimum = used.Count == 0 ? 1 : (long)used.Max() + 1;
-        return (stored, Math.Max(stored, minimum));
+        if (stored > uint.MaxValue)
+            return (stored, stored);
+
+        // The allocator row serializes grants. Search only above its stored
+        // high-water mark so normal allocation never loads foreign profiles.
+        // The index is a locator. Verify a legacy candidate in its actual pet
+        // field because arbitrary legacy JSON can contain NativeSerial too.
+        using var highest = LocalCommand(write, """
+            SELECT CAST(CONV(HEX(hit.token),16,10) AS UNSIGNED)
+            FROM local_asset_identity_lookup hit FORCE INDEX(next_asset_identity_token)
+            STRAIGHT_JOIN local_entry_characters c ON c.id=hit.reference
+            WHERE hit.kind=1 AND hit.source=5 AND hit.token>=UNHEX(LPAD(HEX(@floor),32,'0'))
+              AND JSON_CONTAINS(JSON_EXTRACT(CONVERT(c.gameplay_json USING utf8mb4),'$.SpecialAssets.Items[*].Pet.NativeSerial'),
+                  CAST(CONV(HEX(hit.token),16,10) AS JSON))
+            ORDER BY hit.token DESC LIMIT 1
+            """);
+        highest.Parameters.Add("@floor", MySqlDbType.Int64).Value = stored;
+        object? candidate = await highest.ExecuteScalarAsync(token);
+        if (candidate is null or DBNull)
+            return (stored, stored);
+        if (candidate is not ulong serial || serial > uint.MaxValue)
+            throw new InvalidDataException("Indexed native pet serial is outside the supported range");
+        return (stored, checked((long)serial + 1));
     }
 
     private static async Task AdvancePetSequenceAsync(MySqlWriteTransaction write,

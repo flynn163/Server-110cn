@@ -225,6 +225,8 @@ public static class Client110PacketCodec
             235 when decryptedBody.Length >= 4 && decryptedBody[3] is >= 1 and <= 56 => 4 + 2 * decryptedBody[3],
             236 when decryptedBody.AsSpan().IndexOfAnyExcept((byte)0) < 0 => 0,
             237 => TryTeleportLength(decryptedBody),
+            Client110RecipeEnchantPackets.RecipeOpcode => Client110RecipeEnchantPackets.RecipeLength,
+            Client110RecipeEnchantPackets.PortableEnchantOpcode => Client110RecipeEnchantPackets.PortableEnchantLength,
             238 => 8,
             239 when decryptedBody.AsSpan().IndexOfAnyExcept((byte)0) < 0 => 0,
             240 when decryptedBody.AsSpan().IndexOfAnyExcept((byte)0) < 0 => 0,

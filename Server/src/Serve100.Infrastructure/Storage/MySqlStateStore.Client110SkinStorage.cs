@@ -150,11 +150,8 @@ internal sealed partial class MySqlStateStore : IClient110SkinStorageStore
             if (_client110SkinStorageTowns is { } towns && !definition.Places.IsDefaultOrEmpty)
             {
                 var placeChar = townScene?.TownCharacter(current) ?? character;
-                string place = (townScene is null ? towns.IsRoom(placeChar.Town, placeChar.Area) : townScene.IsSeriaRoom)
-                    ? "seria room"
-                    : "village";
-                if (!definition.Places.Contains(place, StringComparer.OrdinalIgnoreCase))
-                    throw new Client110SkinStorageRefusal(3, $"Skin voucher cannot be used in {place}");
+                Client110SkinStorageRules.RequireVoucherPlace(definition,
+                    townScene?.IsSeriaRoom ?? towns.IsRoom(placeChar.Town, placeChar.Area));
             }
 
             long skinExpiresAt = Client110SkinStorageRules.ComputeExpiresAt(definition.ExpirationKind, definition.ExpirationValue, nowUnix);

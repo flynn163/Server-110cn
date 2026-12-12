@@ -130,7 +130,8 @@ public static partial class Client110AdvancedAndNoblesseTests
         await lead.SendAsync(2062, []);
         Check.Equal(0, pending.Count);
 
-        await AssertSharedPartyMeisterPhase1SkipAndMovieReturnAsync();
+        await AssertSharedPartyMeisterPhase1SkipAndMovieReturnAsync(followerDown: false);
+        await AssertSharedPartyMeisterPhase1SkipAndMovieReturnAsync(followerDown: true);
     }
 
     /// <summary>
@@ -139,7 +140,7 @@ public static partial class Client110AdvancedAndNoblesseTests
     /// 随后队友先于队长发 C1645(1) 过场跳过时，全队不拆队收到 N1660 + Area/Town 回城包 + N2181(phase=1,state=2)，
     /// 队长迟到的 C1645(1) 幂等安全。
     /// </summary>
-    private static async Task AssertSharedPartyMeisterPhase1SkipAndMovieReturnAsync()
+    private static async Task AssertSharedPartyMeisterPhase1SkipAndMovieReturnAsync(bool followerDown)
     {
         var store = new LocalPartyDungeonCoordinatorTests.MemoryStore();
         await using var world = new LocalPartyWorld();
@@ -235,6 +236,19 @@ public static partial class Client110AdvancedAndNoblesseTests
         Check.True(sessions.All(s =>
             s.Snapshot.Get<LocalDungeonState>() is { Phase: LocalDungeonPhase.Ready, Definition.Id: Client110AdvancedDungeonModule.MeisterPhase1DungeonId }));
 
+        if (followerDown)
+        {
+            var run = follower.Snapshot.Get<LocalDungeonState>()!;
+            await using (var reservation = await follower.ReserveAsync())
+            {
+                var down = run with { Death = new(0, 0, 0, 1, "test") };
+                SessionCoordination.Commit([reservation], [new CommandEffect("TestDown", new LocalPartyDungeonPublication([down]))], () => { });
+            }
+            var personal = await coordinator.ExecuteAsync(followerId, new LocalDungeonReturnCommand());
+            Check.True(!personal.Accepted && personal.Status == "AwaitingPartyRevival");
+            Check.Equal(run.RunId, coordinator.For(followerId)!.Run.RunId);
+        }
+
         // 2) 队长点「跳过一阶段」(C2062)：严禁拆队或提前关闭共享副本，双方必须均收到 N2181(0,3) + N2181(1,2)
         sent[0].Clear();
         sent[1].Clear();
@@ -253,6 +267,15 @@ public static partial class Client110AdvancedAndNoblesseTests
             Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(n2181[1].Body));
             Check.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(n2181[1].Body.AsSpan(4)));
         }
+
+        var phase1 = coordinator.For(followerId)!.Run;
+        var stale = await coordinator.ExecuteAsync(followerId,
+            new LocalPartyMovieReturnCommand(Guid.NewGuid(), Client110AdvancedDungeonModule.MeisterPhase1DungeonId));
+        Check.True(!stale.Accepted && stale.Status == "MovieReturnDenied");
+        var wrongStage = await coordinator.ExecuteAsync(followerId,
+            new LocalPartyMovieReturnCommand(phase1.RunId, Client110AdvancedDungeonModule.MeisterPhase2DungeonId));
+        Check.True(!wrongStage.Accepted && wrongStage.Status == "MovieReturnDenied");
+        Check.Equal(phase1.RunId, coordinator.For(leaderId)!.Run.RunId);
 
         // 3) 模拟真实云服时序：队友先发 C1645(1) 结束过场动画 -> 全队广播 N1660 + 全队不拆队回城 + 补推 N2181(1,2)
         sent[0].Clear();

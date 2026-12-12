@@ -143,7 +143,8 @@ internal static partial class SocialTransferMySqlTests
         var template=new LocalItemTemplate(110,LocalItemKind.Stackable,121,176,ushort.MaxValue,10,0,1,ushort.MaxValue,new string('A',64));
         var grant=new LocalAssetGrant(template,10,new(0,0));
         var first=await CreateParticipant(store,"cloud:11","TradeFirst",100000,grant,token);
-        var second=await CreateParticipant(store,"cloud:12","TradeSecond",50000,grant,token);
+        // A different tradable template keeps the full UID transfer distinct from stack merging.
+        var second=await CreateParticipant(store,"cloud:12","TradeSecond",50000,grant with {Template=template with {TemplateId=130}},token);
         Guid firstUid=first.Assets!.Items.Single().InstanceId,secondUid=second.Assets!.Items.Single().InstanceId;
         string originalKey=secondUid.ToString("N").ToUpperInvariant();
         await Sql($"UPDATE local_item_assets SET instance_id='{originalKey}' WHERE account='cloud:12' AND instance_id='{secondUid:N}'");
@@ -166,7 +167,9 @@ internal static partial class SocialTransferMySqlTests
             using var write=await store.PrepareSocialTransferAsync(plan,token);write.Commit();first=write.ProposedSender;second=write.ProposedRecipient;
         }
         finally{await Sql("DROP TRIGGER reject_trade_delete");}
-        Check.Equal(99679L,first.Assets!.Gold);Check.Equal(50270L,second.Assets!.Gold);
+        Check.Equal(99700L,first.Assets!.Gold);Check.Equal(50300L,second.Assets!.Gold);
+        Check.Equal(0L,first.Account.Selected!.Gameplay.PlayerTradeReceipts[proof.TradeId].Fee);
+        Check.Equal(0L,second.Account.Selected!.Gameplay.PlayerTradeReceipts[proof.TradeId].Fee);
         Check.Equal(6U,first.Assets.Items.Single(a=>a.InstanceId==firstUid).Count);
         Check.Equal(10U,first.Assets.Items.Single(a=>a.InstanceId==secondUid).Count);
         var received=second.Assets.Items.Single();Check.Equal(4U,received.Count);

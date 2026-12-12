@@ -20,6 +20,7 @@ public sealed record RouteContext(GameSession Session, Func<byte[], Cancellation
     public bool NativeChannelInformation { get; init; }
     public bool NativeChannelInformationPreSent { get; init; }
     public bool Client110Bridge { get; init; }
+    public ILocalUniqueAvatarActionCatalog? Client110AvatarActions {get;init;}
     public bool NativeTownProfile140 {get;init;}
     public DateTimeOffset? AradOnlineSince {get;init;}
     public long? NativeRequestPosition {get;init;}
@@ -29,6 +30,7 @@ public sealed record RouteContext(GameSession Session, Func<byte[], Cancellation
     internal LocalPartyPeerRoutes? PeerRoutes {get;init;}
     internal Func<WirePacket, RouteContext, CancellationToken, ValueTask<RouteResult?>>? SharedDungeonHandler {get;init;}
     internal Action<RouteContext, Guid>? ScheduleSharedDungeonLoading {get;init;}
+    internal LocalPartyMovieReturnCommand? SharedMovieReturn {get;init;}
     public LocalPartyRelaySourceDirectory? RelaySources {get;init;}
     public System.Net.IPAddress? GamePeerAddress {get;init;}
     public LocalPartyUdpIdentifyServer? UdpIdentify {get;init;}
@@ -66,9 +68,9 @@ public sealed record RouteContext(GameSession Session, Func<byte[], Cancellation
         var peer=FindOnlinePeer is {} find?find(sessionId):OnlinePeers?.Invoke().FirstOrDefault(p=>p.Session.Id==sessionId);
         return peer is not null&&peer.Session.Id==sessionId&&peer.Session.Snapshot.Active?peer:null;
     }
-    // Nonblocking projection batch; completion runs only after its last frame is fully written.
+    // Projection bytes are snapshotted on enqueue. Completion runs only after the final frame is written.
     public Func<IReadOnlyList<byte[]>,Func<bool>,Action,bool>? TrySendProjection {get;init;}
-    // Required cross-player notices use the existing bounded transport pump.
+    // Required cross-player notices share frame arrays. Do not mutate them after enqueue.
     // A saturated recipient is retired without blocking the party owner.
     public Func<IReadOnlyList<byte[]>,Func<bool>,bool>? TrySendBatch {get;init;}
     // Splits multi-frame cross-player bursts so no single TrySendBatch call
@@ -150,6 +152,7 @@ public sealed class RouteRegistry
         foreach (var route in registrations)
             if (!_handlers.TryAdd(route.Key, route.Value)) throw new InvalidOperationException($"Duplicate route: {route.Key}");
     }
+    internal IEnumerable<RouteKey> Keys => _handlers.Keys;
     public bool TryGet(RouteKey key, out IFrameHandler handler) => _handlers.TryGetValue(key, out handler!);
     public static RouteRegistry Foundation(IEnumerable<KeyValuePair<RouteKey,IFrameHandler>>? extensions=null, bool preserveEntryEvidence=true)
     {

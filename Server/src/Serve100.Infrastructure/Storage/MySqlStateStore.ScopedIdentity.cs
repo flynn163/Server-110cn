@@ -27,7 +27,8 @@ internal sealed partial class MySqlStateStore
         // profiles for ALL matched owners rather than trusting that old roster.
         query.CommandText=GlobalIdentityQuery(query,out var profiles,
             ChangedAssetIdentitySql(related)
-                .Replace("AND c.account<>@account","",StringComparison.Ordinal));
+                .Replace("AND c.account<>@account","",StringComparison.Ordinal),
+            account.Selected);
         await using var rows=await query.ExecuteReaderAsync(token);
         _=await ReadGlobalAssetIdentityResults(rows,account,token,profiles,
             queryContainsAccountProfiles:true,relevantIdentities:scope.Identities,relevantSerials:scope.Serials);

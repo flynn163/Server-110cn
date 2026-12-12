@@ -3,11 +3,17 @@ using System.Collections.Immutable;
 namespace Serve100.Game;
 
 public sealed record LocalUniqueAvatarActionPart(uint Id,string Hash,byte Kind,int Set,byte Slot);
-public interface ILocalUniqueAvatarActionCatalog {LocalUniqueAvatarActionPart? Part(uint id);}
+public interface ILocalUniqueAvatarActionCatalog
+{
+    bool Client110 {get;}
+    void Prepare(IEnumerable<uint> ids);
+    LocalUniqueAvatarActionPart? Part(uint id);
+}
 public sealed record LocalUniqueAvatarActionCommand(byte Action):SessionCommand;
 public sealed record LocalUniqueAvatarActionState(Guid Owner,long Epoch,int Character,uint Town,ushort Area,byte Action,byte Kind,
     ImmutableArray<LocalSpecialAsset> Parts,LocalChannelTownScene? TownScene=null):IModuleState
 {
+    public long? Client110Selection {get;init;}
     public bool Current(LocalAccountSnapshot account,long now)=>account.OwnerGuid==Owner&&account.Epoch==Epoch
         &&LocalChannelTownScene.ReadyTownOrClient110Lobby(account,TownScene)&&account.Selected is {} c&&c.Id==Character
         &&(TownScene is not null?TownScene.Position.Town==Town&&TownScene.Position.Area==Area:c.Town==Town&&c.Area==Area)
@@ -30,20 +36,39 @@ public static class LocalUniqueAvatarActionRules
             throw new InvalidDataException("Unique avatar action requires a living ready town character");
         uint town=townScene?.Position.Town??c.Town;ushort area=townScene?.Position.Area??c.Area;
         if(action is 1 or 4)return new(account.OwnerGuid,account.Epoch,c.Id,town,area,1,0,[],townScene);
-        var parts=ImmutableArray.CreateBuilder<LocalSpecialAsset>();LocalUniqueAvatarActionPart? set=null;
-        for(byte slot=0;slot<8;slot++)
+        var set=Match(c,catalog,now,out var parts)
+            ??throw new InvalidDataException("Unique avatar requires eight matching, usable and unexpired worn parts");
+        return new(account.OwnerGuid,account.Epoch,c.Id,town,area,action,set.Kind,parts,townScene);
+    }
+
+    // Passive town appearance and explicit actions must agree on the same eight live instances.
+    public static LocalUniqueAvatarActionPart? Match(LocalCharacter c,ILocalUniqueAvatarActionCatalog catalog,long now,
+        out ImmutableArray<LocalSpecialAsset> worn)
+    {
+        worn=[];
+        var parts=ImmutableArray.CreateBuilder<LocalSpecialAsset>(8);
+        parts.Count=8;
+        LocalUniqueAvatarActionPart? set=null;
+        int count=0;
+        foreach(var row in c.Gameplay.SpecialAssets.Items)
         {
-            var row=c.Gameplay.SpecialAssets.Items.SingleOrDefault(x=>x.Location==3&&x.Slot==slot)
-                ??throw new InvalidDataException("Unique avatar action requires all eight worn parts");
-            var part=catalog.Part(row.Template.TemplateId)??throw new InvalidDataException("Worn avatar has no supported effect resource");
-            if(row.Template.Kind!=LocalSpecialItemKind.Avatar||row.InstanceId==Guid.Empty||row.Template.ResourceHash!=part.Hash||part.Slot!=slot
-                ||part.Kind>31||LocalFixedExpirationPolicy.IsExpired(row,now)
+            if(row.Location!=3||row.Slot>=8)continue;
+            int slot=row.Slot;
+            if(parts[slot] is not null||catalog.Part(row.Template.TemplateId) is not {} part
+                ||row.Template.Kind!=LocalSpecialItemKind.Avatar||row.InstanceId==Guid.Empty||row.Template.ResourceHash!=part.Hash||part.Slot!=slot
+                ||part.Kind>(catalog.Client110?42:31)||LocalFixedExpirationPolicy.IsExpired(row,now)
+                // The 16-bit legacy job mask represents [archer] as all jobs.
+                ||catalog.Client110&&(row.Avatar is null||row.Template.WornSlot!=slot||(part.Kind==42)!=(c.Job==16))
                 ||c.Level<row.Template.MinimumLevel||!LocalItemRules.PermitsJob(row.Template.UsableJobs,c.Job)
                 ||set is not null&&(part.Kind!=set.Kind||part.Set!=set.Set))
-                throw new InvalidDataException("Unique avatar effect parts, qualification or expiration differ");
-            set=part;parts.Add(row);
+                return null;
+            set=part;
+            parts[slot]=row;
+            count++;
         }
-        return new(account.OwnerGuid,account.Epoch,c.Id,town,area,action==4?(byte)1:action,set!.Kind,parts.ToImmutable(),townScene);
+        if(count!=8)return null;
+        worn=parts.MoveToImmutable();
+        return set;
     }
 }
 public sealed class LocalUniqueAvatarActionExecutor(ILocalAssetsStore store,ILocalUniqueAvatarActionCatalog catalog,ILocalTownRoutes towns,
@@ -62,6 +87,7 @@ public sealed class LocalUniqueAvatarActionExecutor(ILocalAssetsStore store,ILoc
             var assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();
             LocalAssetsRules.Validate(assets,account);
             var state=LocalUniqueAvatarActionRules.Plan(account,request.Action,catalog,(clock??(()=>DateTimeOffset.UtcNow.ToUnixTimeSeconds()))(),townScene);
+            if(catalog.Client110)state=state with {Client110Selection=context.Snapshot.Get<LocalChannelState>()?.SelectionGeneration??0};
             return new("LocalUniqueAvatarAction",new LocalUniqueAvatarActionOutcome(state));
         }
         catch(LocalEntryLeaseException){return Reject("Unique avatar owner is retired",true);}

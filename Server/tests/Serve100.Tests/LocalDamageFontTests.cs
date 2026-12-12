@@ -12,6 +12,7 @@ internal static partial class LocalDamageFontTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN shared effect consumes the Dusky Island firecracker in town",DuskyIslandFirecracker);
         yield return("Damage-font C1565 admitted special and native lobbies preserve durable phase and saved town",ChannelTownSelection);
         yield return("Damage-font action203 verifies actual lobby village or Seria scene without borrowing saved town",ChannelTownUse);
         yield return("Damage-font native1545 1546 and1565 independent vectors and malformed selection rejection",Packets);
@@ -27,6 +28,86 @@ internal static partial class LocalDamageFontTests
         yield return("Actual PVF action203 festival fonts and raid cut-in and request frame unlock and select",ActualResources);
         yield return("Raid Siroco coin C251 N219 authentic resource reusable ownership cooldown and MySQL reconnect",RaidCoin);
     }
+    private static async Task DuskyIslandFirecracker()
+    {
+        const uint sourceId=10351704;
+        const uint rewardId=490034101;
+        var (account,before,_)=Seed();
+        var source=Definition().Template with {TemplateId=sourceId,ResourceExpiration=null};
+        var reward=source with {TemplateId=rewardId};
+        var templates=new SharedEffectTemplates(source,reward);
+        before=LocalAssetsRules.PlanGrant(account,before,LocalGiftBoxRules.Grant(source,2,DateTimeOffset.UtcNow));
+        before=LocalItemRules.WithItems(before,LocalItemRules.All(before).Select(row=>row with {InstanceId=Guid.NewGuid()}));
+        var slot=before.Items.Single(item=>item.Template.TemplateId==sourceId).Slot;
+        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var use=new LocalRaidEffectCoinUse(sourceId,slot);
+        var definition=new LocalFirecrackerDefinition(source,reward);
+        var (character,after)=LocalRaidEffectCoinExecutor.PlanUse(account,before,use,templates,new Towns(),null,now,definition);
+        var sourceBefore=before.Items.Single(item=>item.Template.TemplateId==sourceId);
+        var sourceAfter=after.Items.Single(item=>item.Template.TemplateId==sourceId);
+        Check.Equal(1u,sourceAfter.Count);
+        Check.Equal(sourceBefore.InstanceId,sourceAfter.InstanceId);
+        Check.Equal(1u,after.Items.Single(item=>item.Template.TemplateId==rewardId).Count);
+        Check.Equal(now+100,character.Gameplay.PotionCooldowns["item:10351704"]);
+        var current=account with {Selected=character,Characters=[character]};
+        foreach(var (snapshot,request,towns,prepared) in new (LocalAccountSnapshot,LocalRaidEffectCoinUse,Towns,LocalFirecrackerDefinition?)[]
+        {
+            (current,use,new(),definition),
+            (account,use with {IsNew=false},new(),definition),
+            (account,use with {Slot=120},new(),definition),
+            (account,use,new(){Room=true},definition),
+            (account,use,new(),null)
+        })
+            Check.Throws<InvalidDataException>(()=>LocalRaidEffectCoinExecutor.PlanUse(snapshot,before,request,templates,towns,null,now,prepared));
+        var locked=LocalItemRules.WithItems(before,LocalItemRules.All(before).Select(item=>item==sourceBefore
+            ?item with {Attributes=item.Attributes with {Locked=true}}:item));
+        Check.Throws<InvalidDataException>(()=>LocalRaidEffectCoinExecutor.PlanUse(account,locked,use,templates,new Towns(),null,now,definition));
+        var full=LocalItemRules.WithItems(before,LocalItemRules.All(before).Concat(
+            Enumerable.Range(65,56).Select(slot=>sourceBefore with {Slot=(ushort)slot,Count=1,InstanceId=Guid.NewGuid()})));
+        Check.Throws<InvalidDataException>(()=>LocalRaidEffectCoinExecutor.PlanUse(account,full,use,templates,new Towns(),null,now,definition));
+
+        var store=new Client110BakalRaidTests.InMemoryBakalMailStore();
+        var executor=new LocalRaidEffectCoinExecutor(store,templates,new Towns(),new FoundationExecutor(),definition);
+        await using var owner=new GameSession(8,new FirecrackerBootstrap(store,executor));
+        store.Seed(account with {OwnerGuid=owner.Id},before with {Owner=owner.Id});
+        await owner.SubmitAsync(new ObserveFrameCommand("FirecrackerBoot"));
+        var frames=new List<WirePacket>();
+        var context=new RouteContext(owner,(raw,_) =>
+        {
+            frames.Add(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        },(_,_)=>ValueTask.CompletedTask);
+        var handler=LocalRaidEffectCoinModule.Routes().Single().Value;
+        var body=new PacketWriter(6).U32(sourceId).U16(slot).Bytes();
+        var accepted=await handler.HandleAsync(Request(251,1,body),context,default);
+        Check.Equal("LocalRaidEffectCoinUsed",accepted.Outcome);
+        Check.True(frames.Select(frame=>frame.Opcode).SequenceEqual(new ushort[]{251,13,219}));
+        Check.Bytes([1,(byte)slot,(byte)(slot>>8),0],frames[0].Body);
+        Check.Bytes(Client110FestivalItemsModule.OrdinaryBagPacket188(store.CurrentAssets),frames[1].Body);
+        Check.Bytes(LocalRaidEffectCoinPackets.Shared(account.Selected!.Id,sourceId,0),frames[2].Body);
+        var committed=store.CurrentAssets;
+        Check.Equal(1u,committed.Items.Single(item=>item.Template.TemplateId==sourceId).Count);
+        Check.True(committed.Items.Single(item=>item.Template.TemplateId==rewardId).InstanceId!=Guid.Empty);
+        frames.Clear();
+        var replay=await handler.HandleAsync(Request(251,1,body),context with {NativeRequestIsNew=false},default);
+        Check.Equal("LocalRaidEffectCoinRejected",replay.Outcome);
+        Check.Bytes([0,1,0],frames.Single().Body);
+        Check.Equal(committed,store.CurrentAssets);
+    }
+
+    private sealed class FirecrackerBootstrap(Client110BakalRaidTests.InMemoryBakalMailStore store,ICommandExecutor inner):ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
+            =>command is ObserveFrameCommand {Name:"FirecrackerBoot"}
+                ?ValueTask.FromResult(new CommandEffect("FirecrackerBoot",new BootOutcome(store.Account,store.CurrentAssets)))
+                :inner.ExecuteAsync(command,context,token);
+    }
+
+    private sealed class SharedEffectTemplates(params LocalItemTemplate[] templates):ILocalItemTemplates
+    {
+        public LocalItemTemplate? Get(uint id)=>templates.SingleOrDefault(template=>template.TemplateId==id);
+    }
+
     private static async Task RaidCoin()
     {
         const uint id=LocalRaidEffectCoinExecutor.Item;

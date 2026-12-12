@@ -182,9 +182,10 @@ public static class LocalSpecialChannelRules
         var target=new LocalTownPoint(origin.Town,change.Area,change.X,change.Y,change.Direction);
         bool unsetPrevious=change.PreviousTown==uint.MaxValue||change.PreviousArea==byte.MaxValue;
         bool replay=channel.LastTransition is {} prior&&prior.CharacterId==account.Selected!.Id
-            &&prior.To==target
-            &&(origin==target||isClient110&&LocalTownRules.SameArea(origin,target)
-                &&prior.TransitionKind==change.TransitionKind&&prior.TargetNpcId==change.TargetNpcId)
+            &&(prior.To==target&&origin==target
+                ||isClient110&&LocalTownRules.SameArea(origin,target)
+                    &&(prior.To==target||channel.SpecialChannelId==80&&!unsetPrevious&&prior.RequestedDestination==target)
+                    &&prior.TransitionKind==change.TransitionKind&&prior.TargetNpcId==change.TargetNpcId)
             &&(unsetPrevious||prior.From.Town==change.PreviousTown&&prior.From.Area==change.PreviousArea);
         if(!replay&&!unsetPrevious&&(change.PreviousTown!=origin.Town||change.PreviousArea!=origin.Area)
             ||(routes?.AllowsTransition(account.Selected!,replay?channel.LastTransition!.From:origin,target)!=true
@@ -205,8 +206,12 @@ public static class LocalSpecialChannelRules
             return Outcome(LocalEntryStatus.InvalidPhase,account);
         var origin=channel.Position??new LocalTownPoint(definition.Town,definition.LobbyArea,teleport.X,teleport.Y,0);
         var target=new LocalTownPoint(definition.Town,teleport.Area,teleport.X,teleport.Y,teleport.Direction);
+        // Noblesse C1994 projects facing 0. Its C36 confirmation faces 5 at the same waiting-room point.
+        var transition=new LocalSceneTransition(character.Id,origin,target,false);
+        if(channel.SpecialChannelId==80&&origin is {Town:141,Area:1}&&target is {Area:2,Direction:0})
+            transition=transition with {RequestedDestination=target with {Direction=5}};
         return Outcome(LocalEntryStatus.SpecialLobbyAreaChanged,account,channel with {Position=target,PendingPlacement=false,
-            LastTransition=new(character.Id,origin,target,false)});
+            LastTransition=transition});
     }
 
     private static CommandEffect Outcome(LocalEntryStatus status,LocalAccountSnapshot account,LocalChannelState? channel=null)

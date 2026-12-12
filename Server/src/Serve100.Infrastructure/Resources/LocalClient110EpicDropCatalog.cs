@@ -948,7 +948,10 @@ public sealed class LocalClient110EpicDropCatalog
             : null;
 
     private static bool EligibleDungeon(LocalDungeonDefinition definition)
-        => definition.HasClient110DropGroups || (definition.MinimumLevel >= 110 && definition.AllowsOrdinaryMonsterDrops);
+        // 旧主线也配置了难度掉落组。这里只追加满级专属产物，原生掉落由各自目录处理。
+        => definition.MinimumLevel >= 110
+            ? definition.HasClient110DropGroups || definition.AllowsOrdinaryMonsterDrops
+            : definition.HasClient110DropGroups && LocalDungeonCatalog.Client110EndgameDungeonIds.Contains(definition.Id);
 
     private LocalItemTemplate? PickTemplate(
         LocalDungeonDropCatalog.StableDraw random,

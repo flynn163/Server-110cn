@@ -62,21 +62,25 @@ internal static partial class LocalDungeonSettlementTests
                 sent.Clear();
                 await Client110DungeonModule.ProjectSettlementAsync(Packet(70, [], sequence), command,
                     layout, context, null, default);
-                Check.True(sent.Count == (scenario.Notice.HasValue ? 2 : 1),
+                Check.True(sent.Count == 2,
                     $"Dungeon {scenario.Dungeon} C70 must refresh menu after ACK70 without relying on C1426");
                 Check.Equal((byte)1, sent[0].Class);
                 Check.Equal((ushort)70, sent[0].Opcode);
                 Check.Equal(17, sent[0].Body.Length);
-                if (scenario.Notice is { } notice)
-                {
-                    Check.Equal((byte)0, sent[1].Class);
-                    Check.Equal((ushort)261, sent[1].Opcode);
-                    Check.Bytes([notice], sent[1].Body);
-                }
+                // The 110 bridge also refreshes eligibility for the ordinary control dungeon.
+                Check.Equal((byte)0, sent[1].Class);
+                Check.Equal((ushort)261, sent[1].Opcode);
+                Check.Bytes([scenario.Notice ?? (byte)9], sent[1].Body);
                 Check.Equal(revision, f.Assets.Revision);
                 Check.Equal(receipts, JsonSerializer.Serialize(f.Assets.Receipts));
                 Check.True(f.Settlement!.LayoutSent && f.Settlement.ExitOption is null);
                 Check.Equal(runId, f.Run.RunId);
+            }
+            if (!scenario.Notice.HasValue)
+            {
+                var legacy = await Execute(f, new LocalDungeonCardLayoutCommand(), timeProvider: clock);
+                Check.Equal(LocalDungeonSettlementStatus.Layout, legacy.Result);
+                Check.True(legacy.Rechallenge is null);
             }
             for (byte option = 0; option <= 3; option++)
             {

@@ -125,6 +125,36 @@ public sealed partial class LocalCommerceCatalog
     {
         lock(_giftBoxGate){PrepareGiftBoxes(roots);return _giftBoxes!;}
     }
+    public LocalFirecrackerDefinition? Client110Firecracker {get;private set;}
+
+    public void PrepareClient110Firecracker(LocalPvfItemTemplates items)
+    {
+        if(!_resources.BudgetPolicy.IsClient110)return;
+        const uint sourceId=LocalRaidEffectCoinExecutor.DuskyIslandFirecracker;
+        const uint giftId=LocalRaidEffectCoinExecutor.DuskyIslandGift;
+        const uint potId=490034100;
+        var path=_resources.TryResolve("stackable",sourceId);
+        var giftPath=_resources.TryResolve("stackable",giftId);
+        if(path is null||giftPath is null)return;
+        var script=new GiftResourceScript(_resources.Text(path));
+        var giftScript=new GiftResourceScript(_resources.Text(giftPath));
+        if(script.Section("stackable type")!="`[random reward item]` 0"
+            ||script.Section("action usable place")!="`[village]` `[dont use assult]`"
+            ||script.Section("shared effect")!="1"
+            ||script.Section("cool time")!=LocalRaidEffectCoinExecutor.FirecrackerCooldownMs.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            ||script.Fields.Any(field=>field.Name is "unlimited waste" or "impossible contents" or "action type")
+            ||script.Section("chn random image percent")!=@"0 100000 490034101 `Event\Animation\chn_2014_6th_firework\20140617_6th_normal.ani` ``"
+            ||giftScript.Section("attach type")!="`[account]`")return;
+
+        var catalog=PrepareSystemRewardDependencies([sourceId,giftId]);
+        if(!catalog.Templates.TryGetValue(sourceId,out var source)||source.ResourceHash!=_resources.Hash(path)
+            ||catalog.Get(giftId) is not {RequestOpcode:160,RandomPools.Length:1} gift
+            ||gift.RandomPools[0].Entries is not [ {Weight:>0,Reward:{TemplateId:potId,Count:1,Template:not null,UnavailableReason:null}} ])
+            return;
+        items.RegisterGiftTemplates(catalog.Templates.Values.Where(template=>template.TemplateId is sourceId or giftId or potId));
+        Client110Firecracker=new(source,gift.Template);
+    }
+
     public IEnumerable<uint> GiftTemplateIds=>_giftBoxes?.TemplateIds??[];
     private IEnumerable<uint> GiftSpecialTemplateIds=>_giftBoxes?.SpecialProducts.Select(product=>product.Template.TemplateId)??[];
 }

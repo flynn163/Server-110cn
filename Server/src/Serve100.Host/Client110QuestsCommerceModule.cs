@@ -658,7 +658,7 @@ public static class Client110QuestsCommerceModule
                 Opcode = packet.Opcode,
                 outcome.QuestId,
                 outcome.Reason,
-                outcome.Error,
+                Error = outcome.FailureError,
                 outcome.Remaining,
                 outcome.ExperienceAward,
                 QuestionAnswer = isQuestionAnswer,
@@ -1061,7 +1061,7 @@ public static class Client110QuestsCommerceModule
             buy.TemplateId,
             buy.Count,
             outcome.Reason,
-            outcome.Error
+            Error = outcome.FailureError
         }));
 
         if (outcome.Result == LocalCommerceStatus.LeaseLost)
@@ -1214,7 +1214,7 @@ public static class Client110QuestsCommerceModule
                         Expired = s.Item is not null && LocalFixedExpirationPolicy.EffectiveExpiry(s.Item) is { } exp && exp <= saleDiagNow
                     }).ToArray(),
                 outcome.Reason,
-                outcome.Error
+                Error = outcome.FailureError
             }));
 
             if (outcome.Result == LocalCommerceStatus.LeaseLost)

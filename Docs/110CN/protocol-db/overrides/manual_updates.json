@@ -3089,9 +3089,9 @@
       "name": "Weiyang_ReserveAndExit",
       "class_or_module": "Weiyang / MDP",
       "domain": "weiyang",
-      "summary_cn": "110CN 未央幻境图内换票预约回城函数：由 0x141bcdc50 在 scene==3 时调用，发送 C72(1,1,1) 并立即置位 [mgr+0x1a90]=1, [mgr+0x1a94]=slot，待回城 TownInit 0x1458e88bf -> 0x141ba99b0 自动发 C1782(op=2) 进新票。",
-      "key_offsets": "mgr+0x1a90(reservedFlag=1), mgr+0x1a94(reservedCompassSlot)",
-      "verified_source": "DNF.exe 110CN RVA 0x1bcdc50/0x1bb29e0/0x1bce585/0x58e88bf/0x1ba99b0",
+      "summary_cn": "图内换票点击在 scene==3 调用本函数。发送 C72(1,1,1) 返回后，当 +0x1a98 非零时保存预约。副本准备场景在 0x58e88bf 调用预约消费者；回普通城镇无法触发该流程。",
+      "key_offsets": "0x565c6a9 清 +0x1a98；0x565c9ec 在未央提交 action1 option1 后通过 0x1bb3340 将其设为1。0x1bb2ad4 检查该字节，0x1bb2add 保存 +0x1a94 槽位，0x1bb2ae3 置 +0x1a90。",
+      "verified_source": "DNF.exe 110CN RVA 0x1bcdc50/0x565c660/0x1bb3340/0x1bb29e0/0x58e88bf/0x1ba99b0",
       "related_opcodes": [
         "C72",
         "ACK72",
@@ -3099,6 +3099,24 @@
         "N23",
         "N24"
       ]
+    },
+    {
+      "rva": "0x1bb3340",
+      "name": "Weiyang_SetReservationEnabled",
+      "domain": "weiyang",
+      "summary_cn": "人工名。写入是否可保存预约的标记；实际槽位与待入场标记由调用者返回后另行设置。",
+      "key_offsets": "88 91 98 1A 00 00 C3 写 [rcx+0x1a98]=dl。0x565c6a9 调用时 dl=0，0x565c9ec 调用时 dl=1。",
+      "verified_source": "110CN DNF.exe E33229FD…DE22B 原始指令与 ResultUI_OnChoice 调用点。",
+      "related_opcodes": ["C72"]
+    },
+    {
+      "rva": "0x1ba99b0",
+      "name": "checkReservationRequestEnterMDPDungeon",
+      "domain": "weiyang",
+      "summary_cn": "地下城准备场景初始化检查预约。标记有效时读槽位，发送 18 字节 C1782(op2)，然后清除标记和槽位。",
+      "key_offsets": "0x58e88bf 调用；0x1ba9a27 检查 +0x1a90；0x1ba9a39 读 +0x1a94；0x1ba9a85/0x1ba9a8c 清零标记、置槽位为 -1。",
+      "verified_source": "110CN DNF.exe E33229FD…DE22B，发送函数日志名与定向读取的调用点、包体长度及操作号。",
+      "related_opcodes": ["N27", "C1782"]
     },
     {
       "rva": "0x4628850",
@@ -4611,15 +4629,21 @@
     {
       "flow_id": "weiyang_110cn_in_dungeon_ticket_swap_reservation",
       "domain": "weiyang",
-      "title": "110CN 未央幻境图内换票预约回城再入场机制与 Boss 后破箱校验",
-      "sequence_summary": "1) 图内(scene==3) 打开司南窗放新票发 C1782(op=0, slot=new_slot) 预览；2) 点击进入地下城时 DNF.exe 0x141bcdc50 判定 scene==3 不直接发 C1782(op=2)，而是调用 Weiyang_ReserveAndExit (0x141bb29e0) 发 C72(action=1, option=1, flag=1) 并立即置位 [mgr+0x1a90]=1, [mgr+0x1a94]=new_slot；3) 服务端 ExitWisdomAsync 校验 LocalWeiyangCompletion.RequireClear 后执行回城并回 ACK72([1,1,1]) + N23(126,2) + N24(126,2)；4) 客户端回城 TownInit (0x1458e76b0 -> 0x1458e88bf) 调用 checkReservationRequestEnterMDPDungeon (0x141ba99b0) 自动发 C1782(op=2, slot=new_slot) 进入新司南。",
+      "title": "110CN 未央通关后图内换票预约、选图准备和再次入场",
+      "sequence_summary": "图内 C1782(op0) 预览后 C72(1,1,1) 预约下一张票。首次退出依次发 ACK72(1,1,1)、N23、N24，客户端才继续 C15(00000000)。仅回 ACK72 会留在旧图，改回选项2会停在城里。服务端凭同局已提交的预约回 ACK15([1])、N27(44B零)，重复退出或准备仅回对应 ACK。N27 消费者 0x4002d9b 进入场景2。Stage 初始化分支 0x58e7363 -> 0x58e76b0，在 0x58e88bf 调预约消费者 0x1ba99b0；它读取预约槽位，发 C1782(op2) 后清除预约。已准备的成员不重复发 N27。仅真实入场事务扣票。预约期间 C42/C132 可以取消并回城。",
       "pitfalls": "1) 若 C72(1,1,1) 被拒，[mgr+0x1a90]=1 已置位且 WeiyangWin_CallPreview (0x141bce585) 禁止再次预览，叠加旧错误码 4 会永久卡死在图内。2) LocalWeiyangCompletion.RequireClear 的 lastDeathRevision 必须仅按 BlocksRoom==true 的阻塞怪统计，禁止把 Boss 死后 DrainCleanup/打破的非阻塞静态宝箱纳入最后死亡版本，否则必误拒 C72(1,1,1)。3) ExitWisdomAsync 需内置 old.Exited 幂等重放与 [1,3,1] 外层确认保护。",
-      "verified_source": "DNF.exe 110CN RVA 0x1bcdc50/0x1bb29e0/0x1bce585/0x58e76b0/0x58e88bf/0x1ba99b0; LocalWeiyangCompletion.cs; LocalDungeonSettlement.Executor.cs; Client110SettlementGaeBolgWeiyangFixesTests",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000。Capstone 5.0.7 / pefile 2024.8.26 定向静态读取 0x1bb3340、0x565c6a9/0x565c9ec、0x1bb2ad4、0x58e7363、0x58e88bf、0x1ba9a27..0x1ba9a8c，复用 N27 对应版本记录。换票时选择其他地下城并退出旧场景后，客户端发出全零 C15。直接回城无法续图，省去 N23/N24 则不会触发 C15。当前包序及取消、重放、扣票回归见 Client110HostWeiyangTests、WeiyangGroundRewardTests、Client110SettlementGaeBolgWeiyangFixesTests。游戏画面待复测。",
       "related_opcodes": [
         "C1782",
         "ACK1782",
         "C72",
         "ACK72",
+        "C15",
+        "ACK15",
+        "N27",
+        "C35",
+        "C42",
+        "C132",
         "N23",
         "N24"
       ],
@@ -4627,6 +4651,12 @@
         "0x1bcdc50",
         "0x1bb29e0",
         "0x1bce585",
+        "0x1bb3340",
+        "0x565c660",
+        "0x4002cf0",
+        "0x58e7330",
+        "0x3f4ece0",
+        "0x565f350",
         "0x58e76b0",
         "0x58e88bf",
         "0x1ba99b0"

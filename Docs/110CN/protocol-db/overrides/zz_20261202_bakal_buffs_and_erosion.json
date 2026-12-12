@@ -3,7 +3,7 @@
   "packets": [
     {
       "transport": "game",
-      "dir": "NOTI",
+      "direction": "NOTI",
       "opcode": 578,
       "domain": "bakal_legion",
       "name_cn": "110CN 攻坚队信息与成员变更通知（含消灭领主 Raw40/Raw7A 与正殿蚕食 Pairs）",
@@ -17,7 +17,7 @@
     },
     {
       "transport": "game",
-      "dir": "NOTI",
+      "direction": "NOTI",
       "opcode": 2293,
       "domain": "bakal_legion",
       "name_cn": "巴卡尔三小队大地图位置、剩余复活币与 Buff 槽同步",
@@ -31,7 +31,7 @@
     },
     {
       "transport": "game",
-      "dir": "NOTI",
+      "direction": "NOTI",
       "opcode": 2296,
       "domain": "bakal_legion",
       "name_cn": "巴卡尔 5 项指挥官支援库存与激活同步",

@@ -959,8 +959,8 @@ def parse_110cn_server_routes(src_root: Path, consts: dict[str, int]) -> dict[tu
                     if v is not None and 0 <= v < 6000:
                         record("game", v, "implemented", "LocalEntryModule.cs::Routes", overwrite=False)
 
-    # 5. 确保 LocalEntryModule 的 Channel 9/11/13 与 GameplayRoutes 明确替换/挂载的 op 被收录
-    for ch_op in (9, 11, 13):
+    # 5. 确保 LocalEntryModule 的 Channel 9/11/17 与 GameplayRoutes 明确替换/挂载的 op 被收录
+    for ch_op in (9, 11, 17):
         record("channel", ch_op, "implemented", "LocalEntryModule.cs::Channel", overwrite=False)
 
     return routes

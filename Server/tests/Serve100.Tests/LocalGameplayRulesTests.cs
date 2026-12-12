@@ -61,8 +61,9 @@ internal static partial class LocalGameplayRulesTests
             ?new(id,true,1,0,[5],[],[],[],[],[10,20],id==11?[new(10,1)]:[],id==12?(byte)1:(byte)0,"HASH",id!=12):null;
         public ImmutableArray<LocalLearnedSkill> Initial(byte job)=>[new(12,1,0)];
     }
-    internal sealed class ProgressionCatalog : ILocalProgressionCatalog
+    internal sealed class ProgressionCatalog(byte maxLevel = LocalProgressionRules.MaximumLevel) : ILocalProgressionCatalog
     {
+        public byte EffectiveMaxLevel => maxLevel;
         public long ThresholdForNext(byte level)=>level*100;
         public ushort SkillPointsAtLevel(byte level)=>(ushort)(level==1?13:level*2);
         public LocalCharacterStats Growth(byte job,byte level,byte grow,LocalCharacterStats saved)=>saved with {Values=saved.Values.SetItem("hp_max",1000+level)};

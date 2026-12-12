@@ -41,6 +41,10 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
     }
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string Account,ushort CharacterId),DisconnectedPartyTicket> _disconnectedTickets=new();
 
+    internal static ushort[] AuditRequestOpcodes =>
+        [2, 10, 11, 14, LocalPartyPeerPackets.TransferLeaderOpcode, LocalPartySearchPackets.Opcode,
+            Client110PartyPackets.RealtimeInfoCallOpcode, Client110PartyPackets.RejoinPartyOpcode, 1816, 1851];
+
     public bool Handles(WirePacket packet)=>packet.Transport==TransportKind.Game&&packet.Class==1
         &&(packet.Opcode is 2 or 14 or LocalPartyPeerPackets.TransferLeaderOpcode
             or Client110PartyPackets.RealtimeInfoCallOpcode or Client110PartyPackets.RejoinPartyOpcode

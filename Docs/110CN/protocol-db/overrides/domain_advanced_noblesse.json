@@ -1269,7 +1269,7 @@
       "server_status": "implemented",
       "server_handler": "Client110NoblesseCodeModule.cs::OwnedHandler.HandleAsync",
       "wire_layout": "Raw[13](WriteStruct 栈头) + I32(difficulty: 0=普通, 1=冒险, 2=勇士) [Wire 17B / Payload 4B]",
-      "notes": "初始化 1~4 人出战成员（单人自动预填当前角色至 Team 0），重置房间状态为 4，依次发送 ACK1994 -> N2184 -> N1382(绑定 ActiveSquadMap[0]) -> N2187 -> N2185 -> 传送至等待区 Town 141 Area 2 (25, 218)。",
+      "notes": "初始化 1~4 人出战成员（单人自动预填当前角色至 Team 0），重置房间状态为 4，依次发送 ACK1994 -> N2184 -> N1382(绑定 ActiveSquadMap[0]) -> N2187 -> N2185 -> 传送至等待区 Town 141 Area 2 (25, 218)。110CN 线上观察到 C1994 建房后紧接 C36，从 141/1 确认到 141/2 (25,218)，朝向 5。服务端传送朝向为 0。LocalSpecialChannelRules 仅按本次传送记录匹配该确认，保留后续移动位置。",
       "verified_source": "Client110NoblesseCodePackets.cs / Client110NoblesseCodeModule.cs / Client110PacketCodec.cs / DNF.exe 0x15d91d0"
     },
     {

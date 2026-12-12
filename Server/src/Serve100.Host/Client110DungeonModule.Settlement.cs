@@ -126,7 +126,8 @@ public static partial class Client110DungeonModule
                         await ProjectRevivalAsync(returnOutcome, context, packet.Sequence, 72, token, beforeAssets);
                         return new("LocalRevival" + returnOutcome.Result, returnOutcome.Reason);
                     }
-                    command = new LocalDungeonSettlementExitCommand(exit.Action, exit.Option, exit.CompleteBody);
+                    var snapshot = context.Session.Snapshot;
+                    command = SettlementExit110(exit, snapshot.Get<LocalDungeonState>(), snapshot.Get<LocalWeiyangCompassPreview>());
                     break;
                 }
                 default:
@@ -156,6 +157,30 @@ public static partial class Client110DungeonModule
             or Client110AdvancedClearCards.MeisterPhase1DungeonId // 机械七战神 1 阶段（PVF 声明 disable clear reward / reward card 0 / result board 0，由 N2181(0,3)->0x642->C1645 回城切二阶段，严禁弹普通结算刷德利拉）
             or (>= 400001974u and <= 400002065u) // 原版贵族机要 35 张棋盘图（PVF 声明 disable clear reward / direct eplp，严禁走普通 N34/N35/Rechallenge 绕过棋盘）
             or (>= 400002169u and <= 400002177u); // 110CN 噩梦回廊（倒塌的记忆图书馆，专属 N2411 结算界面，严禁下发普通 N34/N35）
+
+    internal static LocalDungeonSettlementExitCommand SettlementExit110(LocalDungeonSettlementExit exit,
+        LocalDungeonState? run, LocalWeiyangCompassPreview? preview)
+        => new(exit.Action, exit.Option, exit.CompleteBody)
+        {
+            WeiyangReservedReturn = exit.CompleteBody.AsSpan().SequenceEqual(new byte[] { 1, 1, 1 })
+                && run is { DungeonCleared: true, WeiyangEntry: not null }
+                && run.RunId != Guid.Empty && preview?.RunId == run.RunId
+        };
+
+    internal static async ValueTask<RouteResult?> TryPrepareWeiyangSelectorAsync(WirePacket packet,RouteContext context,CancellationToken token)
+    {
+        if (!context.Client110Bridge || LocalWeiyangEntryScene.ReservedExit(context.Session.Snapshot) is not { } exit ||
+            packet.Body.AsSpan() is not [0, 0, 0, 0])
+            return null;
+
+        var response = await context.Session.SubmitAsync(new LocalWeiyangPrepareSelectorCommand(exit.RunId), token);
+        var result = response.Outcome as LocalWeiyangSelectorOutcome ?? throw new ProtocolException("Missing Weiyang selector result");
+        await SendReplyAsync(context, 15, packet.Sequence,
+            result.Accepted ? Client110DungeonPackets.SelectAccepted() : Client110DungeonPackets.SelectRejected(4), token);
+        if (result.Prepared is not null)
+            await SendNoticeAsync(context, 27, packet.Sequence, Client110DungeonPackets.EmptyN27(), token);
+        return new("LocalWeiyangSelector" + result.Status, result.Reason);
+    }
 
     internal static bool TryMatchUnsettledRetreat110(SessionSnapshot snapshot, LocalDungeonSettlementExit exit)
     {
@@ -429,6 +454,11 @@ public static partial class Client110DungeonModule
 
             case LocalDungeonSettlementStatus.Completed:
             case LocalDungeonSettlementStatus.ResultReplay:
+                // A second score window can deliver ACK69 after the first window has advanced
+                // to the exit menu. N261 enables the buttons but cannot restore ResultUI state 10.
+                if (outcome.RepeatedPlayResult && outcome.Run.Definition is
+                    { Id: >= 100003295u and <= 100003297u, DisableClearReward: true })
+                    break;
                 if (outcome.Result == LocalDungeonSettlementStatus.ResultReplay
                     && (outcome.Settlement?.EmptyCardRevealed == true || outcome.Settlement?.PaidCardRevealed == true))
                 {
@@ -582,6 +612,10 @@ public static partial class Client110DungeonModule
                 if (option == 0)
                     await SendNoticeAsync(context, 36, packet.Sequence, Client110EntryPackets.Fatigue(actor), token);
                 await SendReplyAsync(context, 72, packet.Sequence, LocalDungeonSettlementPackets.Exit(1, option), token);
+                // Option 1 records the choice. N23/N24 retire the old room before the client sends C15.
+                // A replay must not tear down the selector that the first exit just opened.
+                if (outcome.Result == LocalDungeonSettlementStatus.ExitReplay && outcome.Settlement?.WeiyangReservedReturn == true)
+                    break;
                 var returnOutcome = outcome.Return ?? throw new ProtocolException("110CN settlement exit has no town return result");
                 await ProjectRevivalAsync(returnOutcome, context, packet.Sequence, 72, token, beforeAssets);
                 await ProjectSpecialRewards110Async(context, packet.Sequence, token);

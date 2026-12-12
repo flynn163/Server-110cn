@@ -44,10 +44,10 @@ internal static class LocalAncientHeroLuckyBoxStorageTests
         }
         await Unchanged(f,before);
         // Failure while inserting the additional reward must roll back the debit and ordinary award too.
-        await ExecuteMySql(f,"""
+        await ExecuteMySql(f,$"""
             CREATE TRIGGER reject_lucky_box_limited BEFORE INSERT ON local_item_assets FOR EACH ROW
             BEGIN
-                IF JSON_EXTRACT(CONVERT(NEW.template_json USING utf8mb4),'$.TemplateId')=30 THEN
+                IF JSON_EXTRACT(CONVERT(NEW.template_json USING utf8mb4),'$.TemplateId')={LocalAncientHeroLuckyBoxTests.LimitedPrizeId} THEN
                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='limited reward rollback';
                 END IF;
             END
@@ -60,7 +60,7 @@ internal static class LocalAncientHeroLuckyBoxStorageTests
         await Unchanged(f,before);
         // The identical frozen plan is still usable after the failed transaction; no partial commit or hidden reservation remains.
         await Commit(f,plan);Check.Equal(18u,Count(f.Assets,490708135));Check.Equal(4u,Count(f.Assets,21));
-        Check.Equal(5u,Count(f.Assets,30));Check.Equal(0u,f.Assets.TreasureGauge);
+        Check.Equal(5u,Count(f.Assets,LocalAncientHeroLuckyBoxTests.LimitedPrizeId));Check.Equal(0u,f.Assets.TreasureGauge);
     }
     private static async Task Restore()
     {
@@ -76,10 +76,10 @@ internal static class LocalAncientHeroLuckyBoxStorageTests
         ushort second=f.Account.Characters.Single(x=>x.Id!=first).Id;
         await Select(second);Check.Equal(10u,f.Assets.TreasureGauge);Check.Equal(0u,Count(f.Assets,490708135));Check.Equal(0u,Count(f.Assets,21));
         await Select(first);await Commit(f,Plan(f,true));
-        var limited=LocalItemRules.All(f.Assets).Single(x=>x.Template.TemplateId==30);
-        await Select(second);Check.Equal(0u,f.Assets.TreasureGauge);Check.Equal(0u,Count(f.Assets,30));
+        var limited=LocalItemRules.All(f.Assets).Single(x=>x.Template.TemplateId==LocalAncientHeroLuckyBoxTests.LimitedPrizeId);
+        await Select(second);Check.Equal(0u,f.Assets.TreasureGauge);Check.Equal(0u,Count(f.Assets,LocalAncientHeroLuckyBoxTests.LimitedPrizeId));
         await ColdLogin(f,Guid.NewGuid(),first);Check.Equal(0u,f.Assets.TreasureGauge);Check.Equal(18u,Count(f.Assets,490708135));
-        Check.Equal(4u,Count(f.Assets,21));Check.Equal(5u,Count(f.Assets,30));
+        Check.Equal(4u,Count(f.Assets,21));Check.Equal(5u,Count(f.Assets,LocalAncientHeroLuckyBoxTests.LimitedPrizeId));
         Check.True(LocalItemRules.Same(limited,LocalItemRules.All(f.Assets).Single(x=>x.InstanceId==limited.InstanceId)));
 
         async Task Select(ushort id)

@@ -97,6 +97,7 @@ public sealed record Client110SkinStorageSnapshot(
 public sealed class Client110SkinStorageRefusal(ushort errorCode, string message) : Exception(message)
 {
     public ushort ErrorCode { get; } = errorCode;
+    public bool RequiresVillage { get; init; }
 }
 
 public sealed record Client110SkinStorageSyncCommand() : SessionCommand;
@@ -145,6 +146,7 @@ public sealed record Client110SkinStorageOutcome(
     string? Reason = null) : IModuleOutcome
 {
     public string Status => Error == 0 ? "Applied" : "Rejected";
+    public bool RequiresVillage { get; init; }
 
     public ImmutableArray<IModuleState> StateChanges
     {
@@ -218,6 +220,18 @@ public static class Client110SkinStorageRules
 
     public const int MaxRecentAdded = 20;
     public const int MaxEmoticonShortcuts = 100;
+
+    public static void RequireVoucherPlace(Client110SkinVoucherDefinition definition, bool inSeriaRoom)
+    {
+        var place = inSeriaRoom ? "seria room" : "village";
+        if (definition.Places.IsDefaultOrEmpty || definition.Places.Contains(place, StringComparer.OrdinalIgnoreCase))
+            return;
+
+        throw new Client110SkinStorageRefusal(3, $"Skin voucher cannot be used in {place}")
+        {
+            RequiresVillage = inSeriaRoom && definition.Places.Contains("village", StringComparer.OrdinalIgnoreCase)
+        };
+    }
 
     public static bool IsActive(Client110OwnedSkinEntry entry, long nowUnix)
         => entry.ExpiresAt == 0 || entry.ExpiresAt > nowUnix;
@@ -781,7 +795,7 @@ public sealed class Client110SkinStorageExecutor(
             var existing = context.Snapshot.Get<Client110SkinStorageSnapshot>()
                 ?? Client110SkinStorageSnapshot.Empty(account.Selected.Id);
             return new("Client110SkinStorage", new Client110SkinStorageOutcome(
-                refusal.ErrorCode, existing, Reason: refusal.Message));
+                refusal.ErrorCode, existing, Reason: refusal.Message) { RequiresVillage = refusal.RequiresVillage });
         }
     }
 }

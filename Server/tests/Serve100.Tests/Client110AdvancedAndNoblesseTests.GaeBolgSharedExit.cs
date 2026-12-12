@@ -50,6 +50,11 @@ public static partial class Client110AdvancedAndNoblesseTests
                 new LocalDungeonEnterCommand(finalFloor, true, 0));
             Check.True(entered.Accepted, entered.Reason ?? "Shared F4 must start");
             var active = coordinator.For(leaderId)!;
+            var duringLoad = await coordinator.ExecuteAsync(followerId, new LocalDungeonReturnCommand());
+            Check.True(!duringLoad.Accepted && duringLoad.Status == "ExitDenied");
+            var prematureMovie = await coordinator.ExecuteAsync(followerId, new LocalPartyMovieReturnCommand(active.Run.RunId, finalFloor));
+            Check.True(!prematureMovie.Accepted && prematureMovie.Status == "MovieReturnDenied");
+            Check.Equal(active.Run.RunId, coordinator.For(followerId)!.Run.RunId);
             var cleared = active with
             {
                 Run = active.Run with { Phase = LocalDungeonPhase.Ready, DungeonCleared = true },

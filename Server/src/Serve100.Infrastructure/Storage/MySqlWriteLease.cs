@@ -168,8 +168,13 @@ internal sealed class MySqlWriteTransaction(
         public long BeginDone;
         public long LockDone;
         public long ReadDone;
+        public long AssetPlanDone;
+        public long AssetIdentityDone;
         public long ValidateDone;
         public long ReceiptDone;
+        public long ProfileWriteDone;
+        public long AssetRowsStarted;
+        public long AssetRowsDone;
         public long WriteDone;
         public long ObserveDone;
         public long CommitStart;
@@ -198,16 +203,21 @@ internal sealed class MySqlWriteTransaction(
             long readMs = ReadDone != 0 ? Ms(cursor, ReadDone) : -1;
             if (ReadDone != 0) cursor = ReadDone;
             long valMs = ValidateDone != 0 ? Ms(cursor, ValidateDone) : -1;
+            long assetPlanMs = Ms(cursor, AssetPlanDone);
+            long assetIdentityMs = Ms(AssetPlanDone, AssetIdentityDone);
+            long assetPositionMs = Ms(AssetIdentityDone, ValidateDone);
             if (ValidateDone != 0) cursor = ValidateDone;
             long rcptMs = ReceiptDone != 0 ? Ms(cursor, ReceiptDone) : -1;
             if (ReceiptDone != 0) cursor = ReceiptDone;
             long writeMs = WriteDone != 0 ? Ms(cursor, WriteDone) : -1;
+            long profileWriteMs = Ms(ReceiptDone, ProfileWriteDone);
+            long assetRowsMs = Ms(AssetRowsStarted, AssetRowsDone);
             if (WriteDone != 0) cursor = WriteDone;
             long obsMs = ObserveDone != 0 ? Ms(cursor, ObserveDone) : -1;
             if (ObserveDone != 0) cursor = ObserveDone;
             long preCommitMs = CommitStart != 0 ? Ms(cursor, CommitStart) : -1;
             long commitMs = CommitStart != 0 ? Ms(CommitStart, endTimestamp) : Ms(cursor, endTimestamp);
-            return $"{baseDetail} char={CharacterId} fast={((Flags & FlagFastReused) != 0 ? 1 : 0)} sel={((Flags & FlagSelectedOnly) != 0 ? 1 : 0)} scope={scope} rcpt={ReceiptCount}(+{NewReceipts}) gp={GameplayBytes}B begin={beginMs}ms lock={lockMs}ms read={readMs}ms val={valMs}ms rcpt_w={rcptMs}ms db_w={writeMs}ms obs={obsMs}ms pre_c={preCommitMs}ms commit={commitMs}ms";
+            return $"{baseDetail} char={CharacterId} fast={((Flags & FlagFastReused) != 0 ? 1 : 0)} sel={((Flags & FlagSelectedOnly) != 0 ? 1 : 0)} scope={scope} rcpt={ReceiptCount}(+{NewReceipts}) gp={GameplayBytes}B begin={beginMs}ms lock={lockMs}ms read={readMs}ms val={valMs}ms val_plan={assetPlanMs}ms val_identity={assetIdentityMs}ms val_position={assetPositionMs}ms rcpt_w={rcptMs}ms db_w={writeMs}ms db_profile={profileWriteMs}ms db_assets={assetRowsMs}ms obs={obsMs}ms pre_c={preCommitMs}ms commit={commitMs}ms";
         }
     }
 

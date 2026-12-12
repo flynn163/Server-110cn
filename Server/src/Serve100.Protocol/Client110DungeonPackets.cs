@@ -213,7 +213,7 @@ public static class Client110DungeonPackets
     // 3xU16 at +31..+36 and trailing U32 at +37..+40.
     public static byte[] EmptyN28() => DungeonStateN28(0);
 
-    public static byte[] DungeonStateN28(LocalDungeonWireRun run)
+    public static byte[] DungeonStateN28(LocalDungeonWireRun run, ushort consumableLimit = DefaultConsumableUseLimit)
     {
         ArgumentNullException.ThrowIfNull(run);
         bool hellDungeon = run.Wisdom || run.Dungeon == 100003305u;
@@ -227,7 +227,7 @@ public static class Client110DungeonPackets
             hellDungeon ? run.BossX : (byte)0xFF,
             hellDungeon ? run.BossY : (byte)0xFF,
             hellDungeon ? run.HellType : (byte)0,
-            consumableLimit: DefaultConsumableUseLimit);
+            consumableLimit: consumableLimit, rule12Limit: consumableLimit);
     }
 
     public static byte[] DungeonStateN28(
@@ -241,7 +241,8 @@ public static class Client110DungeonPackets
         byte hellY = 0xFF,
         byte hellType = 0,
         byte mode = 0,
-        ushort consumableLimit = 0)
+        ushort consumableLimit = 0,
+        ushort rule12Limit = DefaultConsumableUseLimit)
     {
         if (mode >= 5)
             throw new ProtocolException("110CN N28 mode must be less than 5");
@@ -258,7 +259,7 @@ public static class Client110DungeonPackets
             .U8(hellType)           // +12
             .U8(0)                  // +13 outerCount
             .U16(consumableLimit)   // +14..+15 DungeonManager+0x7f8 (rule type 0x0B consumable limit)
-            .U16(DefaultConsumableUseLimit) // +16..+17 DungeonManager+0x800 (rule type 0x0C consumable limit)
+            .U16(rule12Limit)       // +16..+17 DungeonManager+0x800 (rule type 0x0C consumable limit)
             .U8(0)                  // +18 1-byte flag (100-cap was 2 bytes)
             .U32(uint.MaxValue)     // +19..+22 sentinel 0xFFFFFFFF
             .Raw(new byte[6])       // +23..+28 6 state bytes
@@ -345,9 +346,18 @@ public static class Client110DungeonPackets
             .U32(run.Map)           // +32..+35
             .U8((byte)count);       // +36
 
+        // The catalog splits the map's ordered AIC block into hostile and friendly
+        // rows. Merge them for scene creation, keeping the original combat keys.
+        // In quest 3551, cinematic 2234 parks APC 0 offscreen. The boss is APC 1.
+        int nextCompanion = 0;
         for (int i = 0; i < run.Monsters.Count; i++)
         {
             var m = run.Monsters[i];
+            if (m.AiScriptIndex is { } aic)
+            {
+                while (nextCompanion < run.Companions.Count && run.Companions[nextCompanion].ScriptIndex < aic)
+                    WriteCompanion(nextCompanion++);
+            }
             uint spawnIndex = m.AiScriptIndex is { } script ? script : m.NativeSpawnIndex ?? (uint)i;
             byte category = m.HellPhase != 0
                 ? (byte)0
@@ -369,7 +379,10 @@ public static class Client110DungeonPackets
                 .U8(0);                                        // +21 tail
         }
 
-        for (int i = 0; i < run.Companions.Count; i++)
+        while (nextCompanion < run.Companions.Count)
+            WriteCompanion(nextCompanion++);
+
+        void WriteCompanion(int i)
         {
             var c = run.Companions[i];
             writer

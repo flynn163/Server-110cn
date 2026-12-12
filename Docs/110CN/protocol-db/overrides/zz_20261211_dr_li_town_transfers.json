@@ -1,0 +1,13 @@
+{
+  "domain": "town_channel",
+  "flows": [
+    {
+      "flow_id": "client110_dr_li_dual_town_transfer",
+      "title": "暗室之李博士的区域移动和进入未央幻境使用同一 C36",
+      "sequence_summary": "两个按钮均从 122/0 发送 25 字节 C36，传送类型为 0，朝向为 5。区域移动的目标为 121/0、358/270、NPC 400001092。进入未央幻境的目标为 125/0、673/305、NPC 400001114。",
+      "pitfalls": "请求中的 NPC 编号是抵达地点的 NPC。两条路共用起点 400001093，各自对应 [move town] 或 [enter town]；进入未央幻境在此处移动到任务城镇，副本和专属频道另有入口。",
+      "related_opcodes": ["C36"],
+      "verified_source": "两项操作的 C36 解码体，当前 PVF 的 400001093 NPC 角色菜单、区域 203 小地图导航及城镇 121、122、125 的地图。"
+    }
+  ]
+}

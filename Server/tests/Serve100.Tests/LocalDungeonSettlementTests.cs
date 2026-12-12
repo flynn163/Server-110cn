@@ -29,10 +29,12 @@ internal static partial class LocalDungeonSettlementTests
         yield return("Dungeon cinema layer map satisfies the arena clear-map objective",DungeonArenaCinematicLayerAdvancesClearMap);
         yield return("Sky tower registered combat layer reserves its longest range before later rooms",SkyTowerActorRanges);
     }
+    internal const string StormWrathReturnCase="110CN Storm Wrath no-card manual automatic and skip completion refresh return controls without rewards or unrelated notices";
+    internal const string StormWrathMenuCase="110CN Storm Wrath C70 refreshes menu after layout and replay without rewards or exit side effects";
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
-        yield return ("110CN Storm Wrath no-card manual automatic and skip completion refresh return controls without rewards or unrelated notices",StormWrathReturnAfterCardCompletion);
-        yield return ("110CN Storm Wrath C70 refreshes menu after layout and replay without rewards or exit side effects",StormWrathMenuAfterLayout);
+        yield return (StormWrathReturnCase,StormWrathReturnAfterCardCompletion);
+        yield return (StormWrathMenuCase,StormWrathMenuAfterLayout);
         yield return("Dungeon rental clear real TCP balance notification replay and town exit retain one star",()=>FreeGoldTcp(false,rentalClear:true));
         yield return("Dungeon rental clear awards once caps shared points excludes restricted clears and rolls back with settlement",RentalClearRewards);
         yield return("Ordinary dungeon MySQL cold checkpoint retains death pickup and settlement uniqueness across owners",OrdinaryCheckpointTransactions);

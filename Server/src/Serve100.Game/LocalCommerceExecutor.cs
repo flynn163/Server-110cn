@@ -125,6 +125,7 @@ public sealed record LocalCommerceOutcome(LocalCommerceStatus Result,LocalAccoun
     bool Apply=false,string? Reason=null,ushort Error=4,LocalCommerceReplay? Replay=null) : IModuleOutcome
 {
     public string Status=>Result.ToString();
+    public ushort? FailureError => Result is LocalCommerceStatus.Rejected or LocalCommerceStatus.PersistenceFailure or LocalCommerceStatus.LeaseLost ? Error : null;
     // A repeated claim needs the original asset changes even after the session published its new inventory.
     public LocalAssetsSnapshot? MailClaimBeforeAssets { get; init; }
     public LocalGiftFailure GiftFailure {get;init;}
@@ -1037,7 +1038,10 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
             ValidatePrepared(beforeAccount,before,plannedCharacter,planned,account,assets);
             var prior=LocalItemRules.All(before).ToDictionary(r=>r.InstanceId,r=>r.Count);
             foreach(var debit in giftDebits)prior[debit.InstanceId]=checked(prior[debit.InstanceId]-debit.Count);
-            var grants=LocalItemRules.All(assets).Where(r=>r.Location==LocalItemRules.BagLocation(r.Template) && r.Count>prior.GetValueOrDefault(r.InstanceId))
+            // 开盒发放和回报必须使用同一目标栏位，否则共用材料已入账却不会触发 N13/list45。
+            var grants=LocalItemRules.All(assets).Where(r=>r.Location==(openedBoxTemplate!=0
+                    ?LocalItemRules.GrantLocation(r.Template):LocalItemRules.BagLocation(r.Template))
+                &&r.Count>prior.GetValueOrDefault(r.InstanceId))
                 .Select(r=>new LocalAssetGrantResult(r.InstanceId,r.Template.TemplateId,r.Location,r.Slot,r.Count-prior.GetValueOrDefault(r.InstanceId))).OrderBy(r=>r.Slot).ToImmutableArray();
             var result=new LocalCommerceOutcome(status,account,assets,grants,claims,mailId,true)
                 {MailClaimBeforeAssets=status==LocalCommerceStatus.MailClaimed?before:null,
@@ -1074,30 +1078,43 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
         var actualRows=LocalItemRules.All(actual);var plannedRows=LocalItemRules.All(planned);var priorIds=LocalItemRules.All(before).Concat(beforeAccount.Selected!.Gameplay.ReservedAssets()).Select(r=>r.InstanceId).ToHashSet();
         if(actualRows.Length!=plannedRows.Length || actualRows.Any(r=>r.InstanceId==Guid.Empty) || actualRows.Select(r=>r.InstanceId).Distinct().Count()!=actualRows.Length)
             throw new InvalidDataException("Prepared commerce identities differ from complete plan");
+        var positions=new Dictionary<(byte Location,ushort Slot),LocalItemAsset>(actualRows.Length);
+        foreach(var row in actualRows)
+            if(!positions.TryAdd((row.Location,row.Slot),row))
+                throw new InvalidDataException("Prepared commerce contains a duplicate position");
         foreach(var row in plannedRows)
         {
-            var match=actualRows.SingleOrDefault(r=>r.Location==row.Location && r.Slot==row.Slot);
-            if(match is null || row.InstanceId==Guid.Empty && priorIds.Contains(match.InstanceId) || !LocalItemRules.Same(row with {InstanceId=match.InstanceId},match)
+            if(!positions.TryGetValue((row.Location,row.Slot),out var match)
+                || row.InstanceId==Guid.Empty && priorIds.Contains(match.InstanceId) || !LocalItemRules.Same(row with {InstanceId=match.InstanceId},match)
                 || row.InstanceId!=Guid.Empty && row.InstanceId!=match.InstanceId)throw new InvalidDataException("Prepared commerce asset core/detail differs from plan");
         }
-        if(!LocalSpecialAssetsRules.MatchesSpecialMaterialization(plannedCharacter.Gameplay,actualAccount.Selected!.Gameplay))
+        var plannedProfile=plannedCharacter.Gameplay;
+        var actualProfile=actualAccount.Selected!.Gameplay;
+        if(!LocalSpecialAssetsRules.MatchesSpecialMaterialization(plannedProfile,actualProfile))
             throw new InvalidDataException("Prepared commerce special instance, core or detail differs from plan");
-        var normalized=actualAccount.Selected.Gameplay with {SpecialAssets=plannedCharacter.Gameplay.SpecialAssets,Mailbox=actualAccount.Selected.Gameplay.Mailbox with {Mails=actualAccount.Selected.Gameplay.Mailbox.Mails.Select(mail=>
+        var pendingMailAttachments=plannedProfile.Mailbox.Mails
+            .SelectMany(mail=>mail.Attachments.Where(attachment=>attachment.Asset.InstanceId==Guid.Empty)
+                .Select(attachment=>(mail.MailId,attachment.ClaimId))).ToHashSet();
+        var normalized=ReferenceEquals(actualProfile.SpecialAssets,plannedProfile.SpecialAssets)
+            ?actualProfile:actualProfile with {SpecialAssets=plannedProfile.SpecialAssets};
+        if(pendingMailAttachments.Count!=0)
         {
-            var plan=plannedCharacter.Gameplay.Mailbox.Mails.SingleOrDefault(m=>m.MailId==mail.MailId);if(plan is null)return mail;
-            return mail with {Attachments=mail.Attachments.Select(a=>plan.Attachments.SingleOrDefault(p=>p.ClaimId==a.ClaimId) is {Asset.InstanceId:var id} && id==Guid.Empty
-                ?a with {Asset=a.Asset with {InstanceId=Guid.Empty}}:a).ToImmutableArray()};
-        }).ToImmutableArray()}};
-        if(!LocalItemRules.SameProfile(normalized,plannedCharacter.Gameplay))throw new InvalidDataException("Prepared commerce profile differs from plan");
-        var reserved=actualAccount.Selected.Gameplay.ReservedAssets();
+            normalized=normalized with {Mailbox=actualProfile.Mailbox with {Mails=actualProfile.Mailbox.Mails.Select(mail=>mail with
+            {
+                Attachments=mail.Attachments.Select(attachment=>pendingMailAttachments.Contains((mail.MailId,attachment.ClaimId))
+                    ?attachment with {Asset=attachment.Asset with {InstanceId=Guid.Empty}}
+                    :attachment).ToImmutableArray()
+            }).ToImmutableArray()}};
+        }
+        if(!LocalItemRules.SameProfile(normalized,plannedProfile))throw new InvalidDataException("Prepared commerce profile differs from plan");
+        var reserved=actualProfile.ReservedAssets();
         if(reserved.Any(r=>r.InstanceId==Guid.Empty) || reserved.Select(r=>r.InstanceId).Concat(actualRows.Select(r=>r.InstanceId)).Distinct().Count()!=reserved.Length+actualRows.Length)
             throw new InvalidDataException("Prepared mailbox attachment identity is empty or has another owner");
-        foreach(var mail in plannedCharacter.Gameplay.Mailbox.Mails)
-            foreach(var attachment in mail.Attachments.Where(a=>a.Asset.InstanceId==Guid.Empty))
-            {
-                var committed=actualAccount.Selected.Gameplay.Mailbox.Mails.Single(m=>m.MailId==mail.MailId).Attachments.Single(a=>a.ClaimId==attachment.ClaimId).Asset;
-                if(committed.InstanceId==Guid.Empty || priorIds.Contains(committed.InstanceId))throw new InvalidDataException("New mail attachment reused an existing asset identity");
-            }
+        foreach(var (mailId,claimId) in pendingMailAttachments)
+        {
+            var committed=actualProfile.Mailbox.Mails.Single(mail=>mail.MailId==mailId).Attachments.Single(a=>a.ClaimId==claimId).Asset;
+            if(committed.InstanceId==Guid.Empty || priorIds.Contains(committed.InstanceId))throw new InvalidDataException("New mail attachment reused an existing asset identity");
+        }
         var expected=LocalAssetsRules.ProposedGameplayAccount(beforeAccount,before,plannedCharacter,actual);
         var normalizedActual=actualAccount with {Selected=actualAccount.Selected with {Gameplay=plannedCharacter.Gameplay},Characters=actualAccount.Characters.Select(c=>c.Id==plannedCharacter.Id?c with {Gameplay=plannedCharacter.Gameplay}:c).ToImmutableArray()};
         if(!LocalAssetsRules.SameAccountFacts(expected,normalizedActual))throw new InvalidDataException("Prepared commerce changed unrelated account or character facts");

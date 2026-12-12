@@ -5,6 +5,9 @@ using System.Text.Json;
 
 namespace Serve100.Game;
 
+// Created only by the advanced dungeon's confirmed movie transition, never by a client return packet.
+public sealed record LocalPartyMovieReturnCommand(Guid RunId, uint DungeonId) : SessionCommand;
+
 /// <summary>Coordinates the original party owner and original player owners; no network work runs under reservations.</summary>
 public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,ILocalEntryStore entryStore,
     ILocalAssetsStore assetsStore,ILocalPartyDungeonStore partyStore,ILocalTownRoutes towns,ILocalDungeonCatalog catalog,
@@ -42,12 +45,12 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
     }
     private async Task<LocalPartyDungeonResult> ExecuteCoreAsync(LocalPartyIdentity sender,SessionCommand command,CancellationToken token,LocalPartyDungeonCohort? release=null)
     {
-        if(command is LocalDungeonReturnCommand or LocalDungeonSelectionReturnCommand)
+        if(command is LocalDungeonReturnCommand or LocalDungeonSelectionReturnCommand or LocalPartyMovieReturnCommand)
         {
             var selected=For(sender);
             if(selected is null)return Rejected(world.For(sender),"No current shared selection belongs to this identity");
             return await AbortAsync(c=>c.Roster.Generation==selected.Roster.Generation&&c.Run.RunId==selected.Run.RunId
-                &&c.Roster.Members.Any(m=>m.Identity==sender),"Closed",token,departing:sender.Session.Id,playerReturn:true,selectorCancel:command is LocalDungeonSelectionReturnCommand);
+                &&c.Roster.Members.Any(m=>m.Identity==sender),"Closed",token,departing:sender.Session.Id,returnRequest:command);
         }
         var captured=world.For(sender);
         var capturedCohort=For(sender);
@@ -527,7 +530,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         =>snapshot?.Get<LocalDungeonState>() is {} run&&run.RunId==runId&&snapshot.Get<LocalAccountSnapshot>() is {} account
             &&snapshot.Get<LocalDungeonSettlementState>() is {ResultSent:true} clear&&clear.Current(account,run);
 
-    private async Task<LocalPartyDungeonResult> AbortAsync(Func<LocalPartyDungeonCohort,bool> matches,string status,CancellationToken token,Guid? departing=null,bool playerReturn=false,bool selectorCancel=false)
+    private async Task<LocalPartyDungeonResult> AbortAsync(Func<LocalPartyDungeonCohort,bool> matches,string status,CancellationToken token,Guid? departing=null,SessionCommand? returnRequest=null)
     {
         var captured=(world.Owner.Snapshot.Get<LocalPartyDungeonWorldState>()??LocalPartyDungeonWorldState.Empty).Cohorts.Values.FirstOrDefault(matches);
         if(captured is null)return new(true,"CloseReplay",null,null,[]);
@@ -542,7 +545,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
             if(candidate is null)return new(true,"CloseReplay",null,captured.Roster,[]);
             try
             {
-                var result=await TryCloseAsync(candidate,SameRun,status,token,departing,playerReturn,selectorCancel);
+                var result=await TryCloseAsync(candidate,SameRun,status,token,departing,returnRequest);
                 if(result is not null)return result;
             }
             catch(OperationCanceledException) when(!token.IsCancellationRequested&&world.Owner.Snapshot.Active
@@ -551,7 +554,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
     }
 
     private async Task<LocalPartyDungeonResult?> TryCloseAsync(LocalPartyDungeonCohort captured,Func<LocalPartyDungeonCohort,bool> matches,
-        string status,CancellationToken token,Guid? departing,bool playerReturn,bool selectorCancel)
+        string status,CancellationToken token,Guid? departing,SessionCommand? returnRequest)
     {
         var reservations=new List<SessionReservation>();
         try
@@ -566,9 +569,15 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
             var current=state.Cohorts.GetValueOrDefault(captured.Roster.Generation);
             if(current is null||!matches(current))return new(true,"CloseReplay",null,captured.Roster,[]);
             if(!SameRoster(current.Roster,captured.Roster))return null;
+            bool playerReturn=returnRequest is not null;
+            bool selectorCancel=returnRequest is LocalDungeonSelectionReturnCommand;
             bool advancedSemiRaidReturn=playerReturn&&IsClient110AdvancedSemiRaidDungeon(current.Run.Definition?.Id??0u);
             bool gaeBolgVictoryReturn=playerReturn&&current.Run is {Gate:355,Definition.Id:100003325u,DungeonCleared:true};
-            if(playerReturn&&!gaeBolgVictoryReturn&&departing is {} requester
+            if(returnRequest is LocalPartyMovieReturnCommand movie &&
+                (movie.RunId==Guid.Empty || movie.RunId!=current.Run.RunId || movie.DungeonId!=current.Run.Definition?.Id
+                 || movie.DungeonId!=400001561u && !gaeBolgVictoryReturn))
+                return Rejected(current.Roster,"The movie transition no longer belongs to this stage") with {Status="MovieReturnDenied"};
+            if(playerReturn&&returnRequest is not LocalPartyMovieReturnCommand&&!gaeBolgVictoryReturn&&departing is {} requester
                 &&reservations.FirstOrDefault(r=>r.Session.Id==requester)?.Snapshot.Get<LocalDungeonState>() is {Death:not null} dead
                 &&dead.RunId==current.Run.RunId)
                 return Rejected(current.Roster,"A defeated member remains with the active party until its revival windows expire") with {Status="AwaitingPartyRevival"};
@@ -609,6 +618,11 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                     return result;
                 }
             }
+            // A personal departure has already returned above. Everything left here closes the entire run.
+            // Check the current leader under the same reservations that will commit the shared return.
+            if(returnRequest is LocalDungeonReturnCommand {Expired:false} retreat && (retreat.Client110Native||advancedSemiRaidReturn)
+                && !current.Run.DungeonCleared && current.Roster.Members.Length>1 && current.Roster.Leader!=departing)
+                return Rejected(current.Roster,"Only the current leader can retreat the whole party") with {Status="ExitDenied"};
             if(playerReturn&&current.Run.DungeonCleared&&LocalOperationHopeAdmission.IsWeiyangPartyRun(current.Run)
                 &&current.Roster.Members.Any(m=>!HasWeiyangResult(reservations.FirstOrDefault(r=>r.Session==m.Identity.Session)?.Snapshot,current.Run.RunId)))
                 return Rejected(current.Roster,"等待全体队员完成未央结算后再返回城镇。");

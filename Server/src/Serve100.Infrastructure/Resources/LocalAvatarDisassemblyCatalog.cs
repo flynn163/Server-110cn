@@ -16,7 +16,7 @@ public sealed class LocalAvatarDisassemblyCatalog(PvfResourceProvider provider,L
     {
         lock(gate)
         {
-            if(job>16||targets.Count>=32768&&!targets.ContainsKey(id))throw new InvalidDataException("Disassembly catalog exceeds bounds");
+            if(job>16)throw new InvalidDataException("Disassembly job exceeds native bounds");
             string config=resources.Text("etc/avatardisjointinfo_chn.etc");var rules=new GiftResourceScript(config);
             static Dictionary<uint,int> Points(string text)
             {
@@ -24,14 +24,23 @@ public sealed class LocalAvatarDisassemblyCatalog(PvfResourceProvider provider,L
                 var d=new Dictionary<uint,int>();for(int i=0;i<a.Length;i+=2)if(a[i+1]>100000||!d.TryAdd(a[i],(int)a[i+1]))throw new InvalidDataException("Ambiguous disassembly points");return d;
             }
             var grades=Points(rules.Section("avatar grade point"));var emblemGrades=Points(rules.Section("emblem grade point"));
+            // Every cached target must resolve through the bounded equipment index.
             string path=resources.Resolve("equipment",id),text=resources.Text(path);var script=new GiftResourceScript(text);
-            var grade=GiftResourceScript.Integers(script.Section("grade"));
-            if(grade.Length!=1||!grades.TryGetValue(grade[0],out int points)||CommerceResourceTexts.Number(text,"disjoint",1)==0
+            bool isClient110=resources.BudgetPolicy.IsClient110;
+            var gradeFields=isClient110
+                ?script.Fields.Where(field=>field.Name=="grade").Select(field=>field.Value).Distinct(StringComparer.Ordinal).ToArray()
+                :[script.Section("grade")];
+            if(gradeFields.Length!=1||!uint.TryParse(gradeFields[0],NumberStyles.None,CultureInfo.InvariantCulture,out uint grade)
+                ||!grades.TryGetValue(grade,out int points)||CommerceResourceTexts.Number(text,"disjoint",1)==0
                 ||CommerceResourceTexts.Number(text,"cannot disjoint")!=0||CommerceResourceTexts.Block(text,"impossible contents").Contains("disjoint",StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("PVF avatar cannot be disassembled");
-            cases??=LocalCashAvatarCatalog.ParseAbilityCases(resources.Text("skill/abilitydatas.dat"));
-            var product=LocalPvfGiftSpecialResources.Parse(id,text,resources.Hash(path),4,cases:cases,isClient110:resources.BudgetPolicy.IsClient110);
-            if(product.Template.Kind!=LocalSpecialItemKind.Avatar)throw new InvalidDataException("Disassembly target is not an avatar");
+            string hash=resources.Hash(path);
+            // Disassembling an existing 110CN avatar only needs the resource identity and kind.
+            // Its acquisition model, ability options and initial sockets are irrelevant to this catalog.
+            var template=isClient110
+                ?LocalPvfSpecialTemplates.ParseGift(id,LocalPvfItemTemplates.NormalizeGmFields(text),hash,out _)
+                :LocalPvfGiftSpecialResources.Parse(id,text,hash,4,cases:cases??=LocalCashAvatarCatalog.ParseAbilityCases(resources.Text("skill/abilitydatas.dat"))).Template;
+            if(template.Kind!=LocalSpecialItemKind.Avatar)throw new InvalidDataException("Disassembly target is not an avatar");
             var emblemPoints=targets.GetValueOrDefault(id)?.Emblems.ToBuilder()??ImmutableDictionary.CreateBuilder<uint,int>();
             foreach(uint emblem in emblemIds.Distinct())
             {
@@ -49,7 +58,7 @@ public sealed class LocalAvatarDisassemblyCatalog(PvfResourceProvider provider,L
             }
             if(targets.TryGetValue(id,out var existing)){targets[id]=existing with {Emblems=emblemPoints.ToImmutable()};return;}
             if(preparedNodes is not null)
-            {targets.Add(id,new(product.Template,points,emblemPoints.ToImmutable(),preparedTiers,preparedNodes));return;}
+            {targets.Add(id,new(template,points,emblemPoints.ToImmutable(),preparedTiers,preparedNodes));return;}
             var tiers=ImmutableArray.CreateBuilder<LocalAvatarDisassemblyTier>();var nodes=ImmutableDictionary.CreateBuilder<uint,LocalAvatarDisassemblyNode>();var visiting=new HashSet<uint>();
             void Load(uint item,int depth)
             {
@@ -82,7 +91,7 @@ public sealed class LocalAvatarDisassemblyCatalog(PvfResourceProvider provider,L
             }
             var ordered=tiers.OrderBy(x=>x.Minimum).ToArray();if(ordered.Length==0||ordered.Zip(ordered.Skip(1)).Any(x=>x.First.Maximum+1!=x.Second.Minimum))throw new InvalidDataException("Disassembly score tiers overlap or have gaps");
             preparedTiers=tiers.ToImmutable();preparedNodes=nodes.ToImmutable();
-            targets.Add(id,new(product.Template,points,emblemPoints.ToImmutable(),preparedTiers,preparedNodes));
+            targets.Add(id,new(template,points,emblemPoints.ToImmutable(),preparedTiers,preparedNodes));
         }
     }
 }

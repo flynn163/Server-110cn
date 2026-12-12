@@ -260,9 +260,12 @@ internal static class PotionTests
         Check.Equal((ushort)65,use.Slot);Check.Equal(0x01020304u,use.NativeReference);Check.Equal(10u,use.TemplateId);
         Check.Bytes(Convert.FromHexString("01410000040302010A000000"),LocalPotionPackets.Accepted(use));
         Check.Bytes(Convert.FromHexString("00000000040302010A000000"),LocalPotionPackets.Rejected(use));
+        // C44 preserves both fields for the use handler. Neither value is a malformed frame.
+        Check.Equal(use with {NativeReference=0},LocalPotionPackets.Read(Convert.FromHexString("410000000000000A00000000000000")));
+        Check.Equal(use with {Reserved=1},LocalPotionPackets.Read(Convert.FromHexString("410000040302010A00000001000000")));
         foreach(byte[] bad in new[]{raw[..14],raw.Concat(new byte[]{0}).ToArray(),Convert.FromHexString("410001040302010A00000000000000"),
-            Convert.FromHexString("410000000000000A00000000000000"),Convert.FromHexString("410000040302010000000000000000"),
-            Convert.FromHexString("41000004030201FFFFFFFF00000000"),Convert.FromHexString("410000040302010A00000001000000")})
+            Convert.FromHexString("410007040302010A00000000000000"),Convert.FromHexString("410000040302010000000000000000"),
+            Convert.FromHexString("41000004030201FFFFFFFF00000000")})
             Check.Throws<ProtocolException>(()=>LocalPotionPackets.Read(bad));
         return Task.CompletedTask;
     }

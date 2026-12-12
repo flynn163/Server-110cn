@@ -79,6 +79,9 @@ public interface IPreparedLocalAssetsWrite : IDisposable
 }
 public partial interface ILocalAssetsStore
 {
+    ValueTask<IPreparedLocalAssetsWrite> PrepareClient110WorkshopAsync(LocalAccountSnapshot expected,
+        LocalAssetsSnapshot before, LocalClient110WorkshopPlan plan, CancellationToken token)
+        =>throw new NotSupportedException("Recipe and portable enchant require an exact atomic asset plan");
     ValueTask<IPreparedLocalAssetsWrite> PrepareTutorialCompletionAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalTutorialCompletionPlan plan,CancellationToken token)
         =>throw new NotSupportedException("Tutorial completion requires an atomic durable store");
     ValueTask<IPreparedLocalAssetsWrite> PrepareWeaponRentalAsync(LocalAccountSnapshot account,LocalAssetsSnapshot before,

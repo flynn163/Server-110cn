@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Serve100.Game;
 
 namespace Serve100.Infrastructure.Storage;
@@ -10,6 +11,21 @@ internal static class MySqlMailboxReadJson
     internal static readonly JsonSerializerOptions Options = new()
     {
         Converters = { new MailArrayConverter() }
+    };
+
+    internal static readonly JsonSerializerOptions GameplayWithoutMailbox = new()
+    {
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver
+        {
+            Modifiers =
+            {
+                info =>
+                {
+                    if (info.Type == typeof(LocalGameplayProfile))
+                        info.Properties.Remove(info.Properties.Single(property => property.Name == nameof(LocalGameplayProfile.Mailbox)));
+                }
+            }
+        }
     };
 
     internal static IEnumerable<JsonElement> OrderedMails(JsonElement projection)

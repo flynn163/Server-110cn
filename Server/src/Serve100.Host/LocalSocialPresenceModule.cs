@@ -201,6 +201,9 @@ public sealed class LocalSocialPresenceModule(bool includeOrdinaryTown=true)
             }
             if(!entering||!LocalTownVisibility.IndexedRaidChannel(receiver.ChannelId))frames.Add(Frame(22,LocalEntryPackets.Position(next.Id,next.X,next.Y,next.Direction)));
         }
+        // A queued position-only update must still describe the actor's latest coordinates.
+        // Keep full entry batches deliverable while the newly visible actor is moving.
+        bool positionOnly=next is not null&&frames.Count==1;
         var intent=new Intent(checked(++projection.Version),next);
         projection.Pending[id]=intent;
         void Retry()
@@ -212,7 +215,7 @@ public sealed class LocalSocialPresenceModule(bool includeOrdinaryTown=true)
         bool Guard()
         {
             bool valid=SameScene(current,Capture(receiver))
-                &&(next is null||SameScene(next,Capture(next.Context)));
+                &&(next is null||(positionOnly?Same(next,Capture(next.Context)):SameScene(next,Capture(next.Context))));
             lock(projection.Gate)
             {
                 if(!projection.Pending.TryGetValue(id,out var latest)||latest.Version!=intent.Version||intent.Retry)return false;

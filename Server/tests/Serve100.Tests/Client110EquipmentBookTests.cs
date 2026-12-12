@@ -22,6 +22,8 @@ public static class Client110EquipmentBookTests
             SeonUpgrade2134Flow);
         yield return ("110CN C1721 fusion upgrade (attached & standalone 105->110 film) and cross-level carving",
             CarvingAndFusionUpgrade1721Flow);
+        yield return ("110CN C1721 Dusky Island upgrades the attached film when both preview IDs identify the bracelet",
+            DuskyIslandAttachedFilm);
         yield return ("110CN C1561 routes fusion series exchange (6/7/8/9/18) cleanly without MistGear pollution",
             FusionExchange1561Routing);
         yield return ("110CN C1738/C1739 fusion & separation (Group 6 cross-texture, Group 7 Bakal 3-option roundtrip, Group 19 MistGear, 4B failure ACK)",
@@ -369,6 +371,37 @@ public static class Client110EquipmentBookTests
     }
 
     // ======================== Case 3: C1721 贴膜升神 & 跨级铭刻 ========================
+
+    private static Task DuskyIslandAttachedFilm()
+    {
+        const uint bracelet = 100313202, film = 100313311, upgradedFilm = 100313468;
+        var req = Client110EquipmentBookPackets.ReadCarving110(
+            Convert.FromHexString("02140072A8FA05FFFF72A8FA05010101000000000300FFFFFFFF"));
+        var cmd = new LocalClient110CarvingOrFusionUpgradeCommand(1, req.CarvingType, req.SourceSlot, req.SourceItemId,
+            req.TargetSlot, req.TargetItemId, req.KeepFlag0, req.KeepFlag1, req.KeepFlag2, req.CostType,
+            req.SourceList, req.TargetList, req.PortableTemplateId);
+        var worn = MakeEquip(bracelet, 3, 20, LocalItemKind.Equipment, 20, 105, reinforce: 12, ampType: 1, ampVal: 55,
+            fusion: new LocalAmalgamationState(film) { Group = 5 });
+        var account = ReadyAccount(worn);
+        var assets = MakeAssets(account, 500_000, worn, MakeStack(10327283, 121, 301),
+            MakeStack(10344910, 122, 77), MakeStack(10350666, 123, 354));
+        var catalog = new FakeGrowthCatalog();
+        catalog.FusionUpgrades[film] = new(1, film, upgradedFilm, 200_000,
+            [new(10327283, 300), new(10344910, 75), new(10350666, 351)]);
+        var plan = LocalClient110GrowthRules.Plan(account, assets, cmd, catalog, 1_700_000_000, 1);
+        var after = plan.Assets.Worn.Single();
+        var expectedFilm = new LocalAmalgamationState(upgradedFilm) { Group = 15 };
+        Check.Equal(worn with { Attributes = worn.Attributes with { Amalgamation = expectedFilm } }, after);
+        Check.Equal(bracelet, plan.Result.ResultItemId);
+        Check.Equal(300_000L, plan.Assets.Gold);
+        Check.True(LocalItemRules.All(plan.Assets).Where(r => r.Location == 0).OrderBy(r => r.Slot)
+            .Select(r => r.Count).SequenceEqual(new uint[]{1, 2, 3}));
+        foreach(var invalid in new[]{cmd with {TargetItemId = film}, cmd with {SourceItemId = film},
+            cmd with {TargetSlot = 20}, cmd with {SourceList = 0}})
+            Check.Throws<InvalidDataException>(()=>LocalClient110GrowthRules.Plan(account, assets, invalid, catalog, 1_700_000_000, 1));
+        Check.Throws<InvalidDataException>(()=>LocalClient110GrowthRules.Plan(account, plan.Assets, cmd, catalog, 1_700_000_000, 2));
+        return Task.CompletedTask;
+    }
 
     private static Task CarvingAndFusionUpgrade1721Flow()
     {

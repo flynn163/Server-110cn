@@ -11,12 +11,17 @@ internal static partial class CommerceIntegrationTests
         var old=GiftTemplate(GiftBoxId);var current=old with {WeaponQualification=LocalWeaponQualification.None};
         Check.True(old!=current);Check.True(LocalItemRules.SameBoxSourceTemplate(old,current));
         Check.True(LocalItemRules.SameBoxSourceTemplate(current,current));
-        Check.True(!LocalItemRules.SameBoxSourceTemplate(current,old));
+        Check.True(LocalItemRules.SameBoxSourceTemplate(current,old));
         foreach(var changed in new[]{current with {TemplateId=GiftBoxId+1},current with {ResourceHash=new string('F',64)},
             current with {MinimumLevel=2},current with {StackLimit=11},current with {ResourceExpiration=GiftExpiry},
             current with {InitialSealed=true},current with {UsableJobs=1},current with {FirstBagSlot=66},
             current with {AccountAfterFirstTrade=true},current with {WeaponQualification=new(true,[new(0,33)])}})
+        {
             Check.True(!LocalItemRules.SameBoxSourceTemplate(old,changed));
+            var legacy=changed.WeaponQualification==current.WeaponQualification
+                ?changed with {WeaponQualification=old.WeaponQualification}:changed;
+            Check.True(!LocalItemRules.SameBoxSourceTemplate(current,legacy));
+        }
         var weapon=GiftTemplate(20);Check.True(!LocalItemRules.SameBoxSourceTemplate(weapon,weapon with {WeaponQualification=LocalWeaponQualification.None}));
         var (account,before)=GiftState();var definition=UpgradeDefinition() with {Template=current};
         var plan=LocalGiftBoxRules.Plan(account,before,65,[new(20,0)],definition,GiftNow,random:_=>85);

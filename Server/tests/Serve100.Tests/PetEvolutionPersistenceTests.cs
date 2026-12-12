@@ -15,6 +15,10 @@ internal static partial class PetEvolutionPersistenceTests
 
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        if (Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is { Length: > 0 } pvf &&
+            Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") is { Length: > 0 } profile)
+            yield return ("110CN C874 Autumn aura ticket consumes only the selected avatar and grants one box atomically",
+                () => AutumnAura(pvf, profile));
         yield return("Item transformation native C874 TCP SQLite rejection rollback replay result slot and cold restore",()=>NativeFlow(false));
         yield return("Item transformation native C874 shared scene refuses without disconnect or asset change",()=>NativeFlow(false,true));
         yield return("Pet evolution C507 SQLite rolls back atomically and refreshes worn pet on replay",()=>Flow(false));
@@ -29,10 +33,130 @@ internal static partial class PetEvolutionPersistenceTests
             return Task.CompletedTask;
         });
         yield return("Item transformation native C874 falls back to authoritative store when session snapshot is missing or stale",MissingOrStaleSessionSnapshotFallback);
+        yield return("110CN C874 refuses to truncate grouped transformation inputs and weighted outputs",GroupIntegrity110);
+    }
+
+    private static Task GroupIntegrity110()
+    {
+        const string source = """
+            [usable job]
+            `[all]`
+            [/usable job]
+            [minimum level]
+            1
+            [attach type]
+            `[account]`
+            [stackable type]
+            `[waste]` 0
+            [action type]
+            `[item change]`
+            [/action type]
+            [transformation input]
+            1 400990573
+            [/transformation input]
+            [transformation input]
+            2 400990574
+            [/transformation input]
+            [transformation output]
+            1 400990575 1000
+            [/transformation output]
+            [transformation output]
+            2 400990576 1000
+            [/transformation output]
+            """;
+        string hash = new('A', 64);
+        var verified = LocalPetEvolutionCatalog.ParseSource(Stone, source, hash, isClient110: true);
+        Check.Equal(Output, verified.Replacements[Input]);
+        Check.Equal(400990576u, verified.Replacements[400990574]);
+        foreach (string ambiguous in new[]
+        {
+            source.Replace("1 400990573", "1 400990573 400990574", StringComparison.Ordinal),
+            source.Replace("1 400990575 1000", "1 400990575 500 400990576 500", StringComparison.Ordinal),
+            source.Replace("2 400990574", "1 400990574", StringComparison.Ordinal),
+            source.Replace("2 400990574", "2 400990573", StringComparison.Ordinal),
+            source.Replace("1 400990575 1000", "1 400990575 0", StringComparison.Ordinal)
+        })
+            Check.Throws<InvalidDataException>(() => LocalPetEvolutionCatalog.ParseSource(Stone, ambiguous, hash, isClient110: true));
+        return Task.CompletedTask;
+    }
+
+    private static async Task AutumnAura(string pvf, string profile, bool mysql = false)
+    {
+        const uint ticket = 490713704, aura = 401590233, box = 490713667;
+        bool previous = LocalFixedExpirationPolicy.DisableFixedExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations = true;
+            using var provider = new PvfResourceProvider(pvf, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
+            var catalog = new LocalPetEvolutionCatalog(provider);
+            foreach (uint id in new uint[] { aura, 401590234, 401590235, 401590236 })
+            {
+                catalog.PrepareAny(ticket, id);
+                Check.True(catalog.GetTarget(id)?.Template is { Kind: LocalSpecialItemKind.Avatar, WornSlot: 9 });
+            }
+            await using var f = mysql ? await QuestCinematicTests.Fixture.CreateMySql()
+                : await QuestCinematicTests.Fixture.Create("110-autumn-aura");
+            var c = f.Account.Selected!;
+            var now = DateTimeOffset.UtcNow;
+            var avatar = LocalGiftSpecialRewards.Avatar(new(catalog.GetTarget(aura)!.Template,
+                ImmutableDictionary<byte,ushort>.Empty.Add(0,ushort.MaxValue)), 0, now, 1234567);
+            await f.Save(c with { Gameplay = LocalSpecialAssetsRules.PlanGrant(c.Gameplay, [avatar, avatar]) });
+            var source = catalog.GetEvolution(ticket)!.Source;
+            var next = LocalAssetsRules.PlanGrant(f.Account, f.Assets, LocalGiftBoxRules.Grant(source, 2, now));
+            using (var seed = await f.AssetsStore.PrepareGameplayChangeAsync(f.Account, f.Assets, f.Account.Selected!, next, default))
+            {
+                seed.Commit();
+                f.Account = seed.ProposedAccount;
+                f.Assets = seed.ProposedAssets;
+            }
+            c = f.Account.Selected!;
+            var state = c.Gameplay.SpecialAssets;
+            var selected = state.Items.Single(x => x.Slot == 1);
+            var stack = f.Assets.Items.First(x => x.Template.TemplateId == ticket);
+            var command = new LocalPetEvolutionCommand(12, stack.Slot, 0, 0, 0, 1, 1) { ExpectedTargetTemplate = aura };
+            LocalPetEvolutionPlan Plan(LocalPetEvolutionCommand request, LocalAccountSnapshot? account = null, LocalAssetsSnapshot? assets = null)
+                => LocalPetEvolutionRules.Plan(account ?? f.Account, assets ?? f.Assets, request, catalog, now.ToUnixTimeSeconds());
+            Check.Throws<InvalidDataException>(() => Plan(command with { Argument0 = 0 }));
+            Check.Throws<InvalidDataException>(() => Plan(command with { Argument1 = 2 }));
+            Check.Throws<InvalidDataException>(() => Plan(command with { ExpectedTargetTemplate = 401590234 }));
+            var locked = state with { Items = state.Items.Replace(selected, selected with { Attributes = selected.Attributes with { Locked = true } }) };
+            Check.Throws<InvalidDataException>(() => Plan(command, f.Account with
+                { Selected = c with { Gameplay = c.Gameplay with { SpecialAssets = locked } } }));
+            // The second ticket keeps the source slot occupied. Include the six usable quick slots.
+            Check.Equal(2u, stack.Count);
+            var occupied = Enumerable.Range(65, LocalItemRules.BagLastSlot(source, f.Assets) - 64).Concat(Enumerable.Range(3, 6))
+                .Where(slot => !f.Assets.Items.Any(x => x.Location == 0 && x.Slot == slot))
+                .Select(slot => stack with { InstanceId = Guid.NewGuid(), Slot = (ushort)slot });
+            var full = f.Assets with { Items = f.Assets.Items.AddRange(occupied) };
+            LocalAssetsRules.Validate(full, f.Account);
+            Check.Throws<InvalidDataException>(() => Plan(command, assets: full));
+            string facts = await f.ReadFactsAsync();
+            var plan = Plan(command);
+            Check.Equal((byte)0, plan.TargetLocation);
+            Check.Equal(box, plan.Assets.Items.Single(x => x.Location == 0 && x.Slot == plan.TargetSlot).Template.TemplateId);
+            using (var rollback = await f.AssetsStore.PreparePetEvolutionAsync(f.Account, f.Assets, plan, default)) { }
+            Check.Equal(facts, await f.ReadFactsAsync());
+            using (var write = await f.AssetsStore.PreparePetEvolutionAsync(f.Account, f.Assets, plan, default))
+            {
+                write.Commit();
+                f.Account = write.ProposedAccount;
+                f.Assets = write.ProposedAssets;
+            }
+            var after = await f.AssetsStore.ReadAssetsAsync(f.Account, default);
+            Check.Equal(1u, after.Items.Single(x => x.Template.TemplateId == ticket).Count);
+            Check.Equal(1u, after.Items.Single(x => x.Template.TemplateId == box).Count);
+            Check.Equal(state.Items.Single(x => x.Slot == 0).InstanceId, f.Account.Selected!.Gameplay.SpecialAssets.Items.Single().InstanceId);
+            Check.Throws<InvalidDataException>(() => Plan(command));
+        }
+        finally { LocalFixedExpirationPolicy.DisableFixedExpirations = previous; }
     }
 
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        if (Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is { Length: > 0 } pvf &&
+            Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") is { Length: > 0 } profile)
+            yield return ("110CN C874 Autumn aura ticket MySQL rollback and bag verification",
+                () => AutumnAura(pvf, profile, mysql: true));
         yield return("Item transformation native C874 TCP MySQL rejection rollback replay result slot and cold restore",()=>NativeFlow(true));
         yield return("Pet evolution C507 MySQL rolls back stone and pet together and survives reconnect",()=>Flow(true));
         yield return("Pet evolution native C874 MySQL rollback replay and bag projection",()=>Flow(true,true));

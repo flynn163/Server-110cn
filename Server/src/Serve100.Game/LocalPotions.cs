@@ -247,6 +247,7 @@ public static class LocalPotionRules
     public const uint WatcherGaugeBox=490022949;
     public const uint ArbitratorGaugePotion=490714019;
     public const uint ArbitratorGaugeAction=359;
+    public const string ArbitratorGaugeFull="Arbitrator gauge is already at or above 100%";
     public const uint StormWrathWeeklyResetAction=LocalStormWrathWeeklyRules.ExtraEntryTicketAction507;
     public static LocalPotionNativeSelfStats? OculusStats(uint id)=>id switch
     {
@@ -344,7 +345,7 @@ public static class LocalPotionRules
                 ||townScene is not null||!LocalChannelTownScene.ReadyTown(account)||run is {Phase:not LocalDungeonPhase.Idle})
                 throw new InvalidDataException("Arbitrator gauge potion requires its native action and a ready ordinary town");
             if(LocalArbitratorGaugeRules.IsFull(character.Gameplay))
-                throw new InvalidDataException("Arbitrator gauge is already at or above 100%");
+                throw new InvalidDataException(ArbitratorGaugeFull);
         }
         if(stormWrathReset)
         {

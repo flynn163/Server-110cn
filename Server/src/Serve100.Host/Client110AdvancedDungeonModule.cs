@@ -572,11 +572,7 @@ public static partial class Client110AdvancedDungeonModule
     }
 
     public static bool IsM1AdvancedDungeon(uint dungeonId)
-        => dungeonId is MeisterPhase1DungeonId or MeisterPhase2DungeonId
-            or DcodDungeonId or NoblesseSemiDungeonId
-            or WhiteCloudValleyDungeonId or SolidarisDungeonId
-            or UnknownForestNormalDungeonId or UnknownForestEvilDungeonId
-            or 100003321u or 100003322u or 100003323u or 100003324u or 100003325u or 100003420u;
+        => LocalPartyDungeonCoordinator.IsClient110AdvancedSemiRaidDungeon(dungeonId);
 
     private static uint ResolveCharacterId(RouteContext context)
         => context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id ?? 0u;
@@ -1703,6 +1699,8 @@ public static partial class Client110AdvancedDungeonModule
                             && (meisterState.MeisterPhase == 1 || meisterState.MeisterPhase1Completed || wasCleared);
                         if (shouldExitPhase1)
                         {
+                            if (context.SharedDungeonHandler is null && runtime.PartyDungeons?.Contains(context.Session.Id) == true)
+                                return new("Client110MeisterMovieSkipDeferred", "Shared phase 1 return is unavailable");
                             meisterState.MeisterPhase = 1;
                             meisterState.MeisterState = 2;
                             meisterState.MeisterPhase1Completed = true;
@@ -1721,11 +1719,18 @@ public static partial class Client110AdvancedDungeonModule
                             && context.SharedDungeonHandler is { } sharedReturn)
                         {
                             var returnPacket = packet with { Opcode = 42, Body = [] };
-                            var returned = await sharedReturn(returnPacket, context, token);
+                            var returned = await sharedReturn(returnPacket, context with
+                            {
+                                SharedMovieReturn = new(beforeRun.RunId, beforeDungeonId)
+                            }, token);
                             sharedReturned = returned?.Outcome is "LocalPartyDungeonClosed" or "LocalPartyDungeonCloseReplay";
+                            if (returned is not null && !sharedReturned) return returned;
                         }
                         if (!sharedReturned)
                         {
+                            // A disbanded party can leave its generation on the character until the movie ends.
+                            if (runtime.PartyDungeons?.Contains(context.Session.Id) == true)
+                                return new("Client110MeisterMovieSkipDeferred", "Shared phase 1 is still active");
                             await ReturnMeisterPhase1MembersToTownAsync(meisterScope, context, packet.Sequence, token);
                         }
 
@@ -1757,7 +1762,10 @@ public static partial class Client110AdvancedDungeonModule
 
                             // C1645 and C42 both have no ACK. Reuse C42's shared return and town projection.
                             var returnPacket = packet with { Opcode = 42, Body = [] };
-                            var returned = await sharedReturn(returnPacket, context, token);
+                            var returned = await sharedReturn(returnPacket, context with
+                            {
+                                SharedMovieReturn = new(beforeRun.RunId, beforeDungeonId)
+                            }, token);
                             if (returned?.Outcome is "LocalPartyDungeonClosed" or "LocalPartyDungeonCloseReplay")
                             {
                                 await HandleGaeBolgExitAsync(gbScope, context, packet.Sequence, beforeDungeonId,

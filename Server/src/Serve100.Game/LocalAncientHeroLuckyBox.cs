@@ -8,12 +8,15 @@ public sealed record LocalAncientHeroLuckyBoxPlan(LocalCharacter Character,Local
     LocalAncientHeroLuckyBoxDefinition Definition,ImmutableArray<LocalAncientHeroLuckyBoxResult> Results,ImmutableArray<LocalAssetDebit> Debits,
     DateTimeOffset Now,LocalContractGrantProof? ContractGrant=null,LocalChannelTownScene? TownScene=null);
 public enum LocalAncientHeroLuckyBoxStatus { Opened,Replay,Rejected,LeaseLost,PersistenceFailure }
+public enum LocalLuckyBoxSourceIssue { Missing, Changed, Unavailable, Locked, Expired, Ineligible, InsufficientQuantity }
+public sealed record LocalLuckyBoxSourceRejection(LocalLuckyBoxSourceIssue Issue, uint? AvailableCount);
 public sealed record LocalAncientHeroLuckyBoxReplay(Guid Owner,long Epoch,int Character,LocalAncientHeroLuckyBoxOpenCommand Request,
     long Revision,long AccountRevision):IModuleState;
 public sealed record LocalAncientHeroLuckyBoxOutcome(LocalAncientHeroLuckyBoxStatus Result,LocalAccountSnapshot Account,LocalAssetsSnapshot? Assets,
     ImmutableArray<LocalAncientHeroLuckyBoxResult> Results=default,string? Reason=null,LocalAncientHeroLuckyBoxReplay? Replay=null):IModuleOutcome
 {
     public LocalAssetDestinationCapacity? DestinationCapacity { get; init; }
+    public LocalLuckyBoxSourceRejection? SourceRejection { get; init; }
     public string Status=>Result.ToString();
     public ImmutableArray<IModuleState> StateChanges=>Result==LocalAncientHeroLuckyBoxStatus.Opened&&Assets is not null&&Replay is not null?[Account,Assets,Replay]:[];
 }
@@ -107,15 +110,30 @@ public static class LocalAncientHeroLuckyBoxRules
         ValidateDefinition(definition);
         if(before.TreasureGauge>definition.TreasureGaugeMaximum)throw new InvalidDataException("Lucky-box account gauge exceeds the PVF maximum");
         var source=LocalItemRules.All(before).SingleOrDefault(x=>x.Location==0&&x.Slot==request.SourceSlot)
-            ??throw new InvalidDataException("Lucky-box source is absent");
-        if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source)||!LocalItemRules.OrdinaryUsable(source)
-            ||source.Count<(request.Mode==0?1u:10u)||source.Attributes.Locked||!LocalItemRules.Position(source,before)
-            ||!LocalItemQuickSlots.OpenInventory(source,before)||LocalFixedExpirationPolicy.IsExpired(source,now.ToUnixTimeSeconds())
-            ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(definition.Source) is {} end&&end<=now.ToUnixTimeSeconds()
-            ||character.Level<source.Template.MinimumLevel
+            ??throw SourceRejected(LocalLuckyBoxSourceIssue.Missing,0,"Lucky-box source is absent");
+        if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Source))
+            throw SourceRejected(LocalLuckyBoxSourceIssue.Changed,null,"Lucky-box source template changed");
+        if(!LocalItemRules.OrdinaryUsable(source)||!LocalItemRules.Position(source,before)||!LocalItemQuickSlots.OpenInventory(source,before))
+            throw SourceRejected(LocalLuckyBoxSourceIssue.Unavailable,source.Count,"Lucky-box source slot or state is unavailable");
+        if(source.Attributes.Locked)
+            throw SourceRejected(LocalLuckyBoxSourceIssue.Locked,source.Count,"Lucky-box source is locked");
+        long seconds=now.ToUnixTimeSeconds();
+        if(LocalFixedExpirationPolicy.IsExpired(source,seconds)
+            ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(definition.Source) is {} end&&end<=seconds)
+            throw SourceRejected(LocalLuckyBoxSourceIssue.Expired,source.Count,"Lucky-box source has expired");
+        if(character.Level<source.Template.MinimumLevel
             ||!(character.Job<16?(source.Template.UsableJobs&(1<<character.Job))!=0:character.Job==16&&source.Template.UsableJobs==ushort.MaxValue))
-            throw new InvalidDataException("Lucky-box source identity, quantity, expiry or qualification is unavailable");
+            throw SourceRejected(LocalLuckyBoxSourceIssue.Ineligible,source.Count,"Lucky-box source character is ineligible");
+        if(source.Count<(request.Mode==0?1u:10u))
+            throw SourceRejected(LocalLuckyBoxSourceIssue.InsufficientQuantity,source.Count,"Lucky-box source quantity is below requested count");
         return source;
+    }
+
+    private static InvalidDataException SourceRejected(LocalLuckyBoxSourceIssue issue,uint? count,string message)
+    {
+        var error=new InvalidDataException(message);
+        error.Data[typeof(LocalLuckyBoxSourceRejection)]=new LocalLuckyBoxSourceRejection(issue,count);
+        return error;
     }
     private static void ValidateDefinition(LocalAncientHeroLuckyBoxDefinition definition)
     {
@@ -260,14 +278,16 @@ public sealed class LocalAncientHeroLuckyBoxExecutor(ILocalAssetsStore store,ILo
     {
         if(command is not LocalAncientHeroLuckyBoxOpenCommand request)return await inner.ExecuteAsync(command,context,token);
         var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);var assets=context.Snapshot.Get<LocalAssetsSnapshot>();
-        CommandEffect Reject(LocalAncientHeroLuckyBoxStatus status,string? reason=null,LocalAssetDestinationCapacity? capacity=null)
+        CommandEffect Reject(LocalAncientHeroLuckyBoxStatus status,string? reason=null,LocalAssetDestinationCapacity? capacity=null,
+            LocalLuckyBoxSourceRejection? source=null)
             =>new("LocalAncientHeroLuckyBox",new LocalAncientHeroLuckyBoxOutcome(status,account,assets,Reason:reason)
-            {DestinationCapacity=capacity});
+            {DestinationCapacity=capacity,SourceRejection=source});
         if(!LocalEntryRules.Owns(account,context.SessionId))return Reject(LocalAncientHeroLuckyBoxStatus.LeaseLost);
         try
         {
             var townScene=LocalNativeItemSceneRules.RequireOrdinaryTownOrClient110Lobby(context,account,towns);
-            assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();
+            var candidate=assets?.BelongsTo(account)==true?assets:null;
+            assets=await store.ReadAssetsAsync(account,candidate,token);token.ThrowIfCancellationRequested();
             if(context.Snapshot.Get<LocalAncientHeroLuckyBoxReplay>() is {} old&&old.Owner==account.OwnerGuid&&old.Epoch==account.Epoch
                 &&old.Character==account.Selected!.Id&&old.Request==request&&old.Revision==assets.Revision&&old.AccountRevision==assets.AccountRevision)
                 return Reject(LocalAncientHeroLuckyBoxStatus.Replay);
@@ -289,7 +309,8 @@ public sealed class LocalAncientHeroLuckyBoxExecutor(ILocalAssetsStore store,ILo
         catch(InvalidDataException ex)
         {
             return Reject(LocalAncientHeroLuckyBoxStatus.Rejected,ex.Message,
-                ex.Data[typeof(LocalAssetDestinationCapacity)] as LocalAssetDestinationCapacity);
+                ex.Data[typeof(LocalAssetDestinationCapacity)] as LocalAssetDestinationCapacity,
+                ex.Data[typeof(LocalLuckyBoxSourceRejection)] as LocalLuckyBoxSourceRejection);
         }
         catch(OverflowException){return Reject(LocalAncientHeroLuckyBoxStatus.Rejected,"Lucky-box quantity overflow");}
     }

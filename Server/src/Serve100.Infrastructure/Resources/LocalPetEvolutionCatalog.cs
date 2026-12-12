@@ -12,6 +12,7 @@ public sealed class LocalPetEvolutionCatalog : ILocalPetEvolutionCatalog
     private readonly Dictionary<uint, LocalPetEvolutionDefinition?> _sources = [];
     private readonly Dictionary<uint, LocalPetEvolutionTarget> _targets = [];
     private readonly Dictionary<uint, LocalItemTemplate> _equipTemplates = [];
+    private ImmutableDictionary<uint, ImmutableDictionary<byte, ushort>>? _avatarCases;
 
     public LocalPetEvolutionCatalog(PvfResourceProvider provider) => _resources = new(provider);
     internal LocalPetEvolutionCatalog(CommerceResourceTexts resources) => _resources = resources;
@@ -50,6 +51,23 @@ public sealed class LocalPetEvolutionCatalog : ILocalPetEvolutionCatalog
             return;
         if (def.IsEquipmentConverter)
         {
+            if (sourceId == LocalPetEvolutionRules.AutumnAuraTicket)
+            {
+                if (!LocalPetEvolutionRules.IsAutumnAura(inputId) || !def.EquipmentInputs.Contains(inputId))
+                    throw new InvalidDataException("This ticket does not list the selected aura");
+                lock (_gate)
+                {
+                    if (!_targets.ContainsKey(inputId))
+                    {
+                        string path = _resources.Resolve("equipment", inputId);
+                        _avatarCases ??= LocalCashAvatarCatalog.ParseAbilityCases(_resources.Text("skill/abilitydatas.dat"));
+                        var avatar = LocalPvfGiftSpecialResources.Parse(inputId, _resources.Text(path), _resources.Hash(path), 4, cases: _avatarCases);
+                        if (avatar.Template is not { Kind: LocalSpecialItemKind.Avatar, WornSlot: 9 })
+                            throw new InvalidDataException("Autumn ticket target must be an aura avatar");
+                        _targets.Add(inputId, new(avatar.Template, string.Empty));
+                    }
+                }
+            }
             foreach (var (outId, _) in def.EquipmentOutputs)
                 _ = GetEquipmentTemplate(outId);
             return;
@@ -69,7 +87,7 @@ public sealed class LocalPetEvolutionCatalog : ILocalPetEvolutionCatalog
             {
                 string text = _resources.Text(path);
                 if (!IsPetEvolutionScript(text)) { _sources[sourceId] = null; return false; }
-                var def = ParseSource(sourceId, text, _resources.Hash(path));
+                var def = ParseSource(sourceId, text, _resources.Hash(path), _resources.BudgetPolicy.IsClient110);
                 // Ensure at least one input/output pair resolves to Pet items.
                 foreach (var kv in def.Replacements)
                 {
@@ -123,6 +141,9 @@ public sealed class LocalPetEvolutionCatalog : ILocalPetEvolutionCatalog
     }
 
     public static LocalPetEvolutionDefinition ParseSource(uint id, string text, string hash)
+        => ParseSource(id, text, hash, isClient110: false);
+
+    internal static LocalPetEvolutionDefinition ParseSource(uint id, string text, string hash, bool isClient110)
     {
         var script = new GiftResourceScript(text);
         var actions = script.Fields.Where(f => f.Name == "action type").Select(f => f.Value).ToArray();
@@ -182,6 +203,8 @@ public sealed class LocalPetEvolutionCatalog : ILocalPetEvolutionCatalog
             {
                 var nums = GiftResourceScript.Integers(field.Value);
                 if (nums.Length < 2) throw new InvalidDataException("Transformation input block is malformed");
+                if (isClient110 && (nums.Length != 2 || inputsByKey.ContainsKey(nums[0])))
+                    throw new InvalidDataException("Deterministic creature transformation requires one input per unique group");
                 inputsByKey[nums[0]] = nums[1];
             }
             var outputsByKey = new Dictionary<uint, uint>();
@@ -189,6 +212,8 @@ public sealed class LocalPetEvolutionCatalog : ILocalPetEvolutionCatalog
             {
                 var nums = GiftResourceScript.Integers(field.Value);
                 if (nums.Length < 2) throw new InvalidDataException("Transformation output block is malformed");
+                if (isClient110 && (nums.Length > 3 || nums.Length == 3 && nums[2] == 0))
+                    throw new InvalidDataException("Deterministic creature transformation requires one eligible output per group");
                 if (outputsByKey.ContainsKey(nums[0]))
                     throw new InvalidDataException("Random transformation output is unsupported for deterministic pet evolution");
                 outputsByKey[nums[0]] = nums[1];
@@ -199,6 +224,8 @@ public sealed class LocalPetEvolutionCatalog : ILocalPetEvolutionCatalog
             {
                 if (!outputsByKey.TryGetValue(kv.Key, out uint outputId))
                     throw new InvalidDataException("Transformation output is missing for key " + kv.Key);
+                if (isClient110 && replacements.ContainsKey(kv.Value))
+                    throw new InvalidDataException("Deterministic creature transformation input is repeated across groups");
                 replacements.Add(kv.Value, outputId);
             }
         }

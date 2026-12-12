@@ -528,7 +528,7 @@ internal static class Client110SettlementGaeBolgWeiyangFixesTests
         // 2. ExitWisdomAsync 正常处理图内预约换票 C72(1, 1, 1)，且幂等支持重放与 [1,3,1] 外层确认
         var executor = new LocalDungeonSettlementExecutor(store, store, new StubReturnExecutor(), timeProvider: new FixedTimeProvider(now));
         var firstExit = (LocalDungeonSettlementOutcome)(await executor.ExecuteAsync(
-            new LocalDungeonSettlementExitCommand(1, 1, [1, 1, 1]),
+            new LocalDungeonSettlementExitCommand(1, 1, [1, 1, 1]) { WeiyangReservedReturn = true },
             new(ownerId, new(true, 0, null, ImmutableDictionary<Type, IModuleState>.Empty
                 .Add(typeof(LocalAccountSnapshot), committedAccount)
                 .Add(typeof(LocalAssetsSnapshot), committedAssets)
@@ -536,6 +536,8 @@ internal static class Client110SettlementGaeBolgWeiyangFixesTests
             default)).Outcome!;
         Check.Equal(LocalDungeonSettlementStatus.Exited, firstExit.Result);
         Check.True(firstExit.Settlement!.WeiyangExit);
+        Check.True(firstExit.Settlement.WeiyangReservedReturn);
+        Check.Equal((byte)1,firstExit.Settlement.ExitOption!.Value);
 
         // 重发同 body [1,1,1] 返回 ExitReplay
         var replay = (LocalDungeonSettlementOutcome)(await executor.ExecuteAsync(
@@ -547,6 +549,7 @@ internal static class Client110SettlementGaeBolgWeiyangFixesTests
                 .Add(typeof(LocalDungeonSettlementState), firstExit.Settlement!))),
             default)).Outcome!;
         Check.Equal(LocalDungeonSettlementStatus.ExitReplay, replay.Result);
+        Check.True(replay.Settlement!.WeiyangReservedReturn);
 
         // 外层确认 [1,3,1] 静默返回 ExitConfirmed
         var confirmed = (LocalDungeonSettlementOutcome)(await executor.ExecuteAsync(
@@ -569,6 +572,22 @@ internal static class Client110SettlementGaeBolgWeiyangFixesTests
                 .Add(typeof(LocalDungeonSettlementState), firstExit.Settlement!))),
             default)).Outcome!;
         Check.Equal(LocalDungeonSettlementStatus.Rejected, conflict.Result);
+        // Cancelling the reserved selector in channel 69 returns the player through the existing C35 barrier.
+        var lobbyAccount = firstExit.Account with { Phase = LocalEntryPhase.Selected };
+        store.Seed(lobbyAccount, firstExit.Assets!);
+        var cancelStates = ImmutableDictionary<Type, IModuleState>.Empty
+            .Add(typeof(LocalAccountSnapshot), lobbyAccount).Add(typeof(LocalAssetsSnapshot), firstExit.Assets!)
+            .Add(typeof(LocalDungeonState), LocalDungeonState.Empty)
+            .Add(typeof(LocalDungeonSettlementState), firstExit.Settlement with { WeiyangSelectorPrepared = true })
+            .Add(typeof(LocalChannelState), new LocalChannelState(LocalChannelKind.SpecialLobby,true,new(126,2,600,300,5)){SpecialChannelId=69});
+        var cancellation = await new LocalRevivalExecutor(store, new FoundationExecutor()).ExecuteAsync(
+            new LocalDungeonSelectionReturnCommand(), new(ownerId, new(true, 0, null, cancelStates)), default);
+        using var cancelWrite = cancellation.Prepared!;
+        Check.True(cancelWrite is not null && cancelWrite.Commit() is null);
+        var cancelled = (LocalRevivalOutcome)cancelWrite!.Success.Outcome!;
+        Check.True(cancelled.CancelledSelector && cancelled.Recovery is { SelectorOnly:true,WeiyangChannel:true });
+        Check.True(cancelled.Recovery!.Current(cancelled.Account));
+        Check.True(cancelled.StateChanges.Contains(LocalDungeonSettlementState.Empty));
     }
 
     private static LocalCharacter MakeCharacter(byte level, ushort id, string name, ushort fatigue)

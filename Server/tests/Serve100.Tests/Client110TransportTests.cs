@@ -633,8 +633,9 @@ internal static class Client110TransportTests
             ChannelPort = 0,
             GamePort = 0
         };
+        GameSession? townSession = null;
         await using var tcp = new TcpServer(options, new(module.Routes()), sink, NullLogger.Instance,
-            () => new GameSession(16, new ChannelEntryExecutor(new LocalEntryExecutor(store, new BridgeTemplatesWithPendingTutorial(), towns))),
+            () => townSession = new GameSession(16, new ChannelEntryExecutor(new LocalEntryExecutor(store, new BridgeTemplatesWithPendingTutorial(), towns))),
             module, nativeChannelInformation: true);
         server = tcp;
         await tcp.StartAsync();
@@ -715,6 +716,15 @@ internal static class Client110TransportTests
                 Check.Equal((byte)0, n1370.Class); Check.Equal((ushort)1370, n1370.Opcode);
                 var n2318 = await ReadDecAsync();
                 Check.Equal((byte)0, n2318.Class); Check.Equal((ushort)2318, n2318.Opcode);
+                await ExpectGrowthGuideAsync();
+
+                async Task ExpectGrowthGuideAsync()
+                {
+                    var guide = await ReadDecAsync();
+                    Check.Equal((byte)0, guide.Class);
+                    Check.Equal(Client110PreferencePackets.GrowthGuideUiInfoNoticeOpcode, guide.Opcode);
+                    Check.Bytes([0, 0], guide.Plain.AsSpan(0, 2).ToArray());
+                }
 
                 // 7. C120 -> Full Seria Room projection
                 await SendAllAsync(gameSock, Client110PacketCodec.EncodeGameC2S(1, 120, seq++, [], crypto));
@@ -727,6 +737,7 @@ internal static class Client110TransportTests
                 var n1352 = await ReadDecAsync();  Check.Equal((byte)0, n1352.Class);  Check.Equal((ushort)1352, n1352.Opcode);
                 var n1370b = await ReadDecAsync(); Check.Equal((byte)0, n1370b.Class); Check.Equal((ushort)1370, n1370b.Opcode);
                 var n2318b = await ReadDecAsync(); Check.Equal((byte)0, n2318b.Class); Check.Equal((ushort)2318, n2318b.Opcode);
+                await ExpectGrowthGuideAsync();
                 var n2082 = await ReadDecAsync();  Check.Equal((byte)0, n2082.Class);  Check.Equal((ushort)2082, n2082.Opcode);
                 var n124 = await ReadDecAsync();   Check.Equal((byte)0, n124.Class);   Check.Equal((ushort)124, n124.Opcode); Check.True(n124.Plain.Length >= 4, "N124 carries U32");
                 var n120 = await ReadDecAsync();   Check.Equal((byte)0, n120.Class);   Check.Equal((ushort)120, n120.Opcode);
@@ -780,6 +791,20 @@ internal static class Client110TransportTests
                 var pong = await ReadDecAsync();
                 Check.Equal((byte)1, pong.Class); Check.Equal((ushort)1715, pong.Opcode);
                 Check.Bytes(LocalEntryPackets.PingAccepted(0xCAFEBABEu), pong.Plain.AsSpan(0, 5).ToArray());
+                var live = townSession!.Snapshot.Get<LocalTownLivePosition>()!;
+                Check.True(live.Matches(store.Account, store.Account.Selected!));
+                Check.Equal((ushort)680, live.X);
+                Check.Equal((ushort)320, live.Y);
+                // Walking updates the live position only. A stop commits the coordinates for room return and reconnect.
+                Check.Equal((ushort)600, store.Account.Selected!.X);
+                Check.Equal((ushort)300, store.Account.Selected!.Y);
+                byte[] stop = new PacketWriter(7).U16(680).U16(320).U8(5).U16(100).Bytes();
+                await SendAllAsync(gameSock, Client110PacketCodec.EncodeGameC2S(1, 35, seq++, stop, crypto));
+                BinaryPrimitives.WriteUInt32LittleEndian(ping.AsSpan(13), 0xCAFEBABFu);
+                await SendAllAsync(gameSock, Client110PacketCodec.EncodeGameC2S(1, 1715, seq++, ping, crypto));
+                var afterStop = await ReadDecAsync();
+                Check.Equal((byte)1, afterStop.Class); Check.Equal((ushort)1715, afterStop.Opcode);
+                Check.Bytes(LocalEntryPackets.PingAccepted(0xCAFEBABFu), afterStop.Plain.AsSpan(0, 5).ToArray());
                 Check.Equal((ushort)680, store.Account.Selected!.X);
                 Check.Equal((ushort)320, store.Account.Selected!.Y);
 
@@ -1075,8 +1100,8 @@ internal static class Client110TransportTests
         using var entry = new LocalEntryModule(store, script, () => 28019);
         var provider = new SingleEntryServiceProvider(entry);
 
-        // Bridge mode must resolve strictly from LocalEntryModule + LocalClientReportModule without pulling in
-        // unadapted 100-cap gameplay decorators (such as LocalBackgroundModule / op 1767 or quest/asset wrappers).
+        // The bridge registers individual compatible routes, including background selection.
+        // The full 100-cap decorator chain must not be imported.
         var routes = GameplayRoutes.Create(provider, delegatedCombat: true, raidLobbies: true, client110Bridge: true).ToArray();
         var keys = routes.Select(r => r.Key).ToHashSet();
 
@@ -1096,6 +1121,8 @@ internal static class Client110TransportTests
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalChatPackets.Opcode)), "bridge C17 chat route");
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110SocialPackets.LinkedChatOpcode)), "bridge C416 linked chat route");
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 19)), "bridge C19 asset move route");
+        Check.Equal(1,routes.Count(r=>r.Key==new RouteKey(TransportKind.Game,PacketDirection.ClientToServer,1,1786)));
+        Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains((ushort)1786));
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110AssetsPackets.SortCommandOpcode)), "bridge C20 sort route");
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110SkillsMailPackets.OpenMailboxOpcode)), "bridge C96 mailbox route");
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110SkillsMailPackets.ReceiveMailOpcode)), "bridge C95 receive mail route");
@@ -1121,7 +1148,7 @@ internal static class Client110TransportTests
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 897)), "bridge C897 free hp/mp route");
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1703)), "bridge C1703 abaddon tower route");
         Check.True(!keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1910)), "legacy midsummer 1910 isolated from 110CN farm opcode");
-        Check.True(!keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalBackgroundPackets.SelectOpcode)), "no legacy background decorator");
+        Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalBackgroundPackets.SelectOpcode)), "bridge C1724 character background selection route");
 
         // RouteRegistry enforces zero duplicate keys across the entire composed 110CN bridge graph.
         _ = new RouteRegistry(routes);

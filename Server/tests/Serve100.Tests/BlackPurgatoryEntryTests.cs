@@ -97,6 +97,7 @@ internal static partial class BlackPurgatoryEntryTests
         {var loaded=await f.Coordinator.ExecuteAsync(player.Identity,new LocalDungeonLoadedCommand());Check.True(loaded.Accepted);}
         Check.Equal(LocalDungeonPhase.Ready,f.Coordinator.For(f.Base.Leader)!.Run.Phase);
         await LocalPartyDungeonPersonalActionsTests.Verify(f.Base.Players[0].Session);
+        await LocalPartyDungeonPersonalActionsTests.PersonalMaterialPickup(f.Base.Players[^1].Session, f.Base.Store);
         var blocked=await f.Coordinator.ExecuteAsync(f.Base.Leader,new LocalDungeonMoveCommand(1,0));Check.True(!blocked.Accepted);
     }
     private static async Task Rollback()

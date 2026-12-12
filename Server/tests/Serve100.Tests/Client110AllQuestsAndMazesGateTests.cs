@@ -13,7 +13,12 @@ public static class Client110AllQuestsAndMazesGateTests
     {
         yield return ("110CN ordinary dungeon real PVF selects the requested difficulty and its maze", OrdinaryDifficultyLayouts);
         if (File.Exists(StartupPvfPath) && File.Exists(StartupProfilePath))
+        {
             yield return ("110CN full dungeon and Weiyang drop preparation retains every first-hunt source", FullDropPreparation);
+            yield return ("110CN town status fatigue potion uses only the server-owned C507 action", TownFatigueOwnership);
+            foreach (uint id in new uint[] { 10333719, 10332385 })
+                yield return ($"110CN town status speed potion {id} consumes once and keeps its ten-minute cooldown", () => TownStatusSpeedPotion(id));
+        }
         yield return ("110CN all-category quest parsing, self-collision filter, multi-tag grade, percent exp & dungeon objective variants",
             AllCategoriesQuestParsingObjectivesAndAutonomousClientAction);
         yield return ("110CN relaxed story maze move receipts, wildcard warps, non-Type3 boss clear synthesis & scripted deaths",
@@ -26,8 +31,9 @@ public static class Client110AllQuestsAndMazesGateTests
             QuestChainMultilayerImageCommAndReachRangeFixes);
         yield return ("110CN growth guide auto-accept, N561 group3, N2437 scan, Q22484 fusion, capacity isolation & C33/C34 claim loop",
             GrowthGuideAutoAcceptN561Group3N2437AndClaimLoop);
-        yield return ("110CN actual PVF gate: 3459/3459 quests supported, 0 unavailable mazes & 2076/2076 BFS boss clearability",
-            ActualPvfAll3459QuestsAnd2076MazesFullReachabilityAndClearabilityGate);
+        if (File.Exists(StartupPvfPath) && File.Exists(StartupProfilePath))
+            yield return ("110CN actual PVF gate: 3459/3459 quests supported, 0 unavailable mazes & 2076/2076 BFS boss clearability",
+                ActualPvfAll3459QuestsAnd2076MazesFullReachabilityAndClearabilityGate);
     }
 
     private static string StartupPvfPath => Environment.GetEnvironmentVariable("DNF110_PVF_PATH")
@@ -556,10 +562,63 @@ public static class Client110AllQuestsAndMazesGateTests
         return Task.CompletedTask;
     }
 
+    private static Task TownFatigueOwnership()
+    {
+        using var provider = new PvfResourceProvider(StartupPvfPath, StartupProfilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
+        var items = new LocalPvfItemTemplates(provider);
+        items.Prepare([416, 10325371]);
+        Check.True(items.GetFatigueItem(416) is { Amount: 50 });
+        Check.True(items.GetPotion(416) is null);
+        Check.True(items.Get(10325371) is not null && items.GetPotion(10325371) is null);
+        return Task.CompletedTask;
+    }
+
+    private static Task TownStatusSpeedPotion(uint id)
+    {
+        using var provider = new PvfResourceProvider(StartupPvfPath, StartupProfilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
+        var items = new LocalPvfItemTemplates(provider);
+        items.Prepare([id]);
+        var template = items.Get(id) ?? throw new InvalidDataException("Missing town status potion template");
+        var definition = items.GetPotion(id) ?? throw new InvalidDataException("Missing town status potion use definition");
+        Check.True(definition is { Client110ClientEffect: true, Client110TownOnly: true, CooldownMilliseconds: 600000,
+            CooldownGroup: null, KeepCooldownOnRevival: true, KeepCooldownOnDungeonReturn: true });
+        var script = provider.ReadText(provider.ReadIndex("stackable", provider.BudgetPolicy.MaxListBytes).Entries[id], 65536);
+        Check.Throws<InvalidDataException>(() => LocalPvfPotionCatalog.Parse(template, script, isClient110: false));
+        Check.Throws<InvalidDataException>(() => LocalPvfPotionCatalog.Parse(template, script.Replace("village moving speed", "physical attack"), true));
+        Check.Throws<InvalidDataException>(() => LocalPvfPotionCatalog.Parse(template, script.Replace("[village]", "[dungeon]"), true));
+        Check.Throws<InvalidDataException>(() => LocalPvfPotionCatalog.Parse(template, script.Replace("[/stat change]", ""), true));
+        Check.Throws<InvalidDataException>(() => LocalPvfPotionCatalog.Parse(template, script + "\n[fatiguetime monthly delete]\n1\n", true));
+        Check.Throws<InvalidDataException>(() => LocalPvfPotionCatalog.Parse(template, script + "\n[action type]\n`[other]`\n", true));
+
+        var actor = CreateTestCharacter(level: 110, job: 16, growType: 1);
+        var account = new LocalAccountSnapshot("town", Guid.NewGuid(), 1, LocalEntryPhase.TownReady, [actor], actor);
+        var empty = new LocalAssetsSnapshot(account.OwnerGuid, 1, actor.Id, actor.Revision, []);
+        var nextMonth = DateTimeOffset.UtcNow.AddMonths(1);
+        var acquired = new DateTimeOffset(nextMonth.Year, nextMonth.Month, 12, 8, 0, 0, TimeSpan.Zero);
+        var granted = LocalAssetMutations.PlanGrant(account, empty, LocalGiftBoxRules.Grant(template, 5, acquired));
+        var source = granted.Items.Single() with { InstanceId = Guid.NewGuid(), Slot = 109 };
+        var before = granted with { Items = [source] };
+        var use = new LocalPotionUseCommand(1, 109, 0, 0x7dd5, id);
+        long now = acquired.ToUnixTimeMilliseconds();
+        if (LocalFixedExpirationPolicy.EffectiveExpiry(source) is { } expiry)
+            Check.Throws<InvalidDataException>(() => LocalPotionRules.Plan(account, before, use, definition, expiry * 1000));
+        Check.Throws<InvalidDataException>(() => LocalPotionRules.Plan(account, before, use, definition, now,
+            LocalDungeonState.Empty with { Phase = LocalDungeonPhase.Ready }));
+        var applied = LocalPotionRules.Plan(account, before, use, definition, now);
+        Check.Equal(4u, applied.Assets.Items.Single().Count);
+        Check.Equal(now + 600000, applied.Character.Gameplay.PotionCooldowns[$"item:{id}"]);
+        var after = account with { Selected = applied.Character, Characters = [applied.Character] };
+        var retry = use with { Sequence = 2, NativeReference = 0x6e1c };
+        Check.Throws<InvalidDataException>(() => LocalPotionRules.Plan(after, applied.Assets, retry, definition, now + 599999));
+        Check.Equal(3u, LocalPotionRules.Plan(after, applied.Assets, retry, definition, now + 600000).Assets.Items.Single().Count);
+        return Task.CompletedTask;
+    }
+
     private static Task GatewayProtocolGuardTownSpeedPotionAndMixedArcherCashRules()
     {
-        // 1. 网关未知无回包请求列表包含真机捕获的 5 个辅助包 (212, 782, 1462, 2068, 2077)
-        foreach (ushort op in new ushort[] { 212, 782, 1462, 2068, 2077 })
+        // C212 now belongs to the disguise cancellation handler, never the silent observer.
+        Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains((ushort)212));
+        foreach (ushort op in new ushort[] { 782, 1462, 2068, 2077 })
             Check.True(Client110BridgeModule.ObservedNoReplyOpcodes.Contains(op), $"ObservedNoReplyOpcodes must contain {op}");
 
         // 2. AES 零填充剥离对账：C744(848B 保留、752B->744B)、C735(全零单块->0B)、C782(48B->32B)
@@ -623,11 +682,7 @@ public static class Client110AllQuestsAndMazesGateTests
 
     private static Task ActualPvfAll3459QuestsAnd2076MazesFullReachabilityAndClearabilityGate()
     {
-        const string pvfPath = @"C:\Games\110CN\analysis-20261123\startup-recovery\pvf-candidates\20261125-danjin-grades\Script.pvf";
-        const string profilePath = @"C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json";
-        if (!File.Exists(pvfPath) || !File.Exists(profilePath))
-            return Task.CompletedTask;
-
+        string pvfPath = StartupPvfPath, profilePath = StartupProfilePath;
         using var provider = new PvfResourceProvider(pvfPath, clientProfilePath: profilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
         var expertJobs = new LocalExpertJobCatalog(provider);
         expertJobs.Prepare();
@@ -652,6 +707,7 @@ public static class Client110AllQuestsAndMazesGateTests
         var dungeons = new LocalDungeonCatalog(provider, quests);
         var prepared = dungeons.PreparedDefinitions();
         Check.Equal(0, dungeons.UnavailableMainlineMazes.Length);
+        Console.WriteLine($"110CN gate inspected {quests.All.Length} quest definitions and {prepared.Length} prepared mazes");
         Check.True(prepared.Length >= 2076, $"Expected >=2076 prepared mazes, got {prepared.Length}");
 
         // 对全部 2076+ 个已预备迷宫逐一做从起点到 Boss 房的 BFS 寻路与 Boss 房通关完备性证明

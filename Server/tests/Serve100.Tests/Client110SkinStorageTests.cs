@@ -298,6 +298,7 @@ internal static class Client110SkinStorageTests
         var hydratedChar = account.Selected! with { Stats = fullStats };
         account = account with { Characters = [hydratedChar], Selected = hydratedChar };
         const uint frameVoucherId = 490990001;
+        const uint villageVoucherId = 490714450;
         const uint emoPackVoucherId = 490990002;
         const uint emotionVoucherId = 490990003;
         const uint moldItemId = 490704427;
@@ -309,12 +310,14 @@ internal static class Client110SkinStorageTests
         var moldTpl = new LocalItemTemplate(moldItemId, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 10, 0, 1, ushort.MaxValue, "hash-mold");
         var weaponTpl = new LocalItemTemplate(sourceWeaponId, LocalItemKind.Weapon, 9, 64, 12, 1, 35, 50, ushort.MaxValue, "hash-wpn");
 
+        var villageVoucher = frameVoucherTpl with { TemplateId = villageVoucherId };
         var emptyRaw = ImmutableArray<byte>.Empty;
         assets = assets with
         {
             Items =
             [
                 new(Guid.NewGuid(), frameVoucherTpl, 1, 0, 65, new(0, 0), emptyRaw, emptyRaw),
+                new(Guid.NewGuid(), villageVoucher, 1, 0, 79, new(0, 0), new byte[119].ToImmutableArray(), emptyRaw),
                 new(Guid.NewGuid(), emoPackTpl, 1, 0, 66, new(0, 0), emptyRaw, emptyRaw),
                 new(Guid.NewGuid(), emotionTpl, 1, 0, 67, new(0, 0), emptyRaw, emptyRaw),
                 new(Guid.NewGuid(), moldTpl, 1, 0, 68, new(0, 0), emptyRaw, emptyRaw)
@@ -329,13 +332,14 @@ internal static class Client110SkinStorageTests
             skins:
             [
                 new(20000, 0, 0), new(20027, 0, 0),
-                new(50000, 0, 2), new(60000, 0, 1), new(80000, 0, 3),
+                new(50000, 0, 2), new(60000, 0, 1), new(80000, 0, 3), new(440000005, 0, 2),
                 new(30000, 1), new(1, 2), new(70000, 7),
                 new(10000, 3), new(10001, 3), new(10002, 3), new(10003, 3)
             ],
             vouchers:
             [
                 new(frameVoucherTpl, 0, [20027u], IsAccount: true, Client110SkinExpirationKind.Unlimit, 0, ["village", "seria room"]),
+                new(villageVoucher, 0, [440000005u], IsAccount: true, Client110SkinExpirationKind.Unlimit, 0, ["village"]),
                 new(emoPackTpl, 3, [10000u, 10001u, 10002u, 10003u], IsAccount: true, Client110SkinExpirationKind.Unlimit, 0, ["village", "seria room"]),
                 new(emotionTpl, 5, [40u], IsAccount: true, Client110SkinExpirationKind.Unlimit, 0, ["village", "seria room"], IsEmotionExpression: true)
             ],
@@ -407,6 +411,30 @@ internal static class Client110SkinStorageTests
         Check.Equal(Client110SkinStoragePackets.ModeAll, selfFrames[0].Body[0]);
         Check.Equal(Client110SkinStoragePackets.SelectedSkinListOpcode, selfFrames[1].Opcode);
         Check.Equal(Client110SkinStoragePackets.ModeAll, selfFrames[1].Body[0]);
+
+        // The native error ACK carries no reason. Only the requesting character needs the place hint.
+        selfFrames.Clear();
+        store.InSeriaRoom = true;
+        var denied = await Client110SkinStorageModule.HandleVoucherAction507Async(
+            new LocalQuestTicketDto(79, 0, 0, 200, 0, 0), 101, context, default);
+        Check.Equal("Client110SkinVoucherRejected", denied.Outcome);
+        Check.True(selfFrames.Select(p => p.Opcode).SequenceEqual(new ushort[] { 507, 488 }), "Missing village-only voucher hint");
+        Check.Bytes(Convert.FromHexString("0000004F0000C8000000"), selfFrames[0].Body);
+        Check.Equal("请离开赛丽亚房间，到城镇后再使用这张皮肤券。", System.Text.Encoding.GetEncoding(936).GetString(selfFrames[1].Body.AsSpan(5)));
+        Check.Equal(0, peerFrames.Count);
+        Check.Equal(1u, session.Snapshot.Get<LocalAssetsSnapshot>()!.Items.Single(i => i.Slot == 79).Count);
+        selfFrames.Clear();
+        await Client110SkinStorageModule.HandleVoucherAction507Async(
+            new LocalQuestTicketDto(78, 0, 0, 200, 0, 0), 102, context, default);
+        Check.True(selfFrames.Select(p => p.Opcode).SequenceEqual(new ushort[] { 507 }));
+
+        store.InSeriaRoom = false;
+        selfFrames.Clear();
+        var retried = await Client110SkinStorageModule.HandleVoucherAction507Async(
+            new LocalQuestTicketDto(79, 0, 0, 200, 0, 0), 103, context, default);
+        Check.Equal("Client110SkinVoucherApplied", retried.Outcome);
+        Check.True(selfFrames.Select(p => p.Opcode).SequenceEqual(new ushort[] { 1545, 1547, 507, 14 }));
+        Check.True(!session.Snapshot.Get<LocalAssetsSnapshot>()!.Items.Any(i => i.Slot == 79));
 
         // 2. C507 Action=200 (party frame voucher): N1545(0) -> N1547 -> ACK507(200) -> N14.
         selfFrames.Clear();
@@ -571,6 +599,10 @@ internal static class Client110SkinStorageTests
         Check.Equal((byte)7, catalog.GetSkin(70000)!.SkinType); // spray default
 
         // Verify representative real vouchers across categories:
+        var village = catalog.GetVoucher(490714450);
+        Check.True(village is { IsAccount: true, SkinType: 0 } && village.SkinIds.SequenceEqual(new uint[] { 440000005 })
+            && village.Places.SequenceEqual(new[] { "village" }));
+        Client110SkinStorageRules.RequireVoucherPlace(village!, inSeriaRoom: false);
         var fontVoucher = catalog.GetVoucher(490714260);
         Check.True(fontVoucher is { SkinType: 2 } && fontVoucher.SkinIds.Contains(400000054u));
 
@@ -618,6 +650,7 @@ internal static class Client110SkinStorageTests
         private readonly Dictionary<string, Client110AccountSkinStorageState> _accounts = new(StringComparer.Ordinal);
         private readonly Dictionary<ushort, Client110CharacterSkinStorageState> _chars = new();
         private LocalAssetsSnapshot? _lastAssets;
+        public bool InSeriaRoom { get; set; }
 
         public Task<Client110SkinStorageSnapshot> ReadSkinStorageAsync(LocalAccountSnapshot expected, CancellationToken token)
         {
@@ -640,6 +673,7 @@ internal static class Client110SkinStorageTests
             var source = LocalItemRules.All(assets).SingleOrDefault(r => r.Location == 0 && r.Slot == command.Slot && r.Count > 0)
                 ?? throw new Client110SkinStorageRefusal(3, "Empty slot");
             var def = catalog.GetVoucher(source.Template.TemplateId) ?? throw new Client110SkinStorageRefusal(3, "Unknown voucher");
+            Client110SkinStorageRules.RequireVoucherPlace(def, townScene?.IsSeriaRoom ?? InSeriaRoom);
             if ((command.Action == 264) != def.IsEmotionExpression)
                 throw new Client110SkinStorageRefusal(3, "Action mismatch");
 

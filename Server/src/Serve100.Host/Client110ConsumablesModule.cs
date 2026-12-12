@@ -362,7 +362,7 @@ public static class Client110ConsumablesModule
                 {
                     await Client110FestivalItemsModule.SendAckAsync(context, 202, packet.Sequence,
                         Client110FestivalItemsPackets.Rejected3B(19), token);
-                    return new("Client110AvatarDisassemblyRejected", ex.Message);
+                    return new("Client110AvatarDisassemblyRejected", $"template={dto.Template}, slot={dto.Slot}, prepare={ex.Message}");
                 }
             }
 
@@ -400,7 +400,8 @@ public static class Client110ConsumablesModule
             }
 
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
-            return new("Client110AvatarDisassembly" + result.Result, result.Reason);
+            return new("Client110AvatarDisassembly" + result.Result, result.Reason is null
+                ? null : $"template={dto.Template}, slot={dto.Slot}, reason={result.Reason}");
         }
     }
 

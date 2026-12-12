@@ -24,8 +24,17 @@ internal static class LocalCommunicatorResources
         &&CommerceResourceTexts.Section(text,"use action packet").Trim()=="1"
         &&CommerceResourceTexts.Section(text,"action usable place").Trim()=="`[village]`"
         &&CommerceResourceTexts.Section(text,"disable special channel").Trim()=="1";
-    internal static void Parse(ushort id,string grade,int subtype,ImmutableArray<int> data,string text)
+    internal static void Parse(ushort id,string grade,int subtype,ImmutableArray<int> data,string text,bool useOnly=false)
     {
+        if(useOnly)
+        {
+            if(id!=12122||grade!="epic"||subtype!=1||!data.SequenceEqual(new[]{1,10312154,1})
+                ||LocalGameplayResourceText.Scalar(text,"npc index",-1)!=100000301
+                ||LocalGameplayResourceText.Scalar(text,"complete npc index",-1)!=100000198
+                ||!Regex.IsMatch(LocalGameplayResourceText.Section(text,"go guide").Trim(),@"\A6\s+0\s+59\s+-1\s+`\[bottom\]`\z"))
+                throw new InvalidDataException("110CN use-item quest has no confirmed communicator owner");
+            return;
+        }
         if(id!=12122||grade!="epic"||subtype!=1||!data.SequenceEqual(new[]{1,10312154,1,100000198})
             ||LocalGameplayResourceText.Scalar(text,"npc index",-1)!=100000301
             ||LocalGameplayResourceText.Scalar(text,"complete npc index",-1)!=100000198
@@ -34,7 +43,8 @@ internal static class LocalCommunicatorResources
     }
     internal static LocalQuestDefinition Prepare(PvfResourceProvider resources,LocalQuestDefinition q)
     {
-        if(q.Required.Length!=1||!q.Required[0].SequenceEqual(new ushort[]{12121})||!q.Materials.IsEmpty
+        bool useOnly=LocalCommunicatorRules.Client110UseOnly(q);
+        if(q.Required.Length!=1||!q.Required[0].SequenceEqual(new ushort[]{useOnly?(ushort)13595:(ushort)12121})||!q.Materials.IsEmpty
             ||q.Parent!=0||!q.Children.IsEmpty||!q.DestinationDungeons.IsEmpty||q.AwakeningAward is not null)
             throw new InvalidDataException("Communicator quest has unexpected prerequisite or objective dependencies");
         string Indexed(string group,uint id)
@@ -45,10 +55,20 @@ internal static class LocalCommunicatorResources
         }
         void Freeze(string path,string hash)
         {if(!resources.Probe(path).Sha256.Equals(hash,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Communicator resource differs from its confirmed native contract: "+path);}
-        string item=Indexed("stackable",10312154),town=Indexed("town",76),npc=Indexed("npc",100000198);
+        string item=Indexed("stackable",10312154),town=Indexed("town",76);
         const string map="map/Town/Airship/Airship_rear.map";
         bool isClient110=resources.BudgetPolicy.IsClient110;
-        string itemHash,townHash,mapHash,npcHash;
+        string itemHash,townHash,mapHash;
+        if(useOnly)
+        {
+            itemHash=resources.Probe(item).Sha256;
+            if(!SupportsItem(10312154,resources.ReadText(item,1024*1024),itemHash,isClient110:true))
+                throw new InvalidDataException("Communicator 110CN item resource differs from contract: "+item);
+            string arrivalHash=Hash(resources.Probe(town).Sha256+"\n"+resources.Probe(map).Sha256);
+            return q with {CommunicatorTarget=new(itemHash,arrivalHash,new(76,0,1783,300,5))
+                {PreviousObjectiveHash=q.Hash},Hash=Hash(q.Hash+"\n"+itemHash+"\n"+arrivalHash)};
+        }
+        string npc=Indexed("npc",100000198),npcHash;
         if(isClient110)
         {
             itemHash=resources.Probe(item).Sha256;

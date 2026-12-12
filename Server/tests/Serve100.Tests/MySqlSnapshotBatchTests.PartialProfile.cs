@@ -47,7 +47,7 @@ internal static partial class MySqlSnapshotBatchTests
         const BindingFlags flags=BindingFlags.Static|BindingFlags.Instance|BindingFlags.NonPublic;
         var scopedSql=typeof(MySqlStateStore).GetField("ScopedAssetIdentitySql",flags)!.GetValue(null);
         cmd.CommandText=(string)typeof(MySqlStateStore).GetMethod("GlobalIdentityQuery",flags)!
-            .Invoke(store,[cmd,null,scopedSql])!;
+            .Invoke(store,[cmd,null,scopedSql,null])!;
         await using var reader=await cmd.ExecuteReaderAsync(token);
         int bytes=0;
         while(await reader.ReadAsync(token))

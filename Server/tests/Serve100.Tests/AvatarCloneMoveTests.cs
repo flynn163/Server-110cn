@@ -22,6 +22,7 @@ internal static class AvatarCloneMoveTests
     {
         yield return("Avatar clone three grades eight parts copy visual only and preserve native actor and suffix fields",Rules);
         yield return("Native aurora avatar resource permits wear and removal without losing complete identity",AuraMoves);
+        yield return("110CN slot 10 weapon clone preserves appearance in roster, town and detail rows",WeaponClone110);
     }
     internal static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
@@ -34,6 +35,39 @@ internal static class AvatarCloneMoveTests
     {yield return("Actual PVF ordinary rare and artifact clone categories share native same-part appearance rules",Actual);}
     private static LocalAssetMove Move(uint id=201,ushort slot=1,uint target=100,ushort sequence=10)
         =>new(sequence,1,slot,id,1,3,0,target,0,uint.MaxValue,0,0);
+    private static Task WeaponClone110()
+    {
+        const uint donor=401600004,clone=401600055;
+        var catalog=new Catalog();
+        catalog.Rows.Clear();
+        catalog.Rows.Add(donor,new(donor,Hash,10,false));
+        catalog.Rows.Add(clone,new(clone,Hash,10,true));
+        var (account,_)=AvatarServiceTestSeed.Empty();
+        var character=account.Selected!;
+        var state=LocalSpecialAssetsRules.PlanGrant(character.Gameplay,
+            Grants(catalog).Select(g=>g with {Template=g.Template with {WornSlot=10}}).ToImmutableArray())
+            .MaterializeSpecialAssets(Guid.NewGuid,()=>throw new InvalidOperationException());
+        character=character with {Gameplay=state};
+        account=account with {Selected=character,Characters=[character]};
+        ushort BagSlot(uint id)=>state.SpecialAssets.Items.Single(x=>x.Template.TemplateId==id).Slot;
+        var first=LocalAvatarCloneMoveRules.Plan(account,Move(donor,BagSlot(donor),0) with {DestinationSlot=10},catalog);
+        account=account with {Selected=first.Character,Characters=[first.Character]};
+        var next=LocalAvatarCloneMoveRules.Plan(account,Move(clone,BagSlot(clone),donor,11) with {DestinationSlot=10},catalog);
+        var item=next.Character.Gameplay.SpecialAssets.Items.Single(x=>x.Location==3);
+        Check.Equal(donor,item.Avatar!.Option);
+        var view=LocalSpecialAssetsModule.EquipmentView(item);
+        var summary=Client110EntryPackets.EquipmentSummary35(view);
+        Check.Equal(35,summary.Length);
+        var writer=new PacketWriter(256);
+        Client110EntryPackets.WriteMode1WornItem(writer,view);
+        foreach(var (bytes,offset) in new[]{(summary,22),(writer.Bytes(),24)})
+        {
+            Check.Equal((byte)10,bytes[0]);
+            Check.Equal(clone,BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(1)));
+            Check.Equal(donor,BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(offset)));
+        }
+        return Task.CompletedTask;
+    }
     private static Task AuraMoves()
     {
         var rule=LocalAvatarCloneCatalog.Parse(100,"[equipment type]\n`[aurora avatar]` 0\n",Hash);

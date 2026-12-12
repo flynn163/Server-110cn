@@ -10,7 +10,7 @@ internal static partial class LocalPlayerTradeTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Weiyang player trade preserves sealed jade and compass facts across dedicated inventories",()=>Run(WeiyangTransfer));
-        yield return("Player trade full and split items retain frozen facts with atomic gold and recipient tax",()=>Run(Exchange));
+        yield return("Player trade full and split items retain frozen facts with atomic gold and zero recipient fee",()=>Run(Exchange));
         yield return("Player trade rejects bound locked stale and unsupported offers without changing either participant",()=>Run(Rejects));
         yield return("Player trade capacity counts outgoing slots and preserves independent durable receipts",()=>Run(Capacity));
         yield return("Player trade preserves frozen deadlines and spends only the delivered portion's verified trade count",()=>Run(LimitedTransfer));

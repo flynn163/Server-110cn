@@ -11,11 +11,13 @@ internal static class LocalAncientHeroLuckyBoxTests
         LocalQuestState.Empty with {Cleared=ImmutableDictionary<ushort,byte>.Empty.Add(3156,1)},true);
     internal static LocalItemTemplate Template(uint id)=>new(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,uint.MaxValue,0,1,ushort.MaxValue,new string('D',64))
         {PvfGiftItem=true,WeaponQualification=LocalWeaponQualification.None};
+    // Real 110CN PVF registers template 30 as a one-day contract, which activates on grant.
+    internal const uint LimitedPrizeId=490799130;
     internal static readonly LocalAncientHeroLuckyBoxDefinition Definition=new(Template(490708135),new string('E',64),
         [new(1,100000),new(2,0),new(3,0),new(4,0)],
         Enumerable.Range(1,4).ToImmutableDictionary(i=>(byte)i,_=>ImmutableArray.Create(new LocalLuckyBoxWeight(1,99999),new(2,1),new(3,0),new(4,0))),
         Enumerable.Range(1,4).ToImmutableDictionary(i=>(byte)i,i=>ImmutableArray.Create(new LocalLuckyBoxReward(Template((uint)(20+i)),(uint)(i+1),100000,0))),
-        Enumerable.Range(1,4).ToImmutableDictionary(i=>(byte)i,_=>10u),1000,2,[new(Template(30),5,1000,1)]);
+        Enumerable.Range(1,4).ToImmutableDictionary(i=>(byte)i,_=>10u),1000,2,[new(Template(LimitedPrizeId),5,1000,1)]);
     internal sealed class Catalog:ILocalAncientHeroLuckyBoxCatalog
     {public LocalAncientHeroLuckyBoxDefinition? FindLuckyBox(uint id)=>id==Definition.Source.TemplateId?Definition:null;}
     internal sealed class Towns:ILocalTownRoutes
@@ -30,6 +32,7 @@ internal static class LocalAncientHeroLuckyBoxTests
         yield return("Lucky-box ten-open grade floor doubles only selected ordinary result with sequential gauge",Ten);
         yield return("Lucky-box frozen proof rejects changed rewards gauge source quantities and unrelated state",Proof);
         yield return("Danjin lucky-box activates contracts without temporary bag slots",DanjinContractsAtCapacity);
+        yield return("Danjin ten-open reports six in the requested slot even when another stack holds more",DanjinInsufficientSource);
     }
     private sealed class DanjinCatalog(LocalAncientHeroLuckyBoxDefinition definition):ILocalAncientHeroLuckyBoxCatalog
     {
@@ -52,6 +55,30 @@ internal static class LocalAncientHeroLuckyBoxTests
             LimitedRewards=[new(Template(DanjinPrizeId),1,100000,0)]
         };
         return new DanjinCatalog(definition);
+    }
+
+    private static Task DanjinInsufficientSource()
+    {
+        var (account, assets) = PlanningInputs();
+        var jar = assets.Items.Single();
+        var before = assets with
+        {
+            Items = [jar with { Slot = 92, Count = 6 }, jar with { InstanceId = Guid.NewGuid(), Slot = 93, Count = 1000 }]
+        };
+        var command = new LocalAncientHeroLuckyBoxOpenCommand(17, 1, 92, jar.Template.TemplateId, 0);
+        try
+        {
+            _ = LocalAncientHeroLuckyBoxRules.Plan(account, before, command, DanjinContractCatalog(),
+                new Towns(), DateTimeOffset.UtcNow, _ => throw new InvalidOperationException("Must reject before drawing"));
+            throw new InvalidOperationException("The request must debit from its source slot");
+        }
+        catch (InvalidDataException error)
+        {
+            Check.Equal("Lucky-box source quantity is below requested count", error.Message);
+        }
+        Check.Equal(6u, before.Items[0].Count);
+        Check.Equal(1000u, before.Items[1].Count);
+        return Task.CompletedTask;
     }
 
     private static Task DanjinContractsAtCapacity()
@@ -166,10 +193,10 @@ internal static class LocalAncientHeroLuckyBoxTests
     {
         await using var f=await Create();var before=f.Assets with {TreasureGauge=990};
         var ordinary=Plan(f.Account,before,Rolls(0,0,0,99999));Check.Equal(1000u,ordinary.Assets.TreasureGauge);
-        Check.Equal(19u,Count(ordinary.Assets,490708135));Check.Equal(2u,Count(ordinary.Assets,21));Check.Equal(0u,Count(ordinary.Assets,30));
+        Check.Equal(19u,Count(ordinary.Assets,490708135));Check.Equal(2u,Count(ordinary.Assets,21));Check.Equal(0u,Count(ordinary.Assets,LimitedPrizeId));
         Check.Equal(0u,ordinary.Results[0].LimitedTemplateId);
         var guaranteed=Plan(f.Account,before with {TreasureGauge=1000},Rolls(0,0,0,999));
-        Check.Equal(2u,Count(guaranteed.Assets,21));Check.Equal(5u,Count(guaranteed.Assets,30));Check.Equal(0u,guaranteed.Assets.TreasureGauge);
+        Check.Equal(2u,Count(guaranteed.Assets,21));Check.Equal(5u,Count(guaranteed.Assets,LimitedPrizeId));Check.Equal(0u,guaranteed.Assets.TreasureGauge);
         var independent=Plan(f.Account,f.Assets,Rolls(0,0,0,999));Check.Equal(2u,independent.Results[0].Count);
         Check.Equal(5u,independent.Results[0].LimitedCount);Check.Equal(0u,independent.Assets.TreasureGauge);
         Check.Equal(0u,f.Assets.TreasureGauge);Check.Equal(20u,Count(await f.ReadColdAssets(f.Account),490708135));
@@ -179,12 +206,12 @@ internal static class LocalAncientHeroLuckyBoxTests
         var (account,assets)=PlanningInputs();var rolls=Enumerable.Repeat(0L,33).Concat(new long[]{999}).Concat(Enumerable.Repeat(99999L,9)).ToArray();
         var plan=Plan(account,assets with {TreasureGauge=1000},Rolls(rolls),1,0);
         Check.Equal(10,plan.Results.Length);Check.Equal(1,plan.Results.Count(x=>x.ResultGrade>=2));Check.Equal((byte)2,plan.Results[0].ResultGrade);
-        Check.Equal(6u,plan.Results[0].Count);Check.Equal(5u,plan.Results[0].LimitedCount);Check.Equal(5u,Count(plan.Assets,30));
+        Check.Equal(6u,plan.Results[0].Count);Check.Equal(5u,plan.Results[0].LimitedCount);Check.Equal(5u,Count(plan.Assets,LimitedPrizeId));
         Check.Equal(18u,Count(plan.Assets,21));Check.Equal(6u,Count(plan.Assets,22));Check.Equal(10u,Count(plan.Assets,490708135));Check.Equal(90u,plan.Assets.TreasureGauge);
         // First box fills gauge; only the second box must produce a limited result.
         var sequential=Enumerable.Repeat(0L,33).Concat(new long[]{99999,0}).Concat(Enumerable.Repeat(99999L,8)).ToArray();
         var next=Plan(account,assets with {TreasureGauge=990},Rolls(sequential),1,9);
-        Check.Equal(0u,next.Results[0].LimitedTemplateId);Check.Equal(30u,next.Results[1].LimitedTemplateId);Check.Equal(80u,next.Assets.TreasureGauge);
+        Check.Equal(0u,next.Results[0].LimitedTemplateId);Check.Equal(LimitedPrizeId,next.Results[1].LimitedTemplateId);Check.Equal(80u,next.Assets.TreasureGauge);
         Check.Equal(4u,next.Results[9].Count);
         return Task.CompletedTask;
     }

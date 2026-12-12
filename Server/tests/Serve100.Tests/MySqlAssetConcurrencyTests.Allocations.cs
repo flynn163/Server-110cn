@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using MySqlConnector;
 using Serve100.Game;
 using Serve100.Infrastructure.Storage;
@@ -28,6 +29,23 @@ internal static partial class MySqlAssetConcurrencyTests
         await using var database = await MySqlTestDatabase.CreateAsync(token);
         await using var lease = await MySqlLocalEntryTests.Activate(database);
         var f = await PlayerMailTests.New(lease);
+        int allProfiles = 0, serialRanges = 0;
+        using var trace = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "MySqlConnector",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                var sql = (activity.GetTagItem("db.query.text") ?? activity.GetTagItem("db.statement")) as string;
+                if (activity.OperationName == "Execute" && sql?.Contains("FROM local_entry_characters c", StringComparison.Ordinal) == true
+                    && sql.Contains("account<>@account", StringComparison.Ordinal)
+                    && !sql.Contains("local_asset_identity_lookup", StringComparison.Ordinal))
+                    Interlocked.Increment(ref allProfiles);
+                if (activity.OperationName == "Execute" && sql?.Contains("ORDER BY hit.token DESC LIMIT 1", StringComparison.Ordinal) == true)
+                    Interlocked.Increment(ref serialRanges);
+            }
+        };
+        ActivitySource.AddActivityListener(trace);
         var first = PendingPet(f.Account, f.Assets, "FIRST", "concurrent-pet:1");
         var other = PendingPet(f.Account, f.Assets, "SECOND", "concurrent-pet:2");
         Check.Equal(0u, first.Character.Gameplay.SpecialAssets.Items.Single().Pet!.NativeSerial);
@@ -47,6 +65,12 @@ internal static partial class MySqlAssetConcurrencyTests
 
         // The losing acquisition is rebuilt from durable facts. The original receipt key and
         // exact requested pet remain, while its slot/identity/serial are allocated by the writer.
+        await MySqlCounterTests.ExecuteAsync(database.Factory, """
+            UPDATE local_asset_sequences SET next=1 WHERE name='pet_serial';
+            INSERT INTO local_asset_identity_lookup(source,row_key,kind,token,account,reference)
+            VALUES(6,'unrelated mailbox metadata',1,UNHEX(LPAD('FFFFFFFF',32,'0')),'local',2),
+                  (5,'unrelated character extension',1,UNHEX(LPAD('FFFFFFFE',32,'0')),'local',2);
+            """, token);
         var retry = PendingPet(saved.Account, saved.Assets, "SECOND", "concurrent-pet:2");
         var completed = Commit(await f.Store.PrepareGameplayChangeAsync(saved.Account, saved.Assets,
             retry.Character, retry.Assets, token));
@@ -66,6 +90,9 @@ internal static partial class MySqlAssetConcurrencyTests
             Check.True(LocalSpecialAssetsRules.Same(row, cold.Assets.Receipts[key].SpecialGrants.Single()));
         }
         await AllocatorFacts(database, cold.Account, cold.Assets, 3, token);
+        Console.WriteLine($"PET_ALLOCATOR allProfiles={allProfiles} serialRanges={serialRanges}");
+        Check.Equal(0, allProfiles);
+        Check.Equal(2, serialRanges);
     }
 
     private static LocalAssetMove CargoMove(LocalItemAsset row)

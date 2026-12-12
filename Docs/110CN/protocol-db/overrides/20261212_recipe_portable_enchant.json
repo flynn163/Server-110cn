@@ -1,0 +1,74 @@
+{
+  "domain": "equipment_craft",
+  "packets": [
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 25,
+      "name_cn": "普通设计图制造请求",
+      "name_en": "ENUM_CMDPACKET_COMPOUND_ITEM",
+      "domain": "equipment_craft",
+      "logical_len": "11",
+      "wire_layout": "U32(recipeSlot)+U8(alternateMode)+U16(count)+U32(alternateArgument)",
+      "server_status": "implemented",
+      "server_handler": "Client110RecipeEnchantModule.cs",
+      "client_rvas": [
+        "0x3a03990",
+        "0x53ddfe0"
+      ],
+      "notes": "普通背包装备/消耗品设计图。0x53de296 常规分支按设计图模板找背包槽；另一个分支直接写标识，服务端仅支持 mode=0 / argument=0。Khazad 8B 尾部零填充。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 原始指令；Script.pvf SHA256 676331EF4A5D6D484A416B1E21168CB9F7B6047457C876E9A7650C7E16BB46E9"
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 25,
+      "name_cn": "普通设计图制造应答",
+      "name_en": "ENUM_CMDPACKET_COMPOUND_ITEM",
+      "domain": "equipment_craft",
+      "logical_len": "成功 4+7n+189m；失败 3B",
+      "wire_layout": "U8(1)+U8(n)+{U8(list)+U16(slot)+U32(debit)}[n]+U8(result)+U8(m)+{U8(list)+Item188}[m]；失败 U8(0)+U16(err)",
+      "server_status": "implemented",
+      "server_handler": "Client110RecipeEnchantModule.cs",
+      "client_rvas": [
+        "0x3f77910"
+      ],
+      "notes": "消费者 0x3f77980..0x3f77a94 先从原槽扣，0x3f77ad0..0x3f77b1d 读两个 U8，0x3f77c47 读 188B。服务端仅支持普通 list=0，并在 ACK 后完整同步 N13。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 原始指令；Script.pvf SHA256 676331EF4A5D6D484A416B1E21168CB9F7B6047457C876E9A7650C7E16BB46E9"
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1928,
+      "name_cn": "便携附魔装置请求",
+      "name_en": "ENUM_CMDPACKET_USE_PORTABLE_ENCHANT",
+      "domain": "equipment_craft",
+      "logical_len": "24",
+      "wire_layout": "U32(cardSlot)+U32(targetSlot)+U32(deviceSlot)+U32(0)+U32(targetList)+U32(0)",
+      "server_status": "implemented",
+      "server_handler": "Client110RecipeEnchantModule.cs",
+      "client_rvas": [
+        "0x3d6bfc0"
+      ],
+      "notes": "装备和卡片字段用同一界面相邻 C593 写入的 +0x5cc/+0x5d0 与 +0x5d4 确认。第三字段由 0xf536c0 查便携装置背包槽，实盘 10332685 和 490031641 为 [portable enchant] 0。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 原始指令；Script.pvf SHA256 676331EF4A5D6D484A416B1E21168CB9F7B6047457C876E9A7650C7E16BB46E9"
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 1928,
+      "name_cn": "便携附魔装置应答",
+      "name_en": "ENUM_CMDPACKET_USE_PORTABLE_ENCHANT",
+      "domain": "equipment_craft",
+      "logical_len": "成功 4B；失败 3B",
+      "wire_layout": "U8(1)+U8(opaque)+U16(opaque)；失败 U8(0)+U16(err)",
+      "server_status": "implemented",
+      "server_handler": "Client110RecipeEnchantModule.cs",
+      "client_rvas": [
+        "0xf557f0"
+      ],
+      "notes": "成功两个附加字段被读取但未使用，服务端填零。客户端分支明确处理错误 17、19、23。包序由本服实现并待游戏内确认。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone 5.0.7 原始指令；Script.pvf SHA256 676331EF4A5D6D484A416B1E21168CB9F7B6047457C876E9A7650C7E16BB46E9"
+    }
+  ]
+}

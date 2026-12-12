@@ -177,7 +177,7 @@ public static partial class Client110AdvancedAndNoblesseTests
 
         var fallback = new DelegateHandler((_, _) => throw new InvalidOperationException("Shared ordinary-channel advanced request must not fall through to solo handler"));
         var routes = Client110AdvancedDungeonModule.Routes(
-            new ushort[] { 15, 16, 37, 42 }.Select(op => new KeyValuePair<RouteKey, IFrameHandler>(
+            new ushort[] { 15, 16, 37, 42, 72 }.Select(op => new KeyValuePair<RouteKey, IFrameHandler>(
                 new(TransportKind.Game, PacketDirection.ClientToServer, 1, op), fallback)),
             () => new DateTimeOffset(2026, 12, 3, 0, 0, 0, TimeSpan.Zero),
             parties: world,
@@ -229,6 +229,24 @@ public static partial class Client110AdvancedAndNoblesseTests
                 .Select(p => BinaryPrimitives.ReadUInt16LittleEndian(p.Body.AsSpan(1, 2))).ToHashSet();
             Check.True(n3Chars.Contains(leaderId.Character) && n3Chars.Contains(followerId.Character),
                 $"Member {i} must receive both party members' N3 State on shared C37 release");
+        }
+
+        // The same retreat request may arrive as C42 or C72. Neither can withdraw the party on a follower's behalf.
+        foreach (ushort opcode in new ushort[] { 72, 42 })
+        {
+            foreach (var frames in sent) frames.Clear();
+            var denied = await DispatchAsync(1, opcode, opcode == 72 ? [1, 2, 0] : []);
+            Check.Equal("LocalPartyDungeonExitDenied", denied.Outcome);
+            Check.Equal(0, sent[0].Count);
+            Check.True(sent[1].Select(p => p.Opcode).SequenceEqual(opcode == 72 ? new ushort[] { 72, 488 } : new ushort[] { 488 }));
+            if (opcode == 72) Check.Bytes(Client110DungeonPackets.ExitRejected110(2), sent[1][0].Body);
+            foreach (var session in sessions)
+            {
+                var run = session.Snapshot.Get<LocalDungeonState>()!;
+                Check.Equal(LocalDungeonPhase.Ready, run.Phase);
+                Check.Equal(admitted!.Run.RunId, run.RunId);
+            }
+            Check.Equal(2, coordinator.For(followerId)!.Roster.Members.Length);
         }
 
         // 4) 在图内发 C42 撤退：必须保留完整 2 人队伍（绝不走普通白图拆队踢人），双方退回城镇，并向全队广播 N2325(state=5, subState=2)

@@ -556,6 +556,8 @@ public static class Client110HostM3Tests
                 [inc.Id] = inc,
                 [question.Id] = question
             };
+            foreach (var quest in new AccountStoryQuestTests.HiddenQuestCatalog().All.Where(q => q.AccountStory))
+                _byId.Add(quest.Id, quest);
             All = _byId.Values.ToImmutableArray();
         }
 

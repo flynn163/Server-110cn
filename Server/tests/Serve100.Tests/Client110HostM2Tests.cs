@@ -29,7 +29,7 @@ public static class Client110HostM2Tests
             CommandLocksC439AndManualCommandsC331AndSkillOps);
         yield return ("110CN Host M2 C96 open mailbox 188B N97, C95 64-bit claim with 188B N13 refresh and C134 mail deletion",
             OpenMailboxC96AndClaimMailC95AndChangeStateC134);
-        yield return ("110CN Host M2 C324 recipient lookup 4B tail (no charId) and C94 player mail send with 188B N13 refresh",
+        yield return ("110CN Host M2 C324 recipient lookup 4B tail (no charId) and C94 player mail send with 188B N14 delta",
             RecipientLookupC324AndSendPlayerMailC94);
         yield return ("110CN Host M2 mailbox regressions: entry unread N97+N99, tab=1 N2345/C2086, common45/pet7/medal38 claims, C134/C95 errors and Epic110 sealed/long-body mail",
             MailboxRegressions110);
@@ -739,7 +739,7 @@ public static class Client110HostM2Tests
         var ack324Miss = h.Sent.Single(p => p.Class == 1 && p.Opcode == Client110SkillsMailPackets.RecipientLookupOpcode);
         Check.Bytes(LocalCommercePackets.Rejected(21), ack324Miss.Body);
 
-        // 2. C94 ordinary player mail send (gold=1000 + attachment slot 121 count=4) -> ACK94 [1] + 188B N13
+        // 2. C94 ordinary player mail send (gold=1000 + attachment slot 121 count=4) -> ACK94 [1] + N14 containing only the changed rows
         h.Sent.Clear();
         byte[] c94Body = new PacketWriter(64)
             .Block(Encoding.ASCII.GetBytes("Recv110"))
@@ -755,10 +755,17 @@ public static class Client110HostM2Tests
         Check.Bytes(LocalPlayerMailPackets.Accepted(), ack94.Body);
 
         // Fee for 1 attachment + 1000 gold = 1000 + (1000 * 5 / 100) = 1050; total debit = 2050 -> remaining gold = 97950
-        var bagAfterSend = h.Sent.Single(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 0);
-        Check.Equal(5 + 3 * Client110AssetsPackets.ItemRowBytes, bagAfterSend.Body.Length);
-        Check.Equal(97950u, BinaryPrimitives.ReadUInt32LittleEndian(bagAfterSend.Body.AsSpan(5 + 6)));
-        Check.Equal(6u, BinaryPrimitives.ReadUInt32LittleEndian(bagAfterSend.Body.AsSpan(5 + 2 * 188 + 6)));
+        Check.True(!h.Sent.Any(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 0));
+        var bagDelta = h.Sent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 0);
+        Check.True(h.Sent.IndexOf(ack94) < h.Sent.IndexOf(bagDelta));
+        Check.Equal(3 + 2 * Client110AssetsPackets.ItemRowBytes, bagDelta.Body.Length);
+        Check.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(bagDelta.Body.AsSpan(1)));
+        Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(bagDelta.Body.AsSpan(3)));
+        Check.Equal(97950u, BinaryPrimitives.ReadUInt32LittleEndian(bagDelta.Body.AsSpan(3 + 6)));
+        int attachmentRow = 3 + Client110AssetsPackets.ItemRowBytes;
+        Check.Equal((ushort)121, BinaryPrimitives.ReadUInt16LittleEndian(bagDelta.Body.AsSpan(attachmentRow)));
+        Check.Equal(MaterialTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(bagDelta.Body.AsSpan(attachmentRow + 2)));
+        Check.Equal(6u, BinaryPrimitives.ReadUInt32LittleEndian(bagDelta.Body.AsSpan(attachmentRow + 6)));
 
         // Recipient received the mail with gold=1000 and 4 attached items
         var recipient = h.Store.Account.Characters.Single(c => c.Id == 2);

@@ -8,12 +8,40 @@ internal static class Client110QuestClaimFlowTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN Weiyang letter acknowledges NPC progress in place and preserves hand-in after reconnect",
+            WeiyangLetterHandIn);
         yield return ("110CN quest 2675 claims its ordinary reward and pet together and only once",
             () => DuelGuidePetClaim(useMySql: false));
         yield return ("110CN quest pet capacity returns error4 and preserves the pending hand-in",
             () => DuelGuidePetClaim(useMySql: false, fullPetBag: true));
         yield return ("110CN actual quest 2675 PVF prepares the scoped permanent pet 63493",
             ActualQuestPetResource);
+    }
+
+    private static async Task WeiyangLetterHandIn()
+    {
+        var letter = LocalQuestCatalog.Parse(8717, LocalGameplayRulesTests.MeetNpc) with
+            { Client110Verified = true, Data = [2], MinimumLevel = 100, MaximumLevel = 255 };
+        var other = letter with { Id = 8718, Data = [400001114] };
+        var catalog = new LocalGameplayRulesTests.QuestCatalog(letter, other);
+        await using var f = await QuestCinematicTests.Fixture.Create("weiyang-letter-dialogue", catalog: catalog);
+        f.Progression = new LocalGameplayRulesTests.ProgressionCatalog(110);
+        await f.Save(f.Account.Selected! with { Level = 110 });
+        await f.Position(38, 1, 561, 234);
+        await f.Apply(new LocalQuestAcceptCommand(letter.Id), LocalGameplayStatus.Accepted);
+        var talk = new LocalQuestTriggerCommand(letter.Id, 0, 0);
+        var progress = await f.Apply(talk, LocalGameplayStatus.Progressed);
+        Check.Equal(0u, progress.Remaining);
+        Check.Equal(LocalQuestReply.AckOnly, progress.QuestReply);
+        Check.Equal(LocalQuestReply.Suppressed, (await f.Apply(talk, LocalGameplayStatus.Progressed)).QuestReply);
+        await f.Reconnect(Guid.NewGuid());
+        Check.True(f.Account.Selected!.Gameplay.Quests.Active[letter.Id].NpcMet);
+        Check.True(!f.Account.Selected.Gameplay.Quests.Cleared.ContainsKey(letter.Id));
+        Check.Equal(LocalQuestReply.FullProjection,
+            (await f.Apply(new LocalQuestCompleteCommand(letter.Id), LocalGameplayStatus.Completed)).QuestReply);
+        await f.Apply(new LocalQuestAcceptCommand(other.Id), LocalGameplayStatus.Accepted);
+        Check.Equal(LocalQuestReply.FullProjection,
+            (await f.Apply(new LocalQuestTriggerCommand(other.Id, 0, 0), LocalGameplayStatus.Progressed)).QuestReply);
     }
 
     public static IEnumerable<(string, Func<Task>)> MySqlCases()

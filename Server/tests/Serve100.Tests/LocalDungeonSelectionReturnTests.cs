@@ -184,7 +184,9 @@ internal static partial class LocalDungeonSelectionReturnTests
         Check.True(selector.Current(session.Snapshot.Get<LocalAccountSnapshot>()!));
         Check.Equal(LocalDungeonPhase.Selecting,selector.Phase);Check.Equal(2,selector.Gate);
         Sql(path,"CREATE TRIGGER fixture_cancel_failure BEFORE UPDATE OF state ON local_entry_characters WHEN NEW.state=0 BEGIN SELECT RAISE(ABORT,'selector rollback'); END;");
-        await Check.ThrowsAsync<LocalEntryPersistenceException>(async()=>await session.SubmitAsync(new LocalDungeonSelectionReturnCommand()));
+        var rejected=(LocalRevivalOutcome)(await session.SubmitAsync(new LocalDungeonSelectionReturnCommand())).Outcome!;
+        Check.Equal(LocalRevivalStatus.Rejected,rejected.Result);
+        Check.Equal("Selector cancel preparation rolled back",rejected.Reason);
         Check.Equal(before,Facts(path));Check.Equal(selector,session.Snapshot.Get<LocalDungeonState>()!);
         Check.True(session.Snapshot.Get<LocalTownRecovery>()?.Current(session.Snapshot.Get<LocalAccountSnapshot>()!)!=true);
         Sql(path,"DROP TRIGGER fixture_cancel_failure;");

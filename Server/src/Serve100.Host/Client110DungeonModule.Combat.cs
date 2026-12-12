@@ -950,6 +950,12 @@ public static partial class Client110DungeonModule
                     break;
                 case 42:
                     LocalEntryPackets.ReadEmptyRequest(packet.Body);
+                    // ESC can still arrive from the cleared room after C72 has retired its run.
+                    if (LocalWeiyangEntryScene.ReservedExit(context.Session.Snapshot) is not null)
+                    {
+                        command = new LocalDungeonSelectionReturnCommand();
+                        break;
+                    }
                     if (context.Session.Snapshot.Get<LocalDungeonState>() is { Phase: LocalDungeonPhase.Loading })
                         await context.Session.SubmitAsync(new LocalDungeonLoadedCommand { NativeRequestIsNew = context.NativeRequestIsNew }, token);
                     command = new LocalDungeonReturnCommand();

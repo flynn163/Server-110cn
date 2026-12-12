@@ -4,7 +4,9 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.Json;
 using Serve100.Game;
+using Serve100.Host;
 using Serve100.Infrastructure.Storage;
+using Serve100.Protocol;
 
 namespace Serve100.Tests;
 
@@ -14,13 +16,13 @@ internal static class BlackExileMySqlTests
     {
         yield return("Black Purgatory unlimited MySQL admission rewards keep rollback replay and cold read",()=>Black(true));
         yield return("Black Purgatory ordinary death uses the scoped SQL projection and rolls back a failed party member",BlackOrdinaryDeath);
+        yield return("110CN Black Purgatory MySQL follower picks up a personal drop once across replay and cold read",BlackFollowerPickup);
         yield return("Exile unlimited MySQL admission rewards keep rollback replay and cold read",()=>Exile(true));
         yield return("Black Purgatory MySQL four selected owners atomically debit admit and persist full ordinary pet rewards through rollback retry replay and cold read",()=>Black());
         yield return("Exile MySQL original selected solo owner admits three native stages and persists complete rewards through rollback retry replay and cold read",()=>Exile());
     }
-    private static async Task BlackOrdinaryDeath()
+    private static async Task<LocalBlackPurgatoryCoordinator> EnterBlackRoom(Fixture f)
     {
-        await using var f=await Fixture.Create(73,4);
         var source=new BlackPurgatoryEntryTests.MemoryCatalog(0,extraMonster:true);
         var clock=new ManualClock();
         var coordinator=new LocalBlackPurgatoryCoordinator(f.World,f.Store,f.Store,f.Store,source,f.Planner,timeProvider:clock,clock:()=>f.Now);
@@ -30,6 +32,45 @@ internal static class BlackExileMySqlTests
         Check.True((await coordinator.ExecuteAsync(f.Leader,new LocalBlackPurgatoryClockCommand(armed.State!.ChallengeId),f.Token)).Accepted);
         foreach(var player in f.Players)
             Check.True((await coordinator.ExecuteAsync(player.Identity,new LocalDungeonLoadedCommand(),f.Token)).Accepted);
+        return coordinator;
+    }
+
+    private static async Task BlackFollowerPickup()
+    {
+        await using var f=await Fixture.Create(73,4,personalDrops:true);
+        var coordinator=await EnterBlackRoom(f);
+        var member=f.Players[^1];
+        var death=Death(member.Run,member.Identity.Character,1);
+        var killed=await coordinator.ExecuteAsync(member.Identity,death,f.Token);
+        Check.True(killed.Accepted,killed.Reason??"Black Purgatory personal material death failed");
+        var drop=member.Run.GroundDrops.Values.Single();
+        Check.True(f.Players.Take(3).All(player=>player.Run.GroundDrops.IsEmpty));
+        var body=new byte[20];
+        BinaryPrimitives.WriteUInt32LittleEndian(body,Client110DungeonModule.WireDrop110(drop).ObjectKey);
+        var pickup=Client110DungeonModule.ResolvePickupCommand110(member.Run,Client110DungeonPackets.ReadGroundPickup(body));
+        var accepted=(LocalDungeonPickupOutcome)(await member.Session.SubmitAsync(pickup,f.Token)).Outcome!;
+        Check.True(accepted.Result==LocalDungeonPickupStatus.Accepted,accepted.Reason??"Personal pickup failed");
+        Check.True(member.Run.GroundDrops.IsEmpty);
+        var revision=member.Account.Selected!.Revision;
+        var replay=(LocalDungeonPickupOutcome)(await member.Session.SubmitAsync(pickup,f.Token)).Outcome!;
+        Check.Equal(LocalDungeonPickupStatus.Replay,replay.Result);
+        var cold=await f.Cold(member.Account);
+        Check.Equal(revision,cold.Account.Selected!.Revision);
+        Check.Equal(1u,cold.Assets.Items.Single(item=>item.Template.TemplateId==3151).Count);
+        Check.True(!(await f.Cold(f.Players[0].Account)).Assets.Items.Any(item=>item.Template.TemplateId==3151));
+    }
+
+    private sealed class PersonalMaterials:ILocalAwakeningMaterialDropCatalog
+    {
+        public string Hash=>new('F',64);
+        public ImmutableArray<LocalDungeonDropReward> Roll(LocalDungeonState run,ushort actor,LocalDungeonMonster monster)
+            =>[new(0,DungeonDropIntegrationTests.SealTemplate(3151))];
+    }
+
+    private static async Task BlackOrdinaryDeath()
+    {
+        await using var f=await Fixture.Create(73,4);
+        var coordinator=await EnterBlackRoom(f);
         var death=Death(f.Players[0].Run,f.Leader.Character,1);
         ushort actor=checked((ushort)death.ActorKey);
         string before=await f.Facts();
@@ -193,14 +234,14 @@ internal static class BlackExileMySqlTests
         {if(plan.Kind==LocalExileWriteKind.Admission)ExileAdmission=plan;return store.PrepareExileAsync(plan,token);}
     }
     private sealed class Fixture(MySqlTestDatabase database,MySqlWriteLease lease,MySqlStateStore store,CancellationTokenSource deadline,
-        LocalPartyWorld world,List<Player> players) : IAsyncDisposable
+        LocalPartyWorld world,List<Player> players,bool personalDrops) : IAsyncDisposable
     {
         public MySqlStateStore Store=>store;public LocalPartyWorld World=>world;public List<Player> Players=>players;public CancellationToken Token=>deadline.Token;
         public LocalPartyIdentity Leader=>players[0].Identity;public RewardSource Rewards {get;}=new();public DateTimeOffset Now {get;}=DateTimeOffset.UtcNow;
         public ICommandExecutor Planner(ILocalAssetsStore capture)=>new LocalDungeonCombatExecutor(capture,new Quests(),new Progression(),new Experience(),
             new LocalRevivalExecutor(capture,new LocalDungeonExecutor(store,new Towns(),new Dungeons(),new FoundationExecutor(),capture)),true,
-            enableServerQuestDropRolls:false,nativeDropOnly:true);
-        public static async Task<Fixture> Create(ushort channel,int count)
+            materialDrops:personalDrops?new PersonalMaterials():null,enableServerQuestDropRolls:false,nativeDropOnly:!personalDrops);
+        public static async Task<Fixture> Create(ushort channel,int count,bool personalDrops=false)
         {
             var deadline=new CancellationTokenSource(TimeSpan.FromMinutes(3));var database=await MySqlTestDatabase.CreateAsync(deadline.Token);
             MySqlWriteLease? lease=null;var players=new List<Player>();var world=new LocalPartyWorld();
@@ -209,7 +250,9 @@ internal static class BlackExileMySqlTests
                 lease=await MySqlLocalEntryTests.Activate(database);var store=new MySqlStateStore(lease);var token=deadline.Token;
                 for(int index=1;index<=count;index++)
                 {
-                    var session=new GameSession(16,new Publisher());var player=new Player(session,channel);players.Add(player);LocalAccountSnapshot account;
+                    ICommandExecutor executor=new Publisher();
+                    if(personalDrops)executor=new LocalPartyDungeonGuardExecutor(new LocalDungeonPickupExecutor(store,executor));
+                    var session=new GameSession(16,executor);var player=new Player(session,channel);players.Add(player);LocalAccountSnapshot account;
                     using(var login=await store.PrepareLoginAsync(session.Id,$"cloud:{index}",token)){login.Commit();account=login.Proposed;}
                     using(var list=await store.PrepareSaveAsync(account,account with {Phase=LocalEntryPhase.CharacterList},false,token)){list.Commit();account=list.Proposed;}
                     var stats=new LocalCharacterStats(ImmutableDictionary<string,long>.Empty.Add("inventory_limit",100000).Add("hp_max",100).Add("mp_max",100));
@@ -223,7 +266,7 @@ internal static class BlackExileMySqlTests
                     await player.Publish(account,before,new LocalChannelState(LocalChannelKind.SpecialLobby,true,channel==73?new(85,2,350,220,5):new(93,2,700,260,5))
                         {SpecialChannelId=channel,SelectionGeneration=1},new LocalDungeonActorSpace(session.Id,402));
                 }
-                var fixture=new Fixture(database,lease,store,deadline,world,players);ushort mode=channel==73?(ushort)0:(ushort)6;
+                var fixture=new Fixture(database,lease,store,deadline,world,players,personalDrops);ushort mode=channel==73?(ushort)0:(ushort)6;
                 var set=await world.SetAsync(fixture.Leader,LocalPartyPreferences.Default with {Capacity=(byte)count,Difficulty=5,SemiRaidType=channel==73?(byte)8:(byte)7,SemiRaidMode=mode},token);
                 Check.True(set.Accepted,set.Reason??"SQL fixture native party failed");
                 foreach(var player in players.Skip(1)){Check.True((await world.InviteAsync(fixture.Leader,player.Identity,1,token)).Accepted);Check.True((await world.AnswerAsync(player.Identity,fixture.Leader.Character,true,token)).Accepted);}

@@ -70,6 +70,19 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         // fabricate another death; final completion still waits for four NPCs.
         if(LocalEntryRules.Owns(account,context.SessionId)&&assets is {} proxyAssets&&LocalAventusStory.LateProxyRemoval(account,proxyAssets,run,report))
             return Result(LocalDungeonCombatStatus.Accepted,0,"Aventus noncombat proxy removal after committed base boss");
+        // 3215 的镜像层没有普通战斗结算。客户端须收到 70160 对应的空掉落 N38，
+        // 才能由 14948.act 触发 14949 返回基础房。重复移除只重发同一 actor，不改变任何通关事实。
+        if(run is {InCinematicLayer:true,InCinematicInterlude:false,Phase:LocalDungeonPhase.Ready,
+                Death:null,DungeonCleared:false,Room:{} lotus}
+            &&LocalWisdomStory.LotusMirrorSequence(run.Definition,lotus)
+            &&run.RunId!=Guid.Empty&&run.Current(account)&&LocalEntryRules.Owns(account,context.SessionId)
+            &&account.Selected is {Gameplay.Initialized:true,Gameplay.Progression.Hp:>0} player
+            &&run.InitializedRooms.Contains((lotus.X,lotus.Y))&&run.InitializedLayers.Contains((lotus.X,lotus.Y))
+            &&run.Scene is {MapId:100008697,Monsters:[{Code:70160,Type:3,Dummy:true,BlocksRoom:false},..]}
+            &&LocalDungeonCombatRules.BodyMatches(report)
+            &&(report.ReportedOwnerKey==player.Id||report.ReportedOwnerKey==ushort.MaxValue)
+            &&report.ActorKey==LocalDungeonNavigation.SceneActorBase(run))
+            return Result(LocalDungeonCombatStatus.Accepted,checked((ushort)report.ActorKey));
         if(!LocalEntryRules.Owns(account,context.SessionId)||!run.Current(account)||run.Phase!=LocalDungeonPhase.Ready
             ||run.InCinematicLayer&&!LocalDungeonScriptTerminal.AwakeningLayerLoaded(run)&&!LocalNoireCinematic.Loaded(run)&&!LocalWisdomStory.Loaded(run)&&!LocalWeiyangStory.Loaded(run)&&!LocalAventusStory.Loaded(run)||run.RunId==Guid.Empty||account.Selected is not {Gameplay.Initialized:true} character
             ||(run.Death is not null||character.Gameplay.Progression.Hp==0)

@@ -73,8 +73,36 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
                 {AcquisitionTemplate=acquired,StormWrathWeeklyReset=true,Client110TownOnly=true};
         }
         if(TryParseOwlPotion(template,definition,script,isClient110) is {} owl)return owl;
+        if(isClient110&&template.TemplateId is 10333719 or 10332385)
+        {
+            // The two shop variants have the same native effect. Expiry remains an inventory rule.
+            string Normalized(string name)=>Regex.Replace(script.Section(name),@"\s+"," ");
+            if(script.Fields.GroupBy(f=>f.Name).Any(g=>g.Count()!=1)
+                ||script.Fields.Any(f=>f.Name is not ("name" or "grade" or "rarity" or "usable job" or "/usable job"
+                or "attach type" or "minimum level" or "cool time" or "icon" or "icon marks" or "/icon marks"
+                or "field image" or "stackable type" or "item group name" or "move wav" or "cooltime maintenance"
+                or "effect maintenance" or "stat change" or "/stat change" or "stat change duration"
+                or "action usable place" or "/action usable place" or "purchase limit" or "/purchase limit"
+                or "need material" or "/need material" or "fatiguetime monthly delete"))
+                ||script.Fields.Any(f=>f.Name=="fatiguetime monthly delete"
+                    &&(template.TemplateId!=10332385||f.Value.Length!=0))
+                ||!script.Fields.Any(f=>f is {Name:"/stat change",Value:""})
+                ||!script.Fields.Any(f=>f is {Name:"/action usable place",Value:""})
+                ||Normalized("attach type")!="`[account]`"||Normalized("stackable type")!="`[town status potion]` 0"
+                ||Normalized("usable job")!="`[all]`"
+                ||Normalized("minimum level")!="1"||Normalized("cool time")!="600000"
+                ||Normalized("cooltime maintenance")!="1 1 1"||Normalized("effect maintenance")!="1 1 1 0"
+                ||Normalized("stat change")!="`%` 60 `village moving speed`"||Normalized("stat change duration")!="600000 `myself`"
+                ||Normalized("action usable place")!="`[village]` `[seria room]`")
+                throw new InvalidDataException("Town speed potion has unsupported effects or use conditions");
+            return new(template.TemplateId,template.ResourceHash,1,255,template.UsableJobs,null,null,600000,null)
+                {Client110ClientEffect=true,Client110TownOnly=true,KeepCooldownOnRevival=true,KeepCooldownOnDungeonReturn=true};
+        }
         if(isClient110&&Regex.IsMatch(script.Section("stackable type").Trim(),@"^`\[expert town potion\]`\s+0$"))
         {
+            // Fatigue is server-owned. A C44 client-effect receipt would spend the bottle without restoring it.
+            if(script.Fields.Any(f=>f.Name=="action type"&&f.Value.TrimStart().StartsWith("`[add fatigue]`",StringComparison.Ordinal)))
+                throw new InvalidDataException("Fatigue items require the dedicated C507 action");
             uint ReadNum(string fieldName,uint def,uint max=uint.MaxValue)
             {
                 var matches=script.Fields.Where(f=>f.Name==fieldName).ToArray();

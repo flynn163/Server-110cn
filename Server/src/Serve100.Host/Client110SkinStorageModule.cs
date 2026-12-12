@@ -165,6 +165,9 @@ public static class Client110SkinStorageModule
 
         if (outcome.Error == 0 && outcome.Assets is { } assets)
             bodies.Add((0, 14, Client110FestivalItemsModule.ConsumableSlotDelta188(assets, dto.Slot)));
+        else if (outcome is { Error: 3, RequiresVillage: true })
+            bodies.Add((0, LocalServerNoticePackets.Opcode, LocalServerNoticePackets.Announcement(
+                "请离开赛丽亚房间，到城镇后再使用这张皮肤券。")));
 
         await SendAllAsync(context, sequence, bodies, token);
         await context.RecordResultAsync("Client110SkinVoucher" + outcome.Status, JsonSerializer.Serialize(new

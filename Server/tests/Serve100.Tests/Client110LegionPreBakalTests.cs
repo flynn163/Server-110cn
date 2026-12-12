@@ -34,6 +34,8 @@ public static partial class Client110LegionPreBakalTests
             WireLayoutsMatchExactSpecifications);
         yield return ("110CN Ispins (ch81) four-dragon solo lifecycle C2042->C2046->C2044->C2058->C1645->C2045 completes",
             IspinsSoloFullLifecycleCompletes);
+        yield return ("110CN Ispins recovery limits follow the selected card on entry to Itrenog",
+            IspinsRecoveryLimitFollowsSelectedCard);
         yield return ("110CN Dimension Cloister (ch84) transcendence solo lifecycle C2042->C2079->C2044->C2045 completes",
             DimensionCloisterSoloLifecycleCompletes);
         yield return ("110CN Pre-Bakal (ch82) C2064 inverted ACK and non-special pass-through verify cleanly",
@@ -450,6 +452,24 @@ public static partial class Client110LegionPreBakalTests
     // -------------------------------------------------------------------------
     // Case 3: Ispins (ch81) end-to-end 4-dragon solo lifecycle
     // -------------------------------------------------------------------------
+    private static async Task IspinsRecoveryLimitFollowsSelectedCard()
+    {
+        foreach (var (card, expected) in new (short, ushort)[] { (9, 2), (7, 5), (8, 12), (11, 12), (3, 12) })
+        {
+            await using var harness = await CreateHarnessAsync(81, 146, Client110LegionBakalCatalog.Default, strictGates: false);
+            await harness.SendAsync(2042, BuildC2042(101u), seq: 1);
+            var selected = await harness.SendAsync(2046, BuildC2046OrC2079(action: 2u, operIndex: card), seq: 2);
+            Check.Equal(card, BinaryPrimitives.ReadInt16LittleEndian(selected.Single(f => f.Class == 0 && f.Opcode == 2264).Body));
+            var frames = await harness.SendAsync(2044, BuildC2044(101u, 1), seq: 3);
+            var state = frames.Single(f => f.Class == 0 && f.Opcode == 28).Body;
+            Check.Equal(100002986u, BinaryPrimitives.ReadUInt32LittleEndian(state));
+            var notice = frames.Single(f => f.Class == 0 && f.Opcode == 1584).Body;
+            Check.Equal((uint)expected, BinaryPrimitives.ReadUInt32LittleEndian(notice));
+            foreach (int offset in new[] { 14, 16, 31 })
+                Check.Equal(expected, BinaryPrimitives.ReadUInt16LittleEndian(state.AsSpan(offset)));
+        }
+    }
+
     private static async Task IspinsSoloFullLifecycleCompletes()
     {
         var catalog = Client110LegionBakalCatalog.Default;

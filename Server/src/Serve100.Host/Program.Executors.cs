@@ -25,6 +25,8 @@ public static partial class Program
         executor=new LocalDamageFontExecutor(assets,(ILocalDamageFontStore)assets,services.GetRequiredService<LocalDamageFontCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);
         executor=new LocalAuraEmblemMoveExecutor(assets,(ILocalAuraEmblemMoveStore)assets,services.GetRequiredService<LocalAuraEmblemMoveCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);
         executor=new LocalEpicDesignExecutor(assets,(ILocalEpicDesignStore)assets,services.GetRequiredService<LocalEpicDesignCatalog>(),executor);
+        if(services.GetService<ServerOptions>() is { Client110BridgeEnabled: true })
+            executor=new LocalClient110RecipeEnchantExecutor(assets,executor);
         executor=new LocalBackgroundExecutor((ILocalEntryStore)assets,assets,(ILocalBackgroundStore)assets,services.GetRequiredService<LocalBackgroundResources>(),services.GetRequiredService<ILocalTownRoutes>(),executor);
         return executor;
     }
@@ -154,7 +156,8 @@ public static partial class Program
         executor=new LocalPotionExecutor(assets,services.GetRequiredService<LocalPvfItemTemplates>(),executor,
             clientDelegatedCombatEnabled:delegatedCombat,towns:services.GetRequiredService<ILocalTownRoutes>());
         executor=new LocalRaidEffectCoinExecutor(assets,services.GetRequiredService<ILocalItemTemplates>(),
-            services.GetRequiredService<ILocalTownRoutes>(),executor);
+            services.GetRequiredService<ILocalTownRoutes>(),executor,
+            isClient110?services.GetRequiredService<LocalCommerceCatalog>().Client110Firecracker:null);
         executor=new LocalPetCareExecutor(assets,services.GetRequiredService<LocalCommerceCatalog>().PetCare,executor);
         executor=new LocalDisguiseExecutor(assets,services.GetRequiredService<LocalDisguiseCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);
         executor=new LocalUniqueAvatarActionExecutor(assets,services.GetRequiredService<LocalUniqueAvatarActionCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);

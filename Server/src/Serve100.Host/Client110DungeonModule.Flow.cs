@@ -63,9 +63,14 @@ public static partial class Client110DungeonModule
             switch (packet.Opcode)
             {
                 case 15:
+                    if (await TryPrepareWeiyangSelectorAsync(packet, context, token) is { } reserved)
+                        return reserved;
                     command = new LocalDungeonSelectCommand(LocalDungeonPackets.ReadSelector(packet.Body))
                     {
-                        DirectMoveReplaceActive = client110LegionFlow
+                        DirectMoveReplaceActive = client110LegionFlow,
+                        Client110Native = context.Client110Bridge,
+                        Client110WeiyangLobby = context.Client110Bridge && context.ChannelId == 69
+                            && packet.Body.Length == 4 && BinaryPrimitives.ReadUInt32LittleEndian(packet.Body) == 0
                     };
                     break;
                 case LocalDungeonPackets.OperationHopeSelectOpcode:
@@ -398,8 +403,9 @@ public static partial class Client110DungeonModule
         bool acknowledgeEntry,
         CancellationToken token,
         byte? recipientSlot = null,
-        ReadOnlyMemory<byte> roomExtension = default)
-        => SendEntryAsync(outcome, context, sequence, acknowledgeEntry, token, recipientSlot, roomExtension);
+        ReadOnlyMemory<byte> roomExtension = default,
+        ushort consumableLimit = Client110DungeonPackets.DefaultConsumableUseLimit)
+        => SendEntryAsync(outcome, context, sequence, acknowledgeEntry, token, recipientSlot, roomExtension, consumableLimit);
 
     internal static async ValueTask SendEntryAsync(
         LocalDungeonOutcome outcome,
@@ -408,7 +414,8 @@ public static partial class Client110DungeonModule
         bool acknowledgeEntry,
         CancellationToken token,
         byte? recipientSlot = null,
-        ReadOnlyMemory<byte> roomExtension = default)
+        ReadOnlyMemory<byte> roomExtension = default,
+        ushort consumableLimit = Client110DungeonPackets.DefaultConsumableUseLimit)
     {
         var selected = outcome.Account.Selected ?? throw new ProtocolException("110CN dungeon entry has no committed character");
         var actor = LocalEntryModule.View(selected);
@@ -454,12 +461,12 @@ public static partial class Client110DungeonModule
         }
         else
         {
-            await SendNoticeAsync(context, 28, sequence, Client110DungeonPackets.DungeonStateN28(wireRun), token);
+            await SendNoticeAsync(context, 28, sequence, Client110DungeonPackets.DungeonStateN28(wireRun, consumableLimit), token);
             await SendNoticeAsync(
                 context,
                 Client110DungeonPackets.ConsumableUseLimitNoticeOpcode,
                 sequence,
-                Client110DungeonPackets.ConsumableUseLimitN1584(),
+                Client110DungeonPackets.ConsumableUseLimitN1584(consumableLimit),
                 token);
             if (definition.Id == LocalWisdomRules.Dungeon)
                 await SendNoticeAsync(context, 1774, sequence, LocalDungeonPackets.WisdomPreparedDrop(WisdomHellType(definition)), token);

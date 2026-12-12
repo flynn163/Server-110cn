@@ -15,6 +15,9 @@ internal static class LocalChatTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return ("110CN plain area chat separates Prey raids and expires on regroup",()=>RaidAreaChat(50,LocalChannelKind.Prey,59,4,5,true));
+        yield return ("110CN linked area chat separates Ozma raids and expires on regroup",()=>RaidAreaChat(76,LocalChannelKind.Ozma,98,2,1,true,true));
+        yield return ("110CN queued area and private chat cannot follow a new character selection",Selection110);
         yield return ("Prey area chat separates raid decks and invalidates queued messages on regroup",()=>RaidAreaChat(50,LocalChannelKind.Prey,59,4,5));
         yield return ("Siroco area chat separates waiting raids and invalidates queued messages on regroup",()=>RaidAreaChat(67,LocalChannelKind.Siroco,83,2,1));
         yield return ("Ozma area chat separates waiting raids",()=>RaidAreaChat(76,LocalChannelKind.Ozma,98,2,1));
@@ -49,9 +52,31 @@ internal static class LocalChatTests
         Check.True(f.Frames[first.Session].Any(p=>p.Opcode==LocalChatPackets.AreaOpcode));
         f.Clear();await f.Send(first,1,target:"玩家2");Check.Equal(1,f.Frames[second.Session].Count);
     }
-    private static async Task RaidAreaChat(int channelId,LocalChannelKind kind,byte town,byte privateArea,byte nextArea)
+    private static async Task Selection110()
     {
-        await using var f=new Fixture();
+        foreach(bool linked in new[]{false,true})
+        {
+            await using var f=new Fixture(client110:true,linked110:linked);
+            var a=await f.Add(1);var b=await f.Add(2);
+            f.Hold=true;
+            foreach(byte kind in new byte[]{1,3,8})
+            {
+                f.Clear();await f.Send(a,kind,target:"玩家2");
+                var guard=f.Pending.Single().Guard;
+                Check.True(guard());
+                var channel=b.Session.Snapshot.Get<LocalChannelState>()!;
+                await f.Change(b,x=>x,channel with {SelectionGeneration=channel.SelectionGeneration+1});
+                Check.True(!guard(),"Queued chat survived reselecting the same character");
+            }
+            f.Clear();
+            await f.Change(a,x=>x,run:LocalDungeonState.Empty with {Phase=LocalDungeonPhase.Ready,RunId=Guid.NewGuid()});
+            await f.Send(a,3);Check.Equal(0,f.Pending.Count);
+            await f.Send(a,8);Check.Equal(1,f.Pending.Count);
+        }
+    }
+    private static async Task RaidAreaChat(int channelId,LocalChannelKind kind,byte town,byte privateArea,byte nextArea,bool client110=false,bool linked110=false)
+    {
+        await using var f=new Fixture(client110:client110,linked110:linked110);
         var a=await f.Add(1,channel:channelId);var b=await f.Add(2,channel:channelId);var c=await f.Add(3,channel:channelId);
         var red=Guid.NewGuid();var blue=Guid.NewGuid();
         async Task Place(RouteContext peer,byte area,Guid team)
@@ -158,7 +183,7 @@ internal static class LocalChatTests
             public void Dispose() { }
         }
     }
-    private sealed class Fixture(bool linkedMegaphonesEnabled=false) : IAsyncDisposable
+    private sealed class Fixture(bool linkedMegaphonesEnabled=false,bool client110=false,bool linked110=false) : IAsyncDisposable
     {
         public readonly LocalPartyWorld World=new();public readonly List<RouteContext> Peers=[];
         public readonly List<GameSession> Sessions=[];public readonly List<Store> Stores=[];
@@ -176,19 +201,22 @@ internal static class LocalChatTests
                 var packet=PacketCodec.Decode(frame,TransportKind.Game,PacketDirection.ServerToClient);Frames[session].Add(packet);
                 if(Sending is {} hook)await hook(session,packet);
             }
-            var context=new RouteContext(session,Send,(_,_)=>ValueTask.CompletedTask){ChannelId=channel,NativeChannelInformation=true,OnlinePeers=()=>Peers.ToArray(),
+            var context=new RouteContext(session,Send,(_,_)=>ValueTask.CompletedTask){ChannelId=channel,Client110Bridge=client110,NativeChannelInformation=true,OnlinePeers=()=>Peers.ToArray(),
                 TrySendBatch=(batch,guard)=>{Pending.Add((session,guard));if(!Hold&&guard())foreach(var frame in batch)Send(frame,default).GetAwaiter().GetResult();return true;}};
             Peers.Add(context);return context;
         }
         public Task<RouteResult> Send(RouteContext context,byte kind,string text="你好",string? target=null,ushort uid=65535,uint slot=0,ushort sequence=1,byte[]? links=null)
         {
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);var encoding=Encoding.GetEncoding(54936);
-            var writer=new PacketWriter().U8(kind).U16(uid).U32(slot).Block(encoding.GetBytes(text));
+            var writer=new PacketWriter().U8(kind).U16(uid).U32(slot);
+            if(!linked110)writer.Block(encoding.GetBytes(text));
             if(LocalChatPackets.NamesTarget(kind))writer.Block(encoding.GetBytes(target??"不存在")).U8(1);
-            ushort opcode=links is null?(ushort)17:(ushort)416;
+            if(linked110)writer.U8(1).Raw(new byte[Client110SocialPackets.ItemLinkBytes]).Block(encoding.GetBytes(text));
+            ushort opcode=links is null&&!linked110?(ushort)17:(ushort)416;
             if(links is not null)writer.Raw(links);
             var packet=PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer,1,opcode,sequence,writer.Bytes()),TransportKind.Game,PacketDirection.ClientToServer);
-            var handler=new LocalChatModule(World,linkedMegaphonesEnabled:linkedMegaphonesEnabled).Routes().SingleOrDefault(route=>route.Key.Opcode==opcode).Value;
+            var routes=client110?Client110SocialModule.CommandRoutes(parties:World):new LocalChatModule(World,linkedMegaphonesEnabled:linkedMegaphonesEnabled).Routes();
+            var handler=routes.SingleOrDefault(route=>route.Key.Opcode==opcode).Value;
             if(handler is null)throw new InvalidOperationException($"Missing chat route {opcode}");
             return handler.HandleAsync(packet,context,default).AsTask();
         }

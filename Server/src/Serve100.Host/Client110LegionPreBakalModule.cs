@@ -1689,7 +1689,8 @@ public static class Client110LegionPreBakalModule
         Func<ManagedDungeonEntry, ValueTask<bool>> publishLeader,
         CancellationToken token,
         byte[]? legionTimerN1474 = null,
-        Action<ManagedDungeonEntry>? prepareFrames = null)
+        Action<ManagedDungeonEntry>? prepareFrames = null,
+        ushort consumableLimit = Client110DungeonPackets.DefaultConsumableUseLimit)
     {
         if (!IsManagedEntryRosterCurrent(runtime, scope, leaderContext))
             return "Party roster changed or a member is offline";
@@ -1826,7 +1827,7 @@ public static class Client110LegionPreBakalModule
 
                 entry.Frames.Add(EncodeNoticeFrame(27, entry.Sequence, Client110DungeonPackets.EmptyN27()));
                 await Client110DungeonModule.SendEntryCoreAsync(
-                    entry.Entered!, capture, entry.Sequence, acknowledgeEntry: false, token);
+                    entry.Entered!, capture, entry.Sequence, acknowledgeEntry: false, token, consumableLimit: consumableLimit);
                 if (scope.IsMultiMemberParty)
                 {
                     foreach (var member in scope.OnlineMembers)
@@ -3746,6 +3747,7 @@ public static class Client110LegionPreBakalModule
             var state = scope.AuthoritativeState;
             int phase = req.PhaseIndex;
             uint targetDungeon = 0;
+            ushort consumableLimit = Client110DungeonPackets.DefaultConsumableUseLimit;
             (short OperIndex, short OperParam) duskyEnteringCard = default;
             Guid attempt;
             lock (state.SyncRoot)
@@ -3757,6 +3759,12 @@ public static class Client110LegionPreBakalModule
                     switch ((Client110LegionType)legionType)
                     {
                         case Client110LegionType.Ispins:
+                            // 从已确认的作战卡取值，整队共用本次进图快照。其他卡片的参数不是药品次数。
+                            if (state.IspinsSelectedCardId is 7 or 9)
+                            {
+                                var pool = IspinsOperationPools[state.IspinsSelectedCardId == 7 ? 1 : 2];
+                                consumableLimit = checked((ushort)pool.Single(card => card.OperIndex == state.IspinsSelectedCardId).OperParam);
+                            }
                             phase = phase is >= 0 and < 4 ? phase : Math.Clamp(state.IspinsPhaseIndex, 0, 3);
                             if (runtime.Catalog.Ispins.TryGetDragonByIndex(phase, out var dragon))
                                 targetDungeon = dragon.DungeonId;
@@ -3813,7 +3821,7 @@ public static class Client110LegionPreBakalModule
                     ? "No dungeon for the requested phase or admission already in progress"
                     : await TryEnterManagedDungeonForPartyAsync(runtime, scope, context, packet.Sequence, targetDungeon,
                         AttemptIsCurrent, PublishLeader, token, BuildLegionTimerNotice(state, legionType, runtime, initialize: false),
-                        prepareFrames: prepareEntryFrames);
+                        prepareFrames: prepareEntryFrames, consumableLimit: consumableLimit);
                 if (rejection is null)
                 {
                     lock (state.SyncRoot)

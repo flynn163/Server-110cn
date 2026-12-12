@@ -1,0 +1,74 @@
+{
+  "1": {
+    "boundary": "110CN 云直连先校验票据，接受后将首帧 C1 交还正常请求表。",
+    "source": "Client110DirectAdmission；TcpServer"
+  },
+  "47": {
+    "boundary": "旧版无路由。当前验证普通背包和宠物装备列表，沿丢弃事务发送 ACK47 与背包更新。",
+    "source": "Client110AssetsSkillsModule.DropItem47Handler；Client110CloudAuditBatch6Tests"
+  },
+  "254": {
+    "boundary": "旧版无路由。当前由外观收藏库接收切换，区分有效内置心情及已解锁心情。",
+    "source": "Client110SkinStorageModule.ChangeEmotionHandler"
+  },
+  "316": {
+    "boundary": "当前仅记录载具操作。已见旧房实包，未证明存在应答或影响进度。",
+    "source": "Client110BridgeModule.ObservedNoReplyOpcodes；协议库 C316"
+  },
+  "592": {
+    "boundary": "无同号 ACK。已开摊时收摊才发布 N526，不存在活跃摊位时不发业务通知。",
+    "source": "LocalExpertJobShopModule.CloseAsync"
+  },
+  "637": {
+    "boundary": "注册处理器外，云直连在 C1 前另有前置握手处理。",
+    "source": "Client110DirectAdmission；LocalClient100HandshakeModule"
+  },
+  "663": {
+    "boundary": "知识库沿用历史团本查询命名。110CN 招募查询已验证走 C825/C2120/C883/C1353，暂无 C663 本地样本。",
+    "source": "协议库 C663；Client110BakalRaidModule"
+  },
+  "664": {
+    "boundary": "未见本地发送样本，当前巴卡尔列表由进城 N577 与 C825/C2120 刷新。",
+    "source": "协议库 C664；Client110BakalRaidModule"
+  },
+  "863": {
+    "boundary": "当前仅记录旧塔查询。真正的业务响应为 N589，旧塔未开放，通知尾字段缺证据。",
+    "source": "Client110BridgeModule.ObservedNoReplyOpcodes；协议库 C863"
+  },
+  "876": {
+    "boundary": "旧版无路由。当前 Q21304/Q21321 经资源和前置检查，ACK876 带原任务 ID，成功后发 N810。",
+    "source": "Client110QuestsCommerceModule.QuestHandler；协议库 C876"
+  },
+  "1554": {
+    "boundary": "注册处理器外，云直连在 C1 前另有前置握手处理。",
+    "source": "Client110DirectAdmission；LocalClient100HandshakeModule"
+  },
+  "1723": {
+    "boundary": "确认实际路由、资格检查与持久化。请求为 U16 类别，成功 ACK 带已选类别。",
+    "source": "LocalEntryModule -> LocalAdventureModule -> LocalAdventureRules.ExecuteAsync"
+  },
+  "1839": {
+    "boundary": "拍卖行使用记录查询。本地已见请求但当前只记录；已登记 ACK 消费者，等待行为及记录响应结构待核验。",
+    "source": "协议库 C1839/ACK1839；Client110BridgeModule.ObservedNoReplyOpcodes"
+  },
+  "1856": {
+    "boundary": "缺少智慧产物同胚体升级业务。已有线格式与 ACK 消费证据，缺少可验证的材料和资格事务。",
+    "source": "协议库 C1856；Client110PacketCodec"
+  },
+  "1899": {
+    "boundary": "本地未见请求。当前巴卡尔一转二使用怪物及副本脚本驱动，C1899 的服务端职责尚未证实。",
+    "source": "协议库 C1899；Client110BakalRaidModule"
+  },
+  "1983": {
+    "boundary": "缺少声望选择处理。已知 I32 选中 ID 与 ACK 布局，服务端声望资格、持久化和客户端同步尚待验证。",
+    "source": "协议库 C1983"
+  },
+  "2055": {
+    "boundary": "回活动请求序号和任务序号用于解除请求锁，这条处理器不推进活动进度。",
+    "source": "Client110BridgeModule.ReturnSystemChnMissionHandler"
+  },
+  "2077": {
+    "boundary": "账号选项保存 48B。本地已见请求但当前只记录；已登记 ACK 消费者，具体字段、持久化和等待行为待核验。",
+    "source": "协议库 C2077/ACK2077；Client110BridgeModule.ObservedNoReplyOpcodes"
+  }
+}

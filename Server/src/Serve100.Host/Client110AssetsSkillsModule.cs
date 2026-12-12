@@ -766,7 +766,7 @@ public static class Client110AssetsSkillsModule
             {
                 Command = command.GetType().Name,
                 outcome.Reason,
-                outcome.Error,
+                Error = outcome.FailureError,
                 Character = outcome.Account.Selected?.Id,
                 Revision = outcome.Account.Selected?.Revision,
                 List = isFailure && !settlementIgnored ? (uint?)discard.List : null,
@@ -1382,7 +1382,7 @@ public static class Client110AssetsSkillsModule
             await context.RecordResultAsync("Client110Skills" + outcome.Result, JsonSerializer.Serialize(new
             {
                 outcome.Reason,
-                outcome.Error,
+                Error = outcome.FailureError,
                 Character = outcome.Account.Selected?.Id,
                 Revision = outcome.Account.Selected?.Revision,
                 Job = outcome.Account.Selected?.Job,

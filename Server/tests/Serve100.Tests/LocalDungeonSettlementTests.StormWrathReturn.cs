@@ -38,20 +38,54 @@ internal static partial class LocalDungeonSettlementTests
                 ushort.MaxValue,new string('B',64));
             await SaveAssets(f,LocalAssetMutations.PlanChange(f.Account,f.Assets,[],[new(material,scenario.Materials,new(0,0))],new()));
             await Kill(f,402);await Kill(f,403);await Execute(f,Boss(),timeProvider:clock);
-            await Execute(f,Play(),rewards:new CardRewards(),timeProvider:clock);
+            var sent=new List<WirePacket>();
+            var context=new RouteContext(session,(raw,_)=>
+            {sent.Add(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient));return ValueTask.CompletedTask;},
+                (_,_)=>ValueTask.CompletedTask){Client110Bridge=true};
+            var first=await ProjectResult(1,LocalDungeonSettlementStatus.Completed);
+            bool storm=scenario.Notice.HasValue;
+            Check.True(first.SequenceEqual(storm?new ushort[]{34,37,35,36,261}:new ushort[]{34,37,35,36}));
+            long completedRevision=f.Assets.Revision;
+            // Two distinct C46 sequences can arrive even before the first C69.
+            var duplicate=await ProjectResult(2,LocalDungeonSettlementStatus.ResultReplay);
+            Check.True(storm?duplicate.Length==0:duplicate.SequenceEqual(first),
+                "A repeated Storm Wrath C46 must not start a second score window");
+            if(storm)
+            {
+                // A fresh window uses the existing result receipt. It may have no in-memory
+                // settlement yet, or only the persisted fields (including ResultSent).
+                f.Settlement=scenario.Automatic?null:
+                    JsonSerializer.Deserialize<LocalDungeonSettlementState>(JsonSerializer.Serialize(f.Settlement));
+                if(!scenario.Automatic)Check.True(f.Settlement!.ResultSent);
+                Check.True((await ProjectResult(3,LocalDungeonSettlementStatus.ResultReplay)).SequenceEqual(first));
+                Check.Equal(0,(await ProjectResult(4,LocalDungeonSettlementStatus.ResultReplay)).Length);
+                var conflicting=Play() with {RankPoint=24};
+                Check.Equal(LocalDungeonSettlementStatus.Rejected,(await Execute(f,conflicting,timeProvider:clock)).Result);
+            }
+            Check.Equal(completedRevision,f.Assets.Revision);
             var character=f.Account.Selected!;
             character=character with {Gameplay=character.Gameplay with {Progression=character.Gameplay.Progression with
                 {Fatigue=scenario.Fatigue,FatigueDay=LocalProgressionRules.DayKey(clock.GetUtcNow())}}};
             using(var write=await f.Store.PrepareGameplayChangeAsync(f.Account,f.Assets,character,f.Assets,default))
             {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
-            await Execute(f,new LocalDungeonCardScrollCommand {Client110Bridge=true},timeProvider:clock);
-            await Execute(f,new LocalDungeonCardLayoutCommand {Client110Bridge=true},timeProvider:clock);
+            var scroll=new LocalDungeonCardScrollCommand {Client110Bridge=true};
+            sent.Clear();
+            await Client110DungeonModule.ProjectSettlementAsync(Packet(69,[],5),scroll,
+                await Execute(f,scroll,timeProvider:clock),context,null,default);
+            Check.Equal((ushort)69,sent.Single().Opcode);
+            var layout=new LocalDungeonCardLayoutCommand {Client110Bridge=true};
+            sent.Clear();
+            await Client110DungeonModule.ProjectSettlementAsync(Packet(70,[],6),layout,
+                await Execute(f,layout,timeProvider:clock),context,null,default);
+            Check.True(sent.Select(p=>p.Opcode).SequenceEqual(new ushort[]{70,261}));
+            if(storm)
+            {
+                var opened=f.Settlement!.FreeCardOpenedAt;
+                Check.Equal(0,(await ProjectResult(7,LocalDungeonSettlementStatus.ResultReplay)).Length);
+                Check.True(f.Settlement!.LayoutSent&&opened.HasValue&&opened==f.Settlement.FreeCardOpenedAt);
+            }
             var receipts=JsonSerializer.Serialize(f.Assets.Receipts);long revision=f.Assets.Revision;
             Guid runId=f.Run.RunId;
-            var sent=new List<WirePacket>();
-            var context=new RouteContext(session,(raw,_)=>
-            {sent.Add(PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient));return ValueTask.CompletedTask;},
-                (_,_)=>ValueTask.CompletedTask){Client110Bridge=true};
             await Sql(f,"CREATE TRIGGER storm_menu_no_save BEFORE UPDATE ON local_entry_characters FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='storm menu refresh must not save'");
 
             // C1426 is sent immediately after C70 in the observed no-board path.
@@ -98,8 +132,21 @@ internal static partial class LocalDungeonSettlementTests
             Check.Equal(scenario.Materials,LocalItemRules.All(f.Assets).Single(row=>row.Template.TemplateId==10327283).Count);
             await Sql(f,"DROP TRIGGER storm_menu_no_save");
             // Return remains legal with missing retry materials or zero fatigue; its existing transaction is unchanged.
-            Check.Equal(LocalDungeonSettlementStatus.Exited,(await Execute(f,ExitCommand(2,1),timeProvider:clock)).Result);
+            byte option=scenario.Dungeon==100003297?(byte)0:(byte)2;
+            var exit=await Execute(f,ExitCommand(option,1),timeProvider:clock);
+            Check.Equal(LocalDungeonSettlementStatus.Exited,exit.Result);
+            Check.Equal(option,exit.Settlement!.ExitOption!.Value);
             Check.Equal(LocalDungeonPhase.Idle,f.Run.Phase);
+
+            async Task<ushort[]> ProjectResult(ushort sequence,LocalDungeonSettlementStatus expected)
+            {
+                var play=Play() with {Sequence=sequence};
+                var result=await Execute(f,play,rewards:new CardRewards(),timeProvider:clock);
+                Check.Equal(expected,result.Result);
+                sent.Clear();
+                await Client110DungeonModule.ProjectSettlementAsync(Packet(46,play.CompleteBody.ToArray(),sequence),play,result,context,null,default);
+                return sent.Select(p=>p.Opcode).ToArray();
+            }
 
             void CheckCardRefresh()
             {

@@ -128,7 +128,8 @@ internal sealed partial class MySqlStateStore
     {
         bool rowMailbox=!reader.IsDBNull(versionColumn);
         bool reused=rowMailbox&&reader.GetBoolean(reusedColumn);
-        var profile=ReadGameplayJson(ReadLocalUtf8(reader,profileColumn),rowMailbox:false);
+        // With a validated row header the raw profile may only contain a mailbox version marker.
+        var profile=ReadGameplayJson(ReadLocalUtf8(reader,profileColumn),partial:rowMailbox);
         if(!rowMailbox)
         {
             _characterMailVersions.TryRemove(character,out _);
@@ -153,15 +154,22 @@ internal sealed partial class MySqlStateStore
     private async Task<byte[]?> PrepareProfileDocuments(MySqlConnection db,MySqlTransaction tx,ushort character,
         LocalGameplayProfile prior,LocalGameplayProfile next,CancellationToken token)
     {
-        if(LocalItemRules.SameProfile(prior,next))return null;
+        if(ReferenceEquals(prior,next))return null;
+        var previousMailbox=prior.Mailbox;
+        var nextMailbox=next.Mailbox;
+        bool sameOther=LocalItemRules.SameProfile(prior with {Mailbox=LocalMailboxState.Empty},next with {Mailbox=LocalMailboxState.Empty});
+        bool sameMailbox=ReferenceEquals(previousMailbox,nextMailbox)
+            || previousMailbox.Mails.Length==nextMailbox.Mails.Length
+                && previousMailbox.DeliveryReceipts.Count==nextMailbox.DeliveryReceipts.Count
+                && previousMailbox.ClaimTransfers.Count==nextMailbox.ClaimTransfers.Count
+                && previousMailbox.ExpiredDiscards.Count==nextMailbox.ExpiredDiscards.Count
+                && LocalItemRules.SameProfile(LocalGameplayProfile.Empty with {Mailbox=previousMailbox},
+                    LocalGameplayProfile.Empty with {Mailbox=nextMailbox});
+        if(sameOther&&sameMailbox)return null;
         if(!MySqlAuctionIndex.SameState(prior.Auction,next.Auction))
             await MySqlAuctionIndex.WriteDeltaAsync(db,tx,character,prior.Auction,next.Auction,token);
-        if(prior.Mailbox==next.Mailbox)return await SerializeGameplayAsync(db,tx,character,prior,next,token);
-        bool sameOther=LocalItemRules.SameProfile(prior with {Mailbox=LocalMailboxState.Empty},next with {Mailbox=LocalMailboxState.Empty});
-        if(!sameOther&&LocalItemRules.SameProfile(
-            LocalGameplayProfile.Empty with {Mailbox=prior.Mailbox},LocalGameplayProfile.Empty with {Mailbox=next.Mailbox}))
-            return await SerializeGameplayAsync(db,tx,character,prior,next,token);
-        bool promoted=await WriteMailboxRows(db,tx,character,prior.Mailbox,next.Mailbox,token);
+        if(sameMailbox)return await SerializeGameplayAsync(db,tx,character,prior,next,token);
+        bool promoted=await WriteMailboxRows(db,tx,character,previousMailbox,nextMailbox,token);
         if(sameOther&&!promoted)
         {
             CarryGameplayBlobDigest(prior,next,rowMailbox:true);

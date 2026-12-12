@@ -122,7 +122,8 @@ internal static partial class WeiyangGroundRewardTests
         var channel=new LocalChannelState(LocalChannelKind.SpecialLobby,true,new(126,2,600,300,5)){SpecialChannelId=69};
         var body=ImmutableArray.Create(new byte[18]);
 
-        async Task<LocalWeiyangDungeonOutcome> SendAsync(LocalAccountSnapshot acc,LocalAssetsSnapshot curAssets,LocalChannelState ch,LocalDungeonState run,sbyte op,int slot)
+        async Task<LocalWeiyangDungeonOutcome> SendAsync(LocalAccountSnapshot acc,LocalAssetsSnapshot curAssets,LocalChannelState ch,LocalDungeonState run,sbyte op,int slot,
+            LocalWeiyangCompassPreview? preview=null,LocalDungeonSettlementState? settlement=null)
         {
             var payload=body.SetItem(13,(byte)op);
             byte[] raw=payload.ToArray();
@@ -132,6 +133,8 @@ internal static partial class WeiyangGroundRewardTests
                 .Add(typeof(LocalAssetsSnapshot),curAssets)
                 .Add(typeof(LocalChannelState),ch)
                 .Add(typeof(LocalDungeonState),run);
+            if(preview is not null)states=states.Add(typeof(LocalWeiyangCompassPreview),preview);
+            if(settlement is not null)states=states.Add(typeof(LocalDungeonSettlementState),settlement);
             var effect=await executor.ExecuteAsync(new LocalWeiyangDungeonCommand(1,op,slot,ImmutableArray.Create(raw)),new(owner,new(true,0,null,states)),default);
             if(effect.Prepared is {} prepared)
             {
@@ -143,6 +146,7 @@ internal static partial class WeiyangGroundRewardTests
 
         // 1) 首把正常入场
         var firstAdmit=await SendAsync(account,assets,channel,LocalDungeonState.Empty,2,0);
+        Check.True(!firstAdmit.SelectorPrepared);
         Check.True(firstAdmit.Result==LocalWeiyangDungeonStatus.Admitted,$"First Weiyang admit failed: {firstAdmit.Result} ({firstAdmit.Reason})");
         var acc1=firstAdmit.Account;
         var assets1=firstAdmit.Assets!;
@@ -166,7 +170,42 @@ internal static partial class WeiyangGroundRewardTests
         var bossPreview=await SendAsync(acc1,assetsWithNext,channel,clearedRun,0,0);
         Check.Equal(LocalWeiyangDungeonStatus.Previewed,bossPreview.Result);
         Check.Equal(compassNext.InstanceId,bossPreview.Compass!.InstanceId);
+        var preview=bossPreview.StateChanges.OfType<LocalWeiyangCompassPreview>().Single();
+        Check.Equal(clearedRun.RunId,preview.RunId);
+        Check.Equal(assetsWithNext,bossPreview.Assets!);
+        var cancel=await SendAsync(acc1,assetsWithNext,channel,clearedRun,1,0,preview);
+        Check.Equal(Guid.Empty,cancel.StateChanges.OfType<LocalWeiyangCompassPreview>().Single().RunId);
 
+        // A committed reservation prepares the selector exactly once. Only the client's following op2 admits.
+        var exit=new LocalDungeonSettlementState(owner,acc1.Epoch,acc1.Selected!.Id,clearedRun.RunId,1)
+            {ExitOption=1,WeiyangExit=true,WeiyangReservedReturn=true};
+        async Task<LocalWeiyangSelectorOutcome> Prepare(LocalDungeonSettlementState state,Guid requested)
+        {
+            var modules=ImmutableDictionary<Type,IModuleState>.Empty.Add(typeof(LocalAccountSnapshot),acc1)
+                .Add(typeof(LocalChannelState),channel).Add(typeof(LocalDungeonState),LocalDungeonState.Empty)
+                .Add(typeof(LocalDungeonSettlementState),state);
+            var effect=await executor.ExecuteAsync(new LocalWeiyangPrepareSelectorCommand(requested),new(owner,new(true,0,null,modules)),default);
+            Check.True(effect.Prepared is null);
+            return (LocalWeiyangSelectorOutcome)effect.Outcome!;
+        }
+        Check.True(!(await Prepare(exit,Guid.NewGuid())).Accepted);
+        Check.True(!(await Prepare(exit with {WeiyangReservedReturn=false},exit.RunId)).Accepted);
+        var preparedSelector=await Prepare(exit,exit.RunId);
+        var marked=preparedSelector.StateChanges.OfType<LocalDungeonSettlementState>().Single();
+        Check.True(preparedSelector.Accepted&&marked.WeiyangSelectorPrepared);
+        var repeatedSelector=await Prepare(marked,exit.RunId);
+        Check.True(repeatedSelector.Accepted&&repeatedSelector.StateChanges.IsEmpty);
+        Check.Equal(assetsWithNext,store.Current);
+        var townAdmit=await SendAsync(acc1,assetsWithNext,channel,LocalDungeonState.Empty,2,0,preview,marked);
+        Check.Equal(LocalWeiyangDungeonStatus.Admitted,townAdmit.Result);
+        Check.True(townAdmit.SelectorPrepared);
+        Check.True(townAdmit.StateChanges.Contains(LocalDungeonSettlementState.Empty));
+        Check.True(!townAdmit.Assets!.Items.Any(i=>i.InstanceId==compassNext.InstanceId));
+        var replay=await SendAsync(townAdmit.Account,townAdmit.Assets,channel,townAdmit.Run,2,0,preview);
+        Check.Equal(LocalWeiyangDungeonStatus.Replayed,replay.Result);
+        Check.True(replay.StateChanges.IsEmpty);
+
+        store.Current=assetsWithNext;
         var chainAdmit=await SendAsync(acc1,assetsWithNext,channel,clearedRun,2,0);
         Check.Equal(LocalWeiyangDungeonStatus.Admitted,chainAdmit.Result);
         Check.True(chainAdmit.Run.RunId!=clearedRun.RunId,"Chained boss-room Weiyang admission must start a brand new RunId");
