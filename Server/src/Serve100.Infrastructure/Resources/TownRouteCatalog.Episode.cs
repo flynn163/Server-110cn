@@ -63,9 +63,46 @@ internal sealed partial class TownRouteCatalog
         catch(InvalidDataException ex)
         {gaps.Add(episode,"npc/352+100000338",ex.Message+"; NPC transfer stays closed");return [];}
     }
+    private sealed record DumplingHouse(LocalTownPoint HostessArrival, ImmutableArray<RoomDoor> HomeFloor);
+    private static DumplingHouse? ReadDumplingHouse(IReadOnlyDictionary<AreaKey,Area> areas,
+        IReadOnlyDictionary<string,Map> maps,IReadOnlyDictionary<uint,string>? npcs,Func<string,string> readMap)
+    {
+        if(!areas.TryGetValue(new(127,0),out var venue) || !areas.TryGetValue(Home,out var home)
+            || !home.Path.Equals(TownNpcPlacements.SeriaRoomMap,StringComparison.OrdinalIgnoreCase)
+            || !venue.Path.Equals("map/dfo/2020/5th_viking_pubtycoon/pubtycoon.map",StringComparison.OrdinalIgnoreCase)
+            || !maps[venue.Path].Npcs.Any(n=>n.Id==500000036)
+            || !Links(500000035,500000036) || !Links(500000036,500000035))return null;
+        try
+        {
+            var roomDefinition=readMap(home.Path);
+            // The PVF uses an unclosed [import script] followed by the next top-level field.
+            if(!Regex.IsMatch(roomDefinition,@"(?im)^\s*\[import script\]\s*`Common/Gate_Seria\.map`"))return null;
+            var room=readMap("map/common/gate_seria.map");
+            var hostess=TownNpcPlacements.Read(room).FirstOrDefault(n=>n.Id==500000035);
+            if(hostess is null || hostess.Y>short.MaxValue-30)return null;
+            return new(new(38,1,hostess.X,(ushort)(hostess.Y+30),5),ReadWalkRegions(room,_=>{}));
+        }
+        catch(FileNotFoundException){return null;}
+        bool Links(uint npc,uint target)=>npcs is not null && npcs.TryGetValue(npc,out var script)
+            && Regex.IsMatch(LocalGameplayResourceText.Section(script,"role"),
+                @"`\[enter town\]`\s+"+target+@"(?=\s|$)",RegexOptions.CultureInvariant);
+    }
     public bool AllowsNpcWarp(LocalCharacter character,LocalTownPoint from,LocalTownPoint to,uint targetNpcId)
     {
         var snapshot=Current();
+        if(targetNpcId is 500000035 or 500000036 && snapshot.DumplingHouse is {} venue)
+        {
+            bool entering=targetNpcId==500000036;
+            var source=entering ? Home : new AreaKey(127,0);
+            var destination=entering ? new AreaKey(127,0) : Home;
+            if(new AreaKey(from.Town,from.Area)!=source || new AreaKey(to.Town,to.Area)!=destination
+                || LocalTownRules.Point(character)!=from || to.Direction>7
+                || !AllowsPosition(character,from) || !AllowsPosition(character,to))return false;
+            // The venue minimap places its arrival at 467/227 plus the native 30-pixel NPC offset.
+            return entering ? to==new LocalTownPoint(127,0,467,257,5)
+                : to==snapshot.RoomPoint || to==venue.HostessArrival
+                    || venue.HomeFloor.Any(r=>r.Contains(to.X,to.Y) && r.Allows(character.Level,character));
+        }
         var warp=snapshot.NpcWarps.SingleOrDefault(w=>w.TargetNpc==targetNpcId && w.Source==new AreaKey(from.Town,from.Area));
         if(warp is null)return AllowsResourceNpcMove(snapshot,character,from,to,targetNpcId,RelaxedClient110QuestGates);
         // Observed native NPC352 return uses657/254, whereas this resource's

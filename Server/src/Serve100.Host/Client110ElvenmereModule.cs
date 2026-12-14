@@ -153,7 +153,8 @@ public static class Client110ElvenmereModule
         Func<DateTimeOffset>? clock = null,
         ILocalItemTemplates? itemTemplates = null,
         Action<IEnumerable<uint>>? prepareItems = null,
-        IClient110AdvancedDungeonStore? advancedStore = null)
+        IClient110AdvancedDungeonStore? advancedStore = null,
+        ILocalQuestCatalog? quests = null)
     {
         var runtime = new RuntimeState(clock ?? (() => DateTimeOffset.UtcNow), itemTemplates, prepareItems, advancedStore);
         bool hasTeleport = false;
@@ -170,7 +171,7 @@ public static class Client110ElvenmereModule
                 }
                 if (route.Key.Opcode is 15 or 34 or 36 or 37 or 39 or 40 or 46 or 117)
                 {
-                    yield return new(route.Key, new LifecycleWrapper(route.Value, runtime));
+                    yield return new(route.Key, new LifecycleWrapper(route.Value, runtime, quests));
                     continue;
                 }
             }
@@ -251,6 +252,59 @@ public static class Client110ElvenmereModule
         int daysSinceThu = ((int)shifted.DayOfWeek - (int)DayOfWeek.Thursday + 7) % 7;
         var thursday = shifted.Date.AddDays(-daysSinceThu);
         return thursday.Year * 10000 + thursday.Month * 100 + thursday.Day;
+    }
+
+    internal static async ValueTask ProjectTownQuestProgressAsync(
+        RouteContext context,
+        ushort sequence,
+        ILocalQuestCatalog? quests,
+        IClient110AdvancedDungeonStore? store,
+        DateTimeOffset nowUtc,
+        CancellationToken token)
+    {
+        if (quests is null || store is null)
+            return;
+        if (context.Session.Snapshot.Get<LocalAccountSnapshot>() is not { Account: var accountKey, Phase: LocalEntryPhase.TownReady })
+            return;
+        var state = (await store.ReadElvenmereAsync(accountKey, token)).NormalizeForWeek(ComputeResetWeekKey(nowUtc));
+        if (state.WeeklyClearFloor == 0)
+            return;
+        await AdvanceClearQuestsAsync(context, sequence, quests, state.WeeklyClearFloor, token);
+    }
+
+    internal static async ValueTask AdvanceClearQuestsAsync(
+        RouteContext context,
+        ushort sequence,
+        ILocalQuestCatalog? quests,
+        int clearedFloor,
+        CancellationToken token)
+    {
+        if (quests is null || clearedFloor <= 0)
+            return;
+        var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+        if (account?.Selected is not { Gameplay.Initialized: true } character || !LocalEntryRules.Owns(account, context.Session.Id))
+            return;
+        bool changed = false;
+        foreach (var pair in character.Gameplay.Quests.Active)
+        {
+            var quest = quests.Get(pair.Key);
+            if (quest is null || !Client110ElvenmereQuestRules.SatisfiedByFloor(quest, clearedFloor))
+                continue;
+            if (pair.Value.Remaining.IsDefaultOrEmpty || pair.Value.Remaining[0] == 0)
+                continue;
+            var effect = await context.Session.SubmitAsync(new LocalQuestTriggerCommand(quest.Id, 0, 0), token);
+            if (effect.Outcome is LocalGameplayOutcome
+                {
+                    Result: LocalGameplayStatus.Progressed or LocalGameplayStatus.Unchanged,
+                    Account.Selected: { } updated
+                })
+            {
+                character = updated;
+                changed = true;
+            }
+        }
+        if (changed)
+            await Client110QuestsCommerceModule.ProjectQuestsInternalAsync(context, sequence, character, quests, null, token);
     }
 
     private static ushort AllocateDummyActorKeyLocked(AccountProgress state)
@@ -619,7 +673,7 @@ public static class Client110ElvenmereModule
         }
     }
 
-    private sealed class LifecycleWrapper(IFrameHandler inner, RuntimeState runtime) : IFrameHandler
+    private sealed class LifecycleWrapper(IFrameHandler inner, RuntimeState runtime, ILocalQuestCatalog? quests) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -689,6 +743,7 @@ public static class Client110ElvenmereModule
                                 finishedAllFloors ? Client110ElvenmerePackets.ChallengeEndFloor : cleared);
                             string clearDetail = $"floor={cleared}; finished={finishedAllFloors}";
                             await context.RecordResultAsync("Client110ElvenmereFloorCleared", clearDetail);
+                            await AdvanceClearQuestsAsync(context, packet.Sequence, quests, cleared, token);
                             return new("Client110ElvenmereFloorCleared", clearDetail);
                         }
 

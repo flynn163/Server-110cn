@@ -9,6 +9,7 @@ internal static class LocalGmOfflineMySqlTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("GM offline MySQL edits reread crafted weapons and counts and reject stale or changed requests", ItemEdits);
         yield return ("GM offline MySQL credits wallet and mail without login with durable replay and preserved assets", DirectDelivery);
         yield return ("GM offline MySQL rejects owner conflicts and rolls back failed receipt atomically", BusyAndRollback);
         yield return ("GM offline MySQL permanent receipts replay across online and offline delivery", OnlineReceiptCompatibility);
@@ -24,6 +25,49 @@ internal static class LocalGmOfflineMySqlTests
     }
     private static readonly LocalItemTemplate Item=new(110,LocalItemKind.Stackable,65,120,ushort.MaxValue,5,0,1,1,new('A',64));
     private static ILocalGmOfflineGrantStore Offline(LocalGmGameTests.Fixture f)=>(ILocalGmOfflineGrantStore)(object)new MySqlStateStore(f.Lease!);
+
+    private static async Task ItemEdits()
+    {
+        await using var f=await LocalGmGameTests.NewMySql();
+        Check.Equal(LocalGmStatus.Granted,(await f.Gm(new("//item 110",Guid.NewGuid().ToString("N")))).Result);
+        Check.Equal(LocalGmStatus.Granted,(await f.Gm(new("//item 120",Guid.NewGuid().ToString("N")))).Result);
+        var id=f.Account.Selected!.Id;
+        await f.EntryStore.ReleaseOwnerAsync(f.Account.OwnerGuid,default);
+        var before=f.Assets;
+        var item=before.Items.Single();
+        var edit=new LocalGmItemEdit(item.InstanceId,item.Template.TemplateId,item.Location,item.Slot,
+            before.Revision.ToString(),before.AccountRevision.ToString(),"Count",Count:3);
+        var command=new LocalGmMaintenanceCommand("local",id,LocalGmMaintenanceKind.EditItem,Guid.NewGuid(),"GM edit"){ItemEdit=edit};
+        var saved=await Offline(f).ExecuteMaintenanceAsync(command,default);
+        Check.True(saved.ReadBack,saved.Reason??saved.Status.ToString());
+        Check.Equal(3u,saved.Assets!.Items.Single().Count);
+        Check.Equal(LocalGmOfflineGrantStatus.Replay,(await Offline(f).ExecuteMaintenanceAsync(command,default)).Status);
+        Check.Equal(LocalGmOfflineGrantStatus.Rejected,(await Offline(f).ExecuteMaintenanceAsync(
+            command with {ItemEdit=edit with {Count=4}},default)).Status);
+        Check.Equal(LocalGmOfflineGrantStatus.Rejected,(await Offline(f).ExecuteMaintenanceAsync(
+            command with {OperationId=Guid.NewGuid(),ItemEdit=edit with {Count=4}},default)).Status);
+        var weapon=LocalItemRules.All(saved.Assets).Single(r=>r.Template.Kind==LocalItemKind.Weapon);
+        var craft=new LocalGmItemEdit(weapon.InstanceId,weapon.Template.TemplateId,weapon.Location,weapon.Slot,
+            saved.Assets.Revision.ToString(),saved.Assets.AccountRevision.ToString(),"Craft",
+            Reinforcement:15,Forge:8,AmplificationType:4,AmplificationValue:12);
+        var upgrade=command with {OperationId=Guid.NewGuid(),ItemEdit=craft};
+        var receipt=await Offline(f).ExecuteMaintenanceAsync(upgrade,default);
+        Check.True(receipt.ReadBack,receipt.Reason??receipt.Status.ToString());
+        var cold=LocalItemRules.All(receipt.Assets!).Single(r=>r.InstanceId==weapon.InstanceId);
+        Check.Equal((byte)15,cold.Attributes.Reinforcement);
+        Check.Equal((byte)8,cold.Attributes.Forge);
+        Check.Equal((ushort)12,cold.Attributes.AmplificationValue);
+        Check.Equal(3u,receipt.Assets!.Items.Single().Count);
+        Check.Equal(LocalGmOfflineGrantStatus.Replay,(await Offline(f).ExecuteMaintenanceAsync(upgrade,default)).Status);
+        var decrease=command with {OperationId=Guid.NewGuid(),ItemEdit=edit with {Count=2,
+            Revision=receipt.Assets.Revision.ToString(),AccountRevision=receipt.Assets.AccountRevision.ToString()}};
+        var reduced=await Offline(f).ExecuteMaintenanceAsync(decrease,default);
+        Check.True(reduced.ReadBack,reduced.Reason??reduced.Status.ToString());
+        Check.Equal(2u,reduced.Assets!.Items.Single().Count);
+        var original=await Offline(f).ExecuteMaintenanceAsync(command,default);
+        Check.Equal(LocalGmOfflineGrantStatus.Replay,original.Status);
+        Check.Equal(2u,original.Assets!.Items.Single().Count);
+    }
 
     private static async Task DirectDelivery()
     {

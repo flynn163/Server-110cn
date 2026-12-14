@@ -14,6 +14,8 @@ internal static partial class MySqlLocalEntryTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("MySQL dumpling steamer credits committed clears once and preserves stock across sessions", DumplingSteamerCredits);
+        yield return ("MySQL dumpling4163 mission claim atomically saves rewards rollback and account claim history", DumplingMissionTransactions);
         yield return ("MySQL Archer format 13 upgrades the exact format 12 constraint and preserves characters", ArcherSchemaMigration);
         yield return ("MySQL pure motion avoids account writes and preserves rollback owner version and readback fences", PureMotion);
         yield return ("MySQL local entry preserves roster names, imported high water, location and owner fences", RosterAndOwner);

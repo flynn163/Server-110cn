@@ -28,6 +28,7 @@ internal static class TcpTests
         yield return ("Received frame batch preserved while dispatch queue is backpressured",BatchClose);
         yield return ("Real TCP compressed frame diagnostics retain complete independent plaintext and decode errors",CompressedDiagnostics);
         yield return ("Real TCP channel diagnostics use handshake owner and preserve unavailable state",ChannelDiagnostics);
+        yield return ("Aborted channel accept keeps the listener accepting the next client",AcceptResetKeepsListener);
     }
     private static ServerOptions Options()=>new(){ChannelPort=0,GamePort=0,ReceiveQueueCapacity=1,SendQueueCapacity=1,SessionQueueCapacity=1};
     private static TcpServer Server(IDiagnosticSink sink,RouteRegistry? routes=null,Func<GameSession>? factory=null)=>
@@ -79,6 +80,19 @@ internal static class TcpTests
         Check.True(party.Players[1].Session.Snapshot.Active);
         await Write(client,PacketCodec.EncodeGame(PacketDirection.ClientToServer,1,key.Opcode,3,[1]));
         await Check.Eventually(()=>sink.Count("RejectedProtocol")==1&&sink.Count("Disconnected")==1);
+    }
+    private static async Task AcceptResetKeepsListener()
+    {
+        var sink=new MemorySink();await using var server=Server(sink);await server.StartAsync();
+        for(int i=0;i<32;i++)
+        {
+            using var probe=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+            probe.LingerState=new LingerOption(true,0);
+            await probe.ConnectAsync(IPAddress.Loopback,server.ChannelPort);
+        }
+        using var channel=await Client(server.ChannelPort);
+        await Write(channel,PacketCodec.EncodeChannel(PacketDirection.ClientToServer,9,[]));
+        await Check.Eventually(()=>sink.Count("PENDING")>=1);
     }
     private static async Task Replay()
     {

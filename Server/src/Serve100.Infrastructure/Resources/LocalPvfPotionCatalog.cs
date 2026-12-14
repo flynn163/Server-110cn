@@ -119,6 +119,7 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
             return new(template.TemplateId,template.ResourceHash,minLv,maxLv,template.UsableJobs,null,null,cd,cdGroup)
                 {Client110ClientEffect=true,Client110TownOnly=true,KeepCooldownOnRevival=townKeepOnRevival,KeepCooldownOnDungeonReturn=townKeepOnReturn};
         }
+        if(isClient110&&TryParseElementAttack(template,script) is {} elementAttack)return elementAttack;
         if(isClient110&&script.Section("stackable type").Trim()=="`[unlimited waste]` 0"
             &&!script.Fields.Any(f=>f.Name is "action type" or "summon apc" or "summon npc")
             &&script.Fields.All(f=>Allowed.Contains(f.Name)||Client110ExtraAllowed.Contains(f.Name))
@@ -446,6 +447,48 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
             KeepCooldownOnRevival=keepOnRevival,
             KeepCooldownOnDungeonReturn=keepOnDungeonReturn
         };
+    }
+
+    private static LocalPotionDefinition? TryParseElementAttack(LocalItemTemplate template,GiftResourceScript script)
+    {
+        // PVF writes the waste subtype on the following line, so the raw section is "`[waste]`\n5".
+        string kind=Regex.Replace(script.Section("stackable type").Trim(),@"\s+"," ");
+        if(kind!="`[waste]` 5"||!script.Fields.Any(f=>f.Name=="element attack posion"))
+            return null;
+        if(!LocalItemRules.ValidTemplate(template)||template.Kind!=LocalItemKind.Stackable||template.FirstBagSlot!=65)
+            throw new InvalidDataException("Element potion requires a valid ordinary consumable template");
+        string[] allowed=
+        [
+            "name","explain","flavor text","grade","rarity","usable job","/usable job","attach type","minimum level",
+            "weight","cool time","icon","field image","stackable type","item group name","move wav","stack limit",
+            "cooltime group","element attack posion"
+        ];
+        if(script.Fields.Any(f=>!allowed.Contains(f.Name)))
+            throw new InvalidDataException("Element potion has unsupported effects or use conditions");
+        string body=Regex.Replace(script.Section("element attack posion").Trim(),@"\s+"," ");
+        var effect=Regex.Match(body,@"^`(fire|water|light|dark)` (\d+) (\d+) `(party|myself)` (\d+) (\d+)$");
+        if(!effect.Success
+            ||!uint.TryParse(effect.Groups[3].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint duration)
+            ||duration==0||duration>int.MaxValue)
+            throw new InvalidDataException("Element potion effect grammar is unsupported");
+        uint Read(string name,uint fallback,uint max=uint.MaxValue)
+        {
+            var fields=script.Fields.Where(f=>f.Name==name).ToArray();
+            if(fields.Length==0)return fallback;
+            if(fields.Length!=1||!uint.TryParse(fields[0].Value.Trim(),NumberStyles.None,CultureInfo.InvariantCulture,out uint value)||value>max)
+                throw new InvalidDataException("Invalid element potion numeric field: "+name);
+            return value;
+        }
+        byte minimum=checked((byte)Read("minimum level",template.MinimumLevel,255));
+        byte maximum=checked((byte)Read("maximum level",255,255));
+        if(minimum==0||maximum<minimum||minimum!=template.MinimumLevel)
+            throw new InvalidDataException("Element potion level qualification is inconsistent");
+        if(!script.Fields.Any(f=>f.Name=="cool time"))
+            throw new InvalidDataException("Element potion requires a cool time");
+        uint cooldown=Read("cool time",0,int.MaxValue);
+        uint? group=script.Fields.Any(f=>f.Name=="cooltime group")?Read("cooltime group",0):null;
+        return new(template.TemplateId,template.ResourceHash,minimum,maximum,template.UsableJobs,null,null,cooldown,group)
+            {Client110ClientEffect=true,Client110DungeonOnly=true};
     }
 
     internal static (bool KeepOnRevival,bool KeepOnDungeonReturn) ParseCooltimeMaintenance(GiftResourceScript script)

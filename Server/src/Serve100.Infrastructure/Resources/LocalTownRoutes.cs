@@ -42,6 +42,8 @@ public sealed class LocalTownRoutes : ILocalTownRoutes
         _routes.AllowsTransition(character, from, to);
     public LocalTownPoint? ResolveTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint requested) =>
         _routes.ResolveTransition(character, from, requested);
+    public LocalTownPoint? ResolveTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint requested, LocalSceneTransition? previous) =>
+        _routes.ResolveTransition(character, from, requested, previous);
     public bool AllowsClient110SeonWarpGate(LocalCharacter character, LocalTownPoint from, LocalTownPoint to)
         => _routes.AllowsClient110SeonWarpGate(character, from, to);
 

@@ -53,7 +53,7 @@ C2152 复用 110CN 装备成长的串行 owner 与 MySQL 准备事务。标记�
 
 ## 魔法封印解除
 
-城镇金币模式的393请求经现有Commerce owner执行，入口为[规则与临时抽取策略](../../Server/src/Serve100.Game/LocalMagicSeal.cs)、[PVF预热](../../Server/src/Serve100.Infrastructure/Resources/LocalPvfMagicSealCatalog.cs)和[协议](../../Server/src/Serve100.Protocol/LocalMagicSealPackets.cs)。支持PVF明确标记`[random option] 1`且费用、稀有度、等级、分类与三档词条参数齐全的普通装备。截图模板101010374的20级稀有装备金币费用为150。卷轴模式、已有词条、锁定、期限、强化等改造或不明核心/detail拒绝，不扣金币。
+城镇金币模式的393请求经现有Commerce owner执行，入口为[规则与临时抽取策略](../../Server/src/Serve100.Game/LocalMagicSeal.cs)、[PVF预热](../../Server/src/Serve100.Infrastructure/Resources/LocalPvfMagicSealCatalog.cs)和[协议](../../Server/src/Serve100.Protocol/LocalMagicSealPackets.cs)。支持PVF明确标记`[random option] 1`且费用、稀有度、等级、分类与三档词条参数齐全的普通装备。核心与属性一致的强化、锻造、附魔和增幅可以解除，词条结果不改这些改造。截图模板101010374的20级稀有装备金币费用为150。卷轴模式、已有词条、锁定、期限、改造字段与核心不一致，或不明核心/detail拒绝，不扣金币。
 
 礼盒依赖注册普通装备时同步预热其魔法封印参数，避免后续普通模板预热因已注册而跳过解封目录；已持有装备启动恢复和GM物品预热共用此路径。实际PVF回归覆盖太刀101010374与轻甲下装100120178“密制鱼骨绑腿”，后者20级稀有，解封费用同为150金币；重复注册保留同一解封定义。
 
@@ -61,7 +61,9 @@ C2152 复用 110CN 装备成长的串行 owner 与 MySQL 准备事务。标记�
 
 结果保存为`LocalItemAttributes.MagicSeal`中的最多三个词条及两个品质比例、seed、实付金币、模板资源hash和策略版本，复用现有attributes_json，无数据库结构迁移。一次prepared事务只允许一个原背包UID从无词条变为有效typed状态，同时扣除对应金币；原品质、耐久、核心、detail、其他物品和角色事实全部保持。重复的同场景/版本/请求走既有有界重放；其他再次请求因已经解封而拒绝，不重扣、不重抽。SQL失败完整回滚，未知COMMIT沿既有owner退休合同处理。
 
-背包、仓库、穿戴及Actor投影由Protocol将已保存语义覆盖到随机词条字节，原始核心保留；恢复读取实际结果。`MagicSealResourceTests`、`MagicSealProtocolTests`与`CommerceIntegrationTests`的Magic seal用例覆盖资源、独立字段向量、真实SQLite失败/恢复及TCP393。客户端词条窗口、装备显示和实际属性效果为NOT_OBSERVED，由用户游戏内验收；本功能不表示服务端装备战斗加成汇总已经实现。
+110CN 成功时先发 N14：金币钱包行加上这件装备的 188 字节行，再回 ACK393 `01`。客户端按这条绝对金币刷新手续费；只刷新装备行时界面金币不会减少。
+
+已解封装备的变换窗口发送 C429。包体 6 字节，词条下标在第 6 字节；一条、两条、三条都走同一条解析，下标 1 和 2 不能被当成零填充丢掉。服务端只替换这个下标的一条，其余词条、种子和解封时记下的费用保持不变；本次扣除 `[option modification]` 的变换金币。20 级稀有是 300，神器用同一行的后一列。成功同样先发带金币钱包行的 N14，再回 ACK429 `01`。背包、仓库、穿戴及Actor投影由Protocol将已保存语义覆盖到随机词条字节，原始核心保留；恢复读取实际结果。`MagicSealResourceTests`、`MagicSealProtocolTests`与`CommerceIntegrationTests`的Magic seal用例覆盖资源、独立字段向量、真实SQLite失败/恢复及TCP393。客户端词条窗口、装备显示和实际属性效果为NOT_OBSERVED，由用户游戏内验收；本功能不表示服务端装备战斗加成汇总已经实现。
 
 普通武器支持已验证的 `[required job skill]` 职业与技能映射。普通礼盒奖励沿用同一原始类型 token 校验并完整保存映射；缺失、损坏或用于非武器的资格字段不能经礼物兼容解析绕过。新穿戴及交换中的新穿戴要求当前职业对应技能实际已学且等级大于零；卸下不要求满足该资格。映射随实例完整保存，参与冻结比较。旧存档缺字段时保持未知资格，只能由已准备目录中模板编号、资源摘要及完整元数据都匹配的定义恢复；没有证据的旧武器仍可展示和卸下，不能据缺字段授权新穿戴。规则、真实 SQLite 领取与恢复覆盖见 `WeaponQualificationTests`，本次新增光剑的客户端穿戴画面尚未观察。
 

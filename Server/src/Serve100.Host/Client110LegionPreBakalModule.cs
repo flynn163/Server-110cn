@@ -140,7 +140,8 @@ public static class Client110LegionPreBakalModule
         LocalPartyWorld? parties = null,
         int preBakalStartCountdownMs = 0,
         Func<LocalBattlePassDefinition?>? battlePass = null,
-        Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? onContentCleared = null)
+        Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? onContentCleared = null,
+        IClient110DumplingHouseStore? dumplings = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(catalog);
@@ -156,7 +157,7 @@ public static class Client110LegionPreBakalModule
             parties,
             Math.Max(0, preBakalStartCountdownMs),
             battlePass,
-            onContentCleared);
+            onContentCleared, dumplings);
 
         return BuildRoutes(inner, runtime);
     }
@@ -251,8 +252,10 @@ public static class Client110LegionPreBakalModule
         LocalPartyWorld? parties,
         int preBakalStartCountdownMs = 0,
         Func<LocalBattlePassDefinition?>? battlePass = null,
-        Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? onContentCleared = null)
+        Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? onContentCleared = null,
+        IClient110DumplingHouseStore? dumplings = null)
     {
+        public IClient110DumplingHouseStore? Dumplings { get; } = dumplings;
         public Client110LegionBakalCatalog Catalog { get; } = catalog;
         public bool StrictGates { get; } = strictGates;
         public Func<RouteContext, Client110LegionRewardGrant, CancellationToken, ValueTask<bool>>? RewardGranter { get; } = rewardGranter;
@@ -6328,7 +6331,7 @@ public static class Client110LegionPreBakalModule
                 ], token);
                 await BroadcastLegionPanelsAsync(scope, context, sequence, runtime.Catalog.Ispins.ChannelType, runtime, token);
                 if (allFourCleared)
-                    await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.Ispins.RewardDungeonId, token);
+                    await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.Ispins.RewardDungeonId, settleKey, 40, token);
                 await context.RecordResultAsync("Client110IspinsCleared", $"dungeon={dungeonId}; phase={clearedPhase}; allCleared={allFourCleared}; members={scope.OnlineMembers.Count}");
                 return;
             }
@@ -6512,7 +6515,7 @@ public static class Client110LegionPreBakalModule
                 ], token);
                 await BroadcastLegionPanelsAsync(scope, context, sequence, runtime.Catalog.DimensionCloister.ChannelType, runtime, token);
                 if (allThreeCleared)
-                    await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.DimensionCloister.RewardDungeonId, token);
+                    await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.DimensionCloister.RewardDungeonId, settleKey, 40, token);
                 await context.RecordResultAsync("Client110CloisterCleared", $"dungeon={dungeonId}; phase={clearedPhase}; tier={tier.Code}; members={scope.OnlineMembers.Count}");
                 return;
             }
@@ -6687,6 +6690,8 @@ public static class Client110LegionPreBakalModule
                     (Client110LegionPreBakalPackets.LegionAdditionalClearRewardNoticeOpcode, n2261)
                 ], token);
                 await BroadcastLegionPanelsAsync(scope, context, sequence, runtime.Catalog.DuskyIsland.ChannelType, runtime, token);
+                if (allThreeCleared)
+                    await CreditDumplingPartyAsync(scope, settleKey, 40, token);
                 await context.RecordResultAsync("Client110DuskyCleared", $"dungeon={dungeonId}; phase={clearedPhase}; allCleared={allThreeCleared}; tier={tier.Code}; members={scope.OnlineMembers.Count}");
                 return;
             }
@@ -6816,17 +6821,35 @@ public static class Client110LegionPreBakalModule
                 }
 
                 await BroadcastPreBakalPanelsAsync(scope, context, sequence, runtime, token, includeCounts: true, clearRewardN2292: n2292);
-                await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.PreBakal.DungeonId, token);
+                await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.PreBakal.DungeonId, settleKey, 60, token);
                 await context.RecordResultAsync("Client110PreBakalCleared", $"clearSec={clearSec}; rewarded={grantClearReward}; members={scope.OnlineMembers.Count}");
+            }
+        }
+
+        private async ValueTask CreditDumplingPartyAsync(LegionPartyScope scope, Guid runId, int count, CancellationToken token)
+        {
+            if (runtime.Dumplings is not {} store || runId == Guid.Empty) return;
+            foreach (var member in scope.OnlineMembers)
+            {
+                if (!member.Context.Session.Snapshot.Active) continue;
+                try
+                {
+                    await store.CreditCompletionAsync(member.Account, $"managed:{runId:N}", count, token);
+                }
+                catch (Exception ex) when (ex is LocalEntryLeaseException or LocalEntryPersistenceException)
+                {
+                    await member.Context.RecordResultAsync("DumplingCreditDeferred", ex.GetType().Name);
+                }
             }
         }
 
         private async ValueTask NotifyContentClearedToPartyAsync(
             LegionPartyScope scope,
             ushort sequence,
-            uint clearedDungeonId,
+            uint clearedDungeonId, Guid runId, int count,
             CancellationToken token)
         {
+            await CreditDumplingPartyAsync(scope, runId, count, token);
             var callback = runtime.OnContentCleared;
             if (callback is null || clearedDungeonId == 0u)
                 return;

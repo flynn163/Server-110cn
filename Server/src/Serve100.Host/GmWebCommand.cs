@@ -113,6 +113,21 @@ public static partial class GmWebCommand
         app.MapGet("/", (HttpContext ctx) => NoCacheFile(ctx, Path.Combine(AppContext.BaseDirectory, "GmWeb", "index.html"), "text/html; charset=utf-8"));
         app.MapGet("/s9a1.js", (HttpContext ctx) => NoCacheFile(ctx, Path.Combine(AppContext.BaseDirectory, "GmWeb", "s9a1.js"), "text/javascript; charset=utf-8"));
         app.MapGet("/s9a1.css", (HttpContext ctx) => NoCacheFile(ctx, Path.Combine(AppContext.BaseDirectory, "GmWeb", "s9a1.css"), "text/css; charset=utf-8"));
+        if (client110)
+        {
+            var web110 = Path.Combine(AppContext.BaseDirectory, "GmWeb", "110");
+            app.MapGet("/gm110/", (HttpContext ctx) => NoCacheFile(ctx, Path.Combine(web110, "index.html"), "text/html; charset=utf-8"));
+            foreach (string name in new[] { "vue.global.prod.js", "vue.LICENSE.txt", "desk.css", "operations.js", "desk.js" })
+            {
+                var type = Path.GetExtension(name) switch
+                {
+                    ".js" => "text/javascript; charset=utf-8",
+                    ".css" => "text/css; charset=utf-8",
+                    _ => "text/plain; charset=utf-8"
+                };
+                app.MapGet("/gm110/" + name, (HttpContext ctx) => NoCacheFile(ctx, Path.Combine(web110, name), type));
+            }
+        }
         foreach (string name in new[] { "style.css", "console.css" })
         {
             string file = Path.Combine(assets, name);
@@ -344,7 +359,7 @@ public static partial class GmWebCommand
         });
         MapCredit(app, root, directory, storage, creditSource, pvfHash, policy, grants, audit);
         MapQuestChapters(app, client110, root, directory, storage, source, pvfHash, policy, grants, audit);
-        MapAdmin(app, root, directory, storage, catalog, creditSource, pvfHash, policy, grants, audit);
+        MapAdmin(app, root, directory, storage, catalog, creditSource, pvfHash, policy, grants, audit, client110);
         await app.RunAsync();
         await load;
         return 0;

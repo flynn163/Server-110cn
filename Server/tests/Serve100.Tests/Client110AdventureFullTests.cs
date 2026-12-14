@@ -14,6 +14,7 @@ internal static class Client110AdventureFullTests
         yield return ("110CN N1331 mode=0/1/2 character collection, capsule charge/preview & ACK1469 layout", ProfileCollectionCapsuleAndAck1469);
         yield return ("110CN N2177 other-achievements & N2178 category level-up wire layout", AchievementOtherAndLevelUpNotices);
         yield return ("110CN AdventureCollection C2138/ACK2138/N2433 wire layout & PVF parser", AdventureCollectionWireAndParser);
+        yield return ("110CN adventure collection equip registration satisfies guide quest 21651", AdventureCollectionEquipQuestReady);
         yield return ("110CN Arad Gabriel N1884/C1803/C1804 wire layout, state transitions & PVF parser", AradGabrielWireStateAndParser);
         yield return ("110CN MonsterCollection C2021-2023/N2208-2213 wire layout & padding trim", MonsterCollectionWireAndPadding);
         yield return ("110CN MonsterCollection refine/decompose/upgrade/group-reward/drop/grant rules", MonsterCollectionRulesAndFullLoop);
@@ -170,6 +171,28 @@ internal static class Client110AdventureFullTests
         byte[] n2177 = Client110AchievementPackets.OtherNotice(cats, achs);
         Check.Bytes(n2176, n2177);
         return Task.CompletedTask;
+    }
+
+    private static Task AdventureCollectionEquipQuestReady()
+    {
+        var slippers = Quest(21651, Client110AdventureCollectionQuestRules.EquipObjectiveType, [100261068]);
+        var other = Quest(21652, Client110AdventureCollectionQuestRules.EquipObjectiveType, [100261069]);
+        var bookmark = Quest(21261, "encyclopedia bookmark", [1]);
+        var registered = ImmutableHashSet.Create(100261068u);
+        Check.True(Client110AdventureCollectionQuestRules.RegistersEquipItem(slippers, registered));
+        Check.True(!Client110AdventureCollectionQuestRules.RegistersEquipItem(other, registered));
+        Check.True(!Client110AdventureCollectionQuestRules.RegistersEquipItem(bookmark, registered));
+        Check.True(!Client110AdventureCollectionQuestRules.RegistersEquipItem(slippers, ImmutableHashSet<uint>.Empty));
+        return Task.CompletedTask;
+
+        static LocalQuestDefinition Quest(ushort id, string type, int[] data) => new(
+            id, LocalQuestKind.ClientAction, -1, data.ToImmutableArray(), new string('A', 64),
+            1, 100, -1, -1, -1, "guide", 0,
+            [], [], [], [], [], [], [], [], null)
+        {
+            Client110Verified = true,
+            ObjectiveType = type
+        };
     }
 
     private static Task AdventureCollectionWireAndParser()

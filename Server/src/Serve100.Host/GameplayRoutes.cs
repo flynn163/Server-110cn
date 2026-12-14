@@ -278,7 +278,8 @@ public static class GameplayRoutes
             chnWeeklyMissionCatalog: chnWeeklyMissionCatalog110,
             expertJobs: expertJobs110,
             disguises: services.GetService<LocalDisguiseCatalog>(),
-            prepareEpicDesign: services.GetService<LocalEpicDesignCatalog>() is { } epicDesign110 ? epicDesign110.Prepare : null);
+            prepareEpicDesign: services.GetService<LocalEpicDesignCatalog>() is { } epicDesign110 ? epicDesign110.Prepare : null,
+            ridingPotions: services.GetService<LocalPvfItemTemplates>() is { } ridingTemplates110 ? ridingTemplates110.FindRidingPotion : null);
         var festivalProjector = Client110FestivalItemsModule.CreateEntryProjector(festival110, collectBoxes110, clock110, battlePass110);
         foreach (var kvp in festivalCommands)
         {
@@ -363,7 +364,7 @@ public static class GameplayRoutes
             ? services.GetService<IClient110AdventureCollectionStore>()
             : null;
         if (advCollectionStore is not null)
-            builder.AddRangeUnique(Client110AdventureCollectionModule.Routes(), "Client110AdventureCollection");
+            builder.AddRangeUnique(Client110AdventureCollectionModule.Routes(quests110), "Client110AdventureCollection");
         var monsterCollectionStore110 = monsterCollectionCatalog110 is not null
             ? services.GetService<IClient110MonsterCollectionStore>()
             : null;
@@ -437,6 +438,9 @@ public static class GameplayRoutes
                 ? (ctx, seq, dgnId, ct) => Client110GrowthSupportModule.RecordDungeonClearAsync(
                     ctx, seq, dgnId, growthSupportCatalog110, festival110, clock110, includeProperMonsterKills: false, ct)
                 : null;
+        var restaurantStore = festival110.GetActiveEventIds().Contains(Client110DumplingHouseState.EventId)
+            ? services.GetService<IClient110DumplingHouseStore>() : null;
+        bakalCoordinator110.DumplingHouse = restaurantStore;
         if (onGrowthContentCleared110 is not null)
             bakalCoordinator110.OnRaidClearedMember = onGrowthContentCleared110;
         builder.ApplyAdapter(
@@ -451,7 +455,7 @@ public static class GameplayRoutes
                 parties: parties110,
                 preBakalStartCountdownMs: 6000,
                 battlePass: battlePass110,
-                onContentCleared: onGrowthContentCleared110),
+                onContentCleared: onGrowthContentCleared110, dumplings: restaurantStore),
             "Client110LegionPreBakal");
 
         // 8. Ruby Treasure, Weiyang, Oculus + 110CN M1 Advanced Dungeons (ch88) & M2 Noblesse Code (ch80)
@@ -485,7 +489,8 @@ public static class GameplayRoutes
                 clock110,
                 itemTemplates: itemTemplates110,
                 prepareItems: pvf110 is null ? null : ids => _ = pvf110.Prepare(ids),
-                advancedStore: advStore110),
+                advancedStore: advStore110,
+                quests: quests110),
             "Client110Elvenmere");
         builder.ApplyAdapter(
             routes => Client110NoblesseCodeModule.Routes(
@@ -596,7 +601,8 @@ public static class GameplayRoutes
             battlePass: battlePass110,
             clock: clock110,
             growthSupportCatalog: growthSupportCatalog110,
-            expertJobs: expertJobs110);
+            expertJobs: expertJobs110,
+            elvenmereStore: advStore110);
 
         builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode], friends110.WrapEntry);
         builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode], communityStatus110.WrapEntry);
@@ -688,6 +694,12 @@ public static class GameplayRoutes
         if (battlePass110 is not null)
             builder.WrapManyGame([15, 16, 26, 33, 34, 39, 45, 46, 64, 80, 191, 205, 272, 507],
                 inner => Client110MallGiftModule.WrapBattlePassGameplay(inner, battlePass110, clock110));
+        if (restaurantStore is not null)
+            builder.ApplyAdapter(routes => Client110DumplingHouseModule.Routes(routes, restaurantStore,
+                () => festival110.GetActiveEventIds().Contains(Client110DumplingHouseState.EventId),
+                Client110DumplingHouseModule.BuildNativeInfo, clock110,
+                (packet, context, token) => Client110DumplingMissionModule.HandleAsync(packet, context, token,
+                    Client110DumplingHouseModule.BuildNativeInfo)), "Client110DumplingHouse");
         IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> finalRoutes = quests110 is not null && commerceConcrete110 is not null
             ? Client110QuestTicketProjection.Routes(builder.Build(), quests110, commerceConcrete110.FindPreparedQuestTicket)
             : builder.Build();

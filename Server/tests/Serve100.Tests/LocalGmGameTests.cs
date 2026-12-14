@@ -228,7 +228,7 @@ internal static class LocalGmGameTests
         var unsupported=q with {Id=103,Kind=LocalQuestKind.Unsupported,UnsupportedReason="unsupported synthetic objective"};
         Check.Equal(LocalGmStatus.Rejected,(await f.Gm(Intent("//quest 103"),new LocalGameplayRulesTests.QuestCatalog(unsupported))).Result);
         Check.Equal(LocalGmStatus.Rejected,(await f.Gm(Intent("//questclear2 103"),new LocalGameplayRulesTests.QuestCatalog(unsupported))).Result);
-        var full=character with {Gameplay=character.Gameplay with {Quests=character.Gameplay.Quests with {Active=Enumerable.Range(1000,20).ToImmutableDictionary(i=>(ushort)i,_=>new LocalActiveQuest(Hash,[1],ImmutableHashSet<string>.Empty))}}};
+        var full=character with {Gameplay=character.Gameplay with {Quests=character.Gameplay.Quests with {Active=Enumerable.Range(1000,LocalQuestsRules.MaximumActiveWithGrowthGuide).ToImmutableDictionary(i=>(ushort)i,_=>new LocalActiveQuest(Hash,[1],ImmutableHashSet<string>.Empty))}}};
         Check.Throws<InvalidDataException>(()=>LocalGmQuestRules.Accept(full,q with {Id=104}));
     }
     private static async Task MemoryLandKillPlan()

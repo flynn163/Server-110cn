@@ -337,8 +337,11 @@ public static class Client110DungeonPackets
         int count = (int)total;
         if (count > 0 && (run.ActorBase < 402 || (uint)run.ActorBase + (uint)count > ushort.MaxValue))
             throw new ProtocolException("Dungeon actors exceed their reserved native identity range");
+        var extras = run.ExtraItems ?? [];
+        if (extras.Count > byte.MaxValue)
+            throw new ProtocolException("Dungeon extra object count exceeds the native byte width");
 
-        var writer = new PacketWriter(RoomCreateBaseBytes + count * RoomSpawnEntryBytes)
+        var writer = new PacketWriter(RoomCreateBaseBytes + count * RoomSpawnEntryBytes + extras.Count * 21)
             .U8(run.X).U8(run.Y).U8(run.TransitionMode).U32(run.Seed)
             .U8(2).U8(0).U32(1)
             .Raw(ext)
@@ -399,8 +402,11 @@ public static class Client110DungeonPackets
                 .U8(0);                                                       // +21
         }
 
+        writer.U8((byte)extras.Count);
+        foreach (var extra in extras)
+            writer.U8(extra.ObjectIndex).U32(extra.ObjectKey).U32(extra.ItemId).U32(extra.StackCount)
+                .U16(0).U8(0).U16(0).U16(0).U8(0);
         return writer
-            .U8(0)                  // extraObjCount
             .U8(0)                  // specialFlag
             .U8(0)                  // groupCount
             .U8(recipientSlot)      // recipientSlot (0xFF solo, 0..3 shared)

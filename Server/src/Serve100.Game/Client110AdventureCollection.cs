@@ -69,6 +69,26 @@ public sealed record Client110AdventureCollectionState
     };
 }
 
+public static class Client110AdventureCollectionQuestRules
+{
+    public const string EquipObjectiveType = "register adventure collection equip item";
+
+    public static bool RegistersEquipItem(LocalQuestDefinition quest, ImmutableHashSet<uint> registeredEquipItems)
+    {
+        if (!quest.Client110Verified || quest.Kind != LocalQuestKind.ClientAction
+            || quest.ObjectiveType != EquipObjectiveType
+            || quest.UnsupportedReason is not null || quest.HasUnsupportedEligibility
+            || quest.Data.IsEmpty)
+            return false;
+        foreach (int itemId in quest.Data)
+        {
+            if (itemId <= 0 || !registeredEquipItems.Contains((uint)itemId))
+                return false;
+        }
+        return true;
+    }
+}
+
 public sealed record Client110AdventureCollectionSyncCommand() : SessionCommand;
 public sealed record Client110AdventureCollectionRegisterCommand(int CollectionType, byte InventoryLocation, int Slot) : SessionCommand;
 

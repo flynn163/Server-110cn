@@ -23,7 +23,8 @@ public static partial class Client110FestivalItemsModule
         Client110MonsterCollectionCatalog? monsterCollectionCatalog = null,
         bool skinStorageEnabled = false,
         Client110AttendanceEventCatalogData? attendanceCatalog = null,
-        Action<uint, uint>? prepareEpicDesign = null) : IFrameHandler
+        Action<uint, uint>? prepareEpicDesign = null,
+        Func<uint, LocalRidingPotionDefinition?>? ridingPotions = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -32,6 +33,11 @@ public static partial class Client110FestivalItemsModule
                 return await epicOptionCrystalHandler(dto, packet.Sequence, context, token);
             if (dto.Action == Client110MonsterCollectionModule.AddMonsterPieceAction507 && monsterCollectionCatalog is not null)
                 return await Client110MonsterCollectionModule.HandleUsePieceItem507Async(dto, packet.Sequence, context, monsterCollectionCatalog, token);
+            if (dto.Action == LocalRidingPotionRules.Action && ridingPotions is not null
+                && context.Session.Snapshot.Get<LocalAssetsSnapshot>() is { } ridingAssets
+                && LocalItemRules.All(ridingAssets).SingleOrDefault(row => row.Location == dto.List && row.Slot == dto.Slot) is { } ridingSource
+                && ridingPotions(ridingSource.Template.TemplateId) is not null)
+                return await HandleRidingPotionAsync(dto, packet.Sequence, context, token);
 
             // 110CN 实证 C507 Action ID 偏移：
             // 65/66=[change avatar], 73=[add mileage](旧72), 149=[upgrade account cargo], 191=[jumping lv](旧193),
@@ -61,6 +67,47 @@ public static partial class Client110FestivalItemsModule
                 LocalPotionRules.ArbitratorGaugeAction => await HandleArbitratorGaugePotionAsync(dto, packet.Sequence, context, token),
                 _ => await HandleQuestTicketAsync(dto, packet.Sequence, context, quests, unlockSpecialChannelQuests, token)
             };
+        }
+
+        private static async ValueTask<RouteResult> HandleRidingPotionAsync(
+            LocalQuestTicketDto dto, ushort sequence, RouteContext context, CancellationToken token)
+        {
+            static string? Notice(string? reason) => reason switch
+            {
+                "Riding potion requires a loaded dungeon" => "变身药水只能在已进入的地下城中使用。",
+                "Riding potion cannot be used in this dungeon" => "这瓶变身药水不能在当前地下城使用。",
+                "Riding potion cannot be used in this area" => "这瓶变身药水不能在当前区域使用。",
+                "Riding potion level is too low" => "角色等级不足，无法使用这瓶变身药水。",
+                "Potion cooldown has not elapsed" => "变身药水还在冷却中。",
+                _ => null
+            };
+
+            var use = new LocalRidingPotionUseCommand(sequence, dto.Slot, dto.List, dto.Reserved, dto.Action)
+            {
+                NativeRequestPosition = context.NativeRequestPosition,
+                NativeRequestIsNew = context.NativeRequestIsNew
+            };
+            var effect = await context.Session.SubmitAsync(use, token);
+            var outcome = effect.Outcome as LocalRidingPotionOutcome
+                ?? throw new ProtocolException("Riding potion owner omitted its result");
+            if (outcome.Result == LocalPotionStatus.LeaseLost)
+                throw new ProtocolException("Riding potion account owner is retired");
+            var frames = new List<(byte Class, ushort Opcode, byte[] Body)>
+            {
+                (1, Client110FestivalItemsPackets.ItemActionOpcode, outcome.Result is LocalPotionStatus.Used or LocalPotionStatus.Replay
+                    ? LocalQuestTicketPackets.Accepted(dto) : LocalQuestTicketPackets.Rejected(dto))
+            };
+            if (outcome.Result is LocalPotionStatus.Used or LocalPotionStatus.Replay)
+            {
+                if (outcome.Account.Selected is null || outcome.Assets is not { } assets)
+                    throw new ProtocolException("Riding potion omitted committed character or inventory");
+                LocalAssetsRules.Validate(assets, outcome.Account);
+                frames.Add((0, 13, OrdinaryBagPacket188(assets)));
+            }
+            else if (Notice(outcome.Reason) is { } notice)
+                frames.Add((0, LocalServerNoticePackets.Opcode, LocalServerNoticePackets.Announcement(notice)));
+            await SendAllAsync(context, sequence, frames, token);
+            return new("Client110RidingPotion" + outcome.Result, outcome.Reason);
         }
 
         private static async ValueTask<RouteResult> HandleEpicDesign136Async(

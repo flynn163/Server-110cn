@@ -175,6 +175,7 @@ public static partial class Client110DungeonModule
             LocalDungeonNavigation.ActorBase(run),
             CreateRoom: true)
         {
+            ExtraItems = LostLandExtraItems(run, room.X, room.Y),
             Companions = room.Companions.Select(c => new LocalDungeonWireCompanion(c.Code, c.Level, c.Type, c.ScriptIndex)).ToArray(),
             Difficulty = definition.Difficulty,
             ChallengeStage = definition.ChallengeStage,
@@ -189,6 +190,7 @@ public static partial class Client110DungeonModule
     {
         var definition = run.Definition ?? throw new ProtocolException("110CN room transition lacks a committed definition");
         var next = run.Scene ?? throw new ProtocolException("110CN room transition lacks a committed scene");
+        bool createRoom = createRoomOverride ?? run.CreateCurrentRoom;
         return new LocalDungeonWireRun(
             definition.Id,
             definition.MazeIndex,
@@ -208,12 +210,27 @@ public static partial class Client110DungeonModule
                 })
                 .ToArray(),
             LocalDungeonNavigation.SceneActorBase(run),
-            createRoomOverride ?? run.CreateCurrentRoom)
+            createRoom)
         {
+            ExtraItems = createRoom ? LostLandExtraItems(run, next.X, next.Y) : [],
             Companions = next.Companions.Select(c => new LocalDungeonWireCompanion(c.Code, c.Level, c.Type, c.ScriptIndex)).ToArray(),
             TransitionMode = run.TransitionMode
         };
     }
+
+    private static LocalDungeonWireExtraItem[] LostLandExtraItems(LocalDungeonState run, byte x, byte y)
+        => run.GroundDrops.Values
+            .Where(drop => drop.RoomX == x && drop.RoomY == y && LocalLostLandObjectDrops.IsBoxDrop(drop) && drop.Reward.Template is not null)
+            .OrderBy(drop => drop.DeathKey, StringComparer.Ordinal)
+            .ThenBy(drop => drop.SceneSlot)
+            .Select(drop => new LocalDungeonWireExtraItem(
+                byte.Parse(drop.DeathKey.AsSpan(LocalLostLandObjectDrops.BoxDropPrefix.Length), System.Globalization.CultureInfo.InvariantCulture),
+                // 90CN 把这条附加行的 GlobalSequence 写成客户端会原样带回 C43 的小号。
+                // 110CN FindObjectByKey 要求该字段高 16 位为 0，与 N38 一样用本局场景槽。
+                drop.SceneSlot,
+                drop.Reward.Template!.TemplateId,
+                drop.Reward.StackCount))
+            .ToArray();
 
     private static LocalAssetsSnapshot? ResolveEntryAssets(LocalDungeonOutcome outcome, RouteContext context)
     {

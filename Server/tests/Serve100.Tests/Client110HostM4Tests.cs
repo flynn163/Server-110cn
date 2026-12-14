@@ -38,7 +38,7 @@ public static partial class Client110HostM4Tests
             GroundPickupItemAndGold188BagSync);
         yield return ("110CN M4 Host C43 gold carry-limit rejection acknowledges every pickup but shows one modal warning per full wallet",
             GroundPickupGoldCarryLimitEmitsSilentError21AndN488Notice);
-        yield return ("110CN M4 Host C40 4B/6B player death, C41 coin revival (3B ACK41 + 191B N14) and C42 town return (16B N23 + 19B N24, unchanged bag)",
+        yield return ("110CN M4 Host C40 4B/6B player death, C41 coin revival (3B ACK41 + 191B N14) and C42 town return (16B N23 + 19B N24 + 1B N42, unchanged bag)",
             PlayerDeathRevivalAndTownReturn);
         yield return ("110CN M4 Host full settlement C117(39B) -> C46(N35 277+29*own) -> C69/C70/C71(188B N14) -> C72(3B) retry and town exit",
             FullSettlementCardsRetryAndTownExit);
@@ -529,15 +529,16 @@ public static partial class Client110HostM4Tests
         Check.Equal("LocalRevivalDead", deadRes2.Outcome);
         Check.Bytes(LocalRevivalPackets.State(host.Character.Id, alive: false), deadSent2[0].Body);
 
-        // 4) C42 abandon dungeon & return to town -> 16B N23 + 19B N24, unchanged bag
+        // 4) C42 abandon dungeon & return to town -> 16B N23 + 19B N24 + class-1 1B opcode 42, unchanged bag
         var (retRes, retSent) = await host.SendAsync(42, [], seq: 14);
         Check.Equal("LocalRevivalReturned", retRes.Outcome);
         Check.True(retSent.Select(p => (p.Class, p.Opcode)).SequenceEqual(new (byte, ushort)[]
         {
-            (0, 23), (0, 24)
+            (0, 23), (0, 24), (1, 42)
         }), "C42 return must preserve unchanged bag rows");
         Check.Equal(16, retSent[0].Body.Length);
         Check.Equal(19, retSent[1].Body.Length);
+        Check.Bytes(LocalRevivalPackets.GiveUpPenaltyApplied(), retSent[2].Body);
         Check.True(!retSent.Any(p => p.Class == 0 && p.Opcode == 13), "C42 must not rebuild the bag");
     }
 

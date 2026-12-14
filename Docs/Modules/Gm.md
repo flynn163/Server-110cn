@@ -26,7 +26,7 @@
 
 每个原请求冻结完整四槽配置、目标、数量及模板／词条／合成形状的聚合资源摘要，普通邮件仍保持原输入及收据格式。同编号改参数拒绝。原 writer 在同一资产事务内保存邮件、各件真实 UID、完整属性及永久收据；在线和离线重试共用同一结果，COMMIT 不明仍保留原异常并退休原 owner／writer，冷读核对后才确认。收到邮件表示附件已保存；领取继续按[邮箱合同](Mailbox.md)保留原 UID 和完整属性进入 47 对应分区，空间不足不删除邮件。
 
-定制索引与普通物品索引一起通过 `--export-gm-catalog` 生成，并绑定 PVF、profile 和 sk 摘要；工作台运行时仅读取这个不超过 64 MiB 的小型预生成缓存，不重新解码整份归档。旧缓存缺定制表时，普通搜索、邮件和点券仍可用，但定制明确禁用，提示重新生成索引。实际游戏中的附件预览、领取与词条显示仍由用户验收。
+定制索引与普通物品索引一起通过 `--export-gm-catalog` 生成，并绑定 PVF、profile 和 sk 摘要；工作台运行时仅读取这个不超过 256 MiB 的小型预生成缓存，不重新解码整份归档。旧缓存缺定制表时，普通搜索、邮件和点券仍可用，但定制明确禁用，提示重新生成索引。实际游戏中的附件预览、领取与词条显示仍由用户验收。
 
 使用包含 GM 桥接的源码构建启动器，从仓库一键启动进入游戏，按 Enter 在聊天框输入：
 
@@ -79,6 +79,25 @@ GM召唤物不计入原地图通关条件，其死亡只记录本次run的临时
 
 `LocalGmGameTests` 的 APC 用例覆盖参数、权限、场景、编号、重复输入和无奖励死亡；`LocalGmHostTests` 的 APC 用例覆盖真实TCP及明确拒绝。新房间C37及其重放接续通知另由真实TCP验证，覆盖存活友方、死亡、中立和敌方筛选。`Test-GmBridge.py`验证中文阵营转码，`Test-GmApcDispatch.py`验证生成机器码的原生ABI调用、CRC/种子编码、独立的阵营/等级字段、reader恢复和失败分支，并执行匹配客户端的原始阵营getter/setter及装备子对象传播机器码，核对+CF8实际值、非零玩家队伍与+5B1标志不受误改。新建GM对象明确绑定本机AI控制槽并执行完整本地AIC初始化，不以AIC指针非空代替可运行AI。匹配原字节的+538控制资格模拟覆盖本机、远端和错误控制槽。实际APC模型、移动、攻击和中立关系由用户游戏内验收（NOT_OBSERVED）。
 
+## 110CN 专用管理台
+
+110CN 模式的网页 GM 额外提供 [管理台](../../Server/src/Serve100.Host/GmWeb/110/index.html)，访问路径为 `/gm110/`。与原工作台共用本机后台、目标逻辑库、角色目录、运营权限、会话令牌、审计及游戏服命令。无需客户端改动。运营后台需要 `Gameplay.OperatorGmEnabled`，玩家聊天权限仍单独受 `Gameplay.GmAccounts` 控制。仅限可信管理员使用，勿对外映射 Web 端口。
+
+Ubuntu 服务器使用部署包的 `start-gm-web.sh` 和匹配的预生成索引。游戏服与 GM 需要相同的运行用户与临时目录命名空间。若使用 systemd 的 PrivateTmp，在管理服务配置 `JoinsNamespaceOf` 指向游戏服务，同时启用 PrivateTmp。用管理电脑的 SSH 账号建立隧道，保持终端运行。
+
+```sh
+ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:17871:127.0.0.1:17871 user@host
+```
+
+浏览器打开 `http://127.0.0.1:17871/gm110/`。若在服务器自己的桌面使用，仅需打开本机地址。Windows 使用 [Start-CloudGm.ps1](../../Tool/Start-CloudGm.ps1)，在同目录的本机 settings.json 加入布尔字段 `Client110Only` 并设为 true，启动时会核对逻辑库、版本及运行状态。未设置的原有入口保持不变。
+
+- 查询角色和在线状态，发放装备、材料和金币邮件，或为所属账号加点券。毕业方案按基础职业预选武器，操作员应核对转职适用性。110 级角色可按 12 部位逐件发信，支持改编号与打造、在本机保存方案。不会自动穿戴、定制融合或追加词条。
+- 预览后逐条提交。请求在当前浏览器本地保留，排队或失联时应回到同一浏览器的操作记录核对并沿用原编号。配装并非整套原子操作。人工归档只结束跟踪，未核实请勿重发。账号、角色、库或来源变化时阻止原请求提交。请勿共享管理电脑的浏览器资料。
+- `maintenance` 的 `EditItem` 仅对 110CN 全账号运营后台开放。目标账号须离线，命令经原维护事务校验角色和账号资产版本、物品实例、模板、容器及格位。普通背包与仓库可调堆叠数量、强化、增幅、武器锻造及同容器空格移位。宠物、宠物装备与装扮支持背包内移位，宠物可调整饱食度。拒绝穿戴、锁定、过期和不适用的物品。
+- 任务管理复用 110 主线章节定位，要求目标角色在线进入城镇。此页不提供任意任务标志、掉率和数据库恢复操作。
+
+本地脚本回归运行 `node Tool/Test-Gm110.cjs` 及 `node Tool/Test-GmWebUi.cjs`。
+
 ## S9A1 网页 GM 适配
 
 `Serve100.Host.dll --gm-web --root <Server目录> --assets <旧GM的wwwroot目录> --port 17871` 启动独立的本机管理进程，不启动第二个游戏服务。默认地址为 `http://127.0.0.1:17871`。使用 `Tool/Install-GmWeb.ps1 -GmDirectory <GM目录> -ServerRoot <Server目录> -Dotnet <dotnet.exe>` 安装启动入口；旧入口备份在 GM/S9A1，旧 EXE 保留。
@@ -112,7 +131,7 @@ GM 命令行发未央辟邪玉或玉荣时，在既有邮件参数后加 `--jade
 
 离线邮件和点券先保存投递意图。启用云服全账号运营且宿主持有写权限时，服务端可按离线到账流程执行。在线账号由当前会话投递邮件，在线钱包仍需城镇就绪。钱包意图位于 `runtime/gm-wallet-outbox/<DatabaseId>/`，最多 1000 条待处理，每条最多 16 KiB；刷盘后原子发布，冲突编号拒绝，提交后的回读结果单独保存。重启或提交后未写完成标记时，以同编号读取永久收据，不再次充值。**已排队表示请求已保存，尚未表示邮件或点券到账。** 点券到账后可重进角色查看。
 
-内存较紧的云服使用预生成物品索引。在有匹配资源的构建机运行 `Serve100.Host.exe --root <包含匹配PVF配置的Server目录> --export-gm-catalog <输出目录>/GmCatalog.json`，将结果安装为云服 `game/GmCatalog.json`。配套云服脚本通过 `--catalog` 加载它，避免在管理进程中再解码整个封装 PVF。索引绑定 PVF、ClientProfile 和 sk.dat 的 SHA256；输入变化时拒绝旧索引并提示重新生成。缓存最多 64 MiB、一百万条元数据，不用于授予资格验证。导出会在解析前后核对输入，并拒绝覆盖 PVF、profile 或 sk.dat。
+内存较紧的云服使用预生成物品索引。在有匹配资源的构建机运行 `Serve100.Host.exe --root <包含匹配PVF配置的Server目录> --export-gm-catalog <输出目录>/GmCatalog.json`，将结果安装为云服 `game/GmCatalog.json`。配套云服脚本通过 `--catalog` 加载它，避免在管理进程中再解码整个封装 PVF。索引绑定 PVF、ClientProfile 和 sk.dat 的 SHA256；输入变化时拒绝旧索引并提示重新生成。缓存最多 256 MiB、一百万条元数据，不用于授予资格验证。导出会在解析前后核对输入，并拒绝覆盖 PVF、profile 或 sk.dat。
 
 云端使用 [start-gm-web.sh](../../CloudLauncher/Deployment/start-gm-web.sh) 与 [dnf100-gm.service](../../CloudLauncher/Deployment/dnf100-gm.service) 模板；示例 unit 复用云服的 chroot 及 `dnf100` 用户，路径随实际安装调整。管理页只绑定 `127.0.0.1:17871`。本机使用 [Install-CloudGm.ps1](../../Tool/Install-CloudGm.ps1) 安装 SSH 隧道启动入口：
 

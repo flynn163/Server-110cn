@@ -9,6 +9,7 @@ internal static class Client110QuestStoryContinuationTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return ("110CN Elvenmere area clear quest completes at the area's last floor", ElvenmereAreaClearFloor);
         yield return ("110CN Northmyre independent classes may prove their own connected unchained awakening objective", IndependentAwakeningObjectives);
         yield return ("110CN already-awakened Northmyre story opens its fourteen branches and quest 21095", ActualResources);
     }
@@ -69,6 +70,27 @@ internal static class Client110QuestStoryContinuationTests
             Check.True(LocalQuestsRules.AcceptanceIssue(WithStage(actor,stage),award,catalog) is not null);
         return Task.CompletedTask;
     }
+
+    private static Task ElvenmereAreaClearFloor()
+    {
+        var area1 = Quest(13742, [1]);
+        Check.Equal(35, Client110ElvenmereQuestRules.RequiredFloor(area1));
+        Check.False(Client110ElvenmereQuestRules.SatisfiedByFloor(area1, 34));
+        Check.True(Client110ElvenmereQuestRules.SatisfiedByFloor(area1, 35));
+        Check.Equal(60, Client110ElvenmereQuestRules.RequiredFloor(Quest(1, [2])));
+        Check.Equal(85, Client110ElvenmereQuestRules.RequiredFloor(Quest(1, [3])));
+        Check.Equal(100, Client110ElvenmereQuestRules.RequiredFloor(Quest(1, [4])));
+        Check.True(Client110ElvenmereQuestRules.RequiredFloor(Quest(1, [0])) is null);
+        Check.True(Client110ElvenmereQuestRules.RequiredFloor(area1 with { Client110Verified = false }) is null);
+        Check.True(Client110ElvenmereQuestRules.RequiredFloor(area1 with { Data = [1, 0] }) is null);
+        return Task.CompletedTask;
+    }
+
+    private static LocalQuestDefinition Quest(ushort id, int[] data)
+        => new(id, LocalQuestKind.ClientAction, -1, ImmutableArray.CreateRange(data), "quest", 17, 110,
+            -1, -1, -1, "side", 0, [], [], [], [], [], [], [], [],
+            null, null)
+        { Client110Verified = true, ObjectiveType = Client110ElvenmereQuestRules.ObjectiveType };
 
     private static Task IndependentAwakeningObjectives()
     {

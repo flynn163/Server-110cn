@@ -19,6 +19,7 @@ internal static class Client110QuestDropFlowTests
         {
             yield return ("110CN actual Storm's Wrath quest drop from every weekly and normal boss, commit, replay and turn-in", StormWrathQuestDrop);
             yield return ("110CN actual standalone passive side quests progress in the frozen room and can be claimed", () => PassiveQuestFlow(false));
+            yield return ("110CN Lost Land mermaid quest 13602 can be turned in after an object-drop death receipt", LostLandMermaidObjectDropTurnIn);
             yield return ("110CN actual daily quest 2942 tracks three distinct object deaths and its separate boss", () => PassiveQuestFlow(true));
         }
     }
@@ -229,6 +230,57 @@ internal static class Client110QuestDropFlowTests
         }
     }
 
+    private static async Task LostLandMermaidObjectDropTurnIn()
+    {
+        using var pvf = new PvfResourceProvider(PvfPath, ProfilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
+        var quests = new LocalQuestCatalog(pvf);
+        quests.Prepare([13602, 13613]);
+        var items = new LocalPvfItemTemplates(pvf);
+        var dungeons = new LocalDungeonCatalog(pvf, quests);
+        var definition = dungeons.PreparedDefinitions().Single(row => row.Id == 4000 && row.MazeIndex == 0);
+        var room = definition.Rooms.Single(candidate => candidate.MapId == 11211 && candidate.PassiveObjectCodes.Contains(37080u));
+        var quest = quests.Get(13602)!;
+        await using var fixture = await QuestCinematicTests.Fixture.Create("110cn-lostland-mermaid", catalog: quests);
+        var character = fixture.Account.Selected! with { Level = quest.MinimumLevel };
+        await fixture.Save(character with
+        {
+            Gameplay = character.Gameplay with
+            {
+                Quests = character.Gameplay.Quests with { Cleared = character.Gameplay.Quests.Cleared.SetItem(13613, 1) }
+            }
+        });
+        await fixture.Apply(new LocalQuestAcceptCommand(13602), LocalGameplayStatus.Accepted);
+        var run = new LocalDungeonState(fixture.Account.OwnerGuid, fixture.Account.Epoch, character.Id,
+            LocalDungeonPhase.Ready, 340, [definition.Id], definition)
+        {
+            RunId = Guid.NewGuid(), Room = room, RewardLevel = character.Level,
+            InitializedRooms = ImmutableHashSet.Create((room.X, room.Y))
+        };
+        var body = new byte[74];
+        BinaryPrimitives.WriteUInt32LittleEndian(body, 37080);
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), ushort.MaxValue);
+        var report = new LocalDungeonDeathCommand(37080, ushort.MaxValue, body.ToImmutableArray());
+        var combat = new LocalDungeonCombatExecutor(fixture.AssetsStore, quests, new LocalGameplayRulesTests.ProgressionCatalog(),
+            new ZeroExperience(), new FoundationExecutor(), enabled: true, questItems: items.Get, objectDrops: new ObjectDropChannel());
+        var reportResult = await combat.ExecuteAsync(report, Context(fixture, run), default);
+        using var prepared = reportResult.Prepared;
+        Check.True(prepared is not null, (reportResult.Outcome as LocalDungeonCombatOutcome)?.Reason ?? "Mermaid death did not prepare");
+        Check.True(prepared!.Commit() is null);
+        var killed = (LocalDungeonCombatOutcome)prepared.Success.Outcome!;
+        Check.True(killed.QuestChanged);
+        fixture.Account = killed.Account;
+        fixture.Assets = killed.Assets!;
+        Check.Equal(0u, LocalQuestsRules.Remaining(fixture.Account.Selected!, fixture.Assets, quest, quests));
+        await fixture.Reconnect(Guid.NewGuid());
+        var questExecutor = new LocalQuestsExecutor(fixture.AssetsStore, quests, new LocalGameplayRulesTests.ProgressionCatalog(),
+            items.Get, new FoundationExecutor());
+        var claim = await questExecutor.ExecuteAsync(new LocalQuestCompleteCommand(13602), fixture.Context(), default);
+        using var claimPrepared = claim.Prepared;
+        Check.True(claimPrepared is not null, (claim.Outcome as LocalGameplayOutcome)?.Reason ?? "Mermaid turn-in did not prepare");
+        Check.True(claimPrepared!.Commit() is null);
+        Check.Equal(LocalGameplayStatus.Completed, ((LocalGameplayOutcome)claimPrepared.Success.Outcome!).Result);
+    }
+
     private static LocalDungeonState Ready(LocalAccountSnapshot account, LocalDungeonDefinition definition, uint boss)
     {
         var room = definition.Rooms.Single(room => room.X == definition.BossX && room.Y == definition.BossY
@@ -250,5 +302,12 @@ internal static class Client110QuestDropFlowTests
     {
         public string Hash {get;} = new('A', 64);
         public uint Reward(uint monsterLevel, uint characterLevel, uint type, decimal multiplier) => 0;
+    }
+
+    private sealed class ObjectDropChannel : ILocalDungeonObjectDropCatalog
+    {
+        public string Hash { get; } = new('A', 64);
+        public bool SupportsObject(LocalDungeonState run, LocalDungeonRoom room, uint objectCode) => true;
+        public ImmutableArray<LocalDungeonDropReward> RollObject(LocalDungeonState run, LocalDungeonRoom room, uint objectCode) => [];
     }
 }

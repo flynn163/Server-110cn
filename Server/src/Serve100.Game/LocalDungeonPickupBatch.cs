@@ -86,20 +86,36 @@ public sealed class LocalDungeonPickupExecutor(ILocalAssetsStore store,ICommandE
                 {
                     if(!LocalDungeonDropRules.BodyMatches(pickup))throw new InvalidDataException("Pickup requires complete native input");
                     string key=LocalDungeonDropRules.PickupKey(run,room,pickup.ObjectKey);
-                    ushort actor=checked((ushort)(pickup.ObjectKey>>16));
-                    var originRoom=LocalDungeonDropRules.ResolveGroundRoom(run,actor);
-                    bool reuseOrigin=origins is not null&&nextRun.GroundDrops.ContainsKey(pickup.ObjectKey)
-                        &&!working.Receipts.ContainsKey(key);
+                    // 90CN 的宝箱掉落在进房时已经入账，拾取只核销那一行，不要求物体死亡凭证。
+                    // 110CN 普通拾取走这条批量路径；箱子编号同时在 PassiveObjectCodes 里，
+                    // 不能再把它当成一次未提交的被动物体死亡。
+                    LocalDungeonRoom originRoom;
                     LocalDungeonDropRules.GroundOrigin source;
-                    if(reuseOrigin)
+                    if(nextRun.GroundDrops.TryGetValue(pickup.ObjectKey,out var boxDrop)&&LocalLostLandObjectDrops.IsBoxDrop(boxDrop))
                     {
-                        if(!origins!.TryGetValue(actor,out source!))
-                        {
-                            source=LocalDungeonDropRules.ReadCommittedGroundOrigin(account,assets,run,originRoom,actor);
-                            origins.Add(actor,source);
-                        }
+                        if(boxDrop.RoomX!=room.X||boxDrop.RoomY!=room.Y)
+                            throw new InvalidDataException("The object is not a reward of this room's committed ground source");
+                        if(run.Definition?.LostLandDropHash is not {Length:64} boxHash||!boxHash.All(Uri.IsHexDigit))
+                            throw new InvalidDataException("The ground reward lacks frozen rule provenance");
+                        originRoom=room;
+                        source=new([boxDrop],boxHash,new(boxDrop.DeathKey,"lostland-box","planned",working.Revision));
                     }
-                    else source=LocalDungeonDropRules.ReadCommittedGroundOrigin(account,working,run,originRoom,actor);
+                    else
+                    {
+                        ushort actor=checked((ushort)(pickup.ObjectKey>>16));
+                        originRoom=LocalDungeonDropRules.ResolveGroundRoom(run,actor);
+                        bool reuseOrigin=origins is not null&&nextRun.GroundDrops.ContainsKey(pickup.ObjectKey)
+                            &&!working.Receipts.ContainsKey(key);
+                        if(reuseOrigin)
+                        {
+                            if(!origins!.TryGetValue(actor,out source!))
+                            {
+                                source=LocalDungeonDropRules.ReadCommittedGroundOrigin(account,assets,run,originRoom,actor);
+                                origins.Add(actor,source);
+                            }
+                        }
+                        else source=LocalDungeonDropRules.ReadCommittedGroundOrigin(account,working,run,originRoom,actor);
+                    }
                     if(source.DropRuleHash is not {Length:64}||!source.DropRuleHash.All(Uri.IsHexDigit))
                         throw new InvalidDataException("The ground reward lacks frozen rule provenance");
                     var drop=source.Drops.SingleOrDefault(row=>row.ObjectKey==pickup.ObjectKey)

@@ -15,6 +15,7 @@ internal static partial class TownRouteCatalogTests
         yield return ("Town catalog Seria room ordinary rows keep six-field grouping and the adjacent wedding destination", SeriaRoomSixFieldRows);
         yield return ("Town catalog Seria ordinary exit follows the remembered region without borrowing menu authority", SeriaRememberedExitRegion);
         yield return ("Town catalog unknown event room exits use only a common qualified street point", SeriaUnknownEventStreetIntersection);
+        yield return ("110CN dumpling restaurant NPC round trip preserves the street and rejects unrelated destinations", DumplingRestaurant);
         foreach(var test in TownEpisodeTests.Cases())yield return test;
         yield return ("Town catalog synthetic high towns and areas preserve directed edges and legal signed exit rectangles", DirectedCatalog);
         yield return ("Town catalog area permissions preserve zero levels completed AND OR and forbidden quests", AreaQualifications);
@@ -38,6 +39,58 @@ internal static partial class TownRouteCatalogTests
         yield return ("Town catalog geometry and teleport metadata summaries preserve identical route decisions", MetadataSummaryPreservesExactRoutingBehavior);
     }
 
+    internal static LocalTownRoutes DumplingRestaurantRoutes(bool includeHostess = true, bool client110 = true)
+    {
+        var f=new CatalogFixture();
+        f.Towns[38]=f.Towns[38].Replace("`[gate]` 450 234", "`[gate]` 561 234");
+        string home=TownNpcPlacements.SeriaRoomMap;
+        string venue="map/dfo/2020/5th_viking_pubtycoon/pubtycoon.map";
+        f.Towns[38]=f.Towns[38].Replace(CatalogFixture.Path("seria_room"),home);
+        f.Maps[home]="[import script]\n`Common/Gate_Seria.map`\n"+f.Maps[CatalogFixture.Path("seria_room")];
+        f.Maps["map/common/(r)gate_seria.map"]="[NPC]\n500000035 `[left]` 750 150 0\n[/NPC]\n[virtual movable area]\n468 109 155 250\n[/virtual movable area]";
+        f.Towns[127]=$"[area]\n0 `{venue}`\n[permission]\n[need level]\n1\n[/permission]\n`[normal]`\n[/area]";
+        f.Maps[venue]="[NPC]\n500000036 `[left]` 1174 310 0\n[/NPC]";
+        var roles=new Dictionary<uint,string>{
+            [500000035]="[role]\n`[enter town]` 500000036 `[item shop]` 400001497\n[/role]",
+            [500000036]="[role]\n`[enter town]` 500000035\n[/role]"};
+        if (!includeHostess) roles.Remove(500000035);
+        return LocalTownRoutes.ParseCatalog(f.Towns,f.Maps,npcDefinitions:roles,isClient110:client110);
+    }
+
+    private static Task DumplingRestaurant()
+    {
+        var routes=DumplingRestaurantRoutes();
+        var street=new LocalTownPoint(38,0,433,311,5);
+        var actor=Character(55) with {Town=38,Area=1,X=750,Y=150,RoomReturnPoint=street};
+        var source=LocalTownRules.Point(actor);
+        var target=new LocalTownPoint(127,0,467,257,5);
+        Check.True(routes.AllowsNpcWarp(actor,source,target,500000036));
+        Check.True(!routes.AllowsNpcWarp(actor,source,target with {X=468},500000036));
+        Check.True(!routes.AllowsNpcWarp(actor,source,target,500000035));
+        var inside=actor with {Town=127,Area=0,X=467,Y=257};
+        Check.True(routes.AllowsNpcWarp(inside,target,routes.RoomEntryPoint,500000035));
+        Check.True(routes.AllowsNpcWarp(inside,target,new(38,1,750,180,5),500000035));
+        Check.True(!routes.AllowsNpcWarp(inside,target,new(38,1,32000,30000,5),500000035));
+        Check.Equal(street,routes.RoomReturnAfterTravel(inside,routes.RoomEntryPoint));
+        var gate=new LocalTownPoint(38,1,561,234,5);
+        Check.Equal(gate,routes.ResolveTransition(inside,target,gate));
+        Check.Equal(new LocalTownPoint(38,1,544,311,5), routes.ResolveTransition(inside,target,new(38,1,544,311,5)));
+        Check.True(routes.ResolveTransition(inside,target,gate with {X=32000}) is null);
+        Check.True(routes.ResolveTransition(inside,target,gate with {Direction=4}) is null);
+        Check.True(routes.ResolveTransition(inside,target,street) is null);
+        Check.True(routes.ResolveTransition(inside with {Level=0},target,gate) is null);
+        var previous=new LocalSceneTransition(inside.Id,source,target,false) { TargetNpcId=500000036 };
+        var nonGate=source with {Direction=5};
+        Check.Equal(nonGate,routes.ResolveTransition(inside,target,nonGate,previous));
+        Check.True(routes.ResolveTransition(inside,target,nonGate,previous with {CharacterId=(ushort)(inside.Id+1)}) is null);
+        Check.True(routes.ResolveTransition(inside,target,nonGate,previous with {TargetNpcId=500000035}) is null);
+        Check.True(routes.ResolveTransition(inside,target,nonGate,previous with {From=street}) is null);
+        var missing=DumplingRestaurantRoutes(includeHostess:false);
+        Check.True(!missing.AllowsNpcWarp(actor,source,target,500000036));
+        Check.True(missing.ResolveTransition(inside,target,gate) is null);
+        Check.True(DumplingRestaurantRoutes(client110:false).ResolveTransition(inside,target,gate) is null);
+        return Task.CompletedTask;
+    }
     private static Task RegionalMapFallbackAndMergedSceneDiagnostics()
     {
         var fixture = new CatalogFixture();

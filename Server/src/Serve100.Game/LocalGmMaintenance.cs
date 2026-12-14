@@ -9,7 +9,8 @@ public enum LocalGmMaintenanceKind
     WalletDelta = 1,
     RestoreFatigue = 2,
     SetContract = 3,
-    DeleteMails = 4
+    DeleteMails = 4,
+    EditItem = 5
 }
 
 public sealed record LocalGmMaintenanceCommand(
@@ -33,6 +34,8 @@ public sealed record LocalGmMaintenanceCommand(
     public ImmutableArray<long> MailIds { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool ForceDelete { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LocalGmItemEdit? ItemEdit { get; init; }
 }
 
 public sealed record LocalGmMaintenanceAuditInput(
@@ -54,7 +57,11 @@ public sealed record LocalGmMaintenanceAuditResult(
     byte ContractType,
     long ContractExpiresAt,
     int DeletedMails,
-    string Summary);
+    string Summary)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public uint? ItemCountBefore { get; init; }
+}
 
 public static class LocalGmMaintenanceRules
 {
@@ -73,8 +80,17 @@ public static class LocalGmMaintenanceRules
             || string.IsNullOrWhiteSpace(command.Reason) || command.Reason.Length > 256
             || command.Reason.Any(char.IsControl))
             throw new InvalidDataException("Invalid bounded GM maintenance intent");
+        if (command.Kind != LocalGmMaintenanceKind.EditItem && command.ItemEdit is not null)
+            throw new InvalidDataException("Unrelated GM item edit fields");
         switch (command.Kind)
         {
+            case LocalGmMaintenanceKind.EditItem:
+                if (command.ItemEdit is not { } edit || command.CeraDelta != 0 || command.GoldDelta != 0
+                    || command.CoinDelta != 0 || command.ContractType != 0 || command.ContractDays != 0
+                    || !command.MailIds.IsDefaultOrEmpty || command.ForceDelete)
+                    throw new InvalidDataException("Missing GM item edit or unrelated fields");
+                edit.Validate();
+                break;
             case LocalGmMaintenanceKind.WalletDelta:
                 if (command.CeraDelta == 0 && command.GoldDelta == 0 && command.CoinDelta == 0)
                     throw new InvalidDataException("Wallet maintenance requires at least one non-zero delta");
@@ -119,13 +135,32 @@ public static class LocalGmMaintenanceRules
     {
         string key = ReceiptKey(command.OperationId);
         if (!assets.Receipts.TryGetValue(key, out var receipt)) return null;
-        if (receipt.Key != key || receipt.Input != Input(command) || receipt.Revision <= 0
-            || receipt.Revision > assets.Revision || receipt.Grants.IsDefault || !receipt.Grants.IsEmpty)
+        if (receipt.Revision <= 0 || receipt.Revision > assets.Revision)
+            throw new InvalidDataException("GM maintenance receipt is outside the committed asset revision");
+        if (receipt.Key != key || receipt.Input != Input(command))
             throw new InvalidDataException("GM maintenance operation conflicts with its committed intent");
         var result = JsonSerializer.Deserialize<LocalGmMaintenanceAuditResult>(receipt.Result)
             ?? throw new InvalidDataException("GM maintenance result is absent");
         if (result.Kind != command.Kind || receipt.Result != JsonSerializer.Serialize(result))
             throw new InvalidDataException("GM maintenance receipt has an invalid committed result");
+        // The shared asset transaction records only positive stack deltas. A later
+        // replay must compare the original quantity, not today's inventory.
+        if (command is { Kind: LocalGmMaintenanceKind.EditItem, ItemEdit: { Action: "Count", Count: { } after } edit })
+        {
+            if (result.ItemCountBefore is not { } before || before == 0 || before == after)
+                throw new InvalidDataException("GM item receipt has no valid original count");
+            if (after > before)
+            {
+                var grant = new LocalAssetGrantResult(edit.InstanceId, edit.TemplateId, edit.Location, edit.Slot, after - before);
+                if (receipt.Grants.IsDefault || receipt.Grants.Length != 1 || receipt.Grants[0] != grant)
+                    throw new InvalidDataException("GM item grant conflicts with the committed increase");
+                return receipt;
+            }
+        }
+        else if (result.ItemCountBefore.HasValue)
+            throw new InvalidDataException("Unrelated GM item quantity in receipt");
+        if (receipt.Grants.IsDefault || !receipt.Grants.IsEmpty)
+            throw new InvalidDataException("GM maintenance receipt has unexpected item grants");
         return receipt;
     }
 
@@ -215,6 +250,22 @@ public static class LocalGmMaintenanceRules
                     command.ContractDays == 0 ? $"{label}已清空" : $"{label}设为 {command.ContractDays} 天");
                 nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
                     new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { Premium = nextPremium, LastMove = before.LastMove };
+                break;
+            }
+            case LocalGmMaintenanceKind.EditItem:
+            {
+                var result = command.ItemEdit!.Apply(account, before, now);
+                nextChar = result.Character;
+                var progression = character.Gameplay.Progression;
+                audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
+                    progression.Fatigue, progression.Fatigue, progression.FatigueLimit, 0, 0, 0, result.Summary);
+                if (command.ItemEdit.Action == "Count")
+                    audit = audit with { ItemCountBefore = LocalItemRules.All(before).Single(i => i.InstanceId == command.ItemEdit.InstanceId).Count };
+                nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
+                    new(key, input, JsonSerializer.Serialize(audit)), nextChar) with
+                {
+                    Items = result.Assets.Items, Weapons = result.Assets.Weapons, LastMove = null
+                };
                 break;
             }
             case LocalGmMaintenanceKind.DeleteMails:
@@ -339,6 +390,7 @@ internal static class LocalGmMaintenanceExecution
         CommandEffect Result(LocalGmStatus status, string? reason = null) => new("LocalGm",
             new LocalGmOutcome(status, account, assets, Reason: reason));
         if (!LocalEntryRules.Owns(account, context.SessionId)) return Result(LocalGmStatus.LeaseLost);
+        if (command.Kind == LocalGmMaintenanceKind.EditItem) return Result(LocalGmStatus.Rejected, "物品编辑仅允许离线操作");
         if (!policy.CanOperate(account.Account)) return Result(LocalGmStatus.Forbidden, "Account is not authorized for GM maintenance");
         if (command.Account != account.Account || account.Selected is not { Gameplay.Initialized: true } character
             || character.Id != command.Character)

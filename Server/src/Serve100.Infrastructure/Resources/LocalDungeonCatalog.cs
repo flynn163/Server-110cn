@@ -891,6 +891,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         if(raidPlacement is not null)hash.AppendData(raidPlacement.IdentityBytes);
         if(mapSelection is not null)hash.AppendData(Encoding.UTF8.GetBytes(mapSelection.Identity));
         int selectedCells=0;
+        var lostLandTables=id==4000&&isClient110?ParseLostLandItemTables(text):[];
         var rooms=ImmutableArray.CreateBuilder<LocalDungeonRoom>();
         foreach(var group in groups)
         {
@@ -1464,9 +1465,12 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 }
             }
             if(specification.Kind=="boss"&&firstSpec.Map!=map)aliases=aliases.Add(firstSpec.Map);
-            rooms.Add(new(Width(x),Width(y),map,actors.ToImmutable(),(byte)(gate-'A'))
+            var built=new LocalDungeonRoom(Width(x),Width(y),map,actors.ToImmutable(),(byte)(gate-'A'))
                 {MapAliases=aliases.Remove(map),PassiveObjectCodes=PassiveObjects(mapText,allowZero:mainline),NpcTemplates=UnconditionalNpcs(mapText),
-                    Companions=companions,CinematicLayer=cinematic,CinematicInterlude=cinematicInterlude,ExtraCinematicLayers=extraCinematicLayers});
+                    Companions=companions,CinematicLayer=cinematic,CinematicInterlude=cinematicInterlude,ExtraCinematicLayers=extraCinematicLayers};
+            if(!lostLandTables.IsDefaultOrEmpty)
+                built=AttachLostLandObjects(built,mapText,lostLandTables);
+            rooms.Add(built);
         }
         if(mapSelection is not null&&selectedCells!=1)throw new InvalidDataException("Guide selection did not materialize exactly one source cell");
         var first=rooms.SingleOrDefault(r=>r.X==start[0]&&r.Y==start[1])??throw new InvalidDataException("Ordinary dungeon start map is missing");
@@ -1516,7 +1520,9 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 Warps=isClient110?ParseMazeWarpsOrGlobal(selected,text,width,height):[],
                 AllowMoveWithLivingMonsters=isClient110&&Match(selected,@"^\[move map even enemy\]\s*1").Success,
                 IndividualMapMovement=isClient110&&Match(selected,@"^\[individual map movement\]\s*[12]").Success,
-                Client110RelaxedStory=isClient110&&(mainline||!questConnections.IsEmpty||id==400000186)};
+                Client110RelaxedStory=isClient110&&(mainline||!questConnections.IsEmpty||id==400000186),
+                LostLandItemTables=lostLandTables,
+                LostLandDropHash=lostLandTables.IsDefaultOrEmpty?"":LostLandDropHash(text)};
         // The native story selector carries this link; its DGN has no
         // [quest connection]. Mainline admission validates the matching
         // world246/quest8720 metadata before publishing this definition.

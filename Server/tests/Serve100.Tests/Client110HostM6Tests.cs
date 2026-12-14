@@ -531,13 +531,18 @@ public static class Client110HostM6Tests
         Check.Bytes(LocalGoldExpansionPackets.Accepted(1), harness.Sent.Single(p => p.Class == 1 && p.Opcode == 972).Body);
         Check.Bytes([1], harness.Sent.Single(p => p.Class == 0 && p.Opcode == 938).Body);
 
-        // C393 magic seal unseal -> 188B N14 delta + ACK 393 [1]
+        // C393 magic seal unseal -> 188B gold wallet + 188B item N14, then ACK 393 [1]
         harness.ClearSent();
         byte[] c393 = new PacketWriter(4).U16(9).U16(65).Bytes();
         var r393 = await harness.DispatchAsync(393, c393, seq: 68);
         Check.Equal("Client110MagicSealMagicSealRemoved", r393.Outcome);
         var n14Seal = harness.Sent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 0);
-        Check.Equal(3 + 188, n14Seal.Body.Length);
+        Check.Equal(3 + 2 * 188, n14Seal.Body.Length);
+        Check.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(n14Seal.Body.AsSpan(1, 2)));
+        Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(n14Seal.Body.AsSpan(3, 2)));
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(n14Seal.Body.AsSpan(5, 4)));
+        Check.Equal(14_250_000u, BinaryPrimitives.ReadUInt32LittleEndian(n14Seal.Body.AsSpan(9, 4)));
+        Check.Equal((ushort)9, BinaryPrimitives.ReadUInt16LittleEndian(n14Seal.Body.AsSpan(3 + 188, 2)));
         Check.Bytes([1], harness.Sent.Single(p => p.Class == 1 && p.Opcode == 393).Body);
 
         // C217 in 110CN DNF.exe is PACKET_ERROR_REPORT (U8 class + U16 opcode), never repair -> silent observe, no reply

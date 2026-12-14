@@ -174,7 +174,7 @@ public static partial class Client110MallGiftModule
             if (changed is not null)
             {
                 await SendNoticeAsync(context, 14, packet.Sequence,
-                    Client110AssetsPackets.OrdinaryBagDelta(0, [LocalAssetsModule.ItemView(changed)]), token);
+                    Client110DungeonModule.BuildBagUpdateN14(checked((uint)assets.Gold), [LocalAssetsModule.ItemView(changed)]), token);
             }
             else
             {
@@ -182,6 +182,50 @@ public static partial class Client110MallGiftModule
             }
             await SendAckAsync(context, 393, packet.Sequence, [1], token);
             return new("Client110MagicSeal" + outcome.Result, outcome.Reason);
+        }
+    }
+
+    private sealed class MagicSealChangeHandler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            LocalMagicSealChangeRequest change;
+            try
+            {
+                var trimmed = Client110MallGiftPackets.TrimFixedC2SPadding(429, packet.Body, 6);
+                change = LocalMagicSealPackets.ReadChange(trimmed);
+            }
+            catch (ProtocolException ex)
+            {
+                await SendAckAsync(context, 429, packet.Sequence, LocalCommercePackets.Rejected(0), token);
+                return new("Client110MagicSealChangeRejected", ex.Message);
+            }
+
+            var effect = await context.Session.SubmitAsync(
+                new LocalMagicSealChangeCommand(packet.Sequence, change.EquipmentSlot, change.OptionIndex), token);
+            var outcome = effect.Outcome as LocalCommerceOutcome
+                ?? throw new ProtocolException("Magic seal change owner omitted its result");
+            if (outcome.Result == LocalCommerceStatus.LeaseLost)
+                throw new ProtocolException("Magic seal change owner is retired");
+            if (outcome.Result is LocalCommerceStatus.Rejected or LocalCommerceStatus.PersistenceFailure)
+            {
+                await SendAckAsync(context, 429, packet.Sequence, LocalCommercePackets.Rejected(0), token);
+                return new("Client110MagicSealChange" + outcome.Result, outcome.Reason);
+            }
+
+            var assets = outcome.Assets ?? throw new ProtocolException("Magic seal change omitted its committed assets");
+            var changed = LocalItemRules.All(assets).SingleOrDefault(r => r.Location == 0 && r.Slot == change.EquipmentSlot);
+            if (changed is not null)
+            {
+                await SendNoticeAsync(context, 14, packet.Sequence,
+                    Client110DungeonModule.BuildBagUpdateN14(checked((uint)assets.Gold), [LocalAssetsModule.ItemView(changed)]), token);
+            }
+            else
+            {
+                await SendOrdinaryBagAsync(context, packet.Sequence, assets, token);
+            }
+            await SendAckAsync(context, 429, packet.Sequence, [1], token);
+            return new("Client110MagicSealChange" + outcome.Result, outcome.Reason);
         }
     }
 

@@ -1,12 +1,79 @@
 using System.Collections.Immutable;
 using Serve100.Game;
 using Serve100.Host;
+using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
 namespace Serve100.Tests;
 
 internal static partial class TownTransitionTests
 {
+    private static async Task DumplingRestaurantBackButton()
+    {
+        var executor = new BridgeRangeExecutor();
+        await using var session = new GameSession(4, executor);
+        await using var fixture = await RangeDirect.Create(new(127, 0, 811, 283, 5), owner: session.Id);
+        executor.Inner = new LocalEntryExecutor(fixture.Boundary, new LocalEntryTests.SyntheticTemplates(),
+            new Client110NightmareTownRoutes(
+                new LocalFateTownRoutes(TownRouteCatalogTests.DumplingRestaurantRoutes(), new ActivityCatalog()), enabled: true));
+        await session.SubmitAsync(new BridgeRangeSeed(fixture.Account));
+        using var entry = new LocalEntryModule(fixture.Boundary, [], () => 0);
+        var handlers = entry.Routes(client110Bridge: true).ToDictionary(route => route.Key, route => route.Value);
+        var handler = handlers[RouteTableBuilder.GameKey(36)];
+        using var crypto = BridgeRangeCrypto();
+        var sent = new List<WirePacket>();
+        var context = BridgeRangeContext(session, sent);
+        var button = Convert.FromHexString("260000000100000020023701057F0000000000000000000000");
+        var initial = fixture.Account.Selected!;
+
+        foreach (ushort sequence in new ushort[] { 165, 336 })
+        {
+            sent.Clear();
+            await DispatchBridgeRange(handler, 36, sequence, button, context, crypto);
+            Check.True(sent.Select(p => p.Opcode).SequenceEqual(new ushort[] { 23, 24 }));
+            var saved = (await fixture.Store.ReadLocalEntryAsync(session.Id, fixture.Account.Epoch, default)).Selected!;
+            Check.Equal(new LocalTownPoint(38, 1, 544, 311, 5), LocalTownRules.Point(saved));
+            Check.Equal(initial.Revision + 1, saved.Revision);
+            Check.Equal(initial.RoomReturnPoint, saved.RoomReturnPoint);
+        }
+
+        async Task Send(ushort opcode, ushort sequence, byte[] body)
+        {
+            sent.Clear();
+            await DispatchBridgeRange(handlers[RouteTableBuilder.GameKey(opcode)], opcode, sequence, body, context, crypto);
+        }
+
+        // Enter from a different inn position and move around the restaurant; the return keeps the original inn XY.
+        await Send(35, 340, LocalEntryTests.Position(610, 210, 5, initial.WireTail));
+        await Send(36, 341, Convert.FromHexString("7F00000000000000D3010101052600000001002465CD1D0000"));
+        Check.True(sent.Select(p => p.Opcode).SequenceEqual(new ushort[] { 23, 24 }));
+        await Send(35, 342, LocalEntryTests.Position(500, 240, 5, initial.WireTail));
+        await Send(623, 343, MotionBody(520, 245, 5, initial.WireTail));
+        var inside = session.Snapshot.Get<LocalAccountSnapshot>()!;
+        Check.Equal((ushort)520, inside.Selected!.X);
+        Check.Equal((ushort)610, inside.LastSceneTransition!.From.X);
+        byte[] differentOrigin = (byte[])button.Clone();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(differentOrigin.AsSpan(8), 610);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(differentOrigin.AsSpan(10), 210);
+        await Send(36, 344, differentOrigin);
+        Check.True(sent.Select(p => p.Opcode).SequenceEqual(new ushort[] { 23, 24 }));
+        var returned = session.Snapshot.Get<LocalAccountSnapshot>()!;
+        Check.Equal(new LocalTownPoint(38, 1, 610, 210, 5), LocalTownRules.Point(returned.Selected!));
+        Check.Equal(initial.RoomReturnPoint, returned.Selected!.RoomReturnPoint);
+        var menu = returned with { Phase = LocalEntryPhase.CharacterList, Selected = null };
+        await session.SubmitAsync(new BridgeRangeSeed(menu));
+        sent.Clear();
+        await DispatchBridgeRange(handler, 36, 375, button, context, crypto);
+        Check.True(sent.All(p => p.Opcode != 23 && p.Opcode != 24));
+        await session.SubmitAsync(new BridgeRangeSeed(inside with { OwnerGuid = Guid.NewGuid() }));
+        sent.Clear();
+        await Check.ThrowsAsync<ProtocolException>(() => DispatchBridgeRange(handler, 36, 376, differentOrigin, context, crypto));
+        Check.Equal(0, sent.Count);
+        var durable = (await fixture.Store.ReadLocalEntryAsync(session.Id, fixture.Account.Epoch, default)).Selected!;
+        Check.Equal(returned.Selected.Revision, durable.Revision);
+        Check.Equal(LocalTownRules.Point(returned.Selected), LocalTownRules.Point(durable));
+    }
+
     private static async Task Client110RangeSamePosition()
     {
         foreach (ushort opcode in new ushort[] {35, 623})

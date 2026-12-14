@@ -527,6 +527,9 @@ public static class LocalItemRules
         && row.Raw119.Length==119 && row.Raw119[10]==row.Attributes.Reinforcement
         && OrdinaryNew(row with {Attributes=row.Attributes with {Reinforcement=0},Raw119=row.Raw119.SetItem(10,0)});
     public static bool OrdinaryNew(LocalItemAsset row)=>LocalItemTradeRules.InitialOrAbsent(row)&&OrdinaryCore(row);
+    // Sealed drops keep reinforcement, forge, enchantment or amplification. Those fields are not an unknown core.
+    public static bool MagicSealSource(LocalItemAsset row)
+        =>OrdinaryNew(row)||CraftedOrdinaryNew(row)||AmplifiedOrdinaryNew(row);
     // Allows legitimately traded items (e.g. TradeState.Completed >= 1, account-bound after first trade) to be opened/consumed.
     public static bool OrdinaryUsable(LocalItemAsset row)=>LocalItemTradeRules.IsValidState(row)&&OrdinaryCore(row);
     internal static bool OrdinaryCore(LocalItemAsset row)=>!LocalWeiyangAssetRules.IsWeiyang(row.Template)

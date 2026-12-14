@@ -182,6 +182,7 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
                 if(addedAny)_dungeonShops.Add((0,280));
             }
         }
+        if(isClient110)PrepareLostLandMaterialShops(supported);
         var cashCatalog=new LocalPvfCashShopCatalog(_resources);
         foreach(uint commodity in cashCatalog.Commodities)
         {
@@ -564,6 +565,68 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
                 _client110DynamicNpcOffers[key]=resolved;
         }
         return resolved;
+    }
+    private void PrepareLostLandMaterialShops(HashSet<uint> supported)
+    {
+        (uint Npc, uint Shop)[] shops = [(1051, 1005), (1054, 1006), (1052, 1007)];
+        int jobLimit = _resources.BudgetPolicy.MaxJobId + 1;
+        foreach(var (npc, shop) in shops)
+        {
+            if(_resources.TryResolve("itemshop", shop) is not {} shopPath)continue;
+            string script;
+            try{script=_resources.Text(shopPath);}
+            catch(InvalidDataException ex)
+            {
+                _npcProductGaps.Add(new(npc, shop, 0, shopPath, ex.Message));
+                continue;
+            }
+            if(!uint.TryParse(CommerceResourceTexts.Section(script, "NPC").Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out uint declared) || declared != npc)
+                continue;
+            var products = new HashSet<long>[jobLimit];
+            try
+            {
+                for(int job = 0; job < jobLimit; job++)
+                    products[job] = LocalPvfNpcShopCatalog.ParseProducts(script, job, isClient110: true);
+            }
+            catch(InvalidDataException ex)
+            {
+                _npcProductGaps.Add(new(npc, shop, 0, shopPath, ex.Message));
+                continue;
+            }
+            var purchases = new Dictionary<uint, LocalNpcOffer?>();
+            var purchaseTemplates = new Dictionary<uint, LocalItemTemplate>();
+            bool addedAny = false;
+            for(byte job = 0; job < jobLimit; job++)
+                foreach(long id in products[job])
+                {
+                    uint item = (uint)id;
+                    try
+                    {
+                        if(!purchases.TryGetValue(item, out var offer))
+                        {
+                            offer = ReadNpcPurchase(item, purchaseTemplates);
+                            foreach(var material in offer.Materials)
+                                if(_resources.TryResolve("equipment", material.TemplateId) is not null || _resources.TryResolve("stackable", material.TemplateId) is null)
+                                    throw new InvalidDataException("Dungeon shop purchase material is not stackable");
+                            purchases.Add(item, offer);
+                        }
+                        if(offer is null)continue;
+                        _dungeonNpc[(npc, shop, job, item)] = offer;
+                        supported.Add(item);
+                        foreach(var material in offer.Materials)supported.Add(material.TemplateId);
+                        addedAny = true;
+                    }
+                    catch(InvalidDataException ex)
+                    {
+                        if(!purchases.ContainsKey(item))
+                        {
+                            purchases.Add(item, null);
+                            _npcProductGaps.Add(new(npc, shop, item, shopPath, ex.Message));
+                        }
+                    }
+                }
+            if(addedAny)_dungeonShops.Add((npc, shop));
+        }
     }
     public void RequireDungeonShop(LocalCharacter character,LocalDungeonDefinition dungeon,LocalDungeonRoom room,uint npc,uint shop)
     {

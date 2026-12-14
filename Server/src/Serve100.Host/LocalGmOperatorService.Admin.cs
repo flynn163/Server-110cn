@@ -54,6 +54,8 @@ public sealed record LocalGmInspectItem(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? OptionSummary { get; init; }
+    public string Kind { get; init; } = "";
+    public uint StackLimit { get; init; }
 }
 
 public sealed record LocalGmInspectMailAttachment(
@@ -82,6 +84,10 @@ public sealed record LocalGmInspectMail(
     bool SafeDeletable,
     LocalGmInspectMailAttachment[] Attachments);
 
+public sealed record LocalGmInspectSpecialItem(
+    string InstanceId, uint TemplateId, string Kind, byte Location, ushort Slot, bool Locked,
+    long? ExpiresAt, ushort FirstSlot, ushort LastSlot, string? PetName, byte? PetLevel, byte? Satiety, uint? AvatarOption);
+
 public sealed record LocalGmCharacterInspection(
     string Account,
     ushort CharacterId,
@@ -106,7 +112,12 @@ public sealed record LocalGmCharacterInspection(
     LocalGmInspectItem[] Worn,
     LocalGmInspectItem[] BagItems,
     LocalGmInspectItem[] CargoItems,
-    LocalGmInspectMail[] Mails);
+    LocalGmInspectMail[] Mails)
+{
+    public string Revision { get; init; } = "";
+    public string AccountRevision { get; init; } = "";
+    public LocalGmInspectSpecialItem[] SpecialItems { get; init; } = [];
+}
 
 public sealed record LocalGmAdminReply(string Status, string? Reason = null)
 {
@@ -370,15 +381,17 @@ public sealed partial class LocalGmOperatorService
             row.Attributes.QualitySeed,
             row.Template.Kind == LocalItemKind.Stackable ? (byte)0 : SeedToPercent(row.Attributes.QualitySeed),
             row.Attributes.Binding,
-            row.Attributes.Locked,
-            row.Attributes.ExpiresAt)
+            row.Attributes.Locked || row.Attributes.UnlockAt is not null,
+            LocalFixedExpirationPolicy.EffectiveExpiry(row))
         {
+            Kind = row.Template.Kind.ToString(),
+            StackLimit = LocalItemRules.StackCapacity(row.Template),
             OptionSummary = BuildOptionSummary(row)
         };
 
         var worn = allItems.Where(x => x.Location == 3).OrderBy(x => x.Slot).Select(MapItem).ToArray();
-        var bag = allItems.Where(x => x.Location is 0 or 7 or 46 or 47).OrderBy(x => x.Location).ThenBy(x => x.Slot).Take(240).Select(MapItem).ToArray();
-        var cargo = allItems.Where(x => x.Location is 2 or 12 or 45).OrderBy(x => x.Location).ThenBy(x => x.Slot).Take(200).Select(MapItem).ToArray();
+        var bag = allItems.Where(x => x.Location is 0 or 7 or 46 or 47).OrderBy(x => x.Location).ThenBy(x => x.Slot).Select(MapItem).ToArray();
+        var cargo = allItems.Where(x => x.Location is 2 or 12 or 45 or LocalItemRules.ExtendedPersonalCargoLocation).OrderBy(x => x.Location).ThenBy(x => x.Slot).Select(MapItem).ToArray();
 
         var visibleMails = selected.Gameplay.Mailbox.Mails.Where(m => !m.Deleted).OrderByDescending(m => m.Created).ThenByDescending(m => m.MailId).ToArray();
         int unreadCount = LocalMailboxRules.Project(selected.Gameplay.Mailbox).Unread;
@@ -439,7 +452,21 @@ public sealed partial class LocalGmOperatorService
             worn,
             bag,
             cargo,
-            mails);
+            mails)
+        {
+            Revision = assets.Revision.ToString(CultureInfo.InvariantCulture),
+            AccountRevision = assets.AccountRevision.ToString(CultureInfo.InvariantCulture),
+            SpecialItems = selected.Gameplay.SpecialAssets.Items
+                .Where(x => x.Template.Kind is LocalSpecialItemKind.Avatar or LocalSpecialItemKind.Pet or LocalSpecialItemKind.PetArtifact)
+                .OrderBy(x => x.Location).ThenBy(x => x.Slot).Select(row =>
+                {
+                    var range = LocalSpecialAssetsRules.Bag(row.Template.Kind, selected.Gameplay.SpecialAssets.AvatarExpansion);
+                    return new LocalGmInspectSpecialItem(row.InstanceId.ToString("N"), row.Template.TemplateId,
+                        row.Template.Kind.ToString(), row.Location, row.Slot, row.Attributes.Locked || row.Attributes.UnlockAt is not null,
+                        LocalFixedExpirationPolicy.EffectiveExpiry(row), range.First, range.Last,
+                        row.Pet?.Name, row.Pet?.Level, row.Pet?.Satiety, row.Avatar?.Option);
+                }).ToArray()
+        };
         return new("Ok") { Inspection = inspection };
     }
 
@@ -447,8 +474,11 @@ public sealed partial class LocalGmOperatorService
     {
         if (request.Maintenance is not { } intent)
             return new("Rejected", "缺少维护命令参数");
+        if (intent.Kind == LocalGmMaintenanceKind.EditItem && !policy.OperatorAllAccounts)
+            return new("Forbidden", "物品编辑需要全账号运营权限");
         if (!policy.CanOperate(intent.Account))
             return new("Forbidden", "此账号未授权运营维护");
+        bool offlineEditAttempted = false;
         await maintenanceGate.WaitAsync(token);
         try
         {
@@ -460,6 +490,8 @@ public sealed partial class LocalGmOperatorService
                 .ToArray();
             if (owners.Length > 0)
             {
+                if (intent.Kind == LocalGmMaintenanceKind.EditItem)
+                    return new("Rejected", "请先让整个账号退出游戏，再刷新角色信息") { OperationId = intent.OperationId };
                 var session = owners[0];
                 var acc = session.Snapshot.Get<LocalAccountSnapshot>()!;
                 var beforePremium = acc.Premium;
@@ -535,6 +567,7 @@ public sealed partial class LocalGmOperatorService
 
             if (offlineStore is null)
                 return new("Rejected", "离线维护存储未启用") { OperationId = intent.OperationId };
+            offlineEditAttempted = intent.Kind == LocalGmMaintenanceKind.EditItem;
             var offline = await offlineStore.ExecuteMaintenanceAsync(intent, token);
             if (offline.Status == LocalGmOfflineGrantStatus.Busy)
                 return new("Rejected", "账号刚上线，请重试原操作") { OperationId = intent.OperationId };
@@ -554,7 +587,9 @@ public sealed partial class LocalGmOperatorService
         }
         catch (Exception error) when (error is InvalidDataException or JsonException or OverflowException)
         {
-            return new("Rejected", error.Message) { OperationId = intent.OperationId };
+            // Offline validation failures return Rejected from the store. A thrown readback
+            // exception may follow COMMIT, so the operator must reconcile the original ID.
+            return new(offlineEditAttempted ? "Unconfirmed" : "Rejected", error.Message) { OperationId = intent.OperationId };
         }
         finally { maintenanceGate.Release(); }
     }

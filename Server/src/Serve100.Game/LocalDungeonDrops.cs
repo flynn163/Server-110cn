@@ -420,12 +420,28 @@ internal sealed class LocalWeiyangDungeonPickupExecutor(ILocalAssetsStore store,
                 assets=await store.ReadAssetsAsync(account,assets?.BelongsTo(account)==true?assets:null,token);
             token.ThrowIfCancellationRequested();
             LocalAssetsRules.Validate(assets,account);
-            ushort actor=checked((ushort)(pickup.ObjectKey>>16));
-            var originRoom=LocalDungeonDropRules.ResolveGroundRoom(run,actor);
-            var source=LocalDungeonDropRules.ReadCommittedGroundOrigin(account,assets,run,originRoom,actor);
+            LocalDungeonDropRules.GroundOrigin source;
+            LocalDungeonGroundDrop? drop;
+            LocalDungeonRoom originRoom;
+            if(run.GroundDrops.TryGetValue(pickup.ObjectKey,out var boxDrop)&&LocalLostLandObjectDrops.IsBoxDrop(boxDrop))
+            {
+                if(boxDrop.RoomX!=room.X||boxDrop.RoomY!=room.Y)
+                    return Reject("The object is not a reward of this room's committed ground source");
+                if(run.Definition?.LostLandDropHash is not {Length:64} boxHash||!boxHash.All(Uri.IsHexDigit))
+                    return Reject("The ground reward lacks frozen rule provenance");
+                originRoom=room;
+                source=new([boxDrop],boxHash,new(boxDrop.DeathKey,"lostland-box","planned",assets.Revision));
+                drop=boxDrop;
+            }
+            else
+            {
+                ushort actor=checked((ushort)(pickup.ObjectKey>>16));
+                originRoom=LocalDungeonDropRules.ResolveGroundRoom(run,actor);
+                source=LocalDungeonDropRules.ReadCommittedGroundOrigin(account,assets,run,originRoom,actor);
+                drop=source.Drops.SingleOrDefault(row=>row.ObjectKey==pickup.ObjectKey);
+            }
             if(source.DropRuleHash is not {Length:64} || !source.DropRuleHash.All(Uri.IsHexDigit))
                 return Reject("The ground reward lacks frozen rule provenance");
-            var drop=source.Drops.SingleOrDefault(row=>row.ObjectKey==pickup.ObjectKey);
             if(drop is null)return Reject("The object is not a reward of this room's committed ground source");
             // Both source readers validate their actual permanent receipt and
             // quest-grant proof. Such prior grants do not consume ground loot;

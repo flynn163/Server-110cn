@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Text;
+using System.Text.Json;
 using Serve100.Game;
 using Serve100.Host;
 
@@ -12,6 +13,7 @@ internal static class GmWebAdminTests
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
         yield return ("GM advanced mail supports gold-only, crafted weapon with top quality/amp and rejects invalid craft", AdvancedMail);
+        yield return ("GM offline item editor validates revisions and edits stacks, craft, cargo, avatar and pet data", EditItems);
         yield return ("GM maintenance supports wallet delta, fatigue restore, account contracts and safe/force mail cleanup", MaintenanceRules);
         yield return ("GM catalog infers weapon subtypes, filters placeholders and remains v1 cache compatible", CatalogEnhancements);
         yield return ("GM audit log persists JSONL entries, filters with pagination and exports UTF-8 BOM CSV", AuditLog);
@@ -62,6 +64,105 @@ internal static class GmWebAdminTests
             Characters = [committedChar]
         };
         return (committedAccount, committedAssets);
+    }
+
+    private static Task EditItems()
+    {
+        var (account, assets) = SyntheticOfflineState();
+        var now = DateTimeOffset.FromUnixTimeSeconds(1_760_000_000);
+        var avatar = SpecialAssetsTests.Asset(LocalSpecialItemKind.Avatar, 3);
+        var pet = SpecialAssetsTests.Asset(LocalSpecialItemKind.Pet, id: 101);
+        var artifact = SpecialAssetsTests.Asset(LocalSpecialItemKind.PetArtifact, id: 102);
+        var ch = account.Selected!;
+        ch = ch with { Gameplay = ch.Gameplay with { SpecialAssets = new([avatar, pet, artifact]) } };
+        account = account with { Selected = ch, Characters = [ch] };
+        var core = new byte[119].ToImmutableArray();
+        var material = new LocalItemAsset(Guid.NewGuid(),
+            new(10003, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, SyntheticHash),
+            5, 0, 65, new(0, 0), core, []);
+        var cargo = material with { InstanceId = Guid.NewGuid(), Location = 2, Slot = 0 };
+        var weapon = new LocalItemAsset(Guid.NewGuid(),
+            new(10001, LocalItemKind.Weapon, 9, 64, 12, 1, 35, 100, ushort.MaxValue, SyntheticHash),
+            1, 0, 9, new(12345, 22, Enchantment: 750), core.SetItem(42, 7), [1, 2, 3]);
+        var shared = cargo with { InstanceId = Guid.NewGuid(), Location = 12 };
+        assets = LocalItemRules.WithItems(assets, [material, cargo, weapon, shared]) with
+        {
+            AccountCargoCapacity = 8, AccountRevision = 9_007_199_254_740_993
+        };
+        account = account with { AssetRevision = assets.AccountRevision };
+        var edit = new LocalGmItemEdit(material.InstanceId, material.Template.TemplateId, 0, 65,
+            assets.Revision.ToString(), assets.AccountRevision.ToString(), "Count", Count: 6);
+        var command = new LocalGmMaintenanceCommand(account.Account, ch.Id, LocalGmMaintenanceKind.EditItem,
+            Guid.NewGuid(), "测试离线物品维护") { ItemEdit = edit };
+        LocalGmOfflineGrantPlan Plan(LocalGmItemEdit input)
+            => LocalGmMaintenanceRules.Plan(account, assets, command with { ItemEdit = input }, now);
+        var request = new GmWebMaintenanceRequest(ch.Id, "EditItem", command.OperationId, "test", ItemEdit: edit);
+        var json = JsonSerializer.Serialize(request, JsonSerializerOptions.Web);
+        Check.Equal(edit, JsonSerializer.Deserialize<GmWebMaintenanceRequest>(json, JsonSerializerOptions.Web)!.ItemEdit!);
+        Check.Throws<JsonException>(() => JsonSerializer.Deserialize<GmWebMaintenanceRequest>(
+            json.Replace("\"location\":0,", ""), JsonSerializerOptions.Web));
+        var count = Plan(edit);
+        Check.Equal(6u, count.Assets.Items.Single(i => i.InstanceId == material.InstanceId).Count);
+        LocalAssetsRules.ValidateGameplayPlan(account, assets, count.Character, count.Assets);
+        var (_, committed) = CommitPlan(account, count);
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.Receipt(committed, command));
+        var countKey = LocalGmMaintenanceRules.ReceiptKey(command.OperationId);
+        committed = committed with { Receipts = committed.Receipts.SetItem(countKey, committed.Receipts[countKey] with
+            { Grants = LocalAssetMutations.Granted(assets, count.Assets) }) };
+        Check.True(LocalGmMaintenanceRules.Receipt(committed, command) is not null);
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.Receipt(committed,
+            command with { ItemEdit = edit with { Count = 7 } }));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.ValidateIntent(command with { CoinDelta = 1 }));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.ValidateIntent(command with { Kind = LocalGmMaintenanceKind.RestoreFatigue }));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.Plan(account with { Phase = LocalEntryPhase.TownReady }, assets, command, now));
+        Check.Throws<InvalidDataException>(() => LocalGmMaintenanceRules.Plan(account,
+            assets with { Items = assets.Items.Replace(material, material with { Attributes = material.Attributes with { Locked = true } }) },
+            command, now));
+        foreach (var invalid in new[] { edit with { Count = 0 }, edit with { Count = 1001 }, edit with { Count = 5 },
+            edit with { InstanceId = cargo.InstanceId }, edit with { TemplateId = 10001 }, edit with { Slot = 66 },
+            edit with { Revision = "500" }, edit with { AccountRevision = "500" }, edit with { Forge = 1 } })
+            Check.Throws<InvalidDataException>(() => Plan(invalid));
+
+        var move = edit with { InstanceId = cargo.InstanceId, Location = 2, Slot = 0, Action = "Move", Count = null, DestinationSlot = 1 };
+        var moved = Plan(move);
+        Check.True(LocalItemRules.Same(cargo with { Slot = 1 }, moved.Assets.Items.Single(i => i.InstanceId == cargo.InstanceId)));
+        LocalAssetsRules.ValidateGameplayPlan(account, assets, moved.Character, moved.Assets);
+        Check.Throws<InvalidDataException>(() => Plan(move with { DestinationSlot = assets.PersonalCargoCapacity }));
+        var sharedMove = Plan(move with { InstanceId = shared.InstanceId, Location = 12 });
+        Check.True(!LocalItemRules.SameSharedAssets(assets, sharedMove.Assets));
+        LocalAssetsRules.ValidateGameplayPlan(account, assets, sharedMove.Character, sharedMove.Assets);
+        Check.Throws<InvalidDataException>(() => Plan(edit with { Action = "Move", Count = null, DestinationSlot = 9 }));
+        var craft = edit with { InstanceId = weapon.InstanceId, TemplateId = weapon.Template.TemplateId, Slot = 9,
+            Action = "Craft", Count = null, Reinforcement = 15, Forge = 8, AmplificationType = 3, AmplificationValue = 513 };
+        var plan = Plan(craft);
+        var crafted = LocalItemRules.FromWeapon(plan.Assets.Weapons.Single());
+        Check.True(LocalItemRules.Same(weapon with
+        {
+            Attributes = weapon.Attributes with { Reinforcement = 15, Forge = 8, AmplificationType = 3, AmplificationValue = 513 },
+            Raw119 = weapon.Raw119.SetItem(10, 15).SetItem(0x57, 8).SetItem(19, 3).SetItem(20, 1).SetItem(21, 2)
+        }, crafted));
+        // An ordinary gameplay request must still reject edits without the offline GM proof.
+        Check.Throws<InvalidDataException>(() => LocalAssetsRules.ValidateGameplayPlan(account, assets, ch, plan.Assets));
+        foreach (var invalid in new[] { craft with { Forge = 9 }, craft with { Reinforcement = 32 },
+            craft with { AmplificationType = 0 }, craft with { AmplificationValue = 0 }, craft with { Forge = null } })
+            Check.Throws<InvalidDataException>(() => Plan(invalid));
+
+        var style = move with { InstanceId = avatar.InstanceId, TemplateId = avatar.Template.TemplateId,
+            Location = avatar.Location, Slot = avatar.Slot, DestinationSlot = 4 };
+        var changed = Plan(style);
+        LocalAssetsRules.ValidateGameplayPlan(account, assets, changed.Character, changed.Assets);
+        Check.Equal(avatar with { Slot = 4 }, changed.Character.Gameplay.SpecialAssets.Items[0]);
+        Check.Throws<InvalidDataException>(() => Plan(style with { DestinationSlot = 120 }));
+        var feed = style with { InstanceId = pet.InstanceId, TemplateId = pet.Template.TemplateId, Location = pet.Location,
+            Slot = pet.Slot, Action = "Satiety", DestinationSlot = null, Satiety = 99 };
+        var fed = Plan(feed);
+        Check.Equal(pet with { Pet = pet.Pet! with { Satiety = 99, SatietyMicros = 0 } }, fed.Character.Gameplay.SpecialAssets.Items[1]);
+        Check.Throws<InvalidDataException>(() => LocalAssetsRules.ValidateGameplayPlan(account, assets, fed.Character, fed.Assets));
+        Check.Throws<InvalidDataException>(() => Plan(feed with { Satiety = 101 }));
+        Check.Throws<InvalidDataException>(() => Plan(feed with { Action = "Move", Satiety = null, DestinationSlot = artifact.Slot }));
+        Check.Equal(artifact with { Slot = 161 }, Plan(move with { InstanceId = artifact.InstanceId, TemplateId = artifact.Template.TemplateId,
+            Location = artifact.Location, Slot = artifact.Slot, DestinationSlot = 161 }).Character.Gameplay.SpecialAssets.Items[2]);
+        return Task.CompletedTask;
     }
 
     private static Task AdvancedMail()

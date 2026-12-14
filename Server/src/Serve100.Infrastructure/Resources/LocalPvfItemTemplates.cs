@@ -8,7 +8,7 @@ namespace Serve100.Infrastructure.Resources;
 public readonly record struct LocalItemRequirementToken(byte Type,int Value,string? Text=null);
 
 /// <summary>Only ordinary typed instances with confirmed container/core semantics. Get never loads PVF.</summary>
-public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalMagicSealCatalog, ILocalPotionCatalog, ILocalInventoryDiscardCatalog, ILocalExperienceItemCatalog, ILocalFatigueItemCatalog, ILocalLevelTicketCatalog
+public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalMagicSealCatalog, ILocalPotionCatalog, ILocalInventoryDiscardCatalog, ILocalExperienceItemCatalog, ILocalFatigueItemCatalog, ILocalLevelTicketCatalog, ILocalRidingPotionCatalog
 {
     // Preparation visits many item definitions. Keep these new grammar checks out of
     // Regex's small shared cache so they do not evict the ordinary item parser's patterns.

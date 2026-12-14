@@ -181,8 +181,10 @@ public static class LocalNpcPurchaseRules
             return catalog.ResolveNpc(proof.TownScene?.TownCharacter(account)??account.Selected!,request.Npc,request.Shop,request.Template);
         }
         if(proof.TownScene is not null)throw new InvalidDataException("Dungeon purchase cannot also use a town merchant");
-        var room=LocalDungeonCommerceRules.CurrentRoom(account,proof.Dungeon)
-            ??throw new InvalidDataException("NPC purchase dungeon is not cleared and ready");
+        var room=LocalDungeonCommerceRules.CurrentRoom(account,proof.Dungeon);
+        if(room is null && LocalDungeonCommerceRules.IsLostLandMaterialShop(request.Npc, request.Shop))
+            room=LocalDungeonCommerceRules.PlacedShopRoom(account, proof.Dungeon, null, request.Npc);
+        if(room is null)throw new InvalidDataException("NPC purchase dungeon is not cleared and ready");
         return catalog.ResolveDungeonNpc(account.Selected!,proof.Dungeon.Definition!,room,request.Npc,request.Shop,request.Template);
     }
 

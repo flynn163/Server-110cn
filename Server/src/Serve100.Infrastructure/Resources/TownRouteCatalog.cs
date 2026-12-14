@@ -78,7 +78,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         ImmutableArray<TownProtocolNote> ProtocolNotes, ImmutableArray<InactiveActivityNpcNote> InactiveActivityNpcs,
         ImmutableArray<SeriaWarpCatalog.Warp> Warps, ImmutableArray<SeriaWarpCatalog.Warp> SpecialDungeonGuideWarps,
         ImmutableArray<NpcWarp> NpcWarps, TransportMenus Menus, ImmutableArray<NpcMove> NpcMoves,
-        TownCommerceVisibility? NpcVisibility);
+        TownCommerceVisibility? NpcVisibility, DumplingHouse? DumplingHouse);
     private sealed class Gaps
     {
         private readonly HashSet<(ushort, ushort, string, string)> _seen = [];
@@ -203,12 +203,19 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
             string xui = resources.ReadText(SeriaWarpCatalog.ResourcePath, scriptBudget);
             AddProbe(SeriaWarpCatalog.ResourcePath);
             var npcs=new Dictionary<uint,string>();
-            if(definitions.Any(d=>d.Town==82))
+            bool hasEpisode=definitions.Any(d=>d.Town==82);
+            bool hasDumplingHouse=isClient110 && definitions.Any(d=>d.Town==127);
+            if(hasEpisode || hasDumplingHouse)
             {
                 var npcIndex=resources.ReadIndex("npc",listBudget);AddProbe(npcIndex.SourcePath);
-                foreach(uint npc in new uint[]{352,100000338})
-                    if(npcIndex.Entries.TryGetValue(npc,out string? path))
-                    {npcs[npc]=resources.ReadText(path,scriptBudget);AddProbe(path);}
+                if(hasEpisode)
+                    foreach(uint npc in new uint[]{352,100000338})
+                        if(npcIndex.Entries.TryGetValue(npc,out string? path))
+                        {npcs[npc]=resources.ReadText(path,scriptBudget);AddProbe(path);}
+                if(hasDumplingHouse)
+                    foreach(uint npc in new uint[]{500000035,500000036})
+                        if(npcIndex.Entries.TryGetValue(npc,out string? path) && TryReadProviderText(path) is {} text)
+                        {npcs[npc]=text;AddProbe(path);}
             }
             string? ReadMenu(string path)
             {
@@ -409,11 +416,12 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         var npcWarps=ReadNpcWarps(readable,maps,npcDefinitions,gaps);
         var menus=ReadTransportMenus(dock,board,gaps,isClient110);
         var (npcMoves,npcVisibility,inactiveNpcs)=ReadNpcMoves(readable,maps,npcDefinitions,resources,probes,gaps);
+        var dumplingHouse=isClient110 ? ReadDumplingHouse(readable,maps,npcDefinitions,readMap) : null;
         return new(readable, maps.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase), phases.ToImmutableDictionary(),
             roomStreets, room.Gate, towns.Count, declared.Count, declaredRoutes, probes.ToImmutableArray(), gaps.Freeze(),
             metadataNotes.ToImmutableArray(), gaps.FreezeProtocolNotes(), inactiveNpcs, warps,
             isClient110 ? ReadSpecialDungeonGuideWarps(dungeonGuide, textBudget) : [],
-            npcWarps,menus,npcMoves,npcVisibility);
+            npcWarps,menus,npcMoves,npcVisibility,dumplingHouse);
     }
 
     private static ImmutableArray<PhaseRule> ReadPhases(string text, AreaKey key, string path, Gaps gaps)
@@ -680,6 +688,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
     public bool AllowsTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint to) => ResolveTransition(character, from, to) is not null;
     public LocalTownPoint? ResolveTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint requested) =>
         Transition(Current(), from, requested, character.Level, character, RelaxedClient110QuestGates);
+    public LocalTownPoint? ResolveTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint requested, LocalSceneTransition? previous) =>
+        Transition(Current(), from, requested, character.Level, character, RelaxedClient110QuestGates, previous);
     public bool AllowsSeriaWarp(LocalCharacter character, LocalTownPoint from, LocalTownPoint to, byte kind)
     {
         var snapshot = Current();
@@ -757,7 +767,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         return ids.Order().ToImmutableArray();
     }
     private static bool IsReturnDistrict(AreaKey key) => key != Home && key != TeachingRoomReturn && key != MarriageRoom;
-    public bool RecordsRoomReturnFrom(ushort town, ushort area) => IsReturnDistrict(new(town, area));
+    public bool RecordsRoomReturnFrom(ushort town, ushort area) => IsReturnDistrict(new(town, area))
+        && !(town==127 && area==0 && Current().DumplingHouse is not null);
     private static bool Position(Snapshot snapshot, AreaKey key, byte level, ushort x, ushort y, LocalCharacter? character, bool relaxedQuestGates = false) =>
         x <= short.MaxValue && y <= short.MaxValue && snapshot.Areas.TryGetValue(key, out var area)
         && (area.Permission.Allows(level, character, relaxedQuestGates)
@@ -777,7 +788,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         && !area.Permission.Except.IsEmpty
         && (area.Permission with { Except = [] }).Allows(level, character, relaxedQuestGates)
         && EffectiveMaps(snapshot, area, character).All(path => snapshot.Maps.ContainsKey(path));
-    private static LocalTownPoint? Transition(Snapshot snapshot, LocalTownPoint from, LocalTownPoint to, byte level, LocalCharacter? character, bool relaxedQuestGates = false)
+    private static LocalTownPoint? Transition(Snapshot snapshot, LocalTownPoint from, LocalTownPoint to, byte level, LocalCharacter? character,
+        bool relaxedQuestGates = false, LocalSceneTransition? previous = null)
     {
         var source = new AreaKey(from.Town, from.Area); var target = new AreaKey(to.Town, to.Area);
         bool sourceOk = Position(snapshot, source, level, from.X, from.Y, character, relaxedQuestGates)
@@ -793,6 +805,16 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
             return Position(snapshot, Home, level, homeTarget.X, homeTarget.Y, character, relaxedQuestGates) ? homeTarget : null;
         }
         if (!Position(snapshot, target, level, to.X, to.Y, character, relaxedQuestGates)) return null;
+        if (snapshot.DumplingHouse is {} venue && source == new AreaKey(127, 0) && target == Home && to.Direction == 5)
+        {
+            // back_bt can restore the inn arrival XY rather than the position saved at NPC interaction.
+            if (character is not null && character.Town == from.Town && character.Area == from.Area
+                && venue.HomeFloor.Any(r => r.Contains(to.X, to.Y) && r.Allows(level, character))) return to;
+            if (to == snapshot.RoomPoint || previous is { RoomReturn: false, TransitionKind: 0, TargetNpcId: 500000036,
+                NativeNpc: false, From: { Town: 38, Area: 1 }, To: { Town: 127, Area: 0 } }
+                && previous.CharacterId == character?.Id && previous.From.X == to.X && previous.From.Y == to.Y)
+                return to;
+        }
         if (source == target)
         {
             // 110CN 多阶段城镇（如 166/1、182/1、140/2、139/0）切阶段或退图后会发同区 C36 刷新坐标。

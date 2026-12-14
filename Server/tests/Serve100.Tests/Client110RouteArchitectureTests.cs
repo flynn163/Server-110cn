@@ -58,6 +58,20 @@ public static class Client110RouteArchitectureTests
             replies.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
             return ValueTask.CompletedTask;
         }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+        // A shared event handler must still dispatch 4163 before the generic 680/681 paths.
+        foreach (ushort opcode in new ushort[] { 680, 681 })
+        {
+            Check.True(registry.TryGet(RouteTableBuilder.GameKey(opcode), out var handler));
+            var request = new PacketWriter(8).I32(Client110DumplingHouseState.EventId).I32(1).Bytes();
+            var result = await handler.HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer,
+                1, opcode, 10, false, request, []), context, CancellationToken.None);
+            Check.Equal("Client110DumplingHouseRejected", result.Outcome);
+            var reply = replies.Single();
+            Check.Equal(((byte)1, opcode, (ushort)10), (reply.Class, reply.Opcode, reply.Sequence));
+            Check.Equal(opcode == 680 ? 7 : 47, reply.Body.Length);
+            Check.Equal((byte)0, reply.Body[0]);
+            replies.Clear();
+        }
         // C1723 used to be listed as missing in the protocol index despite
         // reaching the adventure challenge owner through the 110CN entry route.
         Check.True(registry.TryGet(RouteTableBuilder.GameKey(LocalAdventurePackets.SelectChallenge), out var selectChallenge));
@@ -499,6 +513,10 @@ public static class Client110RouteArchitectureTests
     {
         public object? GetService(Type serviceType)
         {
+            if (serviceType == typeof(Client110FestivalCatalog))
+                return Client110FestivalCatalog.LoadFromDirectory(Path.Combine(Program.Root, "Data", "110CN"));
+            if (serviceType == typeof(IClient110DumplingHouseStore))
+                return new Client110DumplingHouseHostTests.NoActivityStore();
             if (serviceType == typeof(LocalEntryModule)) return entry;
             if (serviceType == typeof(ILocalQuestCatalog)) return quests;
             if (serviceType == typeof(LocalRaidRecruitDelivery)) return raidDelivery;

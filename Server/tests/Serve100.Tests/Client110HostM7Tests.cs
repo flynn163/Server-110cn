@@ -497,6 +497,8 @@ public static class Client110HostM7Tests
                 n108.Body.AsSpan(paramOffset + 1 + Client110FestivalItemsPackets.EventParamEntryBytes)));
         Check.Equal((ushort)expectedEvents.Length, BinaryPrimitives.ReadUInt16LittleEndian(n108.Body));
         Check.Equal(Client110FestivalItemsPackets.FestivalLotteryEventId, BinaryPrimitives.ReadUInt16LittleEndian(n108.Body.AsSpan(2)));
+        Check.Equal(1, Enumerable.Range(0, expectedEvents.Length).Count(index =>
+            BinaryPrimitives.ReadUInt16LittleEndian(n108.Body.AsSpan(2 + 15 * index)) == Client110DumplingHouseState.EventId));
 
         var n1018List = harness.Sent.Where(p => p.Class == 0 && p.Opcode == Client110FestivalItemsPackets.CollectBoxNoticeOpcode).ToArray();
         Check.Equal(catalog.CollectBoxIds.Length, n1018List.Length);

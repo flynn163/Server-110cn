@@ -271,6 +271,13 @@ public sealed class TcpServer : IAsyncDisposable
                     running.Task=RunConnectionAsync(running);
                 }
                 catch(Exception ex) when(_stop.IsCancellationRequested && ex is OperationCanceledException or SocketException or ObjectDisposedException) {break;}
+                catch(SocketException ex) when(socket==null && connection==null && session==null && !ownsSlot && IsBenignAcceptReset(ex))
+                {
+                    // Windows surfaces a peer RST already in the accept queue as the next AcceptAsync
+                    // error. The gateway readiness probe connects and closes immediately; that must not
+                    // cancel every listener while the sockets remain bound.
+                    _log.LogDebug(ex,"AcceptResetIgnored {Transport}",kind);
+                }
                 catch(Exception ex)
                 {
                     if(socket==null && connection==null && session==null && !ownsSlot)throw; // Listener failure, not one rejected admission.
@@ -295,6 +302,8 @@ public sealed class TcpServer : IAsyncDisposable
         catch(Exception ex) when (_stop.IsCancellationRequested && ex is OperationCanceledException or SocketException or ObjectDisposedException) { }
         catch(Exception ex) { _stop.Cancel();_log.LogError(ex,"ListenerFailed {Transport}",kind);throw; }
     }
+    private static bool IsBenignAcceptReset(SocketException error)
+        =>error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted;
     private async Task RunConnectionAsync(Connection c)
     {
         Exception? failure=null;

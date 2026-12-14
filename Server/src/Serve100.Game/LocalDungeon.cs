@@ -44,6 +44,8 @@ public sealed record LocalDungeonRoom(byte X, byte Y, uint MapId, ImmutableArray
     public ImmutableArray<LocalDungeonRoom> ExtraCinematicLayers { get; init; }=[];
     public ImmutableHashSet<uint> MapAliases { get; init; }=ImmutableHashSet<uint>.Empty;
     public ImmutableArray<uint> PassiveObjectCodes { get; init; }=[];
+    // 遗忘之地宝箱：同一模板在本房只登记一次，打开时按这些表序号各抽一次。
+    public ImmutableArray<LocalLostLandObjectDrop> LostLandObjectDrops { get; init; }=[];
     public ImmutableHashSet<uint> NpcTemplates { get; init; }=ImmutableHashSet<uint>.Empty;
     public ImmutableArray<LocalDungeonCompanion> Companions { get; init; }=[];
 }
@@ -134,6 +136,9 @@ public sealed record LocalDungeonDefinition(uint Id, byte MinimumLevel, byte Maz
     public bool IndividualMapMovement {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool Client110RelaxedStory {get;init;}
+    // 仅副本 4000。[special passive object item] 的权重以 10000 为分母，不足部分为空。
+    public ImmutableArray<LocalLostLandItemTable> LostLandItemTables {get;init;}=[];
+    public string LostLandDropHash {get;init;}="";
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public LocalOperationHopeLayout? OperationHope {get;init;}
     // Ordinary fallback mazes (no accepted quest branch) may be entered at any
@@ -263,6 +268,7 @@ public sealed record LocalDungeonState(Guid Owner, long Epoch, ushort CharacterI
     public ImmutableDictionary<ushort,LocalDungeonPendingCleanup> PendingBossCleanup {get;init;}=ImmutableDictionary<ushort,LocalDungeonPendingCleanup>.Empty;
     public ImmutableHashSet<(byte X,byte Y,uint Code)> DeadPassiveObjects { get; init; }=ImmutableHashSet<(byte,byte,uint)>.Empty;
     public ImmutableDictionary<uint,LocalDungeonGroundDrop> GroundDrops { get; init; }=ImmutableDictionary<uint,LocalDungeonGroundDrop>.Empty;
+    public ImmutableHashSet<(byte X,byte Y)> LostLandBoxesPlanned { get; init; }=ImmutableHashSet<(byte,byte)>.Empty;
     public int NextGroundSlot { get; init; }=1;
     public ImmutableHashSet<(byte X,byte Y)> ClearedRooms { get; init; }=ImmutableHashSet<(byte,byte)>.Empty;
     public bool DungeonCleared { get; init; }
@@ -916,7 +922,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
     ILocalWatcherEquipmentCatalog? watcherEquipment=null,LocalDungeonPlanningIdentity? planningIdentity=null,
     ILocalGuildDungeonStore? guildStore=null,ILocalGuildDungeonCatalog? guildCatalog=null,ILocalCollectBoxes? collectBoxes=null,
     Func<LocalAccountSnapshot,LocalCharacter,LocalAssetsSnapshot?,uint>? client110Fame=null,
-    bool disableOrdinaryCheckpoints=false) : ICommandExecutor
+    bool disableOrdinaryCheckpoints=false,Func<uint,LocalItemTemplate?>? itemTemplates=null) : ICommandExecutor
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
     {
@@ -964,6 +970,13 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 }
                 foreach(var drop in restored.GroundDrops.Values)
                 {
+                    if(LocalLostLandObjectDrops.IsBoxDrop(drop))
+                    {
+                        if(stock.Receipts.ContainsKey(LocalDungeonDropRules.PickupKey(restored,
+                            restored.Definition!.Rooms.Prepend(restored.Definition.Start).First(r=>r.X==drop.RoomX&&r.Y==drop.RoomY),drop.ObjectKey)))
+                            throw new InvalidDataException("Recovered ground item differs from its unconsumed committed reward");
+                        continue;
+                    }
                     var source=LocalDungeonStoryLayers.CombatRooms(restored.Definition!)
                         .FirstOrDefault(r=>r.X==drop.RoomX&&r.Y==drop.RoomY&&LocalDungeonDropRules.ContainsGroundActor(restored,r,drop.MonsterActor))
                         ??restored.Definition!.Rooms.Prepend(restored.Definition.Start).First(r=>r.X==drop.RoomX&&r.Y==drop.RoomY);
@@ -971,6 +984,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     if(!origin.Drops.Contains(drop)||stock.Receipts.ContainsKey(LocalDungeonDropRules.PickupKey(restored,source,drop.ObjectKey)))
                         throw new InvalidDataException("Recovered ground item differs from its unconsumed committed reward");
                 }
+                restored=LocalLostLandObjectDrops.SealRoom(restored,restored.Room??restored.Definition!.Start,account.Selected!.Id,itemTemplates);
                 return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.EntryResumed,account,restored,true)
                     {Assets=stock,ActorSpace=allocation.Next});
             }
@@ -1580,6 +1594,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         }
                         catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     }
+                    started=LocalLostLandObjectDrops.SealRoom(started,started.Room??definition.Start,character.Id,itemTemplates);
                     next=LocalDungeonCheckpoint.Capture(next,started);
                     IPreparedLocalAssetsWrite write;
                     try
@@ -1593,6 +1608,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     catch(InvalidDataException error){write.Dispose();return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     catch{write.Dispose();throw;}
                 }
+                started=LocalLostLandObjectDrops.SealRoom(started,started.Room??definition.Start,character.Id,itemTemplates);
                 return Result(LocalDungeonStatus.EntryStarted,started,true,actorSpace:allocation.Next);
             case LocalDungeonMoveCommand move:
                 if(!current||!loading||run.Death is not null&&(!move.PartyFollower||assetsStore is null
@@ -1806,6 +1822,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     moveCost=hopeLayout.MoveCost(room,destination);
                     changed=changed with {Definition=LocalOperationHopeLayout.EnterRoom(moveDefinition,destination)};
                 }
+                changed=LocalLostLandObjectDrops.SealRoom(changed,destination,character.Id,itemTemplates);
                 if(!bakalAfterMoveMap&&assetsStore is not null&&(storyAutoClearMove||LocalDungeonCheckpoint.Supports(changed)||moveCost!=0&&!run.Visited.Contains((destination.X,destination.Y))))
                 {
                     var assets=context.Snapshot.Get<LocalAssetsSnapshot>();

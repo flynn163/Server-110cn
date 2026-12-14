@@ -19,7 +19,8 @@ public sealed record GmWebMaintenanceRequest(
     int ContractDays = 0,
     string[]? MailIds = null,
     bool ForceDelete = false,
-    string? Reason = null);
+    string? Reason = null,
+    LocalGmItemEdit? ItemEdit = null);
 
 public sealed record GmWebNoticeRequest(string Text, ushort CharacterId = 0);
 public sealed record GmWebKickRequest(ushort CharacterId = 0, string? Account = null);
@@ -28,7 +29,7 @@ public static partial class GmWebCommand
 {
     private static void MapAdmin(WebApplication app, string root, MySqlCharacterDirectory? directory,
         MySqlRuntimeConfiguration? storage, GmWebCatalog catalog, string? creditSource, string pvfHash,
-        LocalGmPolicy policy, SemaphoreSlim grants, GmWebAuditLog audit)
+        LocalGmPolicy policy, SemaphoreSlim grants, GmWebAuditLog audit, bool client110 = false)
     {
         app.MapGet("/api/s9a1/categories", () =>
         {
@@ -80,7 +81,7 @@ public static partial class GmWebCommand
                 var meta = catalog.Ready ? catalog.FindById(item.TemplateId) : null;
                 return new
                 {
-                    item.InstanceId, item.TemplateId,
+                    item.InstanceId, item.TemplateId, item.Kind, item.StackLimit,
                     name = meta?.Name ?? $"#{item.TemplateId}",
                     rarity = meta?.Rarity ?? 0,
                     tag = meta?.Tag ?? "",
@@ -114,7 +115,14 @@ public static partial class GmWebCommand
                 data.Online, data.Scene, data.Cera, data.Gold, data.AccountCargoGold, data.Coin,
                 data.Fatigue, data.FatigueLimit,
                 data.ConquerorExpiresAt, data.SkillMasterExpiresAt, data.CrystalExpiresAt, data.GrowthExpiresAt,
-                data.VisibleMailCount, data.UnreadMailCount,
+                data.VisibleMailCount, data.UnreadMailCount, data.Revision, data.AccountRevision,
+                specialItems = data.SpecialItems.Select(item => new
+                {
+                    item.InstanceId, item.TemplateId, item.Kind, item.Location, item.Slot,
+                    name = (catalog.Ready ? catalog.FindById(item.TemplateId)?.Name : null) ?? $"#{item.TemplateId}",
+                    item.Locked, item.ExpiresAt, item.FirstSlot, item.LastSlot,
+                    item.PetName, item.PetLevel, item.Satiety, item.AvatarOption
+                }).ToArray(),
                 worn = data.Worn.Select(EnrichItem).ToArray(),
                 bagItems = data.BagItems.Select(EnrichItem).ToArray(),
                 cargoItems = data.CargoItems.Select(EnrichItem).ToArray(),
@@ -129,6 +137,10 @@ public static partial class GmWebCommand
             if (!Enum.TryParse<LocalGmMaintenanceKind>(request.Kind, ignoreCase: true, out var kind) || !Enum.IsDefined(kind))
                 return Results.Json(new { error = "未知维护操作类型", status = "Rejected" }, statusCode: 400);
             if (storage is null || directory is null) return DatabaseUnavailable();
+            if (kind == LocalGmMaintenanceKind.EditItem && (!client110 || !policy.OperatorAllAccounts))
+                return Results.Json(new { error = "物品编辑仅限 110CN 全账号运营模式", status = "Forbidden" }, statusCode: 403);
+            if (kind == LocalGmMaintenanceKind.EditItem && request.MailIds is not null)
+                return Results.Json(new { error = "物品编辑不能包含邮件编号", status = "Rejected" }, statusCode: 400);
             if (request.SourceIdentity != creditSource)
                 return Results.Json(new { error = "数据源已变化，请刷新页面后重试", status = "Rejected" }, statusCode: 409);
             var roles = await directory.ReadAsync(context.RequestAborted, request.CharacterId);
@@ -165,7 +177,8 @@ public static partial class GmWebCommand
                 ContractType = request.ContractType,
                 ContractDays = request.ContractDays,
                 MailIds = parsedMails,
-                ForceDelete = request.ForceDelete
+                ForceDelete = request.ForceDelete,
+                ItemEdit = request.ItemEdit
             };
             try { LocalGmMaintenanceRules.ValidateIntent(command); }
             catch (InvalidDataException error)

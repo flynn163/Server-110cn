@@ -131,5 +131,11 @@ if ($null -ne $status) {
         throw ($_.Exception.Message + "`nSSH logs: " + $stderr + "`n" + $stdout)
     }
 }
+if ($settings.PSObject.Properties['Client110Only'] -and $settings.Client110Only -eq $true) {
+    if ($status.clientVersion -ne '110' -or !$status.serverRunning) {
+        throw '110CN game service not ready. No browser was opened.'
+    }
+    $baseUrl += '/gm110/'
+}
 if (!$NoBrowser) { Start-Process -FilePath $baseUrl | Out-Null }
 Write-Output $baseUrl

@@ -932,6 +932,7 @@ public static partial class Client110DungeonModule
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             SessionCommand command;
+            bool releaseGiveUpLock = false;
             switch (packet.Opcode)
             {
                 case 40:
@@ -958,6 +959,9 @@ public static partial class Client110DungeonModule
                     }
                     if (context.Session.Snapshot.Get<LocalDungeonState>() is { Phase: LocalDungeonPhase.Loading })
                         await context.Session.SubmitAsync(new LocalDungeonLoadedCommand { NativeRequestIsNew = context.NativeRequestIsNew }, token);
+                    releaseGiveUpLock = context.Session.Snapshot.Get<LocalDungeonState>() is
+                        { Phase: LocalDungeonPhase.Ready or LocalDungeonPhase.Loading, DungeonCleared: false, RunId: var giveUpRun }
+                        && giveUpRun != Guid.Empty;
                     command = new LocalDungeonReturnCommand();
                     break;
                 case 132:
@@ -973,6 +977,8 @@ public static partial class Client110DungeonModule
             var outcome = effect.Outcome as LocalRevivalOutcome
                 ?? throw new ProtocolException("110CN revival owner returned an unexpected result");
             await ProjectRevivalAsync(outcome, context, packet.Sequence, packet.Opcode, token, beforeAssets);
+            if (releaseGiveUpLock && outcome.Result == LocalRevivalStatus.Returned)
+                await SendReplyAsync(context, 42, packet.Sequence, LocalRevivalPackets.GiveUpPenaltyApplied(), token);
             if (packet.Opcode == 42 && outcome.Result == LocalRevivalStatus.Returned)
                 await ProjectSpecialRewards110Async(context, packet.Sequence, token);
             return new("LocalRevival" + outcome.Result, outcome.Reason);

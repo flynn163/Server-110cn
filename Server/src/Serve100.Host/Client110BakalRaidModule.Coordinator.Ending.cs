@@ -19,6 +19,8 @@ public static partial class Client110BakalRaidModule
         /// <summary>巴卡尔攻坚战全团通关时对每名在线成员触发的回调（用于成长支援 851 等全团通关任务结算）。</summary>
         internal Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? OnRaidClearedMember { get; set; }
 
+        internal IClient110DumplingHouseStore? DumplingHouse { get; set; }
+
         private async ValueTask NotifyRaidClearedMembersAsync(
             RouteContext reference,
             ushort sequence,
@@ -27,15 +29,17 @@ public static partial class Client110BakalRaidModule
             CancellationToken token)
         {
             var callback = OnRaidClearedMember;
-            if (callback is null || wireRaidId == 0u)
+            if ((callback is null && DumplingHouse is null) || wireRaidId == 0u)
                 return;
 
             List<Guid> sessions;
+            long started;
             lock (_gate)
             {
                 if (!_raidsByWireId.TryGetValue(wireRaidId, out var raid) || raid.GrowthSupportClearNotified)
                     return;
                 raid.GrowthSupportClearNotified = true;
+                started = raid.StartedAtUnixSec;
                 sessions = memberSessionsOverride is { Count: > 0 }
                     ? [.. memberSessionsOverride]
                     : raid.Members.Select(m => m.SessionId).ToList();
@@ -48,7 +52,7 @@ public static partial class Client110BakalRaidModule
                     continue;
                 try
                 {
-                    await callback(peer, sequence, BakalFinalStrikeDungeonId, token);
+                    if (callback is not null) await callback(peer, sequence, BakalFinalStrikeDungeonId, token);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
@@ -57,6 +61,12 @@ public static partial class Client110BakalRaidModule
                 catch
                 {
                     // 单成员活动进度同步失败绝不能影响巴卡尔团本主结算与发奖流程
+                }
+                if (DumplingHouse is {} store && started > 0 && peer.Session.Snapshot.Get<LocalAccountSnapshot>() is {} account)
+                {
+                    try { await store.CreditCompletionAsync(account, $"bakal:{wireRaidId}:{started}", 60, token); }
+                    catch (Exception ex) when (ex is LocalEntryLeaseException or LocalEntryPersistenceException)
+                    { await peer.RecordResultAsync("DumplingCreditDeferred", ex.GetType().Name); }
                 }
             }
         }

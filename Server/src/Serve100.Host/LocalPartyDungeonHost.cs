@@ -170,6 +170,10 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                     await Client110AvatarAutoPickup.SweepBeforeRoomMoveLockedAsync(peer,token,coordinator);
             }
         }
+        bool releaseGiveUpLock=packet.Opcode==42
+            &&source.Session.Snapshot.Get<LocalDungeonState>() is
+                {Phase:LocalDungeonPhase.Ready or LocalDungeonPhase.Loading,DungeonCleared:false,RunId:var giveUpRun}
+            &&giveUpRun!=Guid.Empty;
         var result=await coordinator.ExecuteAsync(identity,command,token);
         // Every member's committed projection is queued independently. Failure
         // of the requester cannot suppress a healthy follower's entry/return.
@@ -187,7 +191,7 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
             publishParty(change,source);
             publishedByParty=true;
         }
-        if(!entryCostRefused&&!memberRequirement)await ProjectAsync(result,source,packet,CancellationToken.None,partyChangePublished:publishedByParty,exitOption:retreatExitOption);
+        if(!entryCostRefused&&!memberRequirement)await ProjectAsync(result,source,packet,CancellationToken.None,partyChangePublished:publishedByParty,exitOption:retreatExitOption,releaseGiveUpLock:releaseGiveUpLock);
         if(!result.Accepted)
         {
             byte[] body=packet.Opcode switch
@@ -348,7 +352,7 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
         await ProjectAsync(result,source,null,CancellationToken.None,partyChangePublished:publishedByParty);
     }
 
-    private async Task ProjectAsync(LocalPartyDungeonResult result,RouteContext source,WirePacket? request,CancellationToken token,bool partyChangePublished=false,byte? exitOption=null)
+    private async Task ProjectAsync(LocalPartyDungeonResult result,RouteContext source,WirePacket? request,CancellationToken token,bool partyChangePublished=false,byte? exitOption=null,bool releaseGiveUpLock=false)
     {
         if(result.PartyChange?.Roster is {} remaining)
         {
@@ -440,7 +444,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                 ushort memberOpcode=recipient.Session==source.Session?(request?.Opcode??42):(ushort)42;
                 if(recipient.Client110Bridge)
                 {
-                    await SendClient110RevivalAsync(returned,capture,sequence,memberOpcode,token,exitOption);
+                    await SendClient110RevivalAsync(returned,capture,sequence,memberOpcode,token,exitOption,
+                        releaseGiveUpLock&&recipient.Session==source.Session);
                     if(returned.Result==LocalRevivalStatus.Returned&&memberOpcode==72)
                         await Client110DungeonModule.ProjectSpecialRewards110Async(capture,sequence,token);
                 }
@@ -847,7 +852,7 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
         ushort sequence,
         ushort opcode,
         CancellationToken token,
-        byte? exitOption=null)
+        byte? exitOption=null,bool releaseGiveUpLock=false)
     {
         await context.RecordResultAsync("Client110Revival"+outcome.Result,
             $"run={outcome.Run.RunId}; cycle={outcome.Run.DeathCycle}; reason={outcome.Reason}");
@@ -917,6 +922,8 @@ public sealed class LocalPartyDungeonHost(LocalPartyWorld world,LocalPartyDungeo
                 }
                 await context.SendAsync(Frame(0,23,sequence,Client110EntryPackets.Area(actor)),token);
                 await context.SendAsync(Frame(0,24,sequence,Client110EntryPackets.Town(actor)),token);
+                if(releaseGiveUpLock&&opcode==42)
+                    await context.SendAsync(Frame(1,42,sequence,LocalRevivalPackets.GiveUpPenaltyApplied()),token);
                 if(outcome.Assets is {} returnedAssets)
                     await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(
                         context,sequence,outcome.BeforeAssets,returnedAssets,token);

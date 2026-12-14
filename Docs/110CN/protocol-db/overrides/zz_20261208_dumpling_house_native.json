@@ -1,0 +1,336 @@
+{
+  "domain": "event_festival",
+  "packets": [
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1899,
+      "name_cn": "原版新春福气饺子馆状态",
+      "name_en": "ENUM_NOTIPACKET_PUB_INFO",
+      "logical_len": "389",
+      "crypto_slot": 9,
+      "block_size": 16,
+      "client_rvas": [
+        "0x1b77c00",
+        "0x1b777b0",
+        "0x1b78160",
+        "0x1b78090",
+        "0x4ad5e20",
+        "0x1b78190",
+        "0x4ad4850",
+        "0x1b781b0",
+        "0x4ad8ff3"
+      ],
+      "server_status": "partial",
+      "server_handler": "Client110DumplingHouseModule (explicit activation and native snapshot projection)",
+      "wire_layout": "固定389B packed PubInfo raw struct，无mode/eventId前缀。+04 I32(snapshot Unix seconds); +0c I32(myscore); +10 I32(point_num); +14 I32(pub level); +18 I32(dirty/cleaning counter); +1c I32(GuestCount, available customer slots); +20 4*(I32(food level)+I32(food count)); +40 3*U8(cookware level); +43 3*U8(carried foodCode slots:0 empty,1..7 prepared,8..11 ingredient); +46 15*(3*U8(foodCode order queue per guestIndex)+U8(elapsed wait)); +82 27*(I32(mission index)+I32(progress)+U8(claimed)); +175 I32(dumpling cooldown Unix time); +179 semantics unverified; +17d visible fever-time/gift progress (threshold29); +181 I32(dailyScore). Other header words remain native fields whose gameplay meaning is unverified.",
+      "notes": "首次入馆在本角色 N23、N24 或餐馆选角 ACK4 前发送已保存的活动状态。普通旅馆 38/1 不触发。+43..45 为手持队列，+181 为当日评分。站点等级范围为 1 至 10。",
+      "verified_level": "curated",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x1b77c00, 0x1b777b0, 0x1b78160, 0x1b78090, 0x4ad5e20, 0x1b78190, 0x4ad4850, 0x1b781b0, 0x4ad8ff3"
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 681,
+      "name_cn": "通用活动请求（4163原版餐馆子流程）",
+      "name_en": "ENUM_CMDPACKET_EVENT_REQUEST",
+      "logical_len": "仅eventId4163分支：8/12/16B + zero encryption padding；其他eventId保持其既有各自长度，不能泛化",
+      "crypto_slot": 9,
+      "block_size": 16,
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x1b78980",
+        "0x1b78520",
+        "0x4ad8470",
+        "0x4ad716c"
+      ],
+      "server_status": "partial",
+      "server_handler": "Client110DumplingHouseModule: only eventId4163 branch; all other eventId values preserve existing handlers and wire shapes",
+      "wire_layout": "I32(eventId=4163)+I32(action)+optional I32(arg0>=0)+optional I32(arg1>=0)。Action2单独sender固定16B：event+2+Raw(8B packed guestIndex/foodCode byte pairs)，最多4组，foodCode1..7，foodCode0为空，guestIndex0是真实客位不能过滤。Action0附客户端当前秒；1无参数；3为取餐/拿食材，可附arg与计时；4附guestIndex；6/9/10/11无参数；7/8附升级index。",
+      "notes": "子操作 0 开始营业，1 清理会话。来客使用客位和餐品编号配对，0 是有效客位。取餐、手持与订单共用编号。子操作 11 和 5 用于厨师原料交互。",
+      "verified_level": "curated",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x1b78980, 0x1b78520, 0x4ad8470, 0x4ad716c"
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 681,
+      "name_cn": "通用活动请求应答",
+      "name_en": "ENUM_CMDPACKET_EVENT_REQUEST",
+      "logical_len": "45 success / 47 failure（event4163亦已核实；368等既有45/47与其余事件约束保留）",
+      "crypto_slot": 9,
+      "block_size": 16,
+      "client_rvas": [
+        "0x3f5b1c0",
+        "0x3f5b790",
+        "0x3f5b7f7",
+        "0x3f5b77f",
+        "0x3f5b9c5"
+      ],
+      "wire_layout": "event4163: success U8(1)+I32(eventId)+10*I32(values)=45B；failure U8(0)+U16(error)+I32(eventId)+10*I32(values)=47B。失败也必须携带完整40B尾部；不能沿用ACK680的7B失败格式。其他event保持各自既有约束。",
+      "notes": "4163 两个返回分支均读取十个 I32，成功共 45 字节，失败共 47 字节。C680 子操作 1 处理任务 0 至 26，ACK680 失败为 7 字节。",
+      "verified_level": "curated",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x3f5b1c0, 0x3f5b790, 0x3f5b7f7, 0x3f5b77f, 0x3f5b9c5"
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 108,
+      "domain": "bakal_legion",
+      "notes": "N108 的活动 ID 4163 与 event/eventcenter.etc 匹配，活动中心打开日历 UI 0x50F。",
+      "client_rvas": [
+        "0x720b70",
+        "0x71db70"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x720b70, 0x71db70"
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 36,
+      "notes": "顶部返回按钮使用 25 字节 C36，127/0 到 38/1，NPC 为 0，方向为 5。校验角色、双向资源和旅馆落点。馆内右侧 NPC 使用独立入口。",
+      "client_rvas": [
+        "0x4acb440",
+        "0x55d3570",
+        "0x58b91a0"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x4acb440, 0x55d3570, 0x58b91a0"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x1b77c00",
+      "name": "DumplingHouse_ReadNoti1899",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "读取固定长度 0x185 的 PubInfo，复制至 4163 活动实例 +18。需在入馆场景初始化前提供有效餐馆等级和站点等级。",
+      "key_offsets": "event+18=packed PubInfo, body=389B",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x1b77c00"
+    },
+    {
+      "rva": "0x1b78060",
+      "name": "DumplingHouse_GetSteamerLevel",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "按索引读取四个蒸笼等级，对应 N1899 +20/+28/+30/+38。有效显示等级为 1 至 10。",
+      "key_offsets": "I32[event+38+index*8]",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x1b78060"
+    },
+    {
+      "rva": "0x1b78080",
+      "name": "DumplingHouse_GetSteamerStock",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "按index读取四蒸笼独立库存，对应N1899+24/+2c/+34/+3c。",
+      "key_offsets": "I32[event+3c+index*8]",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x1b78080"
+    },
+    {
+      "rva": "0x1ced7c0",
+      "name": "DumplingHouse_GetServingAmountConfig",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "返回config+170；本版[serving amount]由62250b5/62250d9写入10/1，蒸笼单次取10库存成1份食物。",
+      "key_offsets": "config+170=stock cost10, config+174=held amount1",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x1ced7c0"
+    },
+    {
+      "rva": "0x4ad0230",
+      "name": "DumplingHouse_RenderSteamerStockAvailability",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "4ad04f9读取stock缓存并比较[serving amount]首值10，4ad0505设置可取餐flag；4ad898f使用同flag决定是否发C681/3/index+4。",
+      "key_offsets": "controller+4c+index*70=stock; controller+66+index*70=stock>=10",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x4ad0230"
+    },
+    {
+      "rva": "0x4ac75c0",
+      "name": "DumplingHouse_BindMainUiControls",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "绑定 mainui.xui 的 point_num、myscore 和 dailyScore 控件，对应 4ac82f5、4ac839f 和 4ac8449 附近的读取路径。",
+      "key_offsets": "UI+be8=point_num; UI+bf8=myscore; UI+c08=dailyScore",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x4ac75c0"
+    },
+    {
+      "rva": "0x4ace150",
+      "name": "DumplingHouse_RefreshDailyScore",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "经controller4ad3f30→getter1b78090读取N1899+181，写dailyScore控件UI+c08；不是饺子库存。",
+      "key_offsets": "N1899+181 -> event+199 -> UI+c08",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x4ace150"
+    },
+    {
+      "rva": "0x1b78090",
+      "name": "DumplingHouse_GetDailyScore",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "读取event+199，即N1899+181；由原版dailyScore控件名和XUI位置确证为当日评分。",
+      "key_offsets": "I32[event+199] = N1899+181",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x1b78090"
+    },
+    {
+      "rva": "0x1b780b0",
+      "name": "DumplingHouse_GetVisibleFeverProgress",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "读取event+195，即N1899+17d；下游与visible fever time count阈值29比较，不是food stock或可消费红包余额。",
+      "key_offsets": "I32[event+195] = N1899+17d",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x1b780b0"
+    },
+    {
+      "rva": "0x4ad9960",
+      "name": "DumplingHouse_ApplyVisibleFeverGuestHighlight",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "参数为+17d计数，读取config+2c0阈值。parser62259f5解92c6290为[visible fever time count]，6225a23写29；达到阈值时从有客人的桌子中设置赠礼/狂热高亮。C680/0物品ID、数量及服务端资格仍未闭合。",
+      "key_offsets": "config+2c0=29; guest stride=a8; guest+a0=highlight flag",
+      "related_opcodes": [
+        "N1899",
+        "C681",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x4ad9960"
+    },
+    {
+      "rva": "0x4ad5e20",
+      "name": "DumplingHouse_CheckGuestOrManagementEligibility",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "顾客资格检查在 4ad5e4b 读取餐馆等级，4ad5e62 查找 [pub level] 资源行，4ad5e6e 读取 row+4。入馆前必须给客户端提供有效等级。",
+      "key_offsets": "N1899+14=client pub level; pre-entry snapshot before actual ACK4/N23/N24 scene boundary; C681/0 remains business open",
+      "related_opcodes": [
+        "N1899",
+        "C36",
+        "ACK4",
+        "N23",
+        "N24",
+        "C681"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x4ad5e20"
+    },
+    {
+      "rva": "0x720b70",
+      "name": "EventCenter_BuildActivePvfEntryList",
+      "class_or_module": "EventCenter",
+      "domain": "event_festival",
+      "summary_cn": "枚举event/eventcenter.etc并依据N108事件ID存在性筛选原版活动中心条目；720dec调用4350540，720df3仅缺键才跳过，72143b加入条目。4163无需详情扩展或伴随开关。",
+      "key_offsets": "720db8..720df3 ID existence; 721424..72145b append entry",
+      "related_opcodes": [
+        "N108"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x720b70"
+    },
+    {
+      "rva": "0x71db70",
+      "name": "EventCenterWindow::selectEventList",
+      "class_or_module": "EventCenter",
+      "domain": "event_festival",
+      "summary_cn": "活动中心读取 lunar event calendar，4163 采用 action 0、UI 0x50F，71e409 读取配置，71e417 调用 OpenUI。",
+      "key_offsets": "4163 popup lunar event calendar -> action0/UI0x50F",
+      "related_opcodes": [
+        "N108"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x71db70"
+    },
+    {
+      "rva": "0x3f5b1c0",
+      "name": "EventRequest_ReadAck681",
+      "class_or_module": "GameCoreNetwork_CMD_Etc / EventRequest",
+      "domain": "event_festival",
+      "summary_cn": "4163 分支在 3f5b77f 设置数量 10。成功与失败分别由 3f5b790 与 3f5b9c5 循环读取十个 I32，完整长度为 45 和 47 字节。",
+      "related_opcodes": [
+        "ACK681",
+        "C217"
+      ],
+      "key_offsets": "result U8; failure U16(error); eventId I32; both branches 10*I32 tail; 3f5b77f/3f5b790/3f5b9c5",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x3f5b1c0"
+    },
+    {
+      "rva": "0x1b781b0",
+      "name": "DumplingHouse_GetCarriedFoodCode",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "读取 event+5b+index，对应 N1899 +43..45 三个托盘槽。0 为空，1 至 7 为成品，8 至 11 为原料。茶炉计时独立。",
+      "related_opcodes": [
+        "N1899",
+        "C681"
+      ],
+      "key_offsets": "U8[event+5b+index] = N1899+43+index; carrying container controller+3e8; exactly3 slots in snapshot refresh",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x1b781b0"
+    },
+    {
+      "rva": "0x4ad8470",
+      "name": "DumplingHouse_DispatchNativePickupAndServe",
+      "class_or_module": "Event4163/DumplingHouse",
+      "domain": "event_festival",
+      "summary_cn": "原生站点交互分派：锅index+1发1..3，蒸笼index+4发4..7，统一C681/action3。托盘与订单按原code直接比较，不存在另一foodCode域的换算。图标使用npc.img帧12/13/14/15/16/17/31；扣对应站点库存/ready后，手持码仍是请求码。",
+      "related_opcodes": [
+        "C681",
+        "N1899"
+      ],
+      "key_offsets": "4ad88c3 cookware;4ad896f index+1;4ad8980 steamer;4ad8a04 index+4;4ad8a17 action3;4ad86c8 cmp fronts;4ad2c75 icon map",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x4ad8470"
+    },
+    {
+      "rva": "0x4acb440",
+      "name": "DumplingHouse_BackButtonReturnTown",
+      "class_or_module": "Event4163/DumplingHouse / TownChange",
+      "domain": "event_festival",
+      "summary_cn": "顶部 back_bt 通过 55d3570 读取保存的城镇、区域和坐标，再经 58b91a0 发 C36。服务端校验默认门点、已提交入馆来源、迎宾点或资源允许的旅馆可行走区域。",
+      "related_opcodes": [
+        "C36",
+        "ACK36",
+        "C681"
+      ],
+      "key_offsets": "back_bt UI+9f8;4ac7bc8..7bfb bind;55d34e7/55d34fa..3508 save;55d3570 read310..31c;58a6280..62a2 zero NPC/dir5/flags0",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000 / RVA 0x4acb440"
+    }
+  ]
+}

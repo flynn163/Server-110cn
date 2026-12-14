@@ -83,6 +83,9 @@ public sealed record LocalPotionDefinition(uint TemplateId,string ResourceHash,b
     public bool Client110ClientEffect {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool Client110TownOnly {get;init;}
+    // Waste-5 element flasks. The client applies the weapon element after ACK44.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Client110DungeonOnly {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool NativeOwlSummon {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
@@ -224,6 +227,7 @@ public sealed record LocalPotionOutcome(LocalPotionStatus Result,LocalAccountSna
     public LocalDungeonState? SummonRun {get;init;}
     public LocalDungeonOwlSummonState? OwlSummon {get;init;}
     public bool WatcherGaugeChanged {get;init;}
+    public bool QuestProgressChanged {get;init;}
     public ImmutableArray<IModuleState> StateChanges
     {
         get
@@ -377,6 +381,9 @@ public static class LocalPotionRules
             throw new InvalidDataException("Potion requires its resource-authorized live dungeon");
         if(definition.Client110TownOnly&&(!LocalChannelTownScene.ReadyTown(account,townScene)||run is {Phase:not LocalDungeonPhase.Idle}))
             throw new InvalidDataException("Potion requires a ready town");
+        if(definition.Client110DungeonOnly&&(run is null||!LocalRevivalRules.Active(account,run)||run.Death is not null
+            ||run.DungeonCleared||run.Room is not {} elementRoom||!run.InitializedRooms.Contains((elementRoom.X,elementRoom.Y))))
+            throw new InvalidDataException("Element potion requires a loaded dungeon");
         if(!definition.NativeOwlSummon
             &&run is {Phase:not LocalDungeonPhase.Idle,WeiyangEntry.Compass.Attributes.WeiyangCompass:{} weiyangCompass}
             &&weiyangCompass.BuffIds().Contains((byte)145))
@@ -585,7 +592,7 @@ public static class LocalPotionRules
 }
 
 public sealed class LocalPotionExecutor(ILocalAssetsStore store,ILocalPotionCatalog catalog,ICommandExecutor inner,
-    Func<long>? clock=null,bool clientDelegatedCombatEnabled=false,ILocalTownRoutes? towns=null) : ICommandExecutor
+    Func<long>? clock=null,bool clientDelegatedCombatEnabled=false,ILocalTownRoutes? towns=null,ILocalQuestCatalog? quests=null) : ICommandExecutor
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
@@ -644,6 +651,16 @@ public sealed class LocalPotionExecutor(ILocalAssetsStore store,ILocalPotionCata
                 owlSummon=LocalDungeonOwlSummons.Authorize(account,activeRun,recovery,settlement,now);
             if(summonRun is not null)
                 plan=plan with {Character=LocalDungeonCheckpoint.Capture(plan.Character,summonRun)};
+            bool questProgress=false;
+            if(quests is not null)
+            {
+                var progressed=LocalQuestsRules.RecordClient110StackableUse(plan.Character,quests,definition.TemplateId);
+                if(!ReferenceEquals(progressed,plan.Character))
+                {
+                    questProgress=true;
+                    plan=plan with {Character=progressed};
+                }
+            }
             var write=townScene is null?await store.PrepareGameplayChangeAsync(account,assets,plan.Character,plan.Assets,token)
                 :await store.PrepareTownSceneGameplayChangeAsync(account,assets,plan.Character,plan.Assets,townScene,token);
             try
@@ -652,7 +669,7 @@ public sealed class LocalPotionExecutor(ILocalAssetsStore store,ILocalPotionCata
                 var next=write.ProposedAccount;var items=write.ProposedAssets;
                 var saved=new LocalPotionReplay(scene,use,items.Revision,items.AccountRevision);
                 var success=new CommandEffect("LocalPotion",new LocalPotionOutcome(LocalPotionStatus.Used,next,items,Apply:true,Replay:saved)
-                    {SummonRun=summonRun,OwlSummon=owlSummon,WatcherGaugeChanged=definition.WatcherGaugeAward!=0});
+                    {SummonRun=summonRun,OwlSummon=owlSummon,WatcherGaugeChanged=definition.WatcherGaugeAward!=0,QuestProgressChanged=questProgress});
                 return new("LocalPotion",Prepared:new LocalDungeonPreparedEffect(write,success,Reject(LocalPotionStatus.PersistenceFailure,"Commit rolled back")));
             }
             catch{write.Dispose();throw;}

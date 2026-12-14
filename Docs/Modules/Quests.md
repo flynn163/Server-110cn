@@ -216,7 +216,7 @@ DPL「真正的觉醒·上」券490016791仍引用6410～6413，当前PVF已移�
 
 该政策接纳客户端的受限电影结束报告，不代表服务端独立观察到播放。匹配研究映像SHA256 `AF04467894364A0224C6CB9ADC4C1A89663E6DCC9191C813A067B46A6CB4507E`中，解析kind为0x41，电影结束RVA01C46490/01C46847读取movieId并调用03001F30，event42经03025987复核任务kind，并在03025A32..38比较资源intData首项与实际movieId（不是硬编码121），再进入0302BE10/032CA360的33写入器。原生6字节解码体`2100560C0000`是U16opcode、U16任务ID、U8increment、U8零尾；FF只为写入器内部省略trigger的哨兵。7字节体在increment前额外携带trigger，不能混读。REA环境检查因缺完整JDK21而未运行Ghidra，本结论由同哈希PE原始字节及有界汇编核对；电影开始的完整资源绑定、播放画面和游戏内接取仍为NOT_OBSERVED，未添加未经证明的播放通知。
 
-`hunt enemy` 的kind3目标可来自PVF房间的passive object，不能把模板code当成已生成怪物actor。匹配原生客户端的13099/FFFF完整39报告只在当前任务连接、活动匹配目标、唯一且不与怪物actor冲突的对象code下，由独立passive死亡owner提交 `dungeon-passive-death:{run}:...` 永久收据和kind3进度；不授予怪物经验、掉落或房间清除。房间对象保留PVF声明顺序及重复项，重复code歧义拒绝。
+`hunt enemy` 的kind3目标可来自PVF房间的passive object，不能把模板code当成已生成怪物actor。匹配原生客户端的13099/FFFF完整39报告只在当前任务连接、活动匹配目标、唯一且不与怪物actor冲突的对象code下，由独立passive死亡owner提交 `dungeon-passive-death:{run}:...` 永久收据和kind3进度；不授予怪物经验、掉落或房间清除。房间对象保留PVF声明顺序及重复项，重复code歧义拒绝。同一对象若同时走物件掉落通道，收据版本是 `TrustedLocalClientPassiveObjectDropDeath/v2`；城镇交任务仍承认这条永久收据，不要求改回普通被动版本。
 
 ### 城镇范围到达与先行回调
 

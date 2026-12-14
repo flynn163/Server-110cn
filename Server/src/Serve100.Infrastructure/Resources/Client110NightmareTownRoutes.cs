@@ -75,8 +75,11 @@ public sealed class Client110NightmareTownRoutes(ILocalTownRoutes ordinary, bool
         => ResolveTransition(character, from, to) is not null;
 
     public LocalTownPoint? ResolveTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint requested)
+        => ResolveTransition(character, from, requested, null);
+
+    public LocalTownPoint? ResolveTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint requested, LocalSceneTransition? previous)
     {
-        if (ordinary.ResolveTransition(character, from, requested) is { } normal)
+        if (ordinary.ResolveTransition(character, from, requested, previous) is { } normal)
             return normal;
         if (!enabled || character.Level < MinimumLevel)
             return null;

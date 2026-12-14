@@ -118,6 +118,12 @@
       "enabled": true
     },
     {
+      "eventId": 4163,
+      "code": "spring_2024_dumpling_house",
+      "name": "新春福气饺子馆",
+      "enabled": true
+    },
+    {
       "eventId": 2677,
       "code": "labor_2023_guilty_gear",
       "name": "2023耕耘罪恶装备大乱斗活动",

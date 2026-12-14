@@ -685,7 +685,7 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     var requestedTownPoint = target;
                     if (!change.NativeNpc && change.TargetNpcId == 0 && change.TransitionKind == 0)
                     {
-                        if (towns.ResolveTransition(before.Selected!, origin, requestedTownPoint) is not {} townArrival)
+                        if (towns.ResolveTransition(before.Selected!, origin, requestedTownPoint, before.LastSceneTransition) is not {} townArrival)
                             return Result(LocalEntryStatus.Invalid);
                         target = townArrival;
                     }

@@ -44,13 +44,15 @@ public sealed class LocalPvfMagicSealCatalog : ILocalMagicSealCatalog
         foreach(var tier in tiers)
             if(!counts.Any(x=>x.Weight>0 && x.Value>=tier.MinimumCount && x.Value<=tier.MaximumCount))
                 throw new InvalidDataException("Magic seal quantity range has no positive configured weight");
-        _definitions=_definitions.Add(id,new(id,resourceHash,(uint)cost,tiers.ToImmutable(),counts,tables.Bands));
+        _definitions=_definitions.Add(id,new(id,resourceHash,(uint)cost,tiers.ToImmutable(),counts,tables.Bands,
+            checked((uint)ModificationCost(tables,rarity,level))));
         return true;
     }
 
     private sealed class Tables
     {
         public readonly Dictionary<(int,int,int),int> Cost=[];
+        public readonly Dictionary<int,(int Common,int Unique)> Modify=[];
         public readonly Dictionary<(int,int,int),int[]> Types=[];
         public readonly Dictionary<(int,int,int,int),(int Min,int Max)> Quantity=[];
         public readonly Dictionary<(int,int),(int Min,int Max)> Quality=[];
@@ -66,6 +68,8 @@ public sealed class LocalPvfMagicSealCatalog : ILocalMagicSealCatalog
         string overall2=_resources.Text(Prefix+"RandomizedOptionOverall2.etc");
         foreach(int[] row in Rows(CommerceResourceTexts.Section(overall2,"break seal cost"),4))
         { Require(row[3]>=0,"negative fee");Add(result.Cost,(row[0],row[1],row[2]),row[3]); }
+        foreach(int[] row in Rows(CommerceResourceTexts.Section(overall2,"option modification"),3))
+        { Require(row[1]>=0 && row[2]>=0,"negative modification fee");Add(result.Modify,row[0],(row[1],row[2])); }
         foreach(int[] row in Rows(CommerceResourceTexts.Section(overall1,"option type"),6))
         { Weights(row[3..]);Add(result.Types,(row[0],row[1],row[2]),row[3..]); }
         foreach(int[] row in Rows(CommerceResourceTexts.Section(overall2,"different weight"),4))
@@ -115,6 +119,15 @@ public sealed class LocalPvfMagicSealCatalog : ILocalMagicSealCatalog
             Require(min>=0 && max>=min && max<=1,"quality ratio interval");parsed.Add(new(min,max,weight));
         }
         Weights(parsed.Select(x=>x.Weight));result.Bands=parsed.ToImmutable();return result;
+    }
+    private static int ModificationCost(Tables tables,int rarity,int level)
+    {
+        int best=-1,common=0,unique=0;
+        foreach(var pair in tables.Modify)
+            if(pair.Key<=level && pair.Key>=best){best=pair.Key;common=pair.Value.Common;unique=pair.Value.Unique;}
+        int cost=rarity==3?unique:common;
+        Require(best>=0 && cost>0,"modification fee");
+        return cost;
     }
     private static string[] Tokens(string value)
     {

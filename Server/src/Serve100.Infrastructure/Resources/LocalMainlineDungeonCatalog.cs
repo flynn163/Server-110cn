@@ -151,7 +151,7 @@ internal sealed partial class LocalMainlineDungeonCatalog
         // and maze graph even when the archive itself is the same.
         uint[] exclusions=legacy.Order().ToArray();
         byte[] identity=isClient110
-            ?JsonSerializer.SerializeToUtf8Bytes(new {Version="110v17",Quests=questRows,Legacy=exclusions,
+            ?JsonSerializer.SerializeToUtf8Bytes(new {Version="110v18",Quests=questRows,Legacy=exclusions,
                 ExistingQuestMazes=existingQuestMazes?.Order().ToArray()},SnapshotJson)
             :JsonSerializer.SerializeToUtf8Bytes(new {Version="100v1",Quests=questRows,Legacy=exclusions},SnapshotJson);
         string key=Convert.ToHexString(SHA256.HashData(identity));

@@ -39,3 +39,7 @@ PVF缓存与加载协调参考Serve100提交fd59e68的Server/Serve100/GameWorld/
 绿名经验三倍（替代精英倍率）及评分最高五档映射另参考同一提交的`DungeonExperienceCalculator.cs`、`MonsterRewardTable.cs`与`DungeonSettlementHandler.cs`，项目来源为[rewio/ServerS4A21](https://gitgud.io/rewio/ServerS4A21)。本仓库保留自身基础经验取整、等级差、通关基数、事务和重放合同，适配为`LocalDungeonNamedExperienceRules`、`LocalDungeonClearExperienceRules`及资源目录；另外根据匹配100客户端补充编号区间识别及原生绿名明细。评分继续采用客户端委托输入，不把参考算法描述成100官方服务端源码。该语义参考沿用上述MIT许可与署名。
 
 城镇连续换装的首件立即显示、末件延迟合并参考 ServerS4A21 提交 `5ffb766` 的 `Server/DfoServer/Network/Handlers/AppearanceRefreshCoalescer.cs` 和 `InventoryRefreshSender.cs`。本仓库在 100 版串行连接与角色投影上实现该时序。原署名 Copyright (c) 2026 rewio，见 [MIT 许可](Licenses/ServerS4A21-MIT.txt)。
+
+## Vue 3.5.22
+
+110CN 管理台使用 Vue 3.5.22 的浏览器生产版，来自 npm 的 vue 包。Copyright (c) 2018-present, Yuxi (Evan) You，见 [MIT 许可](Server/src/Serve100.Host/GmWeb/110/vue.LICENSE.txt)。

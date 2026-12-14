@@ -43,7 +43,8 @@ public static partial class Program
         bool disableOrdinaryCheckpoints=serverOptions is {Client110BridgeEnabled:true,Client110AutoResumeOrdinaryDungeon:false};
         executor=new LocalDungeonExecutor(services.GetRequiredService<ILocalEntryStore>(),services.GetRequiredService<ILocalTownRoutes>(),services.GetRequiredService<ILocalDungeonCatalog>(),executor,assets,quests,delegatedCombat,luck,
             services.GetService<ILocalWatcherEquipmentCatalog>(),guildStore:guildStore,guildCatalog:services.GetRequiredService<ILocalGuildDungeonCatalog>(),collectBoxes:services.GetRequiredService<ILocalCollectBoxes>(),
-            client110Fame:LocalActorProjection.ResolveClient110Fame,disableOrdinaryCheckpoints:disableOrdinaryCheckpoints);
+            client110Fame:LocalActorProjection.ResolveClient110Fame,disableOrdinaryCheckpoints:disableOrdinaryCheckpoints,
+            itemTemplates:services.GetRequiredService<ILocalItemTemplates>().Get);
         if(luck is not null)executor=new LocalDungeonLuckExecutor(assets,luck,executor);
         var growthCatalog=services.GetRequiredService<ILocalClient110GrowthCatalog>();
         LocalAssetsModule.ConfigureClient110GrowthCatalog(growthCatalog);
@@ -154,7 +155,8 @@ public static partial class Program
             towns:services.GetRequiredService<ILocalTownRoutes>());
         executor=new LocalHpMpRecoveryExecutor(assets,executor);
         executor=new LocalPotionExecutor(assets,services.GetRequiredService<LocalPvfItemTemplates>(),executor,
-            clientDelegatedCombatEnabled:delegatedCombat,towns:services.GetRequiredService<ILocalTownRoutes>());
+            clientDelegatedCombatEnabled:delegatedCombat,towns:services.GetRequiredService<ILocalTownRoutes>(),quests:quests);
+        executor=new LocalRidingPotionExecutor(assets,services.GetRequiredService<LocalPvfItemTemplates>(),executor);
         executor=new LocalRaidEffectCoinExecutor(assets,services.GetRequiredService<ILocalItemTemplates>(),
             services.GetRequiredService<ILocalTownRoutes>(),executor,
             isClient110?services.GetRequiredService<LocalCommerceCatalog>().Client110Firecracker:null);
@@ -305,6 +307,10 @@ public static partial class Program
                 services.GetService<ILocalItemTemplates>(),
                 executor);
         }
+        if(planningAssets is null&&assets is IClient110DumplingMissionStore dumplingClaims
+            &&assets is IClient110DumplingHouseStore dumplingHouse
+            &&services.GetService<Client110DumplingMissionSupport>()?.Catalog is {} dumplingMissions)
+            executor=new Client110DumplingMissionExecutor(assets,dumplingHouse,dumplingClaims,dumplingMissions,executor);
         if (planningAssets is null && assets is IClient110NightmareCloisterStore nightmareCloisterStore)
         {
             var nightmareCatalog = services.GetService<Client110NightmareCloisterSupport>()?.Catalog

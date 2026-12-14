@@ -452,6 +452,15 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(medalGem is not null)socketedItems=(socketedItems??ImmutableHashSet<Guid>.Empty).Add(medalGem.MedalInstanceId);
         if(expertJob is not null)verifiedAssets=LocalExpertJobOperations.RestoreEnchant(before,expertJob);
         if(cardUpgrade is not null)verifiedAssets=cardUpgrade.Debited;
+        // The frozen offline GM proof recomputes and compares the complete plan above and under the
+        // transaction lock. Normalize only its dedicated changes for ordinary gameplay validation.
+        if(gmGrant is { OnlineOwner:null, Maintenance.Kind:LocalGmMaintenanceKind.EditItem })
+        {
+            if(gmGrant.Maintenance.ItemEdit?.Action=="Craft")
+                verifiedAssets=verifiedAssets with {Items=before.Items,Weapons=before.Weapons};
+            if(gmGrant.Maintenance.ItemEdit?.Action=="Satiety")
+                verifiedCharacter=LocalPetCareRules.RestoreDetails(verifiedCharacter,expected.Selected!);
+        }
         var luckyBoxBeads=luckyBox is null?null:LocalAncientHeroLuckyBoxRules.UpgradedBeadProducts(luckyBox);
         LocalAssetsRules.ValidateGameplayPlan(expected,before,verifiedCharacter,verifiedAssets,repairCatalog,craftCatalog,craftTemplates,freePurchase,freeCatalog,freeTemplates,seriaPurchase,seriaCatalog,npcPurchase,npcCatalog,
             emblem is null?null:LocalEmblemRules.SocketedAvatars(emblem),socketedItems,contractGrant,rental is not null,expertJobOperation:expertJob is not null||luckyBoxBeads is not null,
@@ -915,6 +924,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             await AppendFateExchange(db,transaction,before,next,materialized,token,expected.Account);
             write.StageMetrics.WriteDone = Stopwatch.GetTimestamp();
             await ObserveClient110ReturnAsync(write,current,actual,nextCharacter,next,inventoryAction,token);
+            await RefillDumplingsForSettlementAsync(write,current,nextCharacter,actual,next,token);
             await ObserveClient110AchievementsAsync(write, current, nextCharacter, actual, next, token);
             Action? mainMissionCommitted = await ObserveClient110MainMissionAsync(write,current,proposed,actual,next,materialized,inventoryAction,battlePassCombat,token);
             write.StageMetrics.ObserveDone = Stopwatch.GetTimestamp();

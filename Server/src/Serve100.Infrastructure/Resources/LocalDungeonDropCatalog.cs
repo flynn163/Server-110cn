@@ -988,6 +988,16 @@ public sealed partial class LocalDungeonDropCatalog : ILocalDungeonDropCatalog,I
             ordinary=ordinary.AddRange(bosses.Roll(run,actor,monster));
         if(Current.PvfRewards is {} rewards)ordinary=ordinary.AddRange(rewards.Roll(run,actor,monster));
         if(Current.StormMaterials is {} material)ordinary=ordinary.AddRange(material.Roll(run,actor,monster));
+        if(!RestrictsItems(monster)&&_items is not null
+            &&LocalLostLandObjectDrops.SmallMonsterCrystalItem(run,actor,monster) is uint lostLandCrystal)
+        {
+            LocalItemTemplate? crystalTemplate;
+            try{crystalTemplate=_items.Get(lostLandCrystal);}
+            catch(InvalidDataException){crystalTemplate=null;}
+            if(crystalTemplate is not null&&LocalMonsterDropItemTemplates.Supported(crystalTemplate,allowCommonInventory:true)
+                &&LocalLostLandObjectDrops.RollSmallMonsterCrystal(run,actor,monster,crystalTemplate) is {} crystalReward)
+                ordinary=ordinary.Add(crystalReward);
+        }
         if(Current.Client110Epics is {} client110Epics)
         {
             bool isNamed=Current.MonsterTemplates?.IsNamed(monster.Code)==true||LocalDungeonFirstHuntRules.LegacyNamed(monster.Code);

@@ -119,6 +119,7 @@ public static partial class Client110MallGiftModule
             [Client110MallGiftPackets.AccountCargoWithdrawOpcode] = new AccountCargoGoldHandler(Client110MallGiftPackets.AccountCargoWithdrawOpcode),
             [217] = new PacketErrorReportHandler(),
             [393] = new MagicSealHandler(),
+            [429] = new MagicSealChangeHandler(),
             [Client110MallGiftPackets.ContainerCargoCouponOpcode] = new ContainerCouponHandler(cargo: true),
             [Client110MallGiftPackets.ContainerBagCouponOpcode] = new ContainerCouponHandler(cargo: false),
             [Client110MallGiftPackets.CrystalContractOpcode] = new CrystalContractHandler(),

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<base href="/gm110/"><title>110CN · GM 管理台</title>
+<link rel="stylesheet" href="desk.css">
+<script defer src="vue.global.prod.js"></script>
+<script defer src="operations.js"></script>
+<script defer src="desk.js"></script>
+</head>
+<body>
+<template id="craft-panel">
+  <div class="fields">
+    <label>强化 / 增幅等级<input type="number" min="0" max="31" v-model.number="value.reinforcement"></label>
+    <label v-if="weapon">武器锻造<input type="number" min="0" max="8" v-model.number="value.forge"></label>
+    <label>增幅属性<select v-model.number="value.amplificationType"><option v-for="(a,i) in ['无','体力','精神','力量','智力']" :value="i">{{a}}</option></select></label>
+    <label v-if="value.amplificationType">红字数值<input type="number" min="1" max="65535" v-model.number="value.amplificationValue"></label>
+    <label v-if="value.qualityPercent!=null">品级 %<input type="number" min="0" max="100" v-model.number="value.qualityPercent"></label>
+  </div>
+</template>
+<div id="desk" v-cloak>
+  <nav>
+    <div class="brand"><svg viewBox="0 0 40 44"><path d="M20 2 38 12 38 32 20 42 2 32 2 12Z M10 16 20 10 30 16 20 22Z M10 16v11l10 6 10-6V16 M20 22v11"/></svg>110CN <small>GM</small></div>
+    <p>运营工作台</p>
+    <button v-for="[id,name,path] of pages" :key="id" :class="{active:page===id}" @click="go(id)" :disabled="busy">
+      <svg viewBox="0 0 24 24"><path :d="path"/></svg>{{name}}<b v-if="id==='history'&&pendingNum">{{pendingNum}}</b>
+    </button>
+    <footer><i :class="{live:ready}"></i>{{ready?'管理服务在线':'等待管理服务'}}<small>110CN · 本机连接</small></footer>
+  </nav>
+  <aside>
+    <div class="directory">
+      <h3>角色列表 <small>{{roles.length}}</small></h3>
+      <input placeholder="角色名、账号或编号" v-model="search" type="search" autocomplete="off">
+      <div class="segments"><button :class="{active:!onlyOnline}" @click="onlyOnline=false">全部 {{visible.length===roles.length?'':roles.length}}</button>
+        <button :class="{active:onlyOnline}" @click="onlyOnline=true" :disabled="!onlineKnown">在线 {{onlineKnown?onMap.size:'—'}}</button></div>
+    </div>
+    <div class="scroll">
+      <button v-for="r of visible" :key="r.characterId" :class="['role',{chosen:selected===r.characterId}]" @click="select(r.characterId)" :disabled="busy||refreshing">
+        <i :class="{live:onMap.has(r.characterId)}"></i><span>{{r.name}}<small>{{job(r.job)}} · #{{r.characterId}}</small></span><em>Lv.{{r.level}}</em>
+      </button>
+      <p class="empty" v-if="!visible.length">{{refreshing?'正在读取角色…':'没有匹配的角色'}}</p>
+    </div>
+  </aside>
+  <main>
+    <header><h1>{{heading}}</h1><small v-if="lastSync">最近同步 {{lastSync}}</small>
+      <button @click="refresh" :disabled="busy||refreshing"><svg viewBox="0 0 24 24"><path d="M20 6v6h-6M4 18v-6h6M20 12a8 8 0 0 0-15-4m-1 4a8 8 0 0 0 15 4"/></svg>{{refreshing?'同步中…':'刷新数据'}}</button>
+    </header>
+    <article>
+      <div class="target" v-if="target">
+        <div class="seal">{{target.name.slice(0,1)}}</div>
+        <div><h2>{{target.name}} <em>Lv.{{target.level}}</em></h2><small>{{job(target.job)}}　角色 #{{selected}}</small></div>
+        <div class="account"><small>所属账号</small>{{target.account}}</div>
+        <span :class="['pill',{green:currentOnline}]"><i :class="{live:currentOnline}"></i>{{onlineKnown?(currentOnline?'在线':'离线'):'状态未知'}}</span>
+      </div>
+      <p v-if="error" class="alert" role="alert">{{error}}</p>
+      <p v-if="info" class="notice" role="status">{{info}}</p>
+      <p v-if="!ready&&!refreshing&&!error" class="alert">管理后台尚未就绪，请确认连接后刷新数据。</p>
+      <p v-if="detailError" class="alert">{{detailError}}</p>
+      <p v-if="pendingNum&&page!=='history'" class="warning">当前有 {{pendingNum}} 条请求待处理。<button @click="go('history')">查看记录</button></p>
+      <section v-if="page==='history'">
+        <h3>本机操作记录 <small>当前数据库 · 保留最近 150 条已结束记录</small></h3>
+        <p>待核对或排队中的请求可按原编号重试。同一角色的未完成请求会一起列入预览。</p>
+        <div v-for="r of records" :key="r.body.requestId" class="record">
+          <div class="line"><b>{{r.name}} #{{r.body.characterId}}</b><span>{{titles[r.kind]}}</span><small>{{time(r.at)}}</small>
+            <span class="pill" :class="{green:r.status==='confirmed',red:r.status==='rejected'}">{{labels[r.status]}}</span></div>
+          <p>{{r.note}}</p><small>{{r.body.requestId}}　{{r.detail}}</small>
+          <div v-if="pending(r)" class="line">
+            <button v-if="selected!==r.body.characterId" @click="select(r.body.characterId)" :disabled="busy">选中角色</button>
+            <button v-else @click="resume(r)" :disabled="!ready||busy||refreshing">预览并继续</button>
+            <button :disabled="busy" @click="archive(r)">人工核实后归档</button>
+          </div>
+        </div>
+        <p class="empty" v-if="!records.length">本机还没有操作记录</p>
+      </section>
+      <template v-else-if="target">
+        <template v-if="page==='home'">
+          <div class="metrics">
+            <button v-for="[label,num,id] of [['账号点券',ins?.cera,'money'],['背包金币',ins?.gold,'money'],['账号仓库金币',ins?.accountCargoGold,'items'],['未读邮件',ins?.unreadMailCount,'give']]" @click="go(id)"><small>{{label}} ↗</small><strong>{{fmt(num)}}</strong></button>
+          </div>
+          <section><h3>角色状态 <small v-if="loading">读取中…</small></h3>
+            <div class="stats">
+              <div><small>当前场景</small>{{currentOnline?.scene||ins?.scene||'—'}}</div><div><small>频道</small>{{currentOnline?.channelId||'—'}}</div>
+              <div><small>疲劳值</small>{{fmt(ins?.fatigue)}} / {{fmt(ins?.fatigueLimit)}}</div><div><small>复活币</small>{{fmt(ins?.coin)}}</div>
+            </div>
+          </section>
+          <section><h3>穿戴装备 <small>{{ins?.worn?.length||0}} 件</small><button @click="go('items')">查看库存 →</button></h3>
+            <div class="wear"><div v-for="x of ins?.worn" :key="x.instanceId"><span class="slot">{{tags[x.tag]||'装备'}}</span><span>{{x.name}}<small>{{craftText(x)}}</small></span></div></div>
+            <p v-if="!loading&&!ins?.worn?.length" class="empty">没有穿戴装备</p>
+          </section>
+          <section><h3>最近邮件 <small>共 {{fmt(ins?.visibleMailCount)}} 封</small></h3>
+            <div class="line mail" v-for="m of ins?.mails?.slice(0,6)" :key="m.mailId"><b>{{m.title||'无标题'}}</b><small>{{m.sender}}</small><span>{{m.fullyClaimed?'已领取':'未领完'}}</span></div>
+            <p class="empty" v-if="!ins?.mails?.length">暂无邮件</p>
+          </section>
+        </template>
+        <div v-else-if="page==='give'" class="split">
+          <section>
+            <h3>物品目录 <small>共 {{fmt(total)}} 条</small></h3>
+            <div class="segments"><button v-for="[k,name] of [['','全部'],['equipment','装备'],['stackable','材料 / 消耗品']]" @click="chooseType(k)" :class="{active:category===k}">{{name}}</button></div>
+            <form @submit.prevent="lookup(0)">
+              <div class="line"><input v-model="term" type="search" placeholder="输入物品名称或编号"><button class="primary">查询</button></div>
+              <div class="line">
+                <select v-model="tag" v-if="category==='equipment'" @change="lookup(0)"><option value="">全部部位</option><option v-for="(t,k) of tags" :value="k">{{t}}</option></select>
+                <select v-model.number="rarity" @change="lookup(0)"><option :value="-1">全部品级</option><option v-for="(c,i) of colors" :value="i">{{c}}</option></select>
+                <input type="number" min="0" v-model.number="minimum" placeholder="最低等级" @change="lookup(0)">
+              </div>
+            </form>
+            <div class="list">
+              <button v-for="x of results" :key="x.itemId" :class="{chosen:item?.itemId===x.itemId}" @click="choose(x)">
+                <span>{{x.name}}<small>#{{x.itemId}} · {{tags[x.tag]||x.subType||x.tag}} {{x.level?'Lv.'+x.level:''}}</small></span>
+                <em>{{x.mailUnsupportedReason?'不可发':colors[x.rarity]}}</em>
+              </button>
+              <p class="empty" v-if="!results.length">{{looking?'查询中…':'没有匹配的物品'}}</p>
+            </div>
+            <div class="line"><button :disabled="looking||!offset" @click="lookup(offset-24)">上一页</button><small>{{total?offset/24+1:0}} / {{Math.ceil(total/24)}}</small><button :disabled="looking||offset+24>=total" @click="lookup(offset+24)">下一页</button></div>
+          </section>
+          <section><h3>发放设置</h3>
+            <template v-if="item"><h4>{{item.name}} <small>#{{item.itemId}}</small></h4>
+              <p v-if="item.mailUnsupportedReason" class="alert">{{item.mailUnsupportedReason}}</p>
+              <template v-else>
+                <template v-if="item.kind==='equipment'">
+                  <craft-panel :value="craft" :weapon="item.tag==='weapon'"></craft-panel>
+                  <button v-if="slots.includes(item.tag)" @click="useForKit(item)">加入毕业方案 · {{tags[item.tag]}}</button>
+                </template>
+                <label v-else>数量 · 单封最多 {{fmt(Math.min(item.stackLimit||1,1000000))}}<input v-model.number="count" min="1" type="number"></label>
+                <label>发件人<input v-model="sender" maxlength="24"></label><label>邮件标题<input v-model="mailTitle" maxlength="120" placeholder="使用默认标题"></label>
+                <button class="primary full" @click="preview" :disabled="!ready||busy||refreshing">预览邮件</button>
+              </template>
+            </template>
+            <p v-else class="empty">选择目录中的物品后设置数量或打造属性。</p>
+          </section>
+        </div>
+        <section v-else-if="page==='money'" class="narrow">
+          <h3>发放货币</h3>
+          <div class="segments"><button @click="currency='credit';amount=''" :class="{active:currency==='credit'}">账号点券</button><button @click="currency='gold';amount=''" :class="{active:currency==='gold'}">邮件金币</button></div>
+          <p>{{currency==='credit'?'点券直接计入所属账号，当前余额 '+fmt(ins?.cera):'金币通过角色邮件领取，当前背包金币 '+fmt(ins?.gold)}}</p>
+          <label>发放数量<input type="number" min="1" v-model.number="amount" placeholder="输入正整数"></label>
+          <div class="line"><button v-for="a of (currency==='credit'?[1000,10000,100000]:[100000,1000000,10000000])" @click="amount=a">{{fmt(a)}}</button></div>
+          <button class="primary full" :disabled="!amount||!ready||busy||refreshing" @click="preview">预览发放</button>
+        </section>
+        <template v-else-if="page==='kit'&&plan.weapon">
+          <section>
+            <h3>毕业方案 <small>12 个部位 · 每件独立投递</small></h3>
+            <p>预设按基础职业匹配武器，默认智力增幅。请按转职核对武器和属性。物品发到邮箱，不自动穿戴或追加融合、附魔与自定义词条。</p>
+            <div class="line wrap"><select v-model="preset" @change="loadPlan"><option value="">内置 110 级方案</option><option v-for="p in defaults" :value="p.name">{{p.name}}</option></select>
+              <button @click="newPlan">重置预设</button>
+              <input v-model="planName" maxlength="32" placeholder="本机方案名"><button @click="savePlan">保存方案</button></div>
+            <craft-panel :value="kitStats" :weapon="true"></craft-panel>
+            <button @click="applyStats">统一套用打造</button>
+          </section>
+          <section>
+            <h3>装备明细 <small>可从物品发放页选入，或直接修改编号</small></h3>
+            <div class="kitrow" v-for="k of slots" :key="k">
+              <b class="slot">{{tags[k]}}</b><input type="number" v-model.number="plan[k].id" @change="resolveKit" :aria-label="tags[k]+'编号'">
+              <span :class="{invalid:!resolveOne(k)}">{{resolveOne(k)?.name||'请核对部位和编号'}}</span>
+              <details><summary>{{craftText({...plan[k],forge:k==='weapon'?plan[k].forge:0})}}</summary>
+                <craft-panel :value="plan[k]" :weapon="k==='weapon'"></craft-panel></details>
+            </div>
+            <div class="line end"><button @click="resolveKit">校验装备</button><button class="primary" :disabled="!ready||busy||refreshing" @click="preview">预览一键毕业</button></div>
+          </section>
+        </template>
+        <div v-else-if="page==='items'" class="split">
+          <section>
+            <h3>物品清单 <small>{{owned.length}} 件</small><button @click="inspect" :disabled="loading||busy">重新读取</button></h3>
+            <div class="segments"><button v-for="t in editorTabs" :class="{active:t===container}" @click="switchTab(t)">{{t}}</button></div>
+            <input v-model="filter" placeholder="搜索名称或物品编号" type="search">
+            <div class="list tall">
+              <button v-for="x in owned" :key="x.instanceId" :class="{chosen:picked?.instanceId===x.instanceId}" @click="pick(x)">
+                <span>{{x.name}} {{x.locked?'· 已锁定':''}}<small>#{{x.templateId}} · {{locNames[x.location]||container}} {{x.slot}} 格</small></span>
+                <em>{{x.count>1?'× '+fmt(x.count):x.reinforcement?'+'+x.reinforcement:''}}</em>
+              </button>
+              <p class="empty" v-if="!owned.length">{{loading?'正在读取…':'没有匹配的物品'}}</p>
+            </div>
+          </section>
+          <section><h3>物品详情</h3>
+            <p>修改前请让目标账号下线。已穿戴、锁定或过期物品不可修改。</p>
+            <template v-if="picked">
+              <h4>{{picked.name}} <small>#{{picked.templateId}} · {{picked.slot}} 格</small></h4>
+              <p v-if="picked.kind==='Pet'">{{picked.petName}} Lv.{{picked.petLevel}} · 饱食度 {{picked.satiety}}</p>
+              <p v-if="picked.kind==='Avatar'">装扮选项 {{picked.avatarOption}}</p>
+              <p v-if="picked.kind==='Stackable'">当前数量 {{fmt(picked.count)}} · 上限 {{fmt(picked.stackLimit)}}</p>
+              <p v-if="['Weapon','Equipment'].includes(picked.kind)">{{craftText(picked)}}<br>{{picked.optionSummary}}</p>
+              <template v-if="actions.length">
+                <label>修改内容<select v-model="change.action"><option v-for="[k,title] of actions" :value="k">{{title}}</option></select></label>
+                <label v-if="change.action==='Count'">新数量<input type="number" min="1" :max="picked.stackLimit" v-model.number="change.count"></label>
+                <label v-if="change.action==='Move'">同容器空格位 <span v-if="picked.firstSlot!=null">· {{picked.firstSlot}} 至 {{picked.lastSlot}}</span><input type="number" v-model.number="change.destinationSlot"></label>
+                <label v-if="change.action==='Satiety'">新饱食度<input type="number" min="0" max="100" v-model.number="change.satiety"></label>
+                <craft-panel v-if="change.action==='Craft'" :value="change" :weapon="picked.kind==='Weapon'"></craft-panel>
+                <label>变更原因<input v-model="reason" maxlength="80" placeholder="必填，写入操作记录"></label>
+                <button class="primary full" :disabled="!ready||busy||refreshing||!reason.trim()" @click="preview">预览修改</button>
+              </template>
+              <p class="warning" v-else>当前物品仅供查看</p>
+            </template>
+          </section>
+        </div>
+        <section v-else-if="page==='quest'">
+          <h3>主线章节定位</h3>
+          <p>请先用目标角色登录并进入城镇。按 110CN 服务端章节规则清理前置任务会改变角色主线进度，请核对目标章节。</p>
+          <div class="chapter" v-for="c of chapters" :key="c.key">
+            <label><input type="radio" v-model="chapter" :value="c.key" name="chapter">
+              <span><b>{{c.label}}</b><small>{{c.summary}}</small><small>截止任务 #{{c.stopAtQuestId}}　后续任务 {{c.nextStartQuestId||'—'}}</small></span></label>
+          </div>
+          <p class="empty" v-if="!chapters.length">当前没有可用章节</p>
+          <button class="primary full" @click="preview" :disabled="!quest||busy||!ready||refreshing">预览主线变更</button>
+        </section>
+      </template>
+      <section v-else class="empty">{{refreshing?'正在同步管理服务…':'请从左侧选择角色'}}</section>
+    </article>
+  </main>
+  <div class="overlay" v-if="dialog" @keydown.esc="dialog=null">
+    <section role="dialog" aria-modal="true" aria-label="核对操作">
+      <h2>{{dialog.retry?'按原编号继续':'核对操作'}} · {{dialog.rows.length}} 条</h2>
+      <h4>{{dialog.rows[0].name}} #{{dialog.rows[0].body.characterId}}　账号 {{dialog.rows[0].account}}</h4>
+      <div class="scroll"><div class="record" v-for="r of dialog.rows">
+        <b>{{titles[r.kind]}} · {{r.note}}</b><p v-if="r.body.reason">{{r.body.reason}}</p>
+        <p v-if="r.body.sender||r.body.title">{{r.body.sender||'默认发件人'}}　{{r.body.title||'默认标题'}}</p>
+        <small>{{r.body.requestId}}</small>
+      </div></div>
+      <p v-if="dialog.rows.length>1" class="warning">逐条提交。若中途停止，已确认的邮件不会撤回，请到操作记录继续。</p>
+      <label class="line"><input type="checkbox" v-model="confirm">已核对账号、角色和变更内容</label>
+      <div class="line end"><button @click="dialog=null">取消</button><button class="primary" :disabled="!confirm||busy" @click="submit">确认执行</button></div>
+    </section>
+  </div>
+</div>
+</body>
+</html>

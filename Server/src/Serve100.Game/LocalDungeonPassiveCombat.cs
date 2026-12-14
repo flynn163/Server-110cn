@@ -219,10 +219,13 @@ internal static class LocalDungeonPassiveCombat
         if(run.DungeonCleared&&!LocalDungeonCombatRules.IsSettlementAltar(run,room,report.ActorKey)||consumed)
             return Reject("The passive event is already consumed or the run is complete");
         var character=account.Selected!;
-        bool nativeObject=objectDrops?.SupportsObject(run,room,report.ActorKey)==true;
+        bool lostLand=LocalLostLandObjectDrops.Owns(room,report.ActorKey);
+        bool nativeObject=lostLand||objectDrops?.SupportsObject(run,room,report.ActorKey)==true;
         string input=LocalDungeonCombatRules.PassiveInput(account,run,room,report,nativeObject);
-        ImmutableArray<LocalDungeonDropReward> objectRewards=nativeObject
-            ?objectDrops!.RollObject(run,room,report.ActorKey):[];
+        // 遗忘之地宝箱使用副本自己的晶石表。它和普通物件的金币/装备通道不是同一次抽取。
+        ImmutableArray<LocalDungeonDropReward> objectRewards=lostLand
+            ?LocalLostLandObjectDrops.Roll(run,room,report.ActorKey,questItems)
+            :nativeObject?objectDrops!.RollObject(run,room,report.ActorKey):[];
         bool questQualifying=LocalQuestDrops.HasSource(character,quests,run.Definition.Id,report.ActorKey,3,run.Definition.Difficulty);
         bool qualifying=nativeObject||questQualifying;
         ushort sourceQuest=LocalDungeonCombatRules.QuestForPassiveSource(run,room,report.ActorKey);
@@ -267,7 +270,7 @@ internal static class LocalDungeonPassiveCombat
             if(!objectRewards.IsEmpty)
                 ground=LocalDungeonDropRules.Freeze(run,room,checked((ushort)report.ActorKey),character.Id,objectRewards,passive:true,growth110:growth110);
             if(!changed&&ground.IsEmpty&&questDrop.Receipt is null&&!nativeObject)return Reject("The passive event cannot advance an active objective");
-            dropHash=nativeObject?objectDrops?.Hash??"":ground.IsEmpty?"":objectDrops?.Hash??"";
+            dropHash=lostLand?run.Definition.LostLandDropHash:nativeObject?objectDrops?.Hash??"":ground.IsEmpty?"":objectDrops?.Hash??"";
             if((nativeObject||!ground.IsEmpty)&&(dropHash.Length!=64||!dropHash.All(Uri.IsHexDigit)))return Reject("Native object reward lacks frozen rule provenance");
             bool terminal=report.ActorKey==LocalDungeonCombatRules.PassiveTerminalCode(run);
             long now=System.Diagnostics.Stopwatch.GetTimestamp();
@@ -297,6 +300,52 @@ internal static class LocalDungeonPassiveCombat
                 {ProvenanceVersion=LocalDungeonCombatRules.PassiveSourceVersion(report.ActorKey,nativeObject),PassiveObjectCode=report.ActorKey,
                     QuestItemsChanged=!questDrop.Grants.IsEmpty,Drops=ground,DropRuleHash=dropHash});
             return new("LocalDungeonCombat",Prepared:new LocalDungeonPreparedEffect(write,accepted,Reject("Passive commit rolled back")));
+        }
+        catch(InvalidDataException error){write.Dispose();return Reject(error.Message);}
+        catch{write.Dispose();throw;}
+    }
+
+    public static async ValueTask<CommandEffect> GrantLostLandBoxAsync(ILocalAssetsStore store,
+        LocalDungeonDeathCommand report,LocalAccountSnapshot account,LocalAssetsSnapshot? assets,
+        LocalDungeonState run,LocalDungeonRoom room,CancellationToken token,Func<uint,LocalItemTemplate?>? questItems,
+        ILocalClient110GrowthCatalog? growth110)
+    {
+        ushort actor=checked((ushort)report.ActorKey);
+        CommandEffect Reject(string reason)=>new("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Rejected,
+            account,assets,run,actor,Reason:reason));
+        if(account.Selected is not {} character)return Reject("Lost Land box has no selected character");
+        if(run.Definition is not {LostLandDropHash:var dropHash}||dropHash.Length!=64||!dropHash.All(Uri.IsHexDigit))
+            return Reject("Lost Land box lacks frozen rule provenance");
+        assets=await store.ReadAssetsAsync(account,assets,token);
+        string key=LocalDungeonCombatRules.PassiveKey(run,room,actor);
+        string input=LocalDungeonCombatRules.PassiveInput(account,run,room,report,true);
+        if(assets.Receipts.TryGetValue(key,out var prior))
+        {
+            if(prior.Input!=input)return Reject("Lost Land box report conflicts with its committed input");
+            var saved=JsonSerializer.Deserialize<LocalDungeonPassiveDeathReceiptResult>(prior.Result)
+                ??throw new InvalidDataException("Committed Lost Land box receipt is absent");
+            return new("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Replay,account,assets,run,actor)
+                {ProvenanceVersion=LocalDungeonCombatRules.PassiveDropVersion,PassiveObjectCode=actor,Drops=saved.Drops,DropRuleHash=saved.DropRuleHash});
+        }
+        var rewards=LocalLostLandObjectDrops.RollTables(run,room,actor,LocalLostLandObjectDrops.BoxTables(room),questItems);
+        var ground=rewards.IsEmpty?[]:LocalDungeonDropRules.Freeze(run,room,actor,character.Id,rewards,passive:true,growth110:growth110);
+        var result=new LocalDungeonPassiveDeathReceiptResult(actor,0,false){Drops=ground,DropRuleHash=dropHash};
+        var nextRun=run with {DeadPassiveObjects=run.DeadPassiveObjects.Add((room.X,room.Y,actor)),
+            GroundDrops=run.GroundDrops.AddRange(ground.Select(drop=>new KeyValuePair<uint,LocalDungeonGroundDrop>(drop.ObjectKey,drop))),
+            NextGroundSlot=checked(run.NextGroundSlot+ground.Length)};
+        var nextCharacter=LocalDungeonCheckpoint.Capture(character,nextRun);
+        var nextAssets=LocalAssetMutations.PlanChange(account,assets,[],[],new(),new(key,input,JsonSerializer.Serialize(result)),nextCharacter);
+        IPreparedLocalAssetsWrite write;
+        try{write=await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token);}
+        catch(LocalEntryPersistenceException){return Reject("Lost Land box preparation rolled back");}
+        catch(InvalidDataException error){return Reject(error.Message);}
+        try
+        {
+            LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);
+            var accepted=new CommandEffect("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Accepted,
+                write.ProposedAccount,write.ProposedAssets,nextRun,actor,Apply:true)
+                {ProvenanceVersion=LocalDungeonCombatRules.PassiveDropVersion,PassiveObjectCode=actor,Drops=ground,DropRuleHash=dropHash});
+            return new("LocalDungeonCombat",Prepared:new LocalDungeonPreparedEffect(write,accepted,Reject("Lost Land box commit rolled back")));
         }
         catch(InvalidDataException error){write.Dispose();return Reject(error.Message);}
         catch{write.Dispose();throw;}

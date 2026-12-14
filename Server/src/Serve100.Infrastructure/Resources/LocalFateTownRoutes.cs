@@ -54,18 +54,20 @@ public sealed class LocalFateTownRoutes(ILocalTownRoutes ordinary,ILocalFateCata
             && character.Level>=definition.MinimumLevel && point.X<=short.MaxValue && point.Y<=short.MaxValue;
     public bool AllowsTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint to) =>
         ResolveTransition(character, from, to) is not null;
-    public LocalTownPoint? ResolveTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint requested)
+    public LocalTownPoint? ResolveTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint requested) =>
+        ResolveTransition(character, from, requested, null);
+    public LocalTownPoint? ResolveTransition(LocalCharacter character, LocalTownPoint from, LocalTownPoint requested, LocalSceneTransition? previous)
     {
         if (fate.Definition is not {} definition || !IsRoom(from.Town, from.Area) || !IsRoom(character.Town, character.Area)
             || character.RoomReturnPoint is not {} saved || !LocalTownRules.SameArea(saved, definition.Town.Camp))
-            return ordinary.ResolveTransition(character, from, requested);
+            return ordinary.ResolveTransition(character, from, requested, previous);
 
         if (LocalTownRules.SameArea(requested, saved))
             return from.Direction <= 7 && requested.Direction <= 7 && ordinary.AllowsPosition(character, from)
                 && AllowsPosition(character, requested) ? CampReturnPoint(character) : null;
         // Dedicated rooms such as the wedding room keep their own door and quest checks.
         return ordinary.RecordsRoomReturnFrom(requested.Town, requested.Area)
-            ? null : ordinary.ResolveTransition(character, from, requested);
+            ? null : ordinary.ResolveTransition(character, from, requested, previous);
     }
     public bool AllowsClient110SeonWarpGate(LocalCharacter character, LocalTownPoint from, LocalTownPoint to)
         => ordinary.AllowsClient110SeonWarpGate(character, from, to);

@@ -226,6 +226,7 @@ public static partial class Program
                         prewarmActions.Add(Timed("110CardLottery", () => _ = host.Services.GetService<Client110CardLotterySupport>()));
                         prewarmActions.Add(Timed("110Attendance", () => _ = host.Services.GetService<Client110AttendanceEventsSupport>()));
                         prewarmActions.Add(Timed("110GrowthSupport", () => _ = host.Services.GetService<Client110GrowthSupportSupport>()));
+                        prewarmActions.Add(Timed("110DumplingMissions", () => _ = host.Services.GetService<Client110DumplingMissionSupport>()));
                         prewarmActions.Add(Timed("110ExchangePayment", () => _ = host.Services.GetService<Client110ExchangePaymentItemSupport>()));
                         prewarmActions.Add(Timed("110MainMission", () => _ = host.Services.GetService<Client110MainMissionSupport>()));
                     }
@@ -299,6 +300,12 @@ public static partial class Program
                     var monsterCatalog = host.Services.GetService<LocalDungeonDropCatalog>();
                     host.Services.GetRequiredService<MySqlStateStore>().InitializeClient110MainMission(mainMission,
                         monsterCatalog is null ? null : monsterCatalog.IsNamedMonster);
+                }
+                if (gameplay.LocalAccountEnabled && host.Services.GetService<Client110DumplingMissionSupport>()?.Catalog is {} restaurantMissions)
+                {
+                    host.Services.GetRequiredService<MySqlStateStore>().DumplingHouseEnabled = true;
+                    log.LogInformation("Client110DumplingHouseReady Event={EventId} Missions={Missions} RewardTemplates={Templates} Town=127 Area=0",
+                        Client110DumplingHouseState.EventId, restaurantMissions.Missions.Length, restaurantMissions.Templates.Count);
                 }
                 await host.StartAsync();
                 if(gameplay.LocalAccountEnabled)

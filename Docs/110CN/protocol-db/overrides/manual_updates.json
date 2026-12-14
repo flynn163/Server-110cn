@@ -4,6 +4,22 @@
     {
       "transport": "game",
       "direction": "C2S",
+      "opcode": 429,
+      "name_cn": "变换封印属性",
+      "name_en": "ChangeMagicSealOption",
+      "domain": "equipment",
+      "logical_len": "6",
+      "server_status": "implemented",
+      "server_handler": "Client110MallGiftModule.MagicSealChangeHandler",
+      "wire_layout": "U16(equipmentSlot)+U16(0)+U8(0)+U8(optionIndex)；cipher block 16，尾部零填充。两条词条选前一条是第6字节01，选后一条是00",
+      "notes": "变换封印属性窗口的变换按钮。只替换指定下标的一条词条，金币取 RandomizedOptionOverall2.etc [option modification]。成功先 N14（金币钱包行+188B装备行）再 ACK429 01；拒绝 ACK429 00 00 00。解封仍是 C393。",
+      "verified_source": "frames.jsonl 2026-12-13T09:02:49Z C429 + Client110MallGiftModule.CargoAndUtility.cs",
+      "expects_ack": 1,
+      "client_rvas": []
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
       "opcode": 462,
       "name_cn": "光环瞬间移动请求",
       "name_en": "ENUM_CMDPACKET_SOLO_TELEPOART",
@@ -209,7 +225,7 @@
       "server_status": "implemented",
       "server_handler": "Client110FestivalItemsModule.ItemAction507Handler(op=507，覆盖 M6；65/66 分流至装扮升级转换，324/325/342/343/344 分流至 Client110GrowthModule)",
       "wire_layout": "Slot 3(Twofish256, bs=16B): 固定 19B（slot/list/reserved/action/arg0/arg1，自动裁剪零填充）",
-      "notes": "110CN 实证 Action 偏移：58疲劳药, 66(旧65)装扮转换/升级券([change avatar]，110CN 使用 [action type etc reference] 指向 etc/changeavatarreference.etc 共8组含 Grade 3->4 稀有升神器，线上实测 490706392 发 Action=66, arg0=1(TargetList), arg1=avatarSlot；成功后刷新 188B 普通背包+时装栏), 73积分(旧72), 191升级胶囊(旧193), 200皮肤库(旧203), 239角色背景(旧242), 242战令经验(旧245,与旧背景歧义需按物品ID分流), 324/325/342/343/344次元晶体洗练（注意 DNF.exe 0x140df5085 + 0x140df7170 实证：清澈的迷雾晶体 1/2/3 锁定与扭曲次元晶体均发 Action=324, arg0=(targetSlot<<16)|targetList, arg1=lockedOptionMask(bit0..3)，严禁将 324 的 lockedOptionMask 硬编码为 0；特殊保底晶体 10345590 发 Action=325）, 358一键装备礼盒；ACK507 必须回显原 Action。",
+      "notes": "110CN 实证 Action 偏移：58疲劳药, 66(旧65)装扮转换/升级券([change avatar]，110CN 使用 [action type etc reference] 指向 etc/changeavatarreference.etc 共8组含 Grade 3->4 稀有升神器，线上实测 490706392 发 Action=66, arg0=1(TargetList), arg1=avatarSlot；成功后刷新 188B 普通背包+时装栏), 73积分(旧72), 191升级胶囊(旧193), 200皮肤库(旧203), 239角色背景(旧242), 242战令经验(旧245,与旧背景歧义需按物品ID分流), 324/325/342/343/344次元晶体洗练（注意 DNF.exe 0x140df5085 + 0x140df7170 实证：清澈的迷雾晶体 1/2/3 锁定与扭曲次元晶体均发 Action=324, arg0=(targetSlot<<16)|targetList, arg1=lockedOptionMask(bit0..3)，严禁将 324 的 lockedOptionMask 硬编码为 0；特殊保底晶体 10345590 发 Action=325）, 358一键装备礼盒；101 在槽内为 [riding] 消耗品时是副本变身药水（10092741 槽76、10092764 槽75，arg0/arg1 为 0），成功 ACK507 后客户端按 PVF 形态和持续时间本地变身，不能交给任务券；ACK507 必须回显原 Action。",
       "verified_source": "DNF.exe 0x140df5085 / 0x140df7170; 线上实测日志 ff148465(2026-11-28T09:24:25Z op=507 Action=66 tpl=490706392); Client110FestivalItemsModule.ItemActions.cs; LocalAvatarConversionCatalog.cs; Client110GrowthModule.cs:37-155",
       "expects_ack": 1
     },
