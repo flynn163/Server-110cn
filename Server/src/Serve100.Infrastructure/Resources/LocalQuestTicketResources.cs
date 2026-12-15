@@ -86,11 +86,11 @@ public static class LocalQuestTicketResources
             "cool time","icon","icon mark","stackable type","move wav","expiration date","action type","stack limit","use action packet",
             "impossible contents","action usable place","item category","price","usable period","impossible jobs","unable use grow type",
             "need material","purchase limit","daily purchase limit","value"];
-        const string perfectAll110Hash="36D32A3E775A2DA3F05DE8B86E9B7292A4952F95E00B162FF17A88115FEB6B7F";
+        // 允许调整商店定价，仍按版本、券号、动作和最低等级限定整券清理范围。
         bool perfectAll110=isClient110&&id==10319239&&policy.Kind==LocalQuestTicketKind.All
-            &&minimum==110&&resourceHash==perfectAll110Hash;
+            &&minimum==110;
         string? reason=policy.Action==0?"Quest ticket native GM action has not been verified":null;
-        if(policy.Kind==LocalQuestTicketKind.All&&(id==490017395||id==10319239&&!perfectAll110))
+        if((policy.Kind==LocalQuestTicketKind.All&&id==490017395)||(id==10319239&&!perfectAll110))
             reason="This all-quest ticket has no proven exact target scope in the matched resources";
         if(!isClient110)
         {

@@ -32,13 +32,12 @@ public sealed class LocalLevelTicketExecutor(ILocalAssetsStore store,ILocalLevel
             var settlement=context.Snapshot.Get<LocalDungeonSettlementState>();
             if(!LocalAssetsRules.CanMove(account,run,recovery)||!LocalPotionRules.CanUse(account,run,recovery,settlement))
                 throw new InvalidDataException("Level ticket requires a living character in a ready town");
-            assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(assets,account);
+            assets=await LocalConsumableUse.ReadAsync(store,account,assets,token);
             string scene=LocalExperienceItemRules.Scene(account);
-            if(context.Snapshot.Get<LocalLevelTicketReplay>() is {} replay&&replay.Scene==scene&&replay.Request==use
-                &&replay.Revision==assets.Revision&&replay.AccountRevision==assets.AccountRevision)
+            if(context.Snapshot.Get<LocalLevelTicketReplay>() is {} replay&&replay.Request==use
+                &&LocalConsumableUse.MatchesReplay(assets,scene,replay.Scene,replay.Revision,replay.AccountRevision))
                 return Reject(LocalExperienceItemStatus.Replay);
-            var source=LocalItemRules.All(assets).SingleOrDefault(i=>i.Location==use.List&&i.Slot==use.Slot)
-                ??throw new InvalidDataException("Level ticket source is empty");
+            var source=LocalConsumableUse.Source(assets,use.List,use.Slot,"Level ticket source is empty");
             var definition=catalog.GetLevelTicket(source.Template.TemplateId)??throw new InvalidDataException("Level ticket resource is not supported");
             var character=account.Selected!;
             long threshold=progression.ThresholdForNext(character.Level);
@@ -50,7 +49,7 @@ public sealed class LocalLevelTicketExecutor(ILocalAssetsStore store,ILocalLevel
                 definition.MaximumLevel,definition.CooldownMilliseconds,null,["village","seria room"]);
             // Reuse the complete consumable source, lifetime, cooldown and growth
             // validation. The native reference is an internal adapter, not C410 data.
-            var plan=LocalExperienceItemRules.Plan(account,assets,new(use.Sequence,use.Slot,use.List,1,source.Template.TemplateId),
+            var plan=LocalExperienceItemRules.PlanGrowth(account,assets,new(use.Sequence,use.Slot,use.List,1,source.Template.TemplateId),
                 expDefinition,progression,skills,towns,(clock??(()=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))(),token,run,recovery,settlement);
             if(plan.Character.Level!=character.Level+1||plan.Character.Gameplay.Progression.Experience!=(ulong)threshold)
                 throw new InvalidDataException("Level ticket must reach exactly the next level");
@@ -63,20 +62,13 @@ public sealed class LocalLevelTicketExecutor(ILocalAssetsStore store,ILocalLevel
             var next=plan.Character with {Gameplay=profile};
             ushort sp=checked((ushort)(next.Gameplay.Progression.Sp-character.Gameplay.Progression.Sp));
             ushort tp=checked((ushort)(next.Gameplay.Progression.Tp-character.Gameplay.Progression.Tp));
-            var planned=LocalAssetsRules.PlanChange(account,assets,[new(source.InstanceId,1,source)],[],new(),nextCharacter:next);
+            var planned=LocalConsumableUse.Plan(account,assets,plan.Source,next);
             var questReplay=LocalQuestAcceptReplay.For(account,context.Snapshot.Get<LocalQuestAcceptReplay>());
             foreach(ushort id in questPlan.Completed)questReplay=questReplay.Forget(id);
-            var write=await store.PrepareGameplayChangeAsync(account,assets,next,planned,token);
-            try
-            {
-                LocalPreparedGameplayProof.Validate(write,account,assets,next,planned);
-                var committed=write.ProposedAssets;
-                var success=new CommandEffect("LocalLevelTicket",new LocalLevelTicketOutcome(LocalExperienceItemStatus.Used,
-                    write.ProposedAccount,committed,Replay:new(scene,use,committed.Revision,committed.AccountRevision),
-                    Experience:award,Sp:sp,Tp:tp,QuestReplay:questReplay));
-                return new("LocalLevelTicket",Prepared:new LocalDungeonPreparedEffect(write,success,Reject(LocalExperienceItemStatus.PersistenceFailure,"Commit rolled back")));
-            }
-            catch{write.Dispose();throw;}
+            return await LocalConsumableUse.PrepareAsync(store,account,assets,next,planned,null,
+                (saved,items)=>new LocalLevelTicketOutcome(LocalExperienceItemStatus.Used,saved,items,
+                    Replay:new(scene,use,items.Revision,items.AccountRevision),Experience:award,Sp:sp,Tp:tp,QuestReplay:questReplay),
+                Reject(LocalExperienceItemStatus.PersistenceFailure,"Commit rolled back"),token);
         }
         catch(LocalEntryLeaseException){return Reject(LocalExperienceItemStatus.LeaseLost);}
         catch(LocalEntryPersistenceException ex){return Reject(LocalExperienceItemStatus.PersistenceFailure,ex.Phase);}

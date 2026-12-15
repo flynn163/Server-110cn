@@ -29,10 +29,11 @@ public static class Client110GuildManageModule
 
     public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes(
         Client110GuildStateStore extStore,
-        ILocalGuildStore? guilds = null)
+        ILocalGuildStore? guilds = null,
+        Func<DateTimeOffset>? now = null)
     {
         ArgumentNullException.ThrowIfNull(extStore);
-        var handler = new Handler(extStore, guilds);
+        var handler = new Handler(extStore, guilds, now ?? (() => DateTimeOffset.UtcNow));
         ushort[] opcodes =
         [
             Client110GuildManagePackets.ChangeGradeAuthorityOpcode,  // 740
@@ -279,11 +280,11 @@ public static class Client110GuildManageModule
     // 路由处理器
     // =========================================================================
 
-    private sealed class Handler(Client110GuildStateStore extStore, ILocalGuildStore? guilds) : IFrameHandler
+    private sealed class Handler(Client110GuildStateStore extStore, ILocalGuildStore? guilds, Func<DateTimeOffset> clock) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
-            DateTimeOffset now = DateTimeOffset.UtcNow;
+            DateTimeOffset now = clock();
 
             var snapshot = context.Session.Snapshot;
             var account = snapshot.Get<LocalAccountSnapshot>();

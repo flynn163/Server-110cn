@@ -931,7 +931,10 @@ public static class Client110RuntimeFixesTests
         Check.True(!routes.AllowsSeriaWarp(char110, source, destination, 6));
         Check.True(!routes.AllowsSeriaWarp(char110 with { Level = 109 }, source, destination, guideKind));
         Check.True(!routes.AllowsSeriaWarp(char110 with { Town = 78, Area = 0 }, destination, source, guideKind));
-        Check.True(!routes.AllowsSeriaWarp(char110, source with { Area = 0 }, destination, guideKind));
+        Check.True(routes.AllowsSeriaWarp(char110, source with { Area = 0 }, destination, guideKind),
+            "The guide can move a character from another valid town area");
+        Check.True(!routes.AllowsSeriaWarp(char110, source with { Area = 2 }, destination, guideKind),
+            "The guide cannot move a character from an unknown town area");
         routes.RelaxedClient110QuestGates = false;
         Check.True(!routes.AllowsSeriaWarp(char110, source, destination, guideKind));
         var qualifiedGuideCharacter = char110 with
@@ -1252,7 +1255,7 @@ public static class Client110RuntimeFixesTests
             Check.True(notices.Select(packet => packet.Opcode).SequenceEqual(new ushort[] { 561, 21, 342 }),
                 "Empty N561 clears the native completed lookup; N342 must restore it after the other quest lists");
             Check.Bytes(new byte[12], notices[0].Body);
-            Check.Bytes(new byte[] { 1, 0, 0, 0, 0x53, 0x0c, 0, 0 }, notices[2].Body);
+            Check.Bytes(new PacketWriter(12).U32(2).U32(3155).U32(8734).Bytes(), notices[2].Body);
             // Independent bounded consumer model from DNF.exe 3fcbc40/3c36240:
             // the first empty list clears QuestManager+1b0, and N342 repopulates it.
             var nativeCleared = new HashSet<uint>();
@@ -4419,11 +4422,18 @@ public static class Client110RuntimeFixesTests
             var posResult = await pos110.HandleAsync(negPosPacket, ctx110, default);
             Check.Equal("LocalEntryTownBoundaryMovementIgnored", posResult.Outcome);
 
-            // 100 级严格模式仍须抛出 ProtocolException
-            var ctx100 = new RouteContext(owner110, (_, _) => ValueTask.CompletedTask, (_, _) => ValueTask.CompletedTask)
+            // 无 ACK 的越界移动也不能让 100 级连接退役或覆盖有效位置。
+            var sent100 = new List<byte[]>();
+            var ctx100 = new RouteContext(owner110, (raw, _) =>
+            {
+                sent100.Add(raw.ToArray());
+                return ValueTask.CompletedTask;
+            }, (_, _) => ValueTask.CompletedTask)
             { Client110Bridge = false };
-            await Check.ThrowsAsync<ProtocolException>(() =>
-                entryRoutes[motionKey].HandleAsync(negMotionPacket, ctx100, default).AsTask());
+            var motion100 = await entryRoutes[motionKey].HandleAsync(negMotionPacket, ctx100, default);
+            Check.Equal("LocalEntryInvalid", motion100.Outcome);
+            Check.Equal(0, sent100.Count);
+            Check.Equal(selected.X, owner110.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.X);
         }
     }
 
@@ -5101,11 +5111,6 @@ public static class Client110RuntimeFixesTests
     private static Task MySqlRowMailboxPreservesExactGameplayJsonAndDoublePrecision()
     {
         // 1. 校验 Snapshot/Selected/Death 投影 SQL 全部通过原样 c.gameplay_json + 独立行级邮箱列读取，绝不经 MySQL JSON_SET 重写 gameplay_json
-        string baseSql = MySqlStateStore.MailboxBaseGameplaySql();
-        Check.True(!baseSql.Contains("JSON_SET", StringComparison.OrdinalIgnoreCase), "MailboxBaseGameplaySql must never rewrite gameplay_json via JSON_SET");
-        Check.True(!baseSql.Contains("JSON_REMOVE", StringComparison.OrdinalIgnoreCase), "MailboxBaseGameplaySql must never rewrite gameplay_json via JSON_REMOVE");
-        Check.True(baseSql.Contains("ELSE c.gameplay_json END", StringComparison.Ordinal), "MailboxBaseGameplaySql must return raw c.gameplay_json bytes");
-
         string rowSql = MySqlStateStore.MailboxRowPayloadSql(offer: "mh.payload=@known");
         Check.True(rowSql.Contains("JSON_OBJECT(", StringComparison.Ordinal), "MailboxRowPayloadSql must aggregate row mailbox payload independently");
         Check.True(!rowSql.Contains("gameplay_json", StringComparison.OrdinalIgnoreCase), "MailboxRowPayloadSql must not touch gameplay_json");
@@ -5115,7 +5120,10 @@ public static class Client110RuntimeFixesTests
         {
             string sql = (string)typeof(MySqlStateStore).GetField(fieldName, flags)!.GetValue(null)!;
             Check.True(!sql.Contains("JSON_SET(", StringComparison.OrdinalIgnoreCase), $"{fieldName} must not pass gameplay_json through MySQL JSON_SET");
-            Check.True(sql.Contains("ELSE c.gameplay_json END", StringComparison.Ordinal), $"{fieldName} must select raw c.gameplay_json");
+            Check.True(sql.Contains(",c.gameplay_json,", StringComparison.Ordinal), $"{fieldName} must select raw c.gameplay_json");
+            Check.True(!sql.Contains("JSON_REMOVE(", StringComparison.OrdinalIgnoreCase));
+            Check.True(!sql.Contains("CONVERT(c.gameplay_json", StringComparison.OrdinalIgnoreCase));
+            Check.True(!sql.Contains("SHA2(c.gameplay_json", StringComparison.OrdinalIgnoreCase));
             Check.True(sql.Contains("'Mails',JSON_OBJECT('Rows'", StringComparison.Ordinal), $"{fieldName} must select independent row-mailbox column");
         }
 
@@ -5434,8 +5442,10 @@ public static class Client110RuntimeFixesTests
                 [/parameter]
                 """
         };
-        var indices = new Dictionary<string, IReadOnlyDictionary<long, string>>(StringComparer.OrdinalIgnoreCase);
-
+        var indices = new Dictionary<string, IReadOnlyDictionary<long, string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["equipment"] = ImmutableDictionary<long, string>.Empty
+        };
         var commerce110 = LocalCommerceCatalog.Parse(texts, indices, ResourceBudgetPolicy.Client110);
         var commerce100 = LocalCommerceCatalog.Parse(texts, indices, ResourceBudgetPolicy.Default100);
         Check.True(commerce110.IsClient110EquipmentMaterials);
@@ -7485,7 +7495,7 @@ public static class Client110RuntimeFixesTests
             Check.True(accumulatedCoin >= 1080u, "通关(30)+捐献(1000)+自动出勤(50) 后端应累计 >= 1080 硬币");
 
             // 4. P0 C1762 全部 6 个 Action（含 Action 3/4/5/6 npcId == 0）
-            var hallHandler = Client110GuildHallModule.WrapHallAction(new NoopDummyHandler(), extStore, null);
+            var hallHandler = Client110GuildHallModule.WrapHallAction(new NoopDummyHandler(), extStore, null, () => fixedNow);
             extStore.Mutate(1001u, fixedNow, rec =>
             {
                 rec.Experience = 2_000_000ul; // low class Lv.10，满足守护石 Lv.1->2 前置
@@ -7542,7 +7552,7 @@ public static class Client110RuntimeFixesTests
             Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(sentMaster.Single(p => p.Class == 0 && p.Opcode == 1820).Body.AsSpan(8, 4)));
 
             // 5. P1 管理/外观/历史路由（覆盖 C740, C741, C779, C179, C826 无ACK, C738, C754, C262, C739）
-            var manageMap = Client110GuildManageModule.Routes(extStore, null).ToDictionary(k => k.Key.Opcode, v => v.Value);
+            var manageMap = Client110GuildManageModule.Routes(extStore, now: () => fixedNow).ToDictionary(k => k.Key.Opcode, v => v.Value);
 
             // C740 改职位权限
             sentMaster.Clear();
@@ -8323,6 +8333,7 @@ public static class Client110RuntimeFixesTests
             DestinationDungeons = [100003141]
         };
         var quests = new LocalGameplayRulesTests.QuestCatalog(huntQuest);
+        foreach (int gate in new[] { 0, 19 })
         await using (var f = await QuestCinematicTests.Fixture.Create("c39-batch-110", catalog: quests))
         {
             var initialChar = f.Account.Selected!;
@@ -8345,7 +8356,8 @@ public static class Client110RuntimeFixesTests
             var room = new LocalDungeonRoom(0, 0, 100007170, monsters);
             var def = new LocalDungeonDefinition(100003141, 20, 0, 0, 0, room)
             {
-                ResourceHash = new('C', 64)
+                ResourceHash = new('C', 64),
+                HellDungeon = gate == 19
             };
             var countingStore = new CountingAssetsStore(f.Store);
             var combatExecutor = new LocalDungeonCombatExecutor(
@@ -8354,17 +8366,25 @@ public static class Client110RuntimeFixesTests
                 new LocalGameplayRulesTests.ProgressionCatalog(),
                 new FixedExperienceCatalog(50),
                 new StateSeedExecutor(),
-                enabled: true);
+                enabled: true,
+                drops: gate == 0 ? null : new BatchGoldDrops());
 
             await using var session = new GameSession(64, combatExecutor);
             await f.Reconnect(session.Id);
-            var run = new LocalDungeonState(f.Account.OwnerGuid, f.Account.Epoch, f.Account.Selected!.Id, LocalDungeonPhase.Ready, 0, [], def)
+            var run = new LocalDungeonState(f.Account.OwnerGuid, f.Account.Epoch, f.Account.Selected!.Id, LocalDungeonPhase.Ready, gate, [], def)
             {
                 RunId = Guid.NewGuid(),
                 Room = room,
                 RewardLevel = f.Account.Selected!.Level,
                 InitializedRooms = ImmutableHashSet.Create(((byte)0, (byte)0))
             };
+            Check.True(LocalDungeonCombatExecutor.CanBatchDeaths(run));
+            Check.True(!LocalDungeonCombatExecutor.CanBatchDeaths(run with { PartyMemberCount = 2 }));
+            Check.True(!LocalDungeonCombatExecutor.CanBatchDeaths(run with { SharedPartyGeneration = Guid.NewGuid() }));
+            Check.True(!LocalDungeonCombatExecutor.CanBatchDeaths(run with { Client110SpecialLobbyEntry = true }));
+            Check.True(!LocalDungeonCombatExecutor.CanBatchDeaths(run with { Definition = def with { Id = 100003150 } }));
+            Check.True(!LocalDungeonCombatExecutor.CanBatchDeaths(run with { Gate = LocalRaidDungeonExecutor.Gate(3) }));
+            Check.True(!LocalDungeonCombatExecutor.CanBatchDeaths(run with { Gate = 2, Definition = def with { QuestConnections = [5101] } }));
             await session.SubmitAsync(new StateSeedCommand([f.Account, f.Assets, run]));
 
             var c39Handler = Client110DungeonModule.Routes([], quests).Single(r => r.Key.Opcode == 39).Value;
@@ -8374,9 +8394,17 @@ public static class Client110RuntimeFixesTests
             var wirePackets = Enumerable.Range(0, 10).Select(idx =>
             {
                 ushort actor = checked((ushort)(firstActor + idx));
-                byte[] body = new byte[74];
+                byte[] body = new byte[gate == 0 ? 74 : 88];
                 BinaryPrimitives.WriteUInt32LittleEndian(body, actor);
                 BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), playerKey);
+                if (gate != 0)
+                {
+                    body[30] = 1;
+                    BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(31), 0x0111);
+                    BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(33), playerKey);
+                    BinaryPrimitives.WriteUInt64LittleEndian(body.AsSpan(35), 123);
+                    BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(43), 1);
+                }
                 return new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 39, checked((ushort)(100 + idx)), false, body, body);
             }).ToArray();
 
@@ -8415,6 +8443,7 @@ public static class Client110RuntimeFixesTests
             Check.Equal(revBefore + 1, committedAssets.Revision);
             Check.True(committedRun.DungeonCleared, "10th monster must clear the room and dungeon");
             Check.Equal(10, committedRun.DeadActors.Count);
+            if (gate != 0) Check.Equal(10, committedRun.GroundDrops.Count);
             Check.Equal(0u, committedAccount.Selected!.Gameplay.Quests.Active[5101].Remaining[0]);
 
             for (int idx = 0; idx < 10; idx++)
@@ -8423,12 +8452,18 @@ public static class Client110RuntimeFixesTests
                 var receiptResult = LocalDungeonCombatRules.ReadCommittedDeath(committedAccount, committedAssets, committedRun, room, actor, allowScriptTerminal: false);
                 Check.Equal(actor, receiptResult.Actor);
                 Check.Equal(50u, receiptResult.ExperienceAward);
+                if (gate != 0) Check.Equal(42u, receiptResult.Drops.Single().Reward.Gold);
             }
 
             Check.Equal(10, outbound.Count(f2 => f2.Opcode == 38));
             Check.Equal(1, outbound.Count(f2 => f2.Opcode == 37));
             Check.Equal(1, outbound.Count(f2 => f2.Opcode == Client110QuestPackets.ActiveQuestsOpcode));
             Check.Equal(1, outbound.Count(f2 => f2.Opcode == 31));
+
+            var replay = await c39Handler.HandleAsync(wirePackets[0], ctx, CancellationToken.None);
+            Check.Equal("LocalDungeonCombatReplay", replay.Outcome);
+            Check.Equal(committedAssets.Revision, session.Snapshot.Get<LocalAssetsSnapshot>()!.Revision);
+            Check.Equal(1, countingStore.BattlePassCombatPrepares);
         }
 
         // 2. PendingBossCleanup idempotent replay when combat damage/combo statistics bytes change,
@@ -8577,6 +8612,12 @@ public static class Client110RuntimeFixesTests
         Check.True(parsed["k1"].Grants.IsEmpty);
         Check.Equal(grantId, parsed["k2"].Grants.Single().InstanceId);
         Check.Equal(3u, parsed["k2"].Grants.Single().Granted);
+    }
+
+    private sealed class BatchGoldDrops : ILocalDungeonDropCatalog
+    {
+        public string Hash { get; } = new('D', 64);
+        public ImmutableArray<LocalDungeonDropReward> Roll(LocalDungeonState run, ushort actor, LocalDungeonMonster monster) => [new(42)];
     }
 
     private sealed class FixedExperienceCatalog(uint award) : ILocalDungeonExperienceCatalog

@@ -231,15 +231,21 @@ public static partial class LocalAssetsRules
         }
         uint count=request.Count;
         uint acknowledgedCount=count;
-        static LocalItemAsset UnsealOnEquip(LocalItemAsset row,byte destList)
-            =>destList==3 && row.Location!=3 && row.Attributes.Binding==1 && row.Raw119.Length==119 && row.Raw119[13]==1
-                ?row with {Attributes=row.Attributes with {Binding=0},Raw119=row.Raw119.SetItem(13,0)}:row;
+        LocalItemAsset MoveWhole(LocalItemAsset row,byte destList,ushort slot)
+        {
+            var moved=destList==3 && row.Location!=3 && row.Attributes.Binding==1 && row.Raw119.Length==119 && row.Raw119[13]==1
+                ?row with {Attributes=row.Attributes with {Binding=0},Raw119=row.Raw119.SetItem(13,0)}
+                :LocalItemTradeRules.BindByWear(row,destList,templates);
+            if(destList==12&&moved.Attributes.TradeState is {BoundByWear:true})
+                throw new InvalidDataException("Wear-bound equipment cannot enter account cargo");
+            return moved with {Location=destList,Slot=slot};
+        }
         if(count==0)
         {
             if(source is not null)Position(source,request.DestinationList,destination);
             if(target is not null)Position(target,request.SourceList,request.SourceSlot);
-            if(source is not null)rows[rows.IndexOf(source)]=UnsealOnEquip(source,request.DestinationList) with {Location=request.DestinationList,Slot=destination};
-            if(target is not null)rows[rows.IndexOf(target)]=UnsealOnEquip(target,request.SourceList) with {Location=request.SourceList,Slot=request.SourceSlot};
+            if(source is not null)rows[rows.IndexOf(source)]=MoveWhole(source,request.DestinationList,destination);
+            if(target is not null)rows[rows.IndexOf(target)]=MoveWhole(target,request.SourceList,request.SourceSlot);
         }
         else if(source is null && target is not null && request.SourceList==LocalItemRules.BagLocation(target.Template) && request.DestinationList==3
             && count==1 && LocalItemRules.WearSlot(target))
@@ -248,7 +254,7 @@ public static partial class LocalAssetsRules
             // instance second, with count1. It is a whole-instance exchange,
             // not a request to debit a nonexistent source stack.
             Position(target,request.SourceList,sourceSlot);
-            rows[rows.IndexOf(target)]=target with {Location=request.SourceList,Slot=sourceSlot};
+            rows[rows.IndexOf(target)]=MoveWhole(target,request.SourceList,sourceSlot);
         }
         else
         {
@@ -273,8 +279,8 @@ public static partial class LocalAssetsRules
             {
                 if(count!=source.Count)throw new InvalidDataException("Partial equipment or incompatible stack swap is unsupported");
                 if(target is not null)Position(target,request.SourceList,request.SourceSlot);
-                rows[rows.IndexOf(source)]=UnsealOnEquip(source,request.DestinationList) with {Location=request.DestinationList,Slot=destination};
-                if(target is not null)rows[rows.IndexOf(target)]=UnsealOnEquip(target,request.SourceList) with {Location=request.SourceList,Slot=request.SourceSlot};
+                rows[rows.IndexOf(source)]=MoveWhole(source,request.DestinationList,destination);
+                if(target is not null)rows[rows.IndexOf(target)]=MoveWhole(target,request.SourceList,request.SourceSlot);
             }
         }
         long revision=checked(before.Revision+1);var result=new LocalAssetMoveResult(request.SourceList,sourceSlot,acknowledgedCount,request.DestinationList,destination);

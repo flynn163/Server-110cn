@@ -2,7 +2,19 @@ using System.Collections.Immutable;
 
 namespace Serve100.Game;
 
-public sealed record LocalAncientHeroLuckyBoxOpenCommand(ushort Sequence,byte Mode,ushort SourceSlot,uint SourceTemplateId,int SelectedBoxIndex):SessionCommand;
+public sealed record LocalAncientHeroLuckyBoxOpenCommand(ushort Sequence,byte Mode,ushort SourceSlot,uint SourceTemplateId,int SelectedBoxIndex):SessionCommand
+{
+    // Only the authenticated launcher adapter can attach this binding. Native modes stay 1/10.
+    public DanjinBatch? Batch { get; init; }
+    public int OpenCount => Batch?.Count ?? (Mode==0?1:10);
+}
+
+public sealed record DanjinBatch(Guid Operation, int Count, Guid Owner, long Epoch, ushort Character,
+    long Revision, long AccountRevision, Guid Instance, uint Available)
+{
+    public const int Maximum = 1000;
+    public static bool Supports(uint template) => template is 490711263 or 490712403;
+}
 public sealed record LocalAncientHeroLuckyBoxResult(byte BoxType,byte ResultGrade,uint TemplateId,uint Count,uint LimitedTemplateId,uint LimitedCount);
 public sealed record LocalAncientHeroLuckyBoxPlan(LocalCharacter Character,LocalAssetsSnapshot Assets,LocalAncientHeroLuckyBoxOpenCommand Request,
     LocalAncientHeroLuckyBoxDefinition Definition,ImmutableArray<LocalAncientHeroLuckyBoxResult> Results,ImmutableArray<LocalAssetDebit> Debits,
@@ -15,6 +27,7 @@ public sealed record LocalAncientHeroLuckyBoxReplay(Guid Owner,long Epoch,int Ch
 public sealed record LocalAncientHeroLuckyBoxOutcome(LocalAncientHeroLuckyBoxStatus Result,LocalAccountSnapshot Account,LocalAssetsSnapshot? Assets,
     ImmutableArray<LocalAncientHeroLuckyBoxResult> Results=default,string? Reason=null,LocalAncientHeroLuckyBoxReplay? Replay=null):IModuleOutcome
 {
+    public ImmutableDictionary<uint,string> RewardNames { get; init; } = ImmutableDictionary<uint,string>.Empty;
     public LocalAssetDestinationCapacity? DestinationCapacity { get; init; }
     public LocalLuckyBoxSourceRejection? SourceRejection { get; init; }
     public string Status=>Result.ToString();
@@ -38,7 +51,7 @@ public static class LocalAncientHeroLuckyBoxRules
             byte grade=Pick(definition.Grades[type],x=>x.Weight,Draw(ProbabilityScale)).Value;
             return(type,grade,Pick(definition.Rewards[grade],x=>x.Weight,Draw(ProbabilityScale)));
         }
-        int count=request.Mode==0?1:10;
+        int count=request.OpenCount;
         var normal=Enumerable.Range(0,count).Select(_=>Ordinary()).ToArray();
         if(count==10&&!definition.IsClient110DanjinJar&&normal.All(x=>x.Grade<2))
         {
@@ -79,7 +92,7 @@ public static class LocalAncientHeroLuckyBoxRules
     public static void ValidatePlan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAncientHeroLuckyBoxPlan plan,ILocalTownRoutes towns)
     {
         var source=RequireSource(account,before,plan.Request,plan.Definition,towns,plan.Now,plan.TownScene);
-        uint count=plan.Request.Mode==0?1u:10u;
+        uint count=checked((uint)plan.Request.OpenCount);
         if(!LocalAssetsRules.SameAccountFacts(account,account with {Selected=plan.Character})
             ||plan.Debits.Length!=1||plan.Debits[0].InstanceId!=source.InstanceId
             ||plan.Debits[0].Count!=count||plan.Debits[0].Expected is not {} debitSource||!LocalItemRules.Same(debitSource,source))
@@ -124,7 +137,17 @@ public static class LocalAncientHeroLuckyBoxRules
         if(character.Level<source.Template.MinimumLevel
             ||!(character.Job<16?(source.Template.UsableJobs&(1<<character.Job))!=0:character.Job==16&&source.Template.UsableJobs==ushort.MaxValue))
             throw SourceRejected(LocalLuckyBoxSourceIssue.Ineligible,source.Count,"Lucky-box source character is ineligible");
-        if(source.Count<(request.Mode==0?1u:10u))
+        if(request.Batch is {} batch)
+        {
+            if(!definition.IsClient110DanjinJar || !DanjinBatch.Supports(request.SourceTemplateId) ||
+                request.Mode!=0 || batch.Operation==Guid.Empty || batch.Count is <1 or >DanjinBatch.Maximum)
+                throw new InvalidDataException("Invalid Danjin batch");
+            if(batch.Owner!=account.OwnerGuid || batch.Epoch!=account.Epoch || batch.Character!=character.Id ||
+                batch.Revision!=before.Revision || batch.AccountRevision!=before.AccountRevision ||
+                batch.Instance!=source.InstanceId || batch.Available!=source.Count)
+                throw SourceRejected(LocalLuckyBoxSourceIssue.Changed,source.Count,"Stale Danjin preview");
+        }
+        if(source.Count<request.OpenCount)
             throw SourceRejected(LocalLuckyBoxSourceIssue.InsufficientQuantity,source.Count,"Lucky-box source quantity is below requested count");
         return source;
     }
@@ -178,7 +201,7 @@ public static class LocalAncientHeroLuckyBoxRules
     private static (LocalAssetsSnapshot Assets,LocalContractGrantProof? ContractGrant) BuildAssets(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAncientHeroLuckyBoxOpenCommand request,
         LocalAncientHeroLuckyBoxDefinition definition,ImmutableArray<LocalAncientHeroLuckyBoxResult> results,ImmutableArray<LocalAssetDebit> debits,DateTimeOffset now)
     {
-        int count=request.Mode==0?1:10;
+        int count=request.OpenCount;
         if(results.IsDefault||results.Length!=count||(count==10&&!definition.IsClient110DanjinJar&&!results.Any(x=>x.ResultGrade>=2)))
             throw new InvalidDataException("Lucky-box result count or ten-open minimum grade is invalid");
         var grants=ImmutableArray.CreateBuilder<LocalAssetGrant>();uint gauge=before.TreasureGauge;
@@ -299,7 +322,7 @@ public sealed class LocalAncientHeroLuckyBoxExecutor(ILocalAssetsStore store,ILo
                 LocalPreparedGameplayProof.Validate(write,account,assets,plan.Character,plan.Assets);
                 var next=write.ProposedAccount;var rows=write.ProposedAssets;
                 var success=new CommandEffect("LocalAncientHeroLuckyBox",new LocalAncientHeroLuckyBoxOutcome(LocalAncientHeroLuckyBoxStatus.Opened,next,rows,plan.Results,
-                    Replay:new(next.OwnerGuid,next.Epoch,next.Selected!.Id,request,rows.Revision,rows.AccountRevision)));
+                    Replay:new(next.OwnerGuid,next.Epoch,next.Selected!.Id,request,rows.Revision,rows.AccountRevision)) { RewardNames=plan.Definition.RewardNames });
                 return new("LocalAncientHeroLuckyBox",Prepared:new LocalDungeonPreparedEffect(write,success,Reject(LocalAncientHeroLuckyBoxStatus.PersistenceFailure,"Commit rolled back")));
             }
             catch{write.Dispose();throw;}

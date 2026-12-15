@@ -40,6 +40,8 @@ CaptureBaseline只保存源码清单，不执行构建或测试；完成后的Ch
 
 真实 MySQL 资产、邮件、任务、副本和存储集成用例属于 full 的定向分组。basic 和 portable 无需 MySQL 凭据，当前仍包含过渡期 SQLite 回归。可信 Windows runner 可运行 [MySQL 验收入口](CI.md#可信-windows-runner-的-mysql-验收)，使用独立回环实例的受限测试账号，无需实际 PVF。
 
+本地诊断的完整启停用例使用真实 Host 和独立 MySQL 夹具。配置受限回环测试库后执行 `--suite full --group DiagnosticLifecycleTests`。其余诊断用例仍可在 basic 运行。Windows 账号没有创建符号链接的权限时，重解析点用例仅在系统返回 1314 时改用测试沙箱内的 NTFS 目录联接，验证入口拒绝重解析点。此时需在有权限的环境另测文件符号链接。
+
 拍卖行与金币寄售使用 `--group auction`，公会使用 `--group guild`；两组的 `full` 定向用例需要受限独立MySQL配置，资源用例读取当前本地PVF。覆盖连续购买与旧请求重发、成交均价、离线成员、完整仓库存取、公告/备注、扩容三种扣费、公会点购买、86兼容捐献、精确旧结构升级、提交异常及冷恢复。创建认证覆盖开窗不提前发送N673、双连接731/733/734/68完整链、735无ACK、拒绝/过期/断线/身份变更、两名创始成员原子回滚重试及未知COMMIT双owner终止。公会副本覆盖六图/maze及原生入口、资格/死亡/结算凭据、净化度解锁与组队冻结重试；实际MySQL/TCP结果以报告中的独立用例为准。基础合成规则与协议用例不依赖外部输入，游戏内交互仍由用户验收。
 
 定向命令示例：
@@ -63,6 +65,21 @@ portable的独立入口从仓库根运行如下；它只证明实际执行的平
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Server\Tool\Check-Portable.ps1
 ```
+
+## 本地多人负载验证
+
+在仓库根目录按 Release 构建后执行。下面是 8 支队伍、每队 4 人、3 轮的例子。
+
+```powershell
+dotnet build Server/tests/Serve100.Tests/Serve100.Tests.csproj -c Release
+dotnet Server/artifacts/bin/Serve100.Tests/release/Serve100.Tests.dll --party-load 8 3
+```
+
+`--party-load` 接受 1 至 32 支队伍和 1 至 100 轮。工具仅使用本机回环临时端口、合成角色和内存存档。任一断言失败时进程退出码非零。可按 2、8、16、32 支队伍递增，记录每轮机器负载与版本。
+
+- `TcpLoopback` 单独运行一次真实 TCP 收发，每个连接收发 192 帧，检查逐字节回复、断开和端口回收。这里只验证传输与排队，使用合成回复。
+- `SharedWorldInMemory` 先预热一局。每轮在同一个队伍管理器里创建所有角色，等到队伍都就绪再同时选图。走完入场、加载、并发上报、独立拾取、换房、领主确认、结算重放、个人翻牌与回城。报告中的 P50、P95 和 P99 统计实际执行的协调器命令耗时，整批用时另含建队、拒绝断言和清理。分配量与回收后的内存差值按进程统计。
+- 两段测量没有连接正式账号库。线上容量还要单独测量真实数据库、网络与资源加载。常规回归可用 `--group LocalPartyDungeonCoordinatorTests,TcpTests`，同时覆盖跨队隔离、原进度保护、回滚与加载屏障。
 
 ## 外部兼容
 

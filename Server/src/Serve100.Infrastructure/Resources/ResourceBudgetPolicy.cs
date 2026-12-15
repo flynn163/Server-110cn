@@ -49,6 +49,9 @@ public sealed record ResourceBudgetPolicy(
     /// <summary>Commerce text budget (e.g. etc/(r)cerashop.etc and etc/iteminfo.dat).</summary>
     public int MaxCommerceTextBytes => Math.Max(MaxScriptBytes, Default100CommerceTextBytes);
 
+    /// <summary>Distinct gift (item, model, period) variants. 110CN avatar sets alone exceed 32K.</summary>
+    public int MaxGiftSpecialVariants => IsClient110 ? 65536 : 32768;
+
     /// <summary>
     /// Returns the commerce index read budget for a category.
     /// Preserves the 4 MiB equipment override on 100-cap and allows up to MaxListBytes on 110CN.

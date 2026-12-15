@@ -643,6 +643,7 @@ internal static class Client110BattlePassAndAttendanceTests
                 if (pid == 490714196u)
                 {
                     Check.True(pDef.PreserveStack, "490714196 must preserve stack");
+                    Check.True(pDef.Client110QuickSlotRoar, "490714196 must use its verified automatic quick-slot effect");
                     Check.Equal(1u, pPlan.Assets.Items.Single(i => i.Template.TemplateId == pid).Count);
                 }
                 else

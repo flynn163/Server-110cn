@@ -30,7 +30,14 @@ public sealed partial class LocalQuestCatalog
         "sender","message","hardcore mode only","impossible achievement quest","event","schedule","change dungeon info message","not use guide tag",
         "first exposed by npc","appear map","searching information","favor quest open condition","npc favor","show click on complete npc",
         "clear reward item","mail enclose","quest point","disable quest clear","is account quest","account collision quest","event quest",
-        "expertjob level","is event","is account","expert job type");
+        "expertjob level","is event","is account","expert job type",
+        // Display-only fame metadata. These tags only describe the fame notice
+        // shown by the client; they add no clear condition, target list or reward,
+        // so a ticket that clears the quest is still the same verified operation.
+        "fame value","fame error message",
+        // Accepted-choice bookkeeping used by the client's quest board. It names
+        // no additional clear target and does not change which quest is cleared.
+        "collision accept quest","is check suitable with level section");
     public ImmutableArray<LocalQuestTicketQuestDefinition> TicketQuests=>_directory.Tickets;
     public ImmutableArray<LocalQuestTicketQuestDefinition> EquipmentSlotQuests=>_directory.EquipmentSlots;
     public IReadOnlyDictionary<ushort,LocalQuestTicketQuestDefinition> PreparedTicketsById=>_directory.TicketsById;

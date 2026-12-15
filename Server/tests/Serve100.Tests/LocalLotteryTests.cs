@@ -128,16 +128,29 @@ internal static class LocalLotteryTests
             Check.Equal(2u,SourceCount(outcome.Assets!));
         }
 
-        // ForbidScene8 = true must still reject special lobby before drawing or writing.
+        // A confirmed 110 legion lobby counts as town for place5. A legacy
+        // special lobby must still reject the same pot before drawing or writing.
         int forbidDraws=0;
         var forbidStore=new ChannelTownFeatureTestStore(before);
         var forbidCatalog=new Catalog(new Catalog().Definition with {ForbidScene8=true});
         var forbidExecutor=new LocalLotteryExecutor(forbidStore,forbidCatalog,new FoundationExecutor(),random:_=>{forbidDraws++;return 0;},towns:new Towns());
-        var rejected=await forbidExecutor.ExecuteAsync(command,context,default);
+        var legacy=LocalSpecialChannelRules.Find(69)!;
+        var legacyChannel=channel with {SpecialChannelId=legacy.Id,RelaxedClient110Admission=false,
+            Position=new(legacy.Town,legacy.LobbyArea,500,330,5)};
+        var legacyContext=ChannelTownFeatureTestStore.Context(account,before,legacyChannel);
+        Check.True(LocalChannelTownScene.CaptureTown(legacyContext,account) is {IsClient110Scene:false});
+        var rejected=await forbidExecutor.ExecuteAsync(command,legacyContext,default);
         Check.True(rejected.Prepared is null);
         Check.Equal(LocalLotteryStatus.Rejected,((LocalLotteryOutcome)rejected.Outcome!).Result);
         Check.Equal(0,forbidDraws);
         Check.Equal(0,forbidStore.Prepares);
+        var opened=await forbidExecutor.ExecuteAsync(command,context,default);
+        using var prepared=opened.Prepared!;
+        Check.True(prepared is not null && prepared.Commit() is null);
+        Check.Equal(LocalLotteryStatus.Opened,((LocalLotteryOutcome)prepared!.Success.Outcome!).Result);
+        Check.True(forbidDraws>0);
+        Check.Equal(1,forbidStore.Prepares);
+        Check.True(forbidStore.LastTownScene is {ChannelId:81,IsClient110Scene:true});
     }
     private sealed class Towns:ILocalTownRoutes
     {

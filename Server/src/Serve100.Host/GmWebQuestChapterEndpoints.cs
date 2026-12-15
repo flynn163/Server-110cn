@@ -12,9 +12,7 @@ public static partial class GmWebCommand
     private static void MapQuestChapters(
         WebApplication app,
         bool client110,
-        string root,
-        MySqlCharacterDirectory? directory,
-        MySqlRuntimeConfiguration? storage,
+        GmBackend? storage,
         string? source,
         string pvfHash,
         LocalGmPolicy policy,
@@ -43,11 +41,11 @@ public static partial class GmWebCommand
             var chapter = LocalPastQuestsRules.FindClient110Chapter(request?.ChapterKey);
             if (request is null || request.CharacterId == 0 || request.RequestId == Guid.Empty || chapter is null)
                 return Results.Json(new { error = "角色、章节选项或请求编号无效", status = "Rejected" }, statusCode: 400);
-            if (storage is null || directory is null)
+            if (storage is null)
                 return DatabaseUnavailable();
             if (request.SourceIdentity != source)
                 return Results.Json(new { error = "数据源已变化，请刷新页面后重试" }, statusCode: 409);
-            var roles = await directory.ReadAsync(context.RequestAborted, request.CharacterId);
+            var roles = await storage.ReadAsync(context.RequestAborted, request.CharacterId);
             if (roles.Status != CharacterDirectoryStatus.Ready)
                 return DatabaseUnavailable();
             var target = roles.Characters.SingleOrDefault(row => row.CharacterId == request.CharacterId);
@@ -55,7 +53,7 @@ public static partial class GmWebCommand
                 return Results.Json(new { error = "角色不属于当前存档", status = "Rejected" }, statusCode: 400);
             if (!policy.CanOperate(target.Account))
                 return Results.Json(new { error = "此账号未授权运营操作", status = "Forbidden" }, statusCode: 403);
-            if (!ServerRunning(root, storage.DatabaseId, pvfHash))
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
                 return Results.Json(new { error = "游戏服务端尚未就绪，请稍后重试" }, statusCode: 503);
             if (!await grants.WaitAsync(0, context.RequestAborted))
                 return Results.Json(new { error = "正在处理另一条 GM 操作，请稍后重试" }, statusCode: 409);
@@ -65,7 +63,7 @@ public static partial class GmWebCommand
                 timeout.CancelAfter(TimeSpan.FromSeconds(25));
                 var intent = new LocalGmQuestChapterCommand(target.Account, request.CharacterId, chapter.Key,
                     request.RequestId, "110CN GM Web 主线章节定位");
-                var reply = await LocalGmOperatorService.CallQuestChapterAsync(root, intent, timeout.Token, storage.DatabaseId);
+                var reply = await storage.CallQuestChapterAsync(intent, timeout.Token);
                 bool ok = reply.Status is "Granted" or "Unchanged" && reply.ReadBack;
                 audit?.Append(new(DateTimeOffset.UtcNow, "QuestChapter", reply.Status, target.Account, target.CharacterId, target.Name,
                     request.RequestId.ToString("D"), $"110主线章节：{chapter.Label}",

@@ -1068,7 +1068,7 @@ public static partial class Client110BakalRaidModule
 
             // N587: 110CN 每张奖励卡 37B (16B + 21B)，使用真实巴卡尔奖励池
             var rewardParticipants = raid.GetRewardParticipants(nowSec);
-            var (deliveryPlayers, partyPlayers, squadPlayers) = BuildRewardPlayers(raid, rewardParticipants);
+            var (deliveryPlayers, partyPlayers, squadPlayers, rules) = BuildRewardPlayers(raid, rewardParticipants);
             byte[] partyCardsN587 = Client110BakalRaidPackets.RewardCards110(LocalRaidStagePackets.PartyCardRewardKind, partyPlayers);
             byte[] squadCardsN587 = Client110BakalRaidPackets.RewardCards110(BakalSquadCardRewardKind, squadPlayers);
             if (completion is not null)
@@ -1120,7 +1120,7 @@ public static partial class Client110BakalRaidModule
                     MailSender: "机械崛起：巴卡尔攻坚战",
                     MailTitle: raid.IsHard ? "巴卡尔攻坚战（困难）通关翻牌奖励" : "巴卡尔攻坚战通关翻牌奖励",
                     MailBody: "已成功讨伐暴龙王巴卡尔，请查收通关翻牌奖励。",
-                    Items: items));
+                    Items: items) { FlipRules = rules[i] });
             }
 
             if (completion is null)
@@ -1274,12 +1274,13 @@ public static partial class Client110BakalRaidModule
         private const byte BakalSquadCardRewardKind = 3;
 
         private (Client110RaidRewardPlayerView[] Delivery, Client110RaidRewardPlayerView[] Party,
-            Client110RaidRewardPlayerView[] Squad) BuildRewardPlayers(BakalRaidInstance raid, BakalMemberRecord[] participants)
+            Client110RaidRewardPlayerView[] Squad, ImmutableArray<LocalClient110OptionLevelRule?>[] Rules) BuildRewardPlayers(BakalRaidInstance raid, BakalMemberRecord[] participants)
         {
             uint primaryMat = _rewardPool[0];
             uint burningMat = _rewardPool[Math.Min(1, _rewardPool.Length - 1)];
             uint dragonFlameMat = _rewardPool[^1];
 
+            var rules = new ImmutableArray<LocalClient110OptionLevelRule?>[participants.Length];
             var delivery = new Client110RaidRewardPlayerView[participants.Length];
             var party = new Client110RaidRewardPlayerView[participants.Length];
             var squad = new Client110RaidRewardPlayerView[participants.Length];
@@ -1294,6 +1295,22 @@ public static partial class Client110BakalRaidModule
                     continue;
 
                 string seedKey = $"bakal-raid:{raid.WireRaidId}:{raid.StartedAtUnixSec}:flip:{member.CharacterId}";
+                if (_options.FlipCatalog is { } catalog)
+                {
+                    int step = 0;
+                    uint Draw(uint bound) => Client110LegionPreBakalModule.DeterministicDraw(seedKey, step++, bound);
+                    var personal = catalog.Draw(raid.IsHard, false, unchecked((byte)member.Job), member.GrowType, Draw);
+                    var team = catalog.Draw(raid.IsHard, true, unchecked((byte)member.Job), member.GrowType, Draw);
+                    static Client110RaidRewardCardView Card(Client110FlipItem item)
+                        => new(item.Gold == 1 ? (byte)2 : (byte)0, item.Id, item.Count, item.Gold);
+                    party[i] = row with { Cards = personal.Select(Card).ToArray() };
+                    squad[i] = row with { Cards = team.Select(Card).ToArray() };
+                    delivery[i] = row with { Cards = party[i].Cards.Concat(squad[i].Cards).ToArray() };
+                    rules[i] = personal.Concat(team).Select(item => item.Rule).ToImmutableArray();
+                    continue;
+                }
+
+                // 未接入原生 110 PVF 翻牌目录的独立路由沿用旧奖励逻辑。
                 var (personalEpics, fusionEquipId, surpriseEquipId) = RollBakalRaidEquipments(_equipmentRewards, raid.IsHard, seedKey);
                 ushort bonusWarpedCube = Client110LegionPreBakalModule.DeterministicDraw($"{seedKey}:cube", 0, 10_000u) < 4_500u
                     ? (ushort)3
@@ -1345,7 +1362,7 @@ public static partial class Client110BakalRaidModule
                         .Select(entry => entry.Card with { Count = (ushort)(entry.Card.Count - entry.PartyCount) }).ToArray()
                 };
             }
-            return (delivery, party, squad);
+            return (delivery, party, squad, rules);
         }
 
         private BakalAuctionState BuildBakalAuction(BakalRaidInstance raid)
@@ -1638,11 +1655,11 @@ public static partial class Client110BakalRaidModule
                 attachments.Add(Client110LegionPreBakalModule.BuildDirectRewardGrant(
                     template, count, _clock.GetUtcNow(),
                     qualitySeed: equipmentQualitySeed,
-                    optionLevelRule: Client110LegionPreBakalModule.ResolveContentOptionLevelRule(grant.ContentCode, grant.MailTitle),
+                    optionLevelRule: !grant.FlipRules.IsDefault ? grant.FlipRules[i] : Client110LegionPreBakalModule.ResolveContentOptionLevelRule(grant.ContentCode, grant.MailTitle),
                     random: DeterministicOptionRoll));
             }
 
-            if (attachments.Count == 0 && grant.Gold == 0)
+            if ((!grant.FlipRules.IsDefault && missingIds.Count != 0) || (attachments.Count == 0 && grant.Gold == 0))
             {
                 await context.RecordResultAsync("Client110BakalRewardTemplateMissing", JsonSerializer.Serialize(new
                 {

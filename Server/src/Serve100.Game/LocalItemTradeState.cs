@@ -3,7 +3,12 @@ using System.Text.Json.Serialization;
 namespace Serve100.Game;
 
 public sealed record LocalItemTradePolicy(int Limit,bool AccountAfterTrade,string ResourceHash);
-public sealed record LocalItemTradeState(int Completed,int Limit,bool AccountAfterTrade,string ResourceHash);
+public sealed record LocalItemTradeState(int Completed,int Limit,bool AccountAfterTrade,string ResourceHash)
+{
+    // The same exhausted counter can mean account-bound by trade or character-bound by wear.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BoundByWear {get;init;}
+}
 public sealed partial record LocalItemTemplate
 {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
@@ -47,11 +52,27 @@ public static class LocalItemTradeRules
     }
     public static bool InitialOrAbsent(LocalItemAsset row)=>row.Attributes.TradeState is null
         ||ValidPolicy(row.Template)&&row.Attributes.TradeState==NewState(row.Template);
+    internal static LocalItemAsset BindByWear(LocalItemAsset row,byte destination,ILocalItemTemplates? templates)
+    {
+        if((destination!=3&&row.Location!=3)||row.Attributes.TradeState is {BoundByWear:true}
+            ||row.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment)
+            ||templates?.BindsOnWear(row.Template)!=true)return row;
+        // Keep the original frozen template, including for equipment acquired before this rule.
+        var state=new LocalItemTradeState(1,1,true,row.Template.ResourceHash){BoundByWear=true};
+        var result=row with {Attributes=row.Attributes with {TradeState=state}};
+        ValidateState(result);
+        return result;
+    }
     public static bool IsValidState(LocalItemAsset row)
     {
         if(!ValidPolicy(row.Template))return false;
         if(row.Attributes.TradeState is not {} state)return true;
         var policy=row.Template.TradePolicy;
+        if(state.BoundByWear)
+            return row.Template.Kind is LocalItemKind.Weapon or LocalItemKind.Equipment
+                &&!row.Template.InitialSealed&&row.Attributes.Binding==0
+                &&state is {Completed:1,Limit:1,AccountAfterTrade:true}&&state.ResourceHash==row.Template.ResourceHash
+                &&(policy is null or {Limit:1,AccountAfterTrade:true});
         if(policy is null&&row.Template.Kind==LocalItemKind.WeiyangCompass&&row.Template.Weiyang?.AccountAfterFirstTrade==true)
             policy=new(1,true,row.Template.ResourceHash);
         return policy is not null&&state.Limit==policy.Limit&&state.AccountAfterTrade==policy.AccountAfterTrade
@@ -60,12 +81,7 @@ public static class LocalItemTradeRules
     public static void ValidateState(LocalItemAsset row)
     {
         if(!ValidPolicy(row.Template))throw new InvalidDataException("Saved item trade policy differs from its frozen template");
-        if(row.Attributes.TradeState is not {} state)return;
-        var policy=row.Template.TradePolicy;
-        if(policy is null&&row.Template.Kind==LocalItemKind.WeiyangCompass&&row.Template.Weiyang?.AccountAfterFirstTrade==true)
-            policy=new(1,true,row.Template.ResourceHash);
-        if(policy is null||state.Limit!=policy.Limit||state.AccountAfterTrade!=policy.AccountAfterTrade||state.ResourceHash!=policy.ResourceHash
-            ||state.Completed<0||state.Completed>state.Limit)
+        if(!IsValidState(row))
             throw new InvalidDataException("Saved item finite trade state is absent or inconsistent");
     }
 }

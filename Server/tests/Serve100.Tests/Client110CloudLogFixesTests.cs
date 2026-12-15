@@ -606,10 +606,16 @@ internal static class Client110CloudLogFixesTests
 
     private static Task RealClient110PvfVerification()
     {
-        if (!File.Exists(Cloud110PvfPath) || !File.Exists(Cloud110ProfilePath))
+        string pvfPath = Cloud110PvfPath, profilePath = Cloud110ProfilePath;
+        if (!File.Exists(pvfPath) || !File.Exists(profilePath))
+        {
+            pvfPath = Environment.GetEnvironmentVariable("DNF110_PVF_PATH") ?? "";
+            profilePath = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") ?? "";
+        }
+        if (!File.Exists(pvfPath) || !File.Exists(profilePath))
             return Task.CompletedTask;
 
-        using var pvf = new PvfResourceProvider(Cloud110PvfPath, Cloud110ProfilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
+        using var pvf = new PvfResourceProvider(pvfPath, profilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
 
         // 1) 附魔名望叠加：2024 新春宝珠 490714347 / 490712401 = 300; 称号附魔 490714394 = 475; 10342974 = 130
         var fameCatalog = new Client110FameCatalog(pvf);
@@ -647,6 +653,14 @@ internal static class Client110CloudLogFixesTests
         // 3) TownRouteCatalog 放行全部分组内容引导传送 (22/2 -> 140/2, 76/0 -> 140/2, direction=5) 与比拉谢尔号回城哨兵 (76/0 -> 65535/255 => 38/1)
         var routes = new TownRouteCatalog(pvf) { RelaxedClient110QuestGates = true };
         var hero = CreateAccount(LocalEntryPhase.TownReady, level: 110, town: 22, area: 2).Selected!;
+        Check.True(!routes.AllowsSeriaWarp(hero, new LocalTownPoint(22, 2, 500, 200, 0), new LocalTownPoint(140, 2, 659, 285, 5), kind: 5));
+        hero = hero with
+        {
+            Gameplay = hero.Gameplay with
+            {
+                Quests = hero.Gameplay.Quests with { Cleared = hero.Gameplay.Quests.Cleared.SetItem(13734, 1) }
+            }
+        };
         Check.True(routes.AllowsSeriaWarp(hero, new LocalTownPoint(22, 2, 500, 200, 0), new LocalTownPoint(140, 2, 659, 285, 5), kind: 5));
         Check.True(routes.AllowsSeriaWarp(hero with { Town = 76, Area = 0 }, new LocalTownPoint(76, 0, 500, 200, 0), new LocalTownPoint(140, 2, 659, 285, 5), kind: 5));
 

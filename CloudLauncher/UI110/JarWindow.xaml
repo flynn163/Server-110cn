@@ -1,0 +1,123 @@
+<Window x:Class="DNF110.CloudLauncher.JarWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="魔界冒险助手" Icon="Assets/launcher.ico" Width="520" Height="656" MinWidth="480" MinHeight="586"
+        UseLayoutRounding="True"
+        WindowStartupLocation="CenterScreen" FontFamily="Microsoft YaHei UI" FontSize="14" Background="#100F1F">
+    <Window.Resources>
+        <Style x:Key="Preset" TargetType="Button" BasedOn="{StaticResource QuietButton}">
+            <Setter Property="Margin" Value="5,0,0,0"/>
+            <Setter Property="Padding" Value="9,5"/>
+            <EventSetter Event="Click" Handler="Preset_Click"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="20,16" Background="#100F1F">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <DockPanel Margin="0,0,0,16">
+            <Button x:Name="JarTab" Content="土罐开盒" Click="SwitchPanel" Padding="16,7" />
+            <Button x:Name="SalvageTab" Content="批量分解" Click="SwitchPanel" Padding="16,7" Margin="6,0,0,0"/>
+            <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" FontSize="12"
+                       Text="~   呼出 / 收起" ToolTip="游戏或助手在前台时，按 Esc 下方的波浪键"/>
+        </DockPanel>
+        <Grid x:Name="JarPane" Grid.Row="1">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <DockPanel>
+            <Button DockPanel.Dock="Right" x:Name="Refresh" Content="刷新背包" Style="{StaticResource QuietButton}" Click="Refresh_Click"/>
+            <TextBlock Text="土罐开盒助手" Foreground="{StaticResource GoldBrush}" FontSize="21" FontWeight="SemiBold"/>
+        </DockPanel>
+        <StackPanel Grid.Row="1" Margin="0,17,0,0">
+            <TextBlock x:Name="Character" Text="请先进入城镇" FontSize="13" Margin="0,0,0,7"/>
+            <ComboBox x:Name="Stacks" Height="34" VerticalContentAlignment="Center" Padding="8,3" SelectionChanged="Stack_Changed">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate><TextBlock Text="{Binding}" Foreground="#211F31" FontSize="13"/></DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+        </StackPanel>
+        <StackPanel Grid.Row="2" Margin="0,14,0,0" x:Name="AmountPanel">
+            <DockPanel Height="34">
+                <TextBlock Text="开启数量" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Content="10" Style="{StaticResource Preset}"/>
+                    <Button Content="50" Style="{StaticResource Preset}"/>
+                    <Button Content="100" Style="{StaticResource Preset}"/>
+                    <Button Content="最多" Style="{StaticResource Preset}"/>
+                </StackPanel>
+                <TextBox x:Name="Amount" Text="1" MaxLength="4" Height="34" Padding="4,2" TextAlignment="Center" VerticalContentAlignment="Center" TextChanged="Amount_Changed"/>
+            </DockPanel>
+            <Button x:Name="Open" Height="38" Margin="0,12,0,0" FontSize="15" Background="#AD8038" Foreground="#FFF1C6"
+                    Style="{StaticResource QuietButton}" Content="确认开启" IsEnabled="False" Click="Open_Click"/>
+        </StackPanel>
+        <TextBlock Grid.Row="3" x:Name="Hint" Text="每次最多 1000 个，只从选中格子扣除。" TextWrapping="Wrap" MinHeight="40"
+                   Margin="0,12,0,3" Foreground="{StaticResource MutedBrush}" FontSize="13"/>
+        <TextBlock Grid.Row="4" x:Name="Summary" Foreground="{StaticResource GoldBrush}" Margin="0,6,0,9" Text="本次获得" FontWeight="SemiBold"/>
+        <Border Grid.Row="5" Background="#19172A" BorderBrush="#37334A" BorderThickness="1">
+            <Grid>
+                <TextBlock x:Name="Empty" Text="开启后在这里查看奖励明细" HorizontalAlignment="Center"
+                           VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" FontSize="13"/>
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <ItemsControl x:Name="Rewards" Margin="12,5">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <DockPanel Margin="0,5" ToolTip="{Binding Template}">
+                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Count,StringFormat=× {0:N0}}" Margin="12,0,0,0" Foreground="{StaticResource GoldBrush}"/>
+                                    <TextBlock DockPanel.Dock="Right" Text="已生效" Foreground="{StaticResource SuccessBrush}" FontSize="12">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers><DataTrigger Binding="{Binding Activated}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <TextBlock Text="{Binding Name}" TextWrapping="Wrap" FontSize="13"/>
+                                </DockPanel>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </Grid>
+        </Border>
+        <DockPanel Grid.Row="6" Margin="0,12,0,0">
+            <Button DockPanel.Dock="Right" x:Name="Lookup" Content="查回执" Click="Lookup_Click" Style="{StaticResource QuietButton}" IsEnabled="False"/>
+            <TextBox x:Name="Operation" Height="30" IsReadOnly="True" BorderThickness="0" Background="Transparent" Foreground="{StaticResource MutedBrush}"
+                     FontFamily="Consolas" FontSize="12" Padding="0" VerticalContentAlignment="Center" ToolTip="操作编号，可复制给管理员核对"/>
+        </DockPanel>
+        </Grid>
+        <Grid x:Name="SalvagePane" Grid.Row="1" Visibility="Collapsed">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <DockPanel>
+                <Button DockPanel.Dock="Right" x:Name="BagRefresh" Content="刷新背包" Click="BagRefresh_Click"/>
+                <TextBlock x:Name="BagCharacter" Foreground="{StaticResource GoldBrush}" FontSize="19" FontWeight="SemiBold"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+            <TextBlock Grid.Row="1" Text="仅列出可分解的背包装备。已穿戴、锁定、登记换装及打造过的装备受保护。"
+                       Margin="0,8,0,8" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
+            <UniformGrid x:Name="Grades" Grid.Row="2" Columns="4" Margin="0,0,0,6"/>
+            <Border Grid.Row="3" Background="#19172A" BorderBrush="#37334A" BorderThickness="1" Padding="12,6">
+                <Grid>
+                    <TextBlock x:Name="NoGear" Text="进入城镇后刷新背包" VerticalAlignment="Center" TextWrapping="Wrap"
+                               HorizontalAlignment="Center" Foreground="{StaticResource MutedBrush}" />
+                    <ScrollViewer x:Name="BagScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel x:Name="Gear"/>
+                    </ScrollViewer>
+                </Grid>
+            </Border>
+            <StackPanel Grid.Row="4" Margin="0,10">
+                <TextBlock x:Name="BagHint" Foreground="{StaticResource MutedBrush}" FontSize="13" TextWrapping="Wrap" MinHeight="22"/>
+                <TextBox x:Name="BagOperation" Height="22" Background="Transparent" BorderThickness="0" Foreground="{StaticResource MutedBrush}"
+                         IsReadOnly="True" FontFamily="Consolas" FontSize="12" Padding="0" ToolTip="操作编号，可复制核对"/>
+            </StackPanel>
+            <DockPanel Grid.Row="5">
+                <Button x:Name="BagReceipt" Content="查回执" Click="BagReceipt_Click" Margin="0,0,8,0"/>
+                <Button x:Name="ClearGear" Content="清空选择" Click="ClearGear_Click" Margin="0,0,8,0"/>
+                <Button x:Name="Review" Click="Review_Click" Background="#986C28" Foreground="#FFF1C6" Height="38" FontWeight="SemiBold"/>
+            </DockPanel>
+        </Grid>
+    </Grid>
+</Window>

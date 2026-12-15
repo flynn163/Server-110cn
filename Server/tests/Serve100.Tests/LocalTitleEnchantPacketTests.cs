@@ -22,10 +22,11 @@ internal static class LocalTitleEnchantPacketTests
     }
     // Independent synthetic vectors: the native97/99 fields are manually LE,
     // never generated through the production title/core or packet encoders.
+    // Legacy stored title durability 45 is projected as native zero.
     private static byte[] Row(string slot,string pair,string card="0000000000")=>Convert.FromHexString(
-        slot+"4433221167452301052D0001"+card+"020809"+new string('0',130)+"06"+new string('0',18)+pair+new string('0',104));
+        slot+"443322116745230105000001"+card+"020809"+new string('0',130)+"06"+new string('0',18)+pair+new string('0',104));
     private static byte[] Actor(string pair,string card="0000000000")=>Convert.FromHexString(
-        "0D4433221167452301052D0000000000"+card+"02080900000000000000000006000000000000000000"
+        "0D443322116745230105000000000000"+card+"02080900000000000000000006000000000000000000"
         +(pair=="00000000"?"00000000":"04000000"+pair)+"0000000000000000000000000000000000000000000400000000000000");
     private static void Projection(LocalItemAsset row,string pair,string card="0000000000")
     {

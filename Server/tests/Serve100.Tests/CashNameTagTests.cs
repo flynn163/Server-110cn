@@ -43,15 +43,15 @@ internal static class CashNameTagTests
         var offer=catalog.Resolve(Character,SevenDay,0,255,255);Check.Equal(Template,offer.Template.TemplateId);Check.Equal(7u,offer.Days);Check.Equal(300u,offer.Cera);
         Check.Equal(offer,catalog.Resolve(Character,SevenDay,0,255,0));
         Check.Equal(LocalCashNameTagRules.VerifiedEffects,offer.Template.Effects);Check.True(offer.Template.UnavailableModules.SequenceEqual(LocalCashNameTagRules.UnavailableModules));
-        foreach(byte job in Enumerable.Range(0,16).Select(x=>(byte)x))Check.Equal(Template,catalog.Resolve(Character with {Job=job,Level=1},SevenDay,0,255,255).Template.TemplateId);
+        foreach(byte job in Enumerable.Range(0,17).Select(x=>(byte)x))Check.Equal(Template,catalog.Resolve(Character with {Job=job,Level=1},SevenDay,0,255,255).Template.TemplateId);
         foreach(var selection in new (byte Flag,byte Ability,byte Model)[]{(1,255,255),(0,0,255),(0,255,1),(0,255,2),(0,255,3)})
             Check.Throws<InvalidDataException>(()=>catalog.Resolve(Character,SevenDay,selection.Flag,selection.Ability,selection.Model));
-        Check.Throws<InvalidDataException>(()=>catalog.Resolve(Character with {Job=16},SevenDay,0,255,255));
+        Check.Throws<InvalidDataException>(()=>catalog.Resolve(Character with {Job=17},SevenDay,0,255,255));
         Check.Throws<InvalidDataException>(()=>catalog.Resolve(Character with {Level=0},SevenDay,0,255,255));
         Check.Throws<InvalidDataException>(()=>catalog.Resolve(Character,999999,0,255,255));
         foreach(string invalid in new[]{Definition+"[unknown service policy]\n1\n",Definition+"[minimum level]\n1\n",
             Definition.Replace("`[name tag]` 1","`[name tag]` 0",StringComparison.Ordinal),
-            Definition.Replace("`[sealing]`","`[trade]`",StringComparison.Ordinal),
+            Definition.Replace("`[sealing]`","`[account]`",StringComparison.Ordinal),
             Definition.Replace("`[all]`","`[swordman]`",StringComparison.Ordinal),
             Definition.Replace("[physical attack]\n3","[physical attack]\n4",StringComparison.Ordinal),
             Definition.Replace("[attack speed]\n10","[attack speed]\n11",StringComparison.Ordinal),

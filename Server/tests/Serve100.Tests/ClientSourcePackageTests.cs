@@ -152,19 +152,19 @@ internal static class ClientSourcePackageTests
             {"pointer"=>fixture.Pointer,"directory"=>Path.Combine(fixture.Package,"ResourceCompatibility"),_=>Path.Combine(fixture.Package,Fixture.Names[2])};
             path=Path.GetFullPath(path);
             string backup=path+".owned-original";bool directory=entry=="directory";
-            // Win32's symlink entry point requires canonical separators and an
-            // extended path when the isolated checkout gives a long fixture path.
-            string linkPath=@"\\?\"+path,linkTarget=@"\\?\"+backup;
-            if(directory){Directory.Move(path,backup);Directory.CreateSymbolicLink(linkPath,linkTarget);}
-            else{File.Move(path,backup);File.CreateSymbolicLink(linkPath,linkTarget);}
+            if(directory)Directory.Move(path,backup);
+            else File.Move(path,backup);
             try
             {
-                Check.True((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0);Rejected(await fixture.Validate());
+                using var link=await TestReparseLink.Create(path,backup,fixture.Client,directory);
+                var result=await fixture.Validate();
+                Rejected(result);
+                Check.True(result.Error!.Contains("Reparse",StringComparison.OrdinalIgnoreCase),result.Error);
             }
             finally
             {
-                if(directory){Directory.Delete(path);Directory.Move(backup,path);}
-                else{File.Delete(path);File.Move(backup,path);}
+                if(directory)Directory.Move(backup,path);
+                else File.Move(backup,path);
             }
             Check.True((await fixture.Validate()).Accepted,"Removing the owned link restores the original valid package");
         }

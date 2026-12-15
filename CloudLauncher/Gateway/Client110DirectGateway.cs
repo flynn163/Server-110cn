@@ -21,13 +21,15 @@ internal sealed class Client110DirectGateway : IDisposable
     private readonly int channelPort;
     private readonly IPAddress probeAddress;
     private readonly SemaphoreSlim gate = new(1, 1);
+    internal DanjinAccess Jars { get; }
+    internal DamageAccess Damage { get; }
     private long lastProbe;
     private bool lastReady;
 
     internal string GameAddress => gameAddress;
     internal int ChannelPort => channelPort;
 
-    internal Client110DirectGateway(byte[] key, string gameAddress, int channelPort = 28001, IPAddress? probeAddress = null)
+    internal Client110DirectGateway(byte[] key, string gameAddress, int channelPort = 28001, IPAddress? probeAddress = null, string? damageDirectory = null, string? jarDirectory = null)
     {
         if (key is null || key.Length != 32
             || !IPAddress.TryParse(gameAddress, out var address) || address.AddressFamily != AddressFamily.InterNetwork
@@ -35,7 +37,9 @@ internal sealed class Client110DirectGateway : IDisposable
             || address.Equals(IPAddress.Loopback) || address.GetAddressBytes()[0] is 0 or >= 224
             || channelPort is < 1 or > 65535)
             throw new ArgumentException("Invalid 110CN direct cloud endpoint or key.");
+        Damage = new(damageDirectory ?? DamageFeed.DirectoryPath());
         this.key = (byte[])key.Clone();
+        Jars = new(jarDirectory ?? DNF110.Danjin.DanjinMailbox.Root(),this.key);
         this.gameAddress = gameAddress;
         this.channelPort = channelPort;
         this.probeAddress = probeAddress ?? IPAddress.Loopback;
@@ -84,12 +88,14 @@ internal sealed class Client110DirectGateway : IDisposable
             TransportName,
             gameAddress,
             channelPort,
-            expires);
+            expires) { DpsTicket = Damage.Issue(session.Mid, expires), JarTicket=Jars.Issue(session.Mid,token16,expires) };
     }
 
     public void Dispose()
     {
         CryptographicOperations.ZeroMemory(key);
+        Damage.Dispose();
+        Jars.Dispose();
         gate.Dispose();
     }
 }
@@ -102,4 +108,10 @@ internal sealed record Client110DirectLaunchAdmission(
     string Transport,
     string ChannelHost,
     int ChannelPort,
-    DateTimeOffset ExpiresUtc);
+    DateTimeOffset ExpiresUtc)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? DpsTicket { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? JarTicket { get; init; }
+}

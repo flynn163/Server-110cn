@@ -21,6 +21,7 @@ public static class Client110HostM7Tests
             CashPackageC510SpringWhitelistAnd188ByteRefresh);
         yield return ("110CN cloud C507 action 227 pet skin ticket", CloudPetSkinAction227);
         yield return ("110CN C507 action359 consumes one Arbitrator gauge potion and projects persisted gauge", ArbitratorGaugeAction359);
+        yield return ("110CN C44 automatic roar in a dungeon preserves the active quick slot and shared cooldown", QuickSlotRoar);
         yield return ("110CN Host M7 C44 potion/pet-feed (10B N103) and C507 item actions (fatigue 11B N36, font, background, mileage, capsule, quest ticket)",
             PotionC44AndItemActionC507Flow);
         yield return ("110CN Host M7 C272 bead enchant (equipment+pet), C1015..1018 spring collect box, C26 disassemble and C430 forge",
@@ -751,6 +752,71 @@ public static class Client110HostM7Tests
         }
     }
 
+    private static async Task QuickSlotRoar()
+    {
+        const uint id = 490714196;
+        const string script = """
+            [minimum level]
+            1
+            [stackable type]
+            `[unlimited waste]` 0
+            [cool time]
+            60000
+            [cooltime group]
+            14
+            [appendage group]
+            6
+            [stat change duration]
+            60000 `myself`
+            [stat change]
+            `%` 12 `physical attack bonus` `%` 12 `magical attack bonus`
+            [/stat change]
+            [quick slot auto use item]
+            1 1
+            """;
+        foreach (var (slot, automatic, dungeon) in new (ushort, bool, bool)[]
+                 { (7, true, true), (7, false, true), (65, true, true), (7, true, false) })
+        {
+            var item = Harness.MakeStackable(slot, id, 1) with
+            {
+                Template = new LocalItemTemplate(id, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 1, 0, 1, ushort.MaxValue, SampleHash)
+            };
+            var catalog = new LocalPvfPotionCatalog();
+            Check.True(catalog.Prepare(item.Template, automatic ? script : script[..script.IndexOf("[quick slot", StringComparison.Ordinal)], isClient110: true));
+            var store = new ArbitratorPotionStore();
+            await using var h = await Harness.CreateAsync(initialItems: [item], potionCatalog: catalog, potionStore: store, inDungeon: dungeon);
+            var body = new PacketWriter(15).U16(slot).U8(0).U32(123).U32(id).U32(0).Bytes();
+            if (automatic && dungeon && slot == 7)
+            {
+                store.FailCommitOnce = true;
+                var failed = await h.DispatchAsync(44, body, seq: 39);
+                Check.Equal("Client110PotionPersistenceFailure", failed.Outcome);
+                Check.Equal((byte)0, h.Sent.Single().Body[0]);
+                Check.True(!store.Account.Selected!.Gameplay.PotionCooldowns.ContainsKey("group:14"));
+                h.ClearSent();
+            }
+            var result = await h.DispatchAsync(44, body, seq: 40);
+            Check.Equal("Client110PotionUsed", result.Outcome);
+            Check.Bytes(new PacketWriter(12).U8(1).U16(slot).U8(0).U32(123).U32(id).Bytes(), h.Sent[0].Body);
+            Check.Equal((ushort)44, h.Sent[0].Opcode);
+            Check.Equal(automatic && dungeon && slot == 7 ? 1 : 2, h.Sent.Count);
+            if (h.Sent.Count == 2) Check.Equal((ushort)14, h.Sent[1].Opcode);
+            var unchanged = store.CurrentAssets.Items.Single();
+            Check.Equal(item.InstanceId, unchanged.InstanceId);
+            Check.Equal(1u, unchanged.Count);
+            Check.True(store.Account.Selected!.Gameplay.PotionCooldowns.ContainsKey("group:14"));
+            h.ClearSent();
+            var replay = await h.DispatchAsync(44, body, seq: 40);
+            Check.Equal("Client110PotionReplay", replay.Outcome);
+            Check.Equal((byte)0, h.Sent[0].Body[0]);
+            Check.Equal((ushort)14, h.Sent[1].Opcode);
+            h.ClearSent();
+            var rejected = await h.DispatchAsync(44, body, seq: 41);
+            Check.Equal("Client110PotionRejected", rejected.Outcome);
+            Check.Equal((byte)0, h.Sent.Single().Body[0]);
+        }
+    }
+
     private static async Task PotionC44AndItemActionC507Flow()
     {
         var potion = Harness.MakeStackable(slot: 65, templateId: 2600010u, count: 3u);
@@ -1134,7 +1200,8 @@ public static class Client110HostM7Tests
             Action<uint>? preparePetSkin = null,
             ILocalPotionCatalog? potionCatalog = null,
             ArbitratorPotionStore? potionStore = null,
-            int arbitratorGauge = 0)
+            int arbitratorGauge = 0,
+            bool inDungeon = false)
         {
             var executor = new SyntheticExecutor();
             ICommandExecutor chain = potionCatalog is null ? executor
@@ -1247,7 +1314,15 @@ public static class Client110HostM7Tests
             };
 
             potionStore?.Seed(account, assets);
-            await session.SubmitAsync(new SeedCommand(account, assets));
+            LocalDungeonState? run = null;
+            if (inDungeon)
+            {
+                var room = new LocalDungeonRoom(0, 0, 10001, []);
+                var dungeon = new LocalDungeonDefinition(100003312, 110, 0, 0, 0, room) { Rooms = [room], ResourceHash = SampleHash };
+                run = new LocalDungeonState(account.OwnerGuid, account.Epoch, character.Id, LocalDungeonPhase.Ready, 356, [dungeon.Id], dungeon, 1)
+                    { RunId = Guid.NewGuid(), Room = room, InitializedRooms = [(0, 0)] };
+            }
+            await session.SubmitAsync(new SeedCommand(account, assets, run));
             return new Harness(session, routes, executor);
         }
 
@@ -2053,12 +2128,12 @@ public static class Client110HostM7Tests
         public void RequireNpc(LocalCharacter character, uint npc) { }
     }
 
-    private sealed record SeedCommand(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) : SessionCommand;
+    private sealed record SeedCommand(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalDungeonState? Run) : SessionCommand;
 
-    private sealed record SeedOutcome(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets) : IModuleOutcome
+    private sealed record SeedOutcome(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalDungeonState? Run) : IModuleOutcome
     {
         public string Status => "Seeded";
-        public ImmutableArray<IModuleState> StateChanges => [Account, Assets];
+        public ImmutableArray<IModuleState> StateChanges => Run is null ? [Account, Assets] : [Account, Assets, Run];
     }
 
     private sealed class SyntheticExecutor : ICommandExecutor
@@ -2068,7 +2143,7 @@ public static class Client110HostM7Tests
         public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken cancellationToken)
         {
             if (command is SeedCommand seed)
-                return ValueTask.FromResult(new CommandEffect("Seed", new SeedOutcome(seed.Account, seed.Assets)));
+                return ValueTask.FromResult(new CommandEffect("Seed", new SeedOutcome(seed.Account, seed.Assets, seed.Run)));
 
             LastCommand = command;
             var account = context.Snapshot.Get<LocalAccountSnapshot>()!;

@@ -52,9 +52,9 @@ internal static partial class ArcadeResourceTests
     {
         using var effective=EffectiveConfiguration.Load(Program.Root);
         using var resources=new PvfResourceProvider(effective.PvfPath,effective.ClientProfilePath);
-        var catalog=new LocalArcadeCatalog(resources);Check.Equal(288,catalog.Prepare());
+        var catalog=new LocalArcadeCatalog(resources);Check.Equal(306,catalog.Prepare());
         var opponents=new HashSet<uint>();
-        foreach(byte job in Enumerable.Range(0,16).Select(i=>(byte)i))
+        foreach(byte job in Enumerable.Range(0,17).Select(i=>(byte)i))
         foreach(byte grow in Enumerable.Range(0,6).Select(i=>(byte)i))
         foreach(byte difficulty in new byte[]{0,1,2})
         {
@@ -112,7 +112,7 @@ internal static partial class ArcadeResourceTests
     private static Task Modes()
     {
         var catalog=Catalog();Check.Throws<InvalidOperationException>(()=>catalog.Get(Character(),0));
-        Check.Equal(288,catalog.Prepare());
+        Check.Equal(306,catalog.Prepare());
         var normal=catalog.Get(Character(),0)!;Check.Equal((byte)0,normal.Difficulty);Check.Equal(5,normal.Rounds);Check.Equal(99,normal.MaximumRevives);
         Check.True(normal.Opponents.SetEquals(Enumerable.Range(2001,7).Select(value=>(uint)value).Append(1001u)));
         Check.True(!normal.Opponents.Contains(100)&&!normal.Opponents.Contains(1099)&&!normal.Opponents.Contains(1002));
@@ -122,13 +122,13 @@ internal static partial class ArcadeResourceTests
             Check.True(mode.Opponents.SetEquals(Enumerable.Range(100,7).Select(value=>(uint)value).Append(fixedApc)));
         }
         Check.Equal(normal,catalog.Get(Character(grow:0x21),0));
-        foreach(var c in new[]{Character(job:16),Character(grow:6),Character(grow:0x41)})Check.True(catalog.Get(c,0) is null);
+        foreach(var c in new[]{Character(job:17),Character(grow:6),Character(grow:0x41)})Check.True(catalog.Get(c,0) is null);
         Check.True(catalog.Get(Character(),3) is null);return Task.CompletedTask;
     }
     private static Task Fallback()
     {
         var catalog=Catalog();catalog.Prepare();var expected=Enumerable.Range(100,7).Select(value=>(uint)value);
-        foreach(var c in new[]{Character(job:9),Character(job:15),Character(job:1),Character(grow:2)})
+        foreach(var c in new[]{Character(job:9),Character(job:15),Character(job:16),Character(job:1),Character(grow:2)})
             foreach(byte difficulty in new byte[]{0,1,2})Check.True(catalog.Get(c,difficulty)!.Opponents.SetEquals(expected));
         var lower=Catalog(JobRules.Replace("Random APC Index","random apc index",StringComparison.Ordinal));lower.Prepare();
         Check.True(lower.Get(Character(),0)!.Opponents.SetEquals(catalog.Get(Character(),0)!.Opponents));
@@ -168,9 +168,9 @@ internal static partial class ArcadeResourceTests
     }
     private static Task Identity()
     {
-        var texts=Texts();var catalog=new LocalArcadeCatalog(texts,Aics());Check.Equal(288,catalog.Prepare());
+        var texts=Texts();var catalog=new LocalArcadeCatalog(texts,Aics());Check.Equal(306,catalog.Prepare());
         var before=catalog.Get(Character(),0)!;Check.Equal(64,before.SourceHash.Length);
-        texts[Root+"arcadeapclist/sword.etc"]+="\n";Check.Equal(288,catalog.Prepare());
+        texts[Root+"arcadeapclist/sword.etc"]+="\n";Check.Equal(306,catalog.Prepare());
         Check.Equal(before,catalog.Get(Character(),0));
         var changed=new LocalArcadeCatalog(texts,Aics());changed.Prepare();
         Check.True(before.SourceHash!=changed.Get(Character(),0)!.SourceHash);

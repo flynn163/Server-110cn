@@ -561,10 +561,10 @@ public static partial class Client110FestivalItemsModule
                     if (use.List == 0)
                         bodies.Add((0, 14, ConsumableSlotDelta188(assets, use.Slot)));
                 }
-                else
+                else if (!outcome.PreservedQuickSlotRoar)
                 {
-                    // 普通药水与无限猫头鹰（51/2660234）均在 ACK 44 后紧跟 188B N14 单格更新：
-                    // 无限猫头鹰不扣堆叠，回推原数量可防止客户端 0x143fa85cd 本地假扣 1 个。
+                    // 自动斗神在原快捷格保留同一个实例，成功时只回 ACK44。
+                    // 普通药、猫头鹰及重放仍需按已提交的库存纠正数量。
                     bodies.Add((0, 14, ConsumableSlotDelta188(assets, use.Slot)));
                 }
 
@@ -588,6 +588,7 @@ public static partial class Client110FestivalItemsModule
                 use.Slot,
                 use.List,
                 outcome.PetFed,
+                outcome.PreservedQuickSlotRoar,
                 OwlSummoned = outcome.OwlSummon is not null,
                 outcome.Reason,
                 Revision = outcome.Account.Selected?.Revision

@@ -6,7 +6,8 @@ param(
     [string]$OutputDirectory = '',
     [string]$NuGetPackages = '',
     [switch]$LauncherOnly,
-    [switch]$IncludePayloadDnf
+    [switch]$IncludePayloadDnf,
+    [string]$ClientAssets = $env:Launcher110AssetsDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,25 @@ if (!$OutputDirectory) {
 }
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
 [IO.Directory]::CreateDirectory($outputRoot) | Out-Null
+
+# 全新检出不带客户端图片。优先使用显式目录或 UI110 已准备的素材。
+$images = 'winbg.png','gamerole.png','aside-bg.png','btn-lg.png','btn-login.png','dnf-logo.png','window-controls.png'
+if (!$ClientAssets) {
+    $ClientAssets = Join-Path $PSScriptRoot 'UI110/artifacts/ClientAssets'
+    if ($images | Where-Object { !(Test-Path -LiteralPath (Join-Path $ClientAssets $_) -PathType Leaf) }) {
+        $clientRoot = Split-Path -Parent ([IO.Path]::GetFullPath($PvfPath))
+        if (!(Test-Path -LiteralPath (Join-Path $clientRoot 'TCLS/ui/movie/static/media') -PathType Container)) {
+            throw '请用 -PvfPath 指向完整客户端内的 Script.pvf，或用 -ClientAssets 指定七张登录器 PNG 所在目录。'
+        }
+        & (Join-Path $PSScriptRoot 'UI/Prepare-ClientAssets.ps1') -ClientDirectory $clientRoot -OutputDirectory $ClientAssets | Write-Host
+    }
+}
+foreach ($image in $images) {
+    if (!(Test-Path -LiteralPath (Join-Path $ClientAssets $image) -PathType Leaf)) {
+        throw "登录器素材目录缺少 $image，请检查 -ClientAssets 指定的目录 $ClientAssets"
+    }
+}
+$assets = (Resolve-Path -LiteralPath $ClientAssets).ProviderPath
 
 $common = @(
     '-c', 'Release',
@@ -41,6 +61,7 @@ function Publish-Project([string]$Project, [string]$Runtime, [string]$Destinatio
 # 1. 发布 Windows x64 单文件 110CN 云服登录器
 $launcherRoot = Join-Path $outputRoot 'Launcher110'
 Publish-Project (Join-Path $PSScriptRoot 'UI110/DNF110CloudLauncher.csproj') 'win-x64' $launcherRoot @(
+    "-p:Launcher110AssetsDirectory=$assets",
     '-p:PublishSingleFile=true',
     '-p:EnableCompressionInSingleFile=true',
     '-p:IncludeNativeLibrariesForSelfExtract=true'
@@ -172,7 +193,10 @@ $localJson = $local110 | ConvertTo-Json -Depth 10
 [IO.File]::WriteAllText((Join-Path $gameRoot 'config/local.json'), $localJson, [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $gameRoot 'config/local.example.json'), $localJson, [Text.UTF8Encoding]::new($false))
 
-Copy-Item -LiteralPath (Join-Path $repoRoot 'Server/Data') -Destination (Join-Path $gameRoot 'Data') -Recurse -Force
+# Data/Pvf 已创建，复制 Data 本身会在目标下多套一层 Data。
+Get-ChildItem -LiteralPath (Join-Path $repoRoot 'Server/Data') -Force | ForEach-Object {
+    Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $gameRoot 'Data') -Recurse -Force
+}
 Copy-Item -LiteralPath $PvfPath -Destination (Join-Path $gameRoot 'Data/Pvf/Script.pvf') -Force
 $pvfSkPath = Join-Path (Split-Path -Parent $PvfPath) 'sk.dat'
 if (Test-Path -LiteralPath $pvfSkPath -PathType Leaf) {

@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$PvfPath,
     [Parameter(Mandatory)][string]$ProfilePath,
     [Parameter(Mandatory)][string]$OutputDirectory,
+    [ushort[]]$QuestId,
     [switch]$NoBuild
 )
 
@@ -16,6 +17,9 @@ $inputs = @{
     DNF110_PVF_PATH = $pvf
     DNF110_PROFILE_PATH = $profile
     DNF110_MAINLINE_AUDIT = $output
+}
+if ($QuestId.Count -gt 0) {
+    $inputs.DNF110_MAINLINE_AUDIT_IDS = $QuestId -join ','
 }
 $previous = @{}
 foreach ($name in $inputs.Keys) {

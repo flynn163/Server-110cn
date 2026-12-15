@@ -236,7 +236,15 @@ public sealed record LocalDungeonState(Guid Owner, long Epoch, ushort CharacterI
     int Gate, ImmutableArray<uint> Permissions, LocalDungeonDefinition? Definition=null, uint Seed=0) : IModuleState
 {
     public static LocalDungeonState Empty { get; } = new(Guid.Empty,0,0,LocalDungeonPhase.Idle,-1,[]);
-    public Guid RunId { get; init; }
+    // Keep legacy wire/storage property names. One committed world is shared by every
+    // member view. Changing a fact while planning forks only that immutable value.
+    internal LocalDungeonProgress Progress { get; init; } = LocalDungeonProgress.Empty;
+    public Guid RunId
+    {
+        get => Progress.RunId;
+        init { if (value != Progress.RunId) Progress = Progress with { RunId = value }; }
+    }
+    [JsonIgnore] public LocalDungeonDamage? Damage { get; init; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public Guid ReceiptOwner {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
@@ -264,14 +272,26 @@ public sealed record LocalDungeonState(Guid Owner, long Epoch, ushort CharacterI
     // party size into the same run state.
     public byte PartyMemberCount { get; init; }=1;
     public long StartedAtTimestamp { get; init; }
-    public ImmutableHashSet<ushort> DeadActors { get; init; }=ImmutableHashSet<ushort>.Empty;
+    public ImmutableHashSet<ushort> DeadActors
+    {
+        get => Progress.DeadActors;
+        init { if (!ReferenceEquals(value, Progress.DeadActors)) Progress = Progress with { DeadActors = value }; }
+    }
     public ImmutableDictionary<ushort,LocalDungeonPendingCleanup> PendingBossCleanup {get;init;}=ImmutableDictionary<ushort,LocalDungeonPendingCleanup>.Empty;
     public ImmutableHashSet<(byte X,byte Y,uint Code)> DeadPassiveObjects { get; init; }=ImmutableHashSet<(byte,byte,uint)>.Empty;
     public ImmutableDictionary<uint,LocalDungeonGroundDrop> GroundDrops { get; init; }=ImmutableDictionary<uint,LocalDungeonGroundDrop>.Empty;
     public ImmutableHashSet<(byte X,byte Y)> LostLandBoxesPlanned { get; init; }=ImmutableHashSet<(byte,byte)>.Empty;
     public int NextGroundSlot { get; init; }=1;
-    public ImmutableHashSet<(byte X,byte Y)> ClearedRooms { get; init; }=ImmutableHashSet<(byte,byte)>.Empty;
-    public bool DungeonCleared { get; init; }
+    public ImmutableHashSet<(byte X,byte Y)> ClearedRooms
+    {
+        get => Progress.ClearedRooms;
+        init { if (!ReferenceEquals(value, Progress.ClearedRooms)) Progress = Progress with { ClearedRooms = value }; }
+    }
+    public bool DungeonCleared
+    {
+        get => Progress.DungeonCleared;
+        init { if (value != Progress.DungeonCleared) Progress = Progress with { DungeonCleared = value }; }
+    }
     public LocalRubyEntry? RubyEntry {get;init;}
     public LocalAbaddonEntry? AbaddonEntry {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
@@ -1438,7 +1458,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         PartyCombatMembers=run.PartyCombatMembers,PartyCombatSlots=run.PartyCombatSlots
                     }
                     :run;
-                var started=destinationState with {Phase=LocalDungeonPhase.Loading,Definition=definition,RunId=effectiveIdentity?.RunId??Guid.NewGuid(),ActorFirst=allocation.First,
+                var started=destinationState with {Phase=LocalDungeonPhase.Loading,Definition=definition,RunId=effectiveIdentity?.RunId??Guid.NewGuid(),Damage=null,ActorFirst=allocation.First,
                     RewardLevel=character.Level,StartedAtTimestamp=effectiveIdentity?.StartedAtTimestamp??Stopwatch.GetTimestamp(),DeadActors=ImmutableHashSet<ushort>.Empty,
                     DeadPassiveObjects=ImmutableHashSet<(byte,byte,uint)>.Empty,
                     ClearedRooms=ImmutableHashSet<(byte,byte)>.Empty,DungeonCleared=false,ClearElapsedMilliseconds=0,MonsterExperienceTotals=[0,0,0,0],

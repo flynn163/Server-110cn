@@ -60,7 +60,8 @@ internal static partial class LocalGameplayRulesTests
         foreach(var invalid in new[]{profile with {Initialized=false},profile with {Progression=profile.Progression with {GrowType=0x36}}})
             SkillError(7,()=>LocalSkillResetRules.Reset(0,100,invalid,0,catalog));
         SkillError(7,()=>LocalSkillResetRules.Reset(0,0,profile,0,catalog));
-        SkillError(7,()=>LocalSkillResetRules.Reset(16,100,profile,0,catalog));
+        Check.Equal((ushort)7,LocalSkillResetRules.Reset(16,100,profile with {Skills=[]},0,catalog).Sp);
+        SkillError(7,()=>LocalSkillResetRules.Reset(17,100,profile,0,catalog));
         SkillError(18,()=>LocalSkillResetRules.Reset(0,100,profile with {Progression=profile.Progression with {Sp=ushort.MaxValue}},0,catalog));
         // Retaining a special skill that requires a refunded rank rejects the
         // complete operation, instead of deleting the special skill or its prerequisite.

@@ -7,11 +7,12 @@ $ProgressPreference='SilentlyContinue'
 [AppContext]::SetSwitch('Switch.System.IO.BlockLongPaths',$false)
 Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1')
 Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Management/Microsoft.PowerShell.Management.psd1')
+. (Join-Path $PSScriptRoot 'Test-ReparseFixture.ps1')
 if(!$Root){$Root=Split-Path -Parent $PSScriptRoot}
 $Root=[IO.Path]::GetFullPath($Root).TrimEnd('\','/')
 . (Join-Path $PSScriptRoot 'Capture-Source.ps1')
 $testUtf8=[Text.UTF8Encoding]::new($false,$true)
-$testPowerShell=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+$testPowerShell=[IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'))
 $testDirectory=Join-Path $Root ('Work/DiagnosticBundleTests/'+[Guid]::NewGuid().ToString('N'))
 $testServer=Join-Path $testDirectory 'server'
 $testRunId=[Guid]::NewGuid().ToString('N')
@@ -67,11 +68,9 @@ function Invoke-TestBundle([string]$Incident,[string]$Output,[long]$Budget=64MB,
     $index=$testChildren.Count
     $stdout=Join-Path $testDirectory ('child-'+$index+'.stdout.txt');$stderr=Join-Path $testDirectory ('child-'+$index+'.stderr.txt')
     $entry=Join-Path $PSScriptRoot 'New-DiagnosticBundle.ps1'
-    $command="[Console]::OutputEncoding=[Text.UTF8Encoding]::new(`$false); `$OutputEncoding=[Text.UTF8Encoding]::new(`$false); `$ProgressPreference='SilentlyContinue'; & '"+$entry.Replace("'","''")+"' -SessionFile '"+$testSessionPath.Replace("'","''")+"' -IncidentFile '"+$Incident.Replace("'","''")+"' -OutputDirectory '"+$Output.Replace("'","''")+"' -LogBudgetBytes "+$Budget+' -AutoCopyDumpBytes '+$AutoCopy
-    if($Dump){$command+=' -IncludeDump'}
-    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $start=[Diagnostics.ProcessStartInfo]::new();$start.FileName=$testPowerShell
-    $start.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand '+$encoded
+    $start.Arguments='-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "'+$entry+'" -SessionFile "'+$testSessionPath+'" -IncidentFile "'+$Incident+'" -OutputDirectory "'+$Output+'" -LogBudgetBytes '+$Budget+' -AutoCopyDumpBytes '+$AutoCopy
+    if($Dump){$start.Arguments+=' -IncludeDump'}
     $start.UseShellExecute=$false;$start.CreateNoWindow=$true;$start.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
     $start.RedirectStandardOutput=$true;$start.RedirectStandardError=$true
     $start.StandardOutputEncoding=$testUtf8;$start.StandardErrorEncoding=$testUtf8
@@ -81,7 +80,25 @@ function Invoke-TestBundle([string]$Incident,[string]$Output,[long]$Budget=64MB,
     $outputTask=$process.StandardOutput.ReadToEndAsync();$errorTask=$process.StandardError.ReadToEndAsync()
     $null=$process.Handle
     $startedTicks=$process.StartTime.ToUniversalTime().Ticks
-    if(!$process.HasExited){$actual=Get-Process -Id $process.Id -ErrorAction Stop;if(![string]::Equals($actual.Path,$testPowerShell,[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected synthetic test helper executable.'}}
+    # Early Windows module enumeration can return just the system loader (ntdll).
+    # Retry that transient result within the same deadline, never accepting it as the helper.
+    $loaderPath=[IO.Path]::Combine([Environment]::SystemDirectory,'ntdll.dll')
+    $identityDeadline=[DateTime]::UtcNow.AddSeconds(3)
+    while(!$process.HasExited){
+        $process.Refresh()
+        $image=$process.MainModule.FileName
+        if($process.StartTime.ToUniversalTime().Ticks -ne $startedTicks){
+            throw 'Synthetic test helper start time changed.'
+        }
+        if($image -and ![string]::Equals($image,$loaderPath,[StringComparison]::OrdinalIgnoreCase)){
+            if(![string]::Equals([IO.Path]::GetFullPath($image),$testPowerShell,[StringComparison]::OrdinalIgnoreCase)){
+                throw ('Unexpected synthetic test helper executable: '+$image)
+            }
+            break
+        }
+        if([DateTime]::UtcNow -ge $identityDeadline){throw 'Synthetic test helper image path remained unavailable.'}
+        Start-Sleep -Milliseconds 25
+    }
     $child=@{Process=$process;ProcessId=$process.Id;Path=$testPowerShell;StartedUtcTicks=$startedTicks;OutputTask=$outputTask;ErrorTask=$errorTask;OutputFile=$stdout;ErrorFile=$stderr;OutputSaved=$false}
     $testChildren.Add($child)
     $deadline=[DateTime]::UtcNow.AddSeconds(35)
@@ -248,8 +265,8 @@ try{
     $unlistedClientLog=Join-Path $testDirectory 'client/other.log';Write-Test $unlistedClientLog 'SECRET_OTHER_CLIENT_LOG_MUST_NOT_COPY'
     $linkedSnapshot=Join-Path $testSessionDirectory 'incidents/native-linked.log';Write-Test $linkedSnapshot 'SECRET_LINKED_NATIVE_SNAPSHOT_MUST_NOT_COPY'
     [IO.File]::Delete((Get-TestIOPath $nativeBug))
-    New-Item -ItemType SymbolicLink -Path $nativeBug -Target $database -ErrorAction Stop|Out-Null
-    Assert-Test (([IO.File]::GetAttributes((Get-TestIOPath $nativeBug)) -band [IO.FileAttributes]::ReparsePoint) -ne 0) 'The rejection fixture uses an actual file link at the exact BugTrace whitelist path'
+    New-DiagnosticFixtureLink $nativeBug $database $testDirectory
+    Assert-Test (([IO.File]::GetAttributes((Get-TestIOPath $nativeBug)) -band [IO.FileAttributes]::ReparsePoint) -ne 0) 'The rejection fixture uses a reparse point at the exact BugTrace whitelist path'
     $maliciousArtifacts=@(@{Kind='MiniDumpAnalysis';Path=$secret},@{Kind='NativeCrashReport';Path=$database},@{Kind='MiniDumpAnalysis';Path=(Join-Path $testSessionDirectory '../outside.json')},@{Kind='NativeClientLog';Path=$unlistedClientLog},@{Kind='NativeClientLog';Path=$linkedSnapshot;SourcePath=$nativeBug;StartOffset=0;EndOffset=44;CompleteWithinWindow=$true})
     $malicious=New-TestIncident $maliciousArtifacts
     $session.StandardOutPath=Join-Path $testLogs 'missing.log'
@@ -272,7 +289,7 @@ try{
     Assert-Test ([IO.File]::Exists((Get-TestIOPath $dump)) -and [IO.File]::Exists((Get-TestIOPath $cra)) -and [IO.File]::Exists((Get-TestIOPath $database))) 'All original incident evidence and excluded data are retained'
     # Delete only this synthetic file link. A removed original must not erase a
     # previously saved raw snapshot, or be reported as a successfully checked path.
-    [IO.File]::Delete((Get-TestIOPath $nativeBug))
+    Remove-DiagnosticFixtureLink $nativeBug
     $missingNative=New-TestIncident @($artifacts[4]);$result=Invoke-TestBundle $missingNative.Path $missingNative.Output
     $missingNativeManifest=Read-Test (Join-Path $missingNative.Output 'manifest.json');$missingNativeEntry=Get-TestEntry $missingNativeManifest 'NativeClientLog'
     Assert-Test ($result.ExitCode -eq 0 -and $missingNativeEntry.Complete -and $missingNativeEntry.SnapshotBytesComplete -and $missingNativeEntry.OriginalSourceRecheck.State -eq 'MissingOriginalNotRechecked' -and $missingNativeManifest.CollectIncomplete -and @($missingNativeManifest.MissingEvidence|Where-Object{$_ -like '*original source no longer exists*'}).Count -eq 1) 'A deleted native origin retains its snapshot and explicitly records that the missing original cannot be rechecked'

@@ -1,5 +1,11 @@
 using HF100.CloudGateway;
 
+if(args is ["--self-test-gm"])
+{
+    await GmBridgeSelfTest.RunAsync();
+    return;
+}
+
 if(args is ["--self-test-direct"])
 {
     await CloudDirectGatewaySelfTest.RunAsync();

@@ -1265,8 +1265,23 @@
       "server_status": "implemented",
       "server_handler": "Client110DungeonModule.TownAndMechanics.cs :: SendAbaddonView110Async -> LocalAbaddonPackets.First",
       "wire_layout": "LocalAbaddonPackets.First 账号角色层数/登记/奖励视图",
-      "notes": "110CN 消费者 0x1ced000 与 100 级兼容；注意 N1772 在 110CN 中 NOT_FOUND，严禁下发。",
+      "notes": "110CN 消费者 0x1ced000 与 100 级兼容；N1772 含同一账户角色的开票和领奖标志。",
       "verified_source": "Client110DungeonModule.TownAndMechanics.cs:498-519; protocol-index-110cn.json"
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1772,
+      "name_cn": "冥灵之塔账户角色开票及领奖视图通知",
+      "name_en": "AbaddonRankNotice",
+      "domain": "dungeon_combat",
+      "logical_len": "变长",
+      "expects_ack": 0,
+      "client_rvas": ["0x1ced1d0"],
+      "server_status": "implemented",
+      "server_handler": "Client110DungeonModule.TownAndMechanics.cs :: SendAbaddonView110Async -> LocalAbaddonPackets.Second",
+      "wire_layout": "I16 非负角色数量，其后逐行 U8 槽位、U32 前缀的名字块（客户端上限 30B）、U8 开票标志、U8 领奖标志",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b；RVA 0x1fdbc 传入 0x1ced1d0，0x1fdc6 设置 opcode=0x6EC，0x1fdcf 跳转至通知注册器 0x45c8fd0；消费者 0x1ced244、0x1ced2bf、0x1ced2dc、0x1ced2ea、0x1ced2f8"
     },
     {
       "transport": "game",
@@ -1789,11 +1804,11 @@
       "name": "dnf110_op1722_noti_consumer_abaddonview_1ced000",
       "class_or_module": "NOTI1722 / Abaddon",
       "domain": "dungeon_combat",
-      "summary_cn": "110CN N1722 冥灵之塔账户角色进度视图消费者（兼容 100 级；N1772 在 110CN 中 NOT_FOUND 须省略）。",
+      "summary_cn": "110CN N1722 冥灵之塔账户角色进度视图消费者。独立 N1772 由通知注册器绑定至 0x1ced1d0。",
       "related_opcodes": [
         1722
       ],
-      "key_offsets": "matches 100-cap; omit N1772",
+      "key_offsets": "N1722 角色登记和层数；N1772 角色开票和领奖",
       "verified_source": "Client110DungeonModule.TownAndMechanics.cs:517-518; protocol-index-110cn.json"
     },
     {

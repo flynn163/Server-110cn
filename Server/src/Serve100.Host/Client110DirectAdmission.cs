@@ -19,6 +19,7 @@ public sealed class Client110DirectAdmission : IDisposable
     private readonly byte[] _key;
     private readonly Func<int, string?> _channelNameResolver;
     private readonly TimeSpan _timeout;
+    internal SalvageCatalog? Salvage {get;init;}
 
     public Client110DirectAdmission(byte[] key, Func<int, string?>? channelNameResolver = null, TimeSpan? timeout = null)
     {
@@ -29,7 +30,14 @@ public sealed class Client110DirectAdmission : IDisposable
         _timeout = timeout ?? TimeSpan.FromSeconds(8);
     }
 
-    public sealed record AdmittedConnection(string Account, Client110PacketCrypto Crypto, byte[][] PrefetchedFrames, IPAddress? PeerAddress);
+    public sealed record AdmittedConnection(string Account, Client110PacketCrypto Crypto, byte[][] PrefetchedFrames, IPAddress? PeerAddress)
+    {
+        internal string? JarBinding { get; init; }
+    }
+
+    internal Task RunDanjinAsync(string root, Func<string,string,RouteContext?> resolve,
+        Microsoft.Extensions.Logging.ILogger log, CancellationToken token)
+        => DanjinAssistant.RunAsync(root,_key,resolve,log,token,Salvage);
 
     public async Task<AdmittedConnection> AuthenticateAsync(Socket socket, FrameAccumulator frameBuffer, int channelId,
         LocalPartyIdentifyEndpoint? peerIdentify, int maximumFrameBytes, CancellationToken token)
@@ -97,7 +105,8 @@ public sealed class Client110DirectAdmission : IDisposable
                 while (pending.Count > 0)
                     prefetched[index++] = pending.Dequeue();
 
-                return new AdmittedConnection(account, crypto, prefetched, peer);
+                return new AdmittedConnection(account, crypto, prefetched, peer)
+                { JarBinding=DNF110.Danjin.DanjinMailbox.Binding(ticket) };
             }
         }
         catch (CloudDirectAdmissionRejectedException)

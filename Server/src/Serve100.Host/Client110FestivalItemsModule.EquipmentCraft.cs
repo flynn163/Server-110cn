@@ -201,25 +201,33 @@ public static partial class Client110FestivalItemsModule
             await SendAckAsync(context, Client110FestivalItemsPackets.DisassembleOpcode, packet.Sequence,
                 LocalCommercePackets.Disassembled(dis.List, dis.ToolSlot, dis.Slots,
                     outcome.Grants.Select(g => (g.Slot, g.TemplateId, g.Granted)).ToArray()), token);
-            await Client110AssetsSkillsModule.ProjectOrdinaryBagDeltaAndFull110Async(context, packet.Sequence, beforeAssets, assets, token);
-            await Client110AssetsSkillsModule.ProjectCommonInventoryChange110Async(context, packet.Sequence, beforeAssets, assets, token,
-                force: outcome.Grants.Any(g => g.Location == LocalItemRules.CommonInventoryLocation));
-            await Client110AssetsSkillsModule.ProjectWeiyangInventoryChanges110Async(context, packet.Sequence, beforeAssets, assets, token);
-            if (dis.List == 7 && outcome.Account.Selected is { } character)
-                await Client110AssetsSkillsModule.ProjectPetBagAndCreatures110Async(context, packet.Sequence, character, assets, token);
-            var afterGameplay = outcome.Account.Selected?.Gameplay;
-            if (LocalCustomOptionCollectionRules.HasChanged(beforeGameplay, afterGameplay))
-            {
-                await SendNoticeAsync(context, Client110GrowthPackets.CustomOptionCollectionNoticeOpcode, packet.Sequence,
-                    Client110GrowthPackets.CustomOptionCollectionNotice(
-                        LocalCustomOptionCollectionRules.ToNoticeGroups(afterGameplay)), token);
-            }
-            if (beforeAssets?.Premium.BattlePass != assets.Premium.BattlePass
-                && battlePass?.Invoke() is { } passDefinition)
-            {
-                await Client110MallGiftModule.ProjectBattlePass110Async(context, packet.Sequence, outcome.Account, passDefinition, token);
-            }
+            await ProjectDisassemblyAsync(context,packet.Sequence,dis.List,beforeAssets,beforeGameplay,assets,outcome,battlePass,token);
             return new("Client110Disassemble" + outcome.Result);
+        }
+    }
+
+    // The launcher has no pending in-game C26. Only a native request receives ACK26.
+    internal static async Task ProjectDisassemblyAsync(RouteContext context, ushort sequence, byte list,
+        LocalAssetsSnapshot? beforeAssets, LocalGameplayProfile? beforeGameplay, LocalAssetsSnapshot assets,
+        LocalCommerceOutcome outcome, Func<LocalBattlePassDefinition?>? battlePass, CancellationToken token)
+    {
+        await Client110AssetsSkillsModule.ProjectOrdinaryBagDeltaAndFull110Async(context, sequence, beforeAssets, assets, token);
+        await Client110AssetsSkillsModule.ProjectCommonInventoryChange110Async(context, sequence, beforeAssets, assets, token,
+            force: outcome.Grants.Any(g => g.Location == LocalItemRules.CommonInventoryLocation));
+        await Client110AssetsSkillsModule.ProjectWeiyangInventoryChanges110Async(context, sequence, beforeAssets, assets, token);
+        if (list == 7 && outcome.Account.Selected is { } character)
+            await Client110AssetsSkillsModule.ProjectPetBagAndCreatures110Async(context, sequence, character, assets, token);
+        var afterGameplay = outcome.Account.Selected?.Gameplay;
+        if (LocalCustomOptionCollectionRules.HasChanged(beforeGameplay, afterGameplay))
+        {
+            await SendNoticeAsync(context, Client110GrowthPackets.CustomOptionCollectionNoticeOpcode, sequence,
+                Client110GrowthPackets.CustomOptionCollectionNotice(
+                    LocalCustomOptionCollectionRules.ToNoticeGroups(afterGameplay)), token);
+        }
+        if (beforeAssets?.Premium.BattlePass != assets.Premium.BattlePass
+            && battlePass?.Invoke() is { } passDefinition)
+        {
+            await Client110MallGiftModule.ProjectBattlePass110Async(context, sequence, outcome.Account, passDefinition, token);
         }
     }
 

@@ -1135,9 +1135,22 @@ internal static class Client110CloudAuditBatch6Tests
         // 5. Real 110CN town routes: content guide 140/2, Dungeon&Life 136/0, and event NPC 500000036 (Town 127/0)
         var townRoutes = new TownRouteCatalog(provider) { RelaxedClient110QuestGates = true };
         var seriaOrigin = new LocalTownPoint(38, 1, 560, 260, 5);
-        Check.True(townRoutes.AllowsSeriaWarp(hero, seriaOrigin, new(140, 2, 659, 285, 5), 5), "Content guide warp to Meister (140,2)");
+        var meister = new LocalTownPoint(140, 2, 659, 285, 5);
+        Check.True(!townRoutes.AllowsSeriaWarp(hero, seriaOrigin, meister, 5), "Meister guide requires quest 13734 even with relaxed area gates");
+        var unlocked = hero with
+        {
+            Gameplay = hero.Gameplay with
+            {
+                Quests = hero.Gameplay.Quests with { Cleared = hero.Gameplay.Quests.Cleared.SetItem(13734, 1) }
+            }
+        };
+        Check.True(townRoutes.AllowsSeriaWarp(unlocked, seriaOrigin, meister, 5), "Content guide warp to Meister (140,2) after quest 13734");
         Check.True(townRoutes.AllowsSeriaWarp(hero, seriaOrigin, new(136, 0, 500, 250, 5), 5), "Dungeon & Life farm warp (136,0)");
-        Check.True(townRoutes.AllowsNpcWarp(hero with { Town = 38, Area = 1, X = 560, Y = 260 }, seriaOrigin, new(127, 0, 500, 250, 5), 500000036u), "Event NPC warp to PubTycoon (127,0)");
+        var visitor = hero with { Town = seriaOrigin.Town, Area = seriaOrigin.Area, X = seriaOrigin.X, Y = seriaOrigin.Y, Direction = seriaOrigin.Direction };
+        var arrival = new LocalTownPoint(127, 0, 467, 257, 5);
+        Check.True(townRoutes.AllowsNpcWarp(visitor, seriaOrigin, arrival, 500000036u), "Dumpling House NPC warp to the native arrival point");
+        Check.True(!townRoutes.AllowsNpcWarp(hero, seriaOrigin, arrival, 500000036u), "Dumpling House must reject a mismatched source");
+        Check.True(!townRoutes.AllowsNpcWarp(visitor, seriaOrigin, new(127, 0, 500, 250, 5), 500000036u), "Dumpling House must reject arbitrary arrival coordinates");
 
         // 6. Real 110CN Elvenmere (Gate 163 -> 100003126) & shared native gate 336 -> Meister 400001561
         var dungeons = new LocalDungeonCatalog(provider);

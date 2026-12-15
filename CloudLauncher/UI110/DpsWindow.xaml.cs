@@ -1,0 +1,225 @@
+using System.Diagnostics;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+
+namespace DNF110.CloudLauncher;
+
+internal sealed record DamageLine(int Rank, string Name, string Total, string Share, string Average,
+    double Fraction, Brush Accent, string Summary)
+{
+    // Indexed by 110 base job, not current rank. Older servers omit the job.
+    private static readonly Brush[] Jobs =
+    [
+        Brushes.IndianRed, Brushes.Orange, Brushes.CornflowerBlue, Brushes.MediumOrchid,
+        Brushes.Goldenrod, Brushes.HotPink, Brushes.MediumSlateBlue, Brushes.OrangeRed,
+        Brushes.DeepSkyBlue, Brushes.Crimson, Brushes.MediumAquamarine, Brushes.Orchid,
+        Brushes.YellowGreen, Brushes.Teal, Brushes.SandyBrown, Brushes.LightSteelBlue,
+        Brushes.Turquoise
+    ];
+
+    internal static DamageLine From(DpsRow row, int index)
+    {
+        var share = Math.Clamp(row.Percent, 0m, 100m);
+        var color = row.Job is byte job && job < Jobs.Length ? Jobs[job] : Brushes.SlateGray;
+        return new(index + 1, row.Name, Format(row.Damage), $"{share:0.0}%", Format(row.Dps),
+            (double)(share / 100), color, $"{row.Name}   {share:0.0}%\n累计伤害  {row.Damage:N0}\n平均 DPS  {row.Dps:N0}");
+    }
+
+    private static string Format(decimal value) => value switch
+    {
+        >= 10000000000000000m => $"{value / 10000000000000000m:0.##}京",
+        >= 1000000000000m => $"{value / 1000000000000m:0.##}万亿",
+        >= 100000000m => $"{value / 100000000m:0.##}亿",
+        >= 10000m => $"{value / 10000m:0.##}万",
+        _ => $"{value:0}"
+    };
+}
+
+public partial class DpsWindow : Window
+{
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly WindowInteropHelper window;
+    private DpsView? last;
+    private IntPtr gameHandle;
+    private int offsetX = 24, offsetY = 120;
+    private bool dragging;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Bounds { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr handle, out uint pid);
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr handle, out Bounds rect);
+    [DllImport("user32.dll")]
+    private static extern bool ClientToScreen(IntPtr handle, ref System.Drawing.Point point);
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr handle, out Bounds rect);
+    [DllImport("user32.dll")]
+    private static extern bool SetWindowPos(IntPtr handle, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    private DpsWindow()
+    {
+        InitializeComponent();
+        window = new WindowInteropHelper(this);
+        Closed += (_, _) => lifetime.Cancel();
+        SizeChanged += (_, _) => Align();
+    }
+
+    internal static void Start(uint pid, Launcher110Settings settings, string ticket)
+    {
+        Process game;
+        try { game = Process.GetProcessById(checked((int)pid)); }
+        catch (ArgumentException) { return; }
+        var overlay = new DpsWindow();
+        _ = overlay.FollowAsync(game, settings, ticket);
+    }
+
+    private async Task FollowAsync(Process game, Launcher110Settings settings, string ticket)
+    {
+        var stop = lifetime.Token;
+        try
+        {
+            using var client = new Cloud110Client(settings.ServerUrl, settings.CertificateSha256);
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            while (await timer.WaitForNextTickAsync(stop) && !game.HasExited)
+            {
+                if (!InFront(game.Id)) { HideMeter(); continue; }
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                timeout.CancelAfter(TimeSpan.FromSeconds(3));
+                DpsView? view;
+                try { view = await client.ReadDpsAsync(ticket, timeout.Token); }
+                catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.Unauthorized) { break; }
+                catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException)
+                {
+                    if (!stop.IsCancellationRequested) HideMeter();
+                    continue;
+                }
+                if (stop.IsCancellationRequested || game.HasExited) break;
+                if (!InFront(game.Id) || view is not { Rows.Length: > 0 and <= 16 }) { HideMeter(); continue; }
+                Present(view);
+                if (!IsVisible) Show();
+                Align();
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        finally
+        {
+            game.Dispose();
+            if (!stop.IsCancellationRequested) Close();
+            lifetime.Dispose();
+        }
+    }
+
+    private void Present(DpsView view)
+    {
+        if (last?.ElapsedMs == view.ElapsedMs && last.Cleared == view.Cleared && last.Rows.SequenceEqual(view.Rows)) return;
+        last = view;
+        long seconds = Math.Max(0, view.ElapsedMs) / 1000;
+        Elapsed.Text = $"{seconds / 60:00}:{seconds % 60:00}";
+        Status.Text = view.Cleared ? "已通关" : "按击杀更新";
+        Ranking.ItemsSource = view.Rows.Select(DamageLine.From).ToArray();
+    }
+
+    private bool InFront(int gamePid)
+    {
+        var handle = GetForegroundWindow();
+        if (handle == IntPtr.Zero) return false;
+        if (handle == window.Handle) return true;
+        GetWindowThreadProcessId(handle, out uint pid);
+        if (pid != gamePid) return false;
+        gameHandle = handle;
+        return true;
+    }
+
+    // Use screen pixels for both windows so dragging and following share one coordinate system.
+    private void Align(bool rememberDrag = false)
+    {
+        var origin = new System.Drawing.Point();
+        if (dragging || !IsVisible || gameHandle == IntPtr.Zero
+            || !GetClientRect(gameHandle, out var game) || game.Right <= 0 || game.Bottom <= 0
+            || !ClientToScreen(gameHandle, ref origin) || !GetWindowRect(window.Handle, out var meter)) return;
+        if (rememberDrag)
+        {
+            offsetX = meter.Left - origin.X;
+            offsetY = meter.Top - origin.Y;
+        }
+        int x = origin.X + Math.Clamp(offsetX, 0, Math.Max(0, game.Right - (meter.Right - meter.Left)));
+        int y = origin.Y + Math.Clamp(offsetY, 0, Math.Max(0, game.Bottom - (meter.Bottom - meter.Top)));
+        const uint noSizeOrZOrderOrActivation = 0x0001 | 0x0004 | 0x0010;
+        if (x != meter.Left || y != meter.Top)
+            SetWindowPos(window.Handle, IntPtr.Zero, x, y, 0, 0, noSizeOrZOrderOrActivation);
+    }
+
+    private void HideMeter()
+    {
+        if (IsVisible) Hide();
+    }
+
+    private void Drag(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 2) { Toggle(sender, e); return; }
+        if (e.LeftButton != MouseButtonState.Pressed) return;
+        dragging = true;
+        try { DragMove(); }
+        finally { dragging = false; }
+        Align(rememberDrag: true);
+    }
+
+    private void ResizeMeter(object sender, MouseWheelEventArgs e)
+    {
+        ResizeBy(Math.Sign(e.Delta));
+        e.Handled = true;
+    }
+
+    private void ResizeBy(int steps) =>
+        Zoom.ScaleX = Zoom.ScaleY = Math.Clamp(Math.Round(Zoom.ScaleX + 0.1 * steps, 1), 0.8, 1.5);
+
+    private void Toggle(object sender, RoutedEventArgs e)
+    {
+        bool folded = Details.Visibility == Visibility.Visible;
+        Details.Visibility = folded ? Visibility.Collapsed : Visibility.Visible;
+        Fold.RenderTransformOrigin = new Point(0.5, 0.5);
+        Fold.RenderTransform = folded ? new RotateTransform(180) : Transform.Identity;
+    }
+
+    private void Dismiss(object sender, RoutedEventArgs e) => Close();
+
+    internal static void VerifyPanel()
+    {
+        var legacy = JsonSerializer.Deserialize<DpsRow>("""{"Name":"测试","Damage":9000000000,"Percent":75,"Dps":4500000000}""")!;
+        var panel = new DpsWindow();
+        try
+        {
+            var view = new DpsView(65000, false, [legacy, new("队友", 3000000000, 25, 1500000000, 4)]);
+            panel.Present(view);
+            var content = (FrameworkElement)panel.Content;
+            content.Measure(new Size(400, 600));
+            content.Arrange(new Rect(content.DesiredSize));
+            content.UpdateLayout();
+            var line = (DamageLine)panel.Ranking.Items[0];
+            if (line.Total != "90亿" || line.Average != "45亿" || line.Fraction != 0.75 || line.Accent != Brushes.SlateGray
+                || panel.Elapsed.Text != "01:05" || panel.Ranking.Items.Count != 2 || panel.Ranking.ActualHeight <= 0)
+                throw new InvalidOperationException("DPS legacy formatting failed.");
+            panel.Present(view with { Rows = [legacy with { Job = 0 }, view.Rows[1]] });
+            var first = (DamageLine)panel.Ranking.Items[0];
+            var second = (DamageLine)panel.Ranking.Items[1];
+            if (first.Accent == line.Accent || first.Accent == second.Accent || second.Rank != 2)
+                throw new InvalidOperationException("DPS job color failed.");
+            panel.Present(view with { Cleared = true });
+            panel.Toggle(panel, new RoutedEventArgs());
+            panel.ResizeBy(1);
+            if (panel.Details.Visibility != Visibility.Collapsed || panel.Status.Text != "已通关" || panel.Zoom.ScaleX != 1.1)
+                throw new InvalidOperationException("DPS fold or zoom failed.");
+        }
+        finally { panel.Close(); panel.lifetime.Dispose(); }
+    }
+}

@@ -23,11 +23,57 @@ internal static partial class MySqlSnapshotBatchTests
         yield return("MySQL identity lookup schema5 maintenance backfills actual rows preserves tombstones and rejects marked loss",IdentityLookupUpgrade);
         yield return("MySQL account identity candidates include retired Fate grants before foreign UNION owners",IdentityHistorySourceOrder);
         yield return("MySQL selected gameplay snapshot returns each worn payload once per read and per write projection",SelectedWornPayload);
+        yield return("MySQL base gameplay requires the current mailbox header and root marker to agree even on warm reads",BaseMailboxMarker);
         yield return("MySQL complete snapshot batches roster and grouped identity reads in one command preserving complete rows",PopulatedSnapshot);
         yield return("MySQL complete snapshot batch consumes empty roster facts and global result sets",EmptySnapshot);
         yield return("MySQL snapshot without global validation batches nine SELECTs and retains missing-account recovery",SnapshotWithoutGlobal);
         yield return("MySQL independent global index batches three SELECTs and retains deep corruption and missing-table failures",IndependentGlobal);
         yield return("MySQL snapshot multi-result reader cancellation releases pending results and keeps its transaction connection usable",ReaderCancellation);
+    }
+
+    private static async Task BaseMailboxMarker()
+    {
+        using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token=deadline.Token;
+        await using var fixture=await MySqlTestDatabase.CreateAsync(token);
+        await using var lease=await MySqlLocalEntryTests.Activate(fixture);
+        var store=new MySqlStateStore(lease);
+        var account=await MySqlLocalEntryTests.Roster(store,Guid.NewGuid());
+        var template=new LocalCharacterTemplate(0,new(ImmutableDictionary<string,long>.Empty),new string('A',64));
+        account=MySqlLocalEntryTests.Commit(await store.PrepareCreateAsync(account,"MailMarker",template,100,token));
+        await using var db=await fixture.Factory.OpenAsync(token);
+        using var cmd=db.CreateCommand();
+        cmd.Parameters.AddWithValue("@id",account.Characters.Single().Id);
+        var blob=cmd.Parameters.Add("@blob",MySqlDbType.LongBlob);
+        async Task Set(string json,string extra="")
+        {
+            cmd.CommandText="UPDATE local_entry_characters SET gameplay_json=@blob WHERE id=@id;"+extra;
+            blob.Value=Encoding.UTF8.GetBytes(json);
+            await cmd.ExecuteNonQueryAsync(token);
+        }
+        Task<LocalAccountSnapshot> Read()=>store.ReadLocalEntryAsync(account.OwnerGuid,account.Epoch,token);
+        const string nested="""{"Extra":{"Mailbox":{"RowsVersion":1}}}""";
+        const string valid="""{"Mail\u0062ox":{"Rows\u0056ersion":1}}""";
+        await Set(nested);
+        await Read();
+        await Set(valid);
+        // An entry parsed without the base-column check cannot prove that the header exists.
+        store.ReadGameplayJson(valid,restoreWeapons:false);
+        await Check.ThrowsAsync<InvalidDataException>(Read);
+        await Set(valid,"INSERT INTO local_character_mail_rows VALUES(@id,0,X'',0,REPLACE(UUID(),'-',''))");
+        await Read();
+        await Read();
+        store.ReadGameplayJson("{}",partial:true);
+        foreach(string bad in new[]{nested,"{}", """{"Mailbox":{"RowsVersion":2}}""",
+            """{"Mailbox":{"RowsVersion":"1"}}""", """{"Mailbox":{"RowsVersion":1,"RowsVersion":1}}"""})
+        {
+            await Set(bad);
+            await Check.ThrowsAsync<InvalidDataException>(Read);
+        }
+        await Set(valid,"DELETE FROM local_character_mail_rows WHERE character_id=@id");
+        await Check.ThrowsAsync<InvalidDataException>(Read);
+        await Set(nested);
+        await Read();
     }
 
     private static async Task PopulatedSnapshot()

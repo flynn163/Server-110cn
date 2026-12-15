@@ -14,6 +14,7 @@ internal static partial class DungeonCombatTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Dungeon ordinary PVF grammar freezes team blockers layered quest maps and selected boss provenance",CatalogGrammar);
+        yield return("Dungeon damage feed tracks accepted player rows by run and ignores replays",DamageFeedProjection);
         yield return("Dungeon native no-drop death notice and character-state projection retain exact widths",DeathWire);
         yield return("Dungeon companion attribution binds only positive AIC statistics to loaded run actors and never blocks a room",CompanionAttribution);
     }

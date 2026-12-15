@@ -10,6 +10,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Serve100.Host;
+using DNF110.Danjin;
 
 namespace HF100.CloudGateway;
 
@@ -86,7 +87,8 @@ internal static class CloudDirectGatewaySelfTest
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        using var client110 = new Client110DirectGateway(key, "203.0.113.110", port);
+        using var feed = new TemporaryDamageDirectory();
+        using var client110 = new Client110DirectGateway(key, "203.0.113.110", port, damageDirectory: feed.Root,jarDirectory:feed.Root);
         try
         {
             Require(await client110.IsReadyAsync(deadline.Token), "110CN direct gateway must report ready when channel port is listening.");
@@ -120,6 +122,20 @@ internal static class CloudDirectGatewaySelfTest
                     using var doc = JsonDocument.Parse(await launchResp.Content.ReadAsByteArrayAsync(deadline.Token));
                     var root = doc.RootElement;
                     Require(root.GetProperty("profile").GetString() == Client110DirectGateway.Profile, "110CN launch profile mismatch.");
+                    using var denied = await http.PostAsync("/api/v1/dps", null, deadline.Token);
+                    Require(denied.StatusCode == HttpStatusCode.Unauthorized, "Damage view requires a separate grant");
+                    using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/dps");
+                    request.Headers.Authorization = new("Bearer", root.GetProperty("dpsTicket").GetString());
+                    var file = Path.Combine(feed.Root, Serve100.Host.DamageFeed.Id("cloud:100042") + ".json");
+                    File.WriteAllText(file, """{"Rows":[]}""");
+                    using var result = await http.SendAsync(request, deadline.Token);
+                    Require(result.StatusCode == HttpStatusCode.OK && await result.Content.ReadAsStringAsync(deadline.Token) == File.ReadAllText(file),
+                        "Damage view must use the authenticated native MID");
+                    File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddMinutes(-1));
+                    using var stale = new HttpRequestMessage(HttpMethod.Post, "/api/v1/dps");
+                    stale.Headers.Authorization = request.Headers.Authorization;
+                    using var expired = await http.SendAsync(stale, deadline.Token);
+                    Require(expired.StatusCode == HttpStatusCode.NoContent, "Stale damage view must expire");
                     Require(root.GetProperty("accountMid").GetString() == "100042", "110CN launch accountMid mismatch.");
                     Require(root.GetProperty("uin").GetUInt32() == 100042u, "110CN launch uin mismatch.");
                     Require(root.GetProperty("transport").GetString() == Client110DirectGateway.TransportName, "110CN launch transport mismatch.");
@@ -128,6 +144,7 @@ internal static class CloudDirectGatewaySelfTest
                     string tokenHex = root.GetProperty("nativeTokenHex").GetString() ?? "";
                     Require(tokenHex.Length == Client110NativeTicket.TokenLength * 2, "110CN native token must be 32 hex chars.");
                     string verified = Client110NativeTicket.Verify(key, 100042u, Convert.FromHexString(tokenHex), DateTimeOffset.UtcNow);
+                    await CheckDanjinAsync(http,root,feed.Root,key,tokenHex,deadline.Token);
                     Require(verified == "cloud:100042", "110CN native ticket must verify to cloud:<uin>.");
                 }
 
@@ -157,6 +174,41 @@ internal static class CloudDirectGatewaySelfTest
             listener.Stop();
             CryptographicOperations.ZeroMemory(key);
         }
+    }
+
+    private static async Task CheckDanjinAsync(HttpClient http,JsonElement launch,string root,byte[] key,string tokenHex,CancellationToken ct)
+    {
+        string ticket=launch.GetProperty("jarTicket").GetString()!;
+        async Task<HttpResponseMessage> Post(string auth,JarAction action)
+        {
+            using var req=new HttpRequestMessage(HttpMethod.Post,"/api/v1/danjin"){Content=JsonContent.Create(action)};
+            req.Headers.Authorization=new("Bearer",auth);
+            return await http.SendAsync(req,ct);
+        }
+        using var denied=await Post(launch.GetProperty("dpsTicket").GetString()!,new("list"));
+        Require(denied.StatusCode==HttpStatusCode.Unauthorized,"Read-only DPS token cannot access jars");
+        using var invalid=await Post(ticket,new("open",Guid.NewGuid(),new string('0',64),1001));
+        Require(invalid.StatusCode==HttpStatusCode.BadRequest,"Over-limit operation accepted");
+        var op=new JarAction("open",Guid.NewGuid(),new string('A',64),25);
+        var pending=Post(ticket,op);
+        string? file;
+        while((file=Directory.EnumerateFiles(root,"*.jar").SingleOrDefault()) is null)await Task.Delay(15,ct);
+        var request=DanjinMailbox.Read<JarRequest>(file,key);
+        Require(request.Account=="cloud:100042" && request.Binding==DanjinMailbox.Binding(Convert.FromHexString(tokenHex))
+            && request.Command==op,"Danjin must match the issued login and count");
+        using var busy=await Post(ticket,op);
+        Require((int)busy.StatusCode==429,"Concurrent opens were not refused");
+        bool rejected=false;
+        try { DanjinMailbox.Read<JarRequest>(file,RandomNumberGenerator.GetBytes(32)); }
+        catch(InvalidDataException) { rejected=true; }
+        Require(rejected,"Unsigned mailbox file accepted");
+        DanjinMailbox.Write(file+".reply",new JarResponse(request.Id,new JarReply("Opened","ok","Example",
+            Operation:op.Operation,Debited:25,Rewards:[new(7,"Example",42,false)])),key);
+        using var response=await pending;
+        var result=await response.Content.ReadFromJsonAsync<JarReply>(ct);
+        Require(response.IsSuccessStatusCode && result?.Operation==op.Operation && result.Debited==25
+            && result.Rewards!.Single().Count==42 && !File.Exists(file),"Jar response or cleanup failure");
+        Console.WriteLine("PASS 110CN Danjin HTTPS handler grant isolation, binding, quota, mailbox, receipt.");
     }
 
     private static async Task ServeAsync(TcpListener listener, X509Certificate2 certificate, byte[] key, CancellationToken token,
@@ -197,4 +249,10 @@ internal static class CloudDirectGatewaySelfTest
     {
         if (!value) throw new InvalidOperationException(message);
     }
+}
+
+file sealed class TemporaryDamageDirectory : IDisposable
+{
+    public string Root { get; } = Directory.CreateTempSubdirectory().FullName;
+    public void Dispose() => Directory.Delete(Root, true);
 }

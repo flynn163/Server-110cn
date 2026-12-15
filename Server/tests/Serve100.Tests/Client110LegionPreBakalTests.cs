@@ -73,7 +73,9 @@ public static partial class Client110LegionPreBakalTests
         yield return ("110CN Cloister 1-player party C2044 sends N26(Host 0) + N29(slot 0), unpartied keeps 0xFF, and first C46 pushes N2260/N2324 while replay does not",
             CloisterSoloPartyEntryAlignsN26N29SlotAndC46PushesClearRewardWithoutReplaySpam);
         yield return ("110CN Cloister 3-player party passes real LocalPartyAdmissionExecutor, shares RunId/Seed/ActorFirst, and mirrors C39 boss kill to all members",
-            CloisterThreePlayerPartyEntrySharedIdentityAndKillMirrorUnderAdmissionGate);
+            () => CloisterThreePlayerPartyEntrySharedIdentityAndKillMirrorUnderAdmissionGate(false));
+        yield return ("110CN Cloister 3-player party merges mirrored damage once per participant",
+            () => CloisterThreePlayerPartyEntrySharedIdentityAndKillMirrorUnderAdmissionGate(true));
         yield return ("110CN Cloister 2-player full lifecycle: N1474 timer, N30 Ready, C45 room move N29 broadcast, and leader C72 retreat returns all members",
             CloisterTwoPlayerFullLifecycleTimerRoomMoveAndRetreatSync);
         yield return ("110CN All 3 legions enforce CN per-phase card selection: C2042 auto-prompts ACK, C35 next-phase prompt is idempotent/lobby-safe, and reroll writes tail slot",
@@ -3504,7 +3506,7 @@ public static partial class Client110LegionPreBakalTests
     // Case 22: 3-player Dimension Cloister (ch84) under real LocalPartyAdmissionExecutor:
     //          C2044 enters all 3 players with identical RunId/Seed/ActorFirst + C39 boss kill mirrors to followers.
     // -------------------------------------------------------------------------
-    private static async Task CloisterThreePlayerPartyEntrySharedIdentityAndKillMirrorUnderAdmissionGate()
+    private static async Task CloisterThreePlayerPartyEntrySharedIdentityAndKillMirrorUnderAdmissionGate(bool includeDamage)
     {
         var catalog = Client110LegionBakalCatalog.Default;
         uint boss0Id = catalog.DimensionCloister.Bosses[0].DungeonId; // 100003180
@@ -3609,7 +3611,27 @@ public static partial class Client110LegionPreBakalTests
             .U32(bossActor).U16(fx.Characters[0].Id)
             .U64(0).U32(0).U64(0).U32(0).U8(0).Raw(new byte[39])
             .Bytes();
+        if (includeDamage)
+        {
+            killBoss = new PacketWriter(Client110DungeonPackets.MonsterKillBaseBytes + 42)
+                .U32(bossActor).U16(fx.Characters[0].Id)
+                .U64(0).U32(0).U64(0).U32(0).U8(3)
+                .U16(0x111).U16(fx.Characters[0].Id).U64(600).U16(6)
+                .U16(0x111).U16(fx.Characters[1].Id).U64(300).U16(3)
+                .U16(0x111).U16(fx.Characters[2].Id).U64(100).U16(1)
+                .Raw(new byte[39]).Bytes();
+        }
         await fx.SendAsync(0, 39, killBoss, seq++);
+
+        if (includeDamage)
+        {
+            var runs = Enumerable.Range(0,3).Select(i => fx.Sessions[i].Snapshot.Get<LocalDungeonState>()!).ToArray();
+            var stats = LocalDungeonDamage.ForRun(leaderRun.RunId, runs.Select(run => run.Damage));
+            Check.True(stats is not null, "Missing committed damage");
+            Check.Equal(3, stats!.Totals.Count);
+            Check.Equal(1000m, stats.Totals.Values.Sum());
+            Check.Equal(300m, stats.Totals[fx.Characters[1].Id]);
+        }
 
         for (int i = 0; i < 3; i++)
         {

@@ -1,5 +1,15 @@
 # 普通恢复、解除异常与自身临时属性药剂
 
+### 110CN 无尽之斗神之吼秘药
+
+对 490714196 的原始资源同时核对无限消耗品、自动快捷使用 1 1、冷却组 14、附加组 6、自身 60 秒及物理和魔法攻击各 12% 的声明。仅在当前副本就绪且尚未结算、普通物品栏 3 至 8 格、C44 首次成功并保留原道具时，只回原生 ACK44，避免立即重复写回未变化的格位。记录 `PreservedQuickSlotRoar` 表示选择了这一发包分支。客户端图标和实际增伤仍待实测。
+
+城镇、普通背包、猫头鹰、其他药剂及旧请求的库存同步规则保持不变。共享冷却随原角色事务提交，失败时不触发成功回调。临时效果由客户端执行，服务端不叠加伤害系数。
+
+110CN 普通自身定值增益药剂支持 `[waste] 0` 和 `[waste] 1`，按属性、目标及持续时间校验，每次消耗一件，不限定物品编号。100CN 此分支只接受类型 0。百分比炼金药剂仍走专用规则。
+
+110CN 的自身百分比回血道具还可附带百分比物攻、魔攻、物防、魔防。服务端结算回血、数量和冷却，临时攻防由客户端处理。普通药剂的 `disible limit dungeon` 配合完整 `limit dungeon` 按禁用名单处理。雷米迪亚蛋糕（7163）列出噩梦回廊九个副本，名单方向和实际客户端增益仍待实测。
+
 入口为 [LocalPotionModule](../../Server/src/Serve100.Host/LocalPotionModule.cs)、[药水规则与执行器](../../Server/src/Serve100.Game/LocalPotions.cs)、[PVF目录](../../Server/src/Serve100.Infrastructure/Resources/LocalPvfPotionCatalog.cs)和[44协议](../../Server/src/Serve100.Protocol/LocalPotionPackets.cs)。复用已有角色owner、串行命令和一次prepared资产事务。普通效果不授予击杀或结算资格；APC 人偶的击杀授权和神圣祝福的自动复活分别按下述专用合同处理。
 
 110CN 仲裁者的天平达到 100% 后再次使用 `490714019` 时，保留 C507 动作 359 的失败回包，向当前角色同步 N2441 实际进度，并通过 N488 提醒先通关均衡仲裁者。此次不扣药，也不改变超过 100% 的进度。参数错误、事务失败和已成功请求的重放均不会触发这条提示。
@@ -168,7 +178,7 @@ C1B772 匹配快照确认 `052ED3C9..052ED425` 解析五个 I32 到资源 `+C64.
 
 ## 自身临时属性药剂
 
-同一普通C44使用路径支持waste0、完整`stat change`块以及正I32毫秒`stat change duration`/myself。当前已证属性为all activestatus resistance、physical attack、magical attack、hp max、mp max、move speed、cast speed、attack speed、physical defense、magical defense、physical critical hit、magical critical hit；后两项同时接受原生critical rate别名并归一到同一属性。均保留正I32原始值及`+`模式，不自行将速度100改写成百分比或将HP1500写进角色基础Stats。重复属性、不闭合块、未知标签、party目标、未知次数/场景/材料规则或其他效果整体拒绝。可以与既有HP/MP及自身异常解除组成完整同次使用，不部分接入。
+普通定值增益要求完整`stat change`块以及正I32毫秒`stat change duration`/myself。当前已证属性为all activestatus resistance、physical attack、magical attack、hp max、mp max、move speed、cast speed、attack speed、physical defense、magical defense、physical critical hit、magical critical hit；后两项同时接受原生critical rate别名并归一到同一属性。均保留正I32原始值及`+`模式，不自行将速度100改写成百分比或将HP1500写进角色基础Stats。重复属性、不闭合块、未知标签、party目标、未知次数/场景/材料规则或其他效果整体拒绝。可以与既有HP/MP及自身异常解除组成完整同次使用，不部分接入。
 
 `cool time`与`cooltime group`按原生标量赋值采用最后一次出现的值，所有出现值仍逐项校验范围，其他重复字段不因此放宽。原生052F161C写resource+134、052F15C9写resource+758，随后返回同一字段读取循环；实例03B08435及03B089B3复制其最终值。匹配PVF共321个waste0临时属性来源中，93个通过完整取得及使用资格；其余包含额外效果、场景或材料等未实现合同，继续整体拒绝。这不是321个道具全部已实现。
 

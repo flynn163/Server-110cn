@@ -39,6 +39,7 @@ public sealed record LocalBagItemView(ushort Slot,uint TemplateId,uint CountOrQu
     public uint FusionSource {get;init;}
     public bool Inherited {get;init;}
     public int CompletedTrades {get;init;}
+    public bool BoundByWear {get;init;}
     public byte[]? WeiyangAttributes16 {get;init;}
     public Client110ItemExtensionView? Client110Extension {get;init;}
 }

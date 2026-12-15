@@ -40,24 +40,24 @@ public static partial class GmWebCommand
         if (flushToDisk) file.Flush(true);
     }
 
-    private static void MapCredit(WebApplication app, string root, MySqlCharacterDirectory? directory,
-        MySqlRuntimeConfiguration? storage, string? source, string pvfHash, LocalGmPolicy policy, SemaphoreSlim grants, GmWebAuditLog? audit = null)
+    private static void MapCredit(WebApplication app, string root,
+        GmBackend? storage, string? source, string pvfHash, LocalGmPolicy policy, SemaphoreSlim grants, GmWebAuditLog? audit = null)
     {
         app.MapPost("/api/s9a1/credit", async (GmWebCreditRequest request, HttpContext context) =>
         {
             if (!ValidCredit(request))
                 return Results.Json(new { error = "角色、点券金额或角色绑定请求编号无效", status = "Rejected" }, statusCode: 400);
-            if (storage is null || directory is null) return DatabaseUnavailable();
+            if (storage is null) return DatabaseUnavailable();
             if (request.SourceIdentity != source)
                 return Results.Json(new { error = "数据源已变化，请保留原请求并回到原服务端核对" }, statusCode: 409);
-            var roles = await directory.ReadAsync(context.RequestAborted, request.CharacterId);
+            var roles = await storage.ReadAsync(context.RequestAborted, request.CharacterId);
             if (roles.Status != CharacterDirectoryStatus.Ready) return DatabaseUnavailable();
             var target = roles.Characters.SingleOrDefault(row => row.CharacterId == request.CharacterId);
             if (target is null)
                 return Results.Json(new { error = "角色不属于当前存档", status = "Rejected" }, statusCode: 400);
             if (!policy.CanOperate(target.Account))
                 return Results.Json(new { error = "此账号未授权运营充值", status = "Forbidden" }, statusCode: 403);
-            if (!ServerRunning(root, storage.DatabaseId, pvfHash))
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
                 return Results.Json(new { error = "游戏服务端尚未就绪，请保留原请求" }, statusCode: 503);
             if (!await grants.WaitAsync(0, context.RequestAborted))
                 return Results.Json(new { error = "正在处理另一条发放，请稍后重试原请求" }, statusCode: 409);
@@ -68,7 +68,7 @@ public static partial class GmWebCommand
                 timeout.CancelAfter(TimeSpan.FromSeconds(25));
                 var intent = new LocalGmWalletGrantCommand(target.Account, request.CharacterId, request.Amount, 0,
                     request.RequestId, "DNF100 云服 GM 点券充值");
-                var reply = await LocalGmOperatorService.CallWalletAsync(root, intent, timeout.Token, storage.DatabaseId);
+                var reply = await storage.CallWalletAsync(intent, timeout.Token);
                 bool confirmed = (reply.Status is "Granted" or "Replay") && reply.ReadBack && reply.WalletGrant is not null;
                 bool queued = reply.Status == "Queued" && reply.ReadBack;
                 audit?.Append(new(DateTimeOffset.UtcNow, "Credit", reply.Status, target.Account, target.CharacterId, target.Name,
@@ -92,10 +92,10 @@ public static partial class GmWebCommand
         {
             if (batch?.Requests is null || batch.Requests.Length is 0 or > 100)
                 return Results.Json(new { error = "每批点券充值请求数量必须为 1–100 条" }, statusCode: 400);
-            if (storage is null || directory is null) return DatabaseUnavailable();
-            if (!ServerRunning(root, storage.DatabaseId, pvfHash))
+            if (storage is null) return DatabaseUnavailable();
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
                 return Results.Json(new { error = "游戏服务端尚未就绪，请保留原请求" }, statusCode: 503);
-            var roles = await directory.ReadAsync(context.RequestAborted);
+            var roles = await storage.ReadAsync(context.RequestAborted);
             if (roles.Status != CharacterDirectoryStatus.Ready) return DatabaseUnavailable();
             var roleById = roles.Characters.ToDictionary(row => row.CharacterId);
             if (!await grants.WaitAsync(0, context.RequestAborted))
@@ -129,8 +129,8 @@ public static partial class GmWebCommand
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
                     timeout.CancelAfter(TimeSpan.FromSeconds(120));
-                    var batchReply = await LocalGmOperatorService.CallWalletBatchAsync(root,
-                        new(pending.Select(p => p.Intent).ToArray()), timeout.Token, storage.DatabaseId);
+                    var batchReply = await storage.CallWalletBatchAsync(
+                        new(pending.Select(p => p.Intent).ToArray()), timeout.Token);
                     if (batchReply.Replies is null || batchReply.Replies.Length != pending.Count)
                         throw new IOException("批量点券充值回执数量与请求不一致");
                     for (int k = 0; k < pending.Count; k++)

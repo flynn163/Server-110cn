@@ -14,6 +14,9 @@ namespace Serve100.Tests;
 // is produced by the actual combat and settlement executors before commerce.
 internal static partial class DungeonCommerceTests
 {
+    // A real resource catalog may already have registered low IDs as contracts.
+    // This fixture must insert an ordinary item to exercise the rollback trigger.
+    private const uint MaterialPurchaseProduct=990_831_030;
     private static readonly string Hash=new('A',64);
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
@@ -269,7 +272,7 @@ internal static partial class DungeonCommerceTests
         public LocalNpcOffer ResolveDungeonNpc(LocalCharacter character,LocalDungeonDefinition dungeon,LocalDungeonRoom room,uint npc,uint shop,uint template)
         {
             RequireDungeonShop(character,dungeon,room,npc,shop);
-            if(materials && template==30)return new(30,3,false){Materials=[new(10,6)]};
+            if(materials && template==MaterialPurchaseProduct)return new(MaterialPurchaseProduct,3,false){Materials=[new(10,6)]};
             return template==10?new(10,5,false):throw new InvalidDataException("Synthetic dungeon product is absent");
         }
     }
@@ -277,7 +280,7 @@ internal static partial class DungeonCommerceTests
     {
         public LocalItemTemplate? Get(uint id)=>id switch
         {
-            2600655 or 30=>new(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,10,0,1,ushort.MaxValue,Hash),
+            2600655 or MaterialPurchaseProduct=>new(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,10,0,1,ushort.MaxValue,Hash),
             3037=>new(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,99,0,1,ushort.MaxValue,Hash),
             _=>new CommerceIntegrationTests.Items().Get(id)
         };
@@ -834,7 +837,8 @@ internal static partial class DungeonCommerceTests
         var originals=LocalItemRules.All(f.Assets).ToArray();var payments=originals.Where(r=>r.Template.TemplateId==10).OrderBy(r=>r.Slot).ToArray();
         Check.True(payments.Select(r=>r.Count).SequenceEqual(new uint[]{5,5,3}));
         string receipts=JsonSerializer.Serialize(f.Assets.Receipts.OrderBy(p=>p.Key));var modules=f.Modules;string saved=Facts(f.Database);
-        var buy=new LocalNpcBuyCommand(50,30,2,1000,1000);
+        Check.True(!LocalContractRegistry.TryGet(MaterialPurchaseProduct,out _),"Material purchase fixture requires a non-contract product");
+        var buy=new LocalNpcBuyCommand(50,MaterialPurchaseProduct,2,1000,1000);
         // The grant fails after the same prepared transaction has planned the
         // gold and three source-stack changes. All durable rows must roll back.
         Sql(f.Database,"CREATE TRIGGER reject_dungeon_material_grant BEFORE INSERT ON local_item_assets BEGIN SELECT RAISE(ABORT,'dungeon material rollback'); END;");
@@ -845,7 +849,7 @@ internal static partial class DungeonCommerceTests
         var after=LocalItemRules.All(f.Assets);var remaining=after.Single(r=>r.Template.TemplateId==10);
         Check.True(LocalItemRules.Same(payments[2] with {Count=1},remaining));
         Check.True(after.All(r=>r.InstanceId!=payments[0].InstanceId && r.InstanceId!=payments[1].InstanceId));
-        var product=after.Single(r=>r.Template.TemplateId==30);Check.Equal(2U,product.Count);
+        var product=after.Single(r=>r.Template.TemplateId==MaterialPurchaseProduct);Check.Equal(2U,product.Count);
         Check.True(product.InstanceId!=Guid.Empty && originals.All(r=>r.InstanceId!=product.InstanceId));
         foreach(var untouched in originals.Where(r=>r.Template.TemplateId!=10))
             Check.True(LocalItemRules.Same(untouched,after.Single(r=>r.InstanceId==untouched.InstanceId)));

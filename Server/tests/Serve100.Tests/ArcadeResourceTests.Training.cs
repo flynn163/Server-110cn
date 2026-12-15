@@ -45,7 +45,7 @@ internal static partial class ArcadeResourceTests
     {
         var texts=Texts(TrainingRules,TrainingInfo());var catalog=new LocalArcadeCatalog(texts,Aics());
         Check.Throws<InvalidOperationException>(()=>catalog.GetTraining(Character(),2672));
-        Check.Equal(288,catalog.Prepare());
+        Check.Equal(306,catalog.Prepare());
         var first=catalog.GetTraining(Character(),2672)!;
         Check.Equal((byte)80,first.Index);Check.Equal((byte)0,first.Difficulty);Check.Equal(2,first.Rounds);Check.Equal(99,first.MaximumRevives);
         Check.Equal(1001u,first.FixedOpponents[1]);Check.Equal(1,first.FixedOpponents.Count);
@@ -58,11 +58,12 @@ internal static partial class ArcadeResourceTests
         Check.Equal((byte)82,final.Index);Check.Equal((byte)1,final.Difficulty);Check.Equal(4,final.Rounds);Check.Equal(1003u,final.FixedOpponents[1]);
         Check.Equal(first,catalog.GetTraining(Character(grow:0x21),2672));
         Check.True(catalog.Get(Character(),80) is null&&catalog.GetTraining(Character(),2676) is null);
-        foreach(var invalid in new[]{Character(job:16),Character(grow:6),Character(grow:0x41)})Check.True(catalog.GetTraining(invalid,2672) is null);
+        Check.True(catalog.GetTraining(Character(job:16),2672) is not null);
+        foreach(var invalid in new[]{Character(job:17),Character(grow:6),Character(grow:0x41)})Check.True(catalog.GetTraining(invalid,2672) is null);
         var fallback=catalog.GetTraining(Character(job:9),2672)!;
         Check.True(fallback.FixedOpponents.IsEmpty&&fallback.RandomOpponents!.SetEquals(Enumerable.Range(100,7).Select(i=>(uint)i)));
         texts[Root+"arcadeinfo.etc"]="invalid after freeze";texts[Root+"arcadeapclist/sword.etc"]="invalid after freeze";
-        Check.Equal(first,catalog.GetTraining(Character(),2672));Check.Equal(288,catalog.Prepare());
+        Check.Equal(first,catalog.GetTraining(Character(),2672));Check.Equal(306,catalog.Prepare());
         return Task.CompletedTask;
     }
     private static Task TrainingMalformed()
@@ -77,7 +78,7 @@ internal static partial class ArcadeResourceTests
     }
     private static void VerifyActualTraining(LocalArcadeCatalog catalog)
     {
-        foreach(byte job in Enumerable.Range(0,16).Select(i=>(byte)i))
+        foreach(byte job in Enumerable.Range(0,17).Select(i=>(byte)i))
         foreach(byte grow in Enumerable.Range(0,6).Select(i=>(byte)i))
         foreach(var (quest,index,difficulty,rounds) in new(ushort,byte,byte,int)[]{(2672,80,0,2),(2673,81,0,2),(2674,82,1,4)})
         {

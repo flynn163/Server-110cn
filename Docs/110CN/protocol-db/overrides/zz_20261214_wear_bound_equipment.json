@@ -1,0 +1,44 @@
+{
+  "domain": "inventory_assets",
+  "functions": [
+    {
+      "rva": "0x3d0bee0",
+      "name": "set_item_trade_byte",
+      "class_or_module": "N13、N14 / 物品交易状态",
+      "summary_cn": "将 188B 物品行的第 120 字节（偏移从 0 起）整体保存到物品 +0x5c4。高半字节和低半字节均有意义。",
+      "related_opcodes": ["N13","N14"],
+      "key_offsets": "RVA 0x3fed4f4 babc000000、0x3fed4f9 488d8dc0020000 读 188B 到 rbp+0x2c0，0x3fedf40 0fb69538030000 取 rbp+0x338，0x3fedf4a e891dfd1ff 调用 0x3d0bee0 8891c4050000。N13 0x3fde03a 488d4dc0 与 0x3fde302 0fb65538 相差 120，0x3fde309 e8d2dbd2ff 调同一函数。",
+      "domain": "inventory_assets"
+    },
+    {
+      "rva": "0x3d038c0",
+      "name": "read_item_trade_byte",
+      "class_or_module": "物品交易状态 / BUFF 登记",
+      "summary_cn": "读取物品 +0x5c4 的整字节。有限交易普通装备登记前对高半字节做独立判定。",
+      "related_opcodes": ["C1421","N14"],
+      "key_offsets": "0x3d038c0 0fb681c4050000 8802。0x27ca4af e80c945301 取该字节，再用 0x27ca4b9 24f0 3c10 7416 检查高半字节为 1。",
+      "domain": "inventory_assets"
+    },
+    {
+      "rva": "0x3cfa6cc",
+      "name": "resolve_exhausted_item_attach_type",
+      "class_or_module": "物品 / 有限交易",
+      "summary_cn": "物品状态刷新函数的内部位置。资源交易上限大于低四位时跳过，达到上限后取高四位设置物品的生效绑定类型。",
+      "related_opcodes": ["N13","N14"],
+      "key_offsets": "0x3cfa6cc 0fb69fc4050000 读物品 +0x5c4，0x3cfa6d5 83e10f 3988b0060000 7f30 与资源 +0x6b0 比较。0x3cfa6e0 c1eb04，0x3cfa6ec 488d8888000000 8919。",
+      "domain": "inventory_assets"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "client110_trade_limit_equipped_not_trade",
+      "domain": "inventory_assets",
+      "title": "穿戴后无法交易的普通装备与 BUFF 登记",
+      "sequence_summary": "0x27ca2b0 在 0x27ca492 调用 0x3d0a0d0 判定有限交易，0x3d0a0e8 比较资源 +0x6b0 与 0。0x27ca49e 调用 0x4638160 排除部位 <=11 后，0x27ca4af..0x27ca4c4 仅允许高四位为 1，失败进入文字 0x5f73d1e。通过后还有其他条件，0x27ca7e7 调用 0x24e3c70，后者在 0x24e3f2c 进入 C1421 发送器。根据同版 PVF 与消费规则，本服 [trade limit] 1 [account equipped not trade] 的穿戴后状态为 0x11。",
+      "pitfalls": "只把低四位写成 1 无法通过上述校验。高半字节与封装 Core13、交易完成次数低四位分别处理。不能用名称判定，100313226 与 100313340 同名，后者无此条款。这里的 0x11 来自静态消费者和本服规则，未观察到原服发包或游戏内验收。",
+      "related_opcodes": ["C19","N13","N14","C1421"],
+      "related_rvas": ["0x3d0bee0","0x3d038c0","0x3cfa6cc","0x27ca2b0","0x24e3220"],
+      "verified_source": "110CN 47.0.16.0 DNF.exe，SHA256 8369DD5B5A0FB25D6F740A69540BF7E5D0168B097DCE4FBF8670537756249BD6，基址 0x140000000，Capstone 5.0.7 x64 静态核对，配套 PVF 与 AssetsTests.WearTrade110。"
+    }
+  ]
+}

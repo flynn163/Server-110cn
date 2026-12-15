@@ -27,6 +27,8 @@ Host引用Protocol/Game/Infrastructure；Infrastructure实现Game接口。Game�
 
 新增查询、缓存、批量计算和后台工作按实际用例确定owner、容量、失效、取消与关闭等待。领域合同由Game定义，Infrastructure负责原始资源和存储实现，Host显式装配；不通过全局容器查找依赖，不为单次调用增加空接口、转发包装或另一个项目。资源借用、目录与算法的责任见[Resources](Modules/Resources.md)。
 
+[玩法入口](../Server/src/Serve100.Host/GameplayRoutes.cs)启动时在 [100 版路由](../Server/src/Serve100.Host/Client100GameplayRoutes.cs) 和 [110 版路由](../Server/src/Serve100.Host/Client110GameplayRoutes.cs) 之间选择一次。各自维护注册顺序、可选功能、消息转换和冲突校验。两版继续共用游戏业务和持久化接口，未注册的请求不跨版本重试。
+
 ## 自动依赖检查
 
 [ArchitectureTests](../Server/tests/Serve100.Tests/ArchitectureTests.cs)已登记到smoke及现有basic/portable/full，CHECK默认在必要构建后随smoke执行，不增加第六个项目。项目或依赖变化核对这些用例及实际受影响边界，不要求完整basic。检查solution中的五项目集合、各项目显式ProjectReference，以及本次实际DLL的程序集/类型引用；允许依赖如下：

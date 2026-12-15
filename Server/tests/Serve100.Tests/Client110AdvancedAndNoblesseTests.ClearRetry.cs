@@ -37,23 +37,31 @@ public static partial class Client110AdvancedAndNoblesseTests
             return ValueTask.CompletedTask;
         }, (_, _) => ValueTask.CompletedTask) { ChannelId = 1, Client110Bridge = true };
         var inner = new DelegateHandler((_, _) => ValueTask.FromResult(new RouteResult("LocalDungeonCombatReplay")));
+        var now = new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero);
+        var weeklyStore = new InMemoryClient110AdvancedDungeonStore();
+        long week = Client110AdvancedDungeonWeeklyRules.CurrentWeek(now);
+        async Task<byte> ReadRewardUsageAsync() => Client110AdvancedDungeonWeeklyRules.ReadUsage(
+            await weeklyStore.ReadWeeklyAsync(account.Account, default),
+            week, hero.Id, definition.Id).RewardUsed;
         var routes = Client110AdvancedDungeonModule.Routes(
             [new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 39), inner)],
-            clock: () => new DateTimeOffset(2026, 12, 5, 0, 0, 0, TimeSpan.Zero),
-            itemTemplates: new FakeMeisterItemTemplates()).ToDictionary(row => row.Key, row => row.Value);
+            clock: () => now,
+            itemTemplates: new FakeMeisterItemTemplates(),
+            advancedStore: weeklyStore).ToDictionary(row => row.Key, row => row.Value);
         var handler = routes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, 39)];
         var request = new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 39, 1, false, [], []);
         bool failed = false;
         try { await handler.HandleAsync(request, context, default); }
         catch (IOException error) when (error.Message == "Injected grid notification send failure") { failed = true; }
         Check.True(failed, "Fixture must reach the injected notification failure");
-        Check.True(session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.Gameplay.Mailbox.Mails.IsEmpty,
-            "Injected failure happens before the first reward delivery");
+        Check.Equal((byte)0, await ReadRewardUsageAsync());
 
         await handler.HandleAsync(request with { Sequence = 2 }, context, default);
-        Check.Equal(1, session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.Gameplay.Mailbox.Mails.Length);
+        Check.Equal((byte)1, await ReadRewardUsageAsync());
         await handler.HandleAsync(request with { Sequence = 3 }, context, default);
-        Check.Equal(1, session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.Gameplay.Mailbox.Mails.Length);
+        Check.Equal((byte)1, await ReadRewardUsageAsync());
+        Check.True(session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!.Gameplay.Mailbox.Mails.IsEmpty,
+            "The native reward card owns item delivery");
     }
 
     internal static async Task AdvancedClearCardSkipAndAutoFreeCardEmitN261()

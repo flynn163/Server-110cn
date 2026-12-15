@@ -700,7 +700,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
             && Position(snapshot, new(to.Town, to.Area), character.Level, to.X, to.Y, character, RelaxedClient110QuestGates)
             && (SeriaWarpCatalog.Allows(snapshot.Warps, character, from, to, kind, RelaxedClient110QuestGates)
                 || (to.Direction == 5 || to.Town == 136 && to.Area == 0)
-                    && SeriaWarpCatalog.Allows(snapshot.SpecialDungeonGuideWarps, character, from, to, kind, RelaxedClient110QuestGates));
+                    // A guide card's explicit open condition is independent of town-area compatibility gates.
+                    && SeriaWarpCatalog.Allows(snapshot.SpecialDungeonGuideWarps, character, from, to, kind));
     }
     public bool AllowsClient110SeonWarpGate(LocalCharacter character, LocalTownPoint from, LocalTownPoint to)
     {

@@ -100,6 +100,7 @@ public sealed partial class LocalPartyDungeonCoordinator
             using var write=await partyStore.PrepareWeiyangPartyEntryAsync(roster,command,entries,weiyang,token);
             if(write.ProposedMembers.Length!=entries.Length)throw new InvalidDataException("Weiyang party writer omitted a member");
             var projections=ImmutableArray.CreateBuilder<LocalPartyDungeonMemberProjection>(participants.Length);
+            LocalDungeonProgress? progress=null;
             long startedAt=Stopwatch.GetTimestamp();
             for(int i=0;i<participants.Length;i++)
             {
@@ -109,6 +110,9 @@ public sealed partial class LocalPartyDungeonCoordinator
                 LocalPreparedGameplayProof.Validate(new ProposedWrite(result),entry.Expected,entry.Before,entry.Plan.Character,entry.Plan.Assets);
                 var run=LocalWeiyangEntryExecutor.Start(result.Account,entry.Plan,allocations[i].First,startedAt);
                 _=LocalWeiyangEntryRules.RequireCommitted(result.Account,result.Assets,run);
+                progress??=run.Progress;
+                if(!progress.SameFacts(run.Progress))throw new InvalidDataException("Weiyang admission produced different shared instances");
+                run=run with {Progress=progress};
                 var outcome=new LocalWeiyangDungeonOutcome(LocalWeiyangDungeonStatus.Admitted,result.Account,result.Assets,run,
                     id==sender?compass:null,true)
                 {

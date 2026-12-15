@@ -18,6 +18,7 @@ internal static class QuestTicketRuleTests
         yield return("Equipment slot manual candidates preserve level prerequisite branch collision and unsupported boundaries",SlotCandidates);
         yield return("Quest ticket item candidates qualify the owned source and skip cascades",OwnedCandidates);
         yield return("DPL upper coupon restores only the retired upper-stage endpoint and functional scroll",DplUpper);
+        yield return("Verified all-quest ticket clears chained chapters whose prerequisites it also clears",AllTicketsSweepOwnPrerequisites);
     }
 
     private static LocalCharacter Character(byte level=100,byte packed=1)=>new(1,0,"TICKET",0,level,1,0,
@@ -232,8 +233,24 @@ internal static class QuestTicketRuleTests
         return Task.CompletedTask;
     }
 
-    private sealed class SkillCatalog : ILocalSkillCatalog
+    // The verified 110CN all-quest ticket carries no target list; its scope is
+    // the whole ordinary mainline. A later chapter must clear even though its
+    // prerequisite is still pending, because the same ticket clears that too.
+    private static Task AllTicketsSweepOwnPrerequisites()
     {
+        var first=Quest(700,20,"epic");
+        var second=Quest(701,30,"epic") with {Required=[[700]]};
+        var third=Quest(702,40,"epic") with {Required=[[701]]};
+        var ticket=Ticket(LocalQuestTicketKind.All) with {TemplateId=10319239,MinimumLevel=1,VerifiedPerfectAll110=true};
+        var result=Complete(Character(),ticket,first,second,third);
+        Check.True(result.Completed.SequenceEqual(new ushort[]{700,701,702}));
+        // An ordinary ticket kind still refuses a pending external prerequisite.
+        var side=Quest(703,30,"side") with {Required=[[700]]};
+        Check.Throws<InvalidDataException>(()=>Complete(Character(),Ticket(LocalQuestTicketKind.Quest),side));
+        return Task.CompletedTask;
+    }
+
+    private sealed class SkillCatalog : ILocalSkillCatalog    {
         public bool SupportsBranch(byte job,byte grow)=>job==0&&grow==1;
         public ImmutableArray<LocalLearnedSkill> Initial(byte job)=>[];
         public LocalSkillDefinition? Get(byte job,ushort id)=>job==0&&id is 50 or 101 or 102 or 103

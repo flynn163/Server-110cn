@@ -99,7 +99,9 @@ internal static class LevelTicketTests
     private static async Task Lifecycle()
     {
         var f=await Fixture.Create();var request=f.Request();var original=f.F.Account.Selected!;var gold=f.F.Assets.Gold;
+        var published=f.F.Assets;
         var result=await f.Apply(LocalExperienceItemStatus.Used,request);Check.Equal(1800u,result.Experience);
+        Check.True(ReferenceEquals(published,f.Store.LastReadHint));
         Check.Equal((ushort)2,result.Sp);Check.Equal((ushort)1,result.Tp);Check.Equal(2u,f.Count);
         var c=f.F.Account.Selected!;Check.Equal((byte)48,c.Level);Check.Equal(112800UL,c.Gameplay.Progression.Experience);
         Check.Equal((ushort)15,c.Gameplay.Progression.Sp);Check.Equal((ushort)4,c.Gameplay.Progression.Tp);
@@ -108,7 +110,9 @@ internal static class LevelTicketTests
         Check.Equal((byte)1,c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)201));
         foreach(ushort id in new ushort[]{202,203,204,205,206,207})Check.Equal((byte)0,c.Gameplay.Quests.Cleared.GetValueOrDefault(id));
         Check.Equal(1,LocalItemRules.All(f.F.Assets).Length);Check.True(f.F.Assets.Receipts.IsEmpty);
-        string facts=f.F.Facts();await f.Apply(LocalExperienceItemStatus.Replay,request);Check.Equal(facts,f.F.Facts());
+        string facts=f.F.Facts();published=f.F.Assets;
+        await f.Apply(LocalExperienceItemStatus.Replay,request);Check.Equal(facts,f.F.Facts());
+        Check.True(ReferenceEquals(published,f.Store.LastReadHint));Check.Equal(1,f.Store.Calls);
         await f.Apply(LocalExperienceItemStatus.Rejected,request with {Sequence=11});Check.Equal(facts,f.F.Facts());
         await f.F.Reconnect(Guid.NewGuid());f.Replay=null;
         Check.Equal((byte)48,f.F.Account.Selected!.Level);Check.Equal(2u,f.Count);

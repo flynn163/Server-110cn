@@ -91,7 +91,6 @@ internal static class Client110QuestDungeonRouteTests
         var character=fixture.Account.Selected!;
         await fixture.Save(character with {Level=quest.MinimumLevel,Gameplay=character.Gameplay with
             {Quests=LocalQuestState.Empty with {Cleared=flags}}});
-        await fixture.Save(LocalQuestsRules.Accept(fixture.Account.Selected!,fixture.Assets,quest,catalog));
         var room=definition.Rooms.Single(r=>r.X==definition.BossX&&r.Y==definition.BossY);
         var cell=(room.X,room.Y);
         LocalDungeonState NewRun()=>new(fixture.Account.OwnerGuid,fixture.Account.Epoch,fixture.Account.Selected!.Id,
@@ -110,6 +109,10 @@ internal static class Client110QuestDungeonRouteTests
         items.Prepare(quest.Rewards.Concat(quest.RewardRows.Select(row=>row.Item))
             .Concat(quest.SelectionRewardRows.Select(row=>row.Item)).Select(row=>row.Template));
         var claim=new LocalQuestsExecutor(fixture.AssetsStore,catalog,progression,items.Get,new FoundationExecutor(),delegatedCombat:true);
+        var accepted=await claim.ExecuteAsync(new LocalQuestAcceptCommand(quest.Id),fixture.Context(),default);
+        Check.True(accepted.Prepared is not null,(accepted.Outcome as LocalGameplayOutcome)?.Reason??"Expected quest acceptance transaction");
+        Check.Equal(LocalGameplayStatus.Accepted,((LocalGameplayOutcome)Apply(accepted)).Result);
+        Check.True(fixture.Account.Selected!.Gameplay.Quests.Active.ContainsKey(quest.Id));
 
         CommandContext Context()=>new(fixture.Account.OwnerGuid,new(true,0,null,
             ImmutableDictionary<Type,IModuleState>.Empty.Add(typeof(LocalAccountSnapshot),fixture.Account)
@@ -248,11 +251,20 @@ internal static class Client110QuestDungeonRouteTests
             await KillBlocking();
         Check.True(run.DungeonCleared);
         Check.Equal(0U,LocalQuestsRules.Remaining(fixture.Account.Selected!,fixture.Assets,quest,catalog,inDungeon:true));
-        var effect=await claim.ExecuteAsync(new LocalQuestCompleteCommand(quest.Id),Context(),default);
+        var request=new LocalQuestCompleteCommand(quest.Id);
+        var effect=await claim.ExecuteAsync(request,Context(),default);
         Check.True(effect.Prepared is not null,(effect.Outcome as LocalGameplayOutcome)?.Reason??"Expected quest reward transaction");
         Check.Equal(LocalGameplayStatus.Completed,((LocalGameplayOutcome)Apply(effect)).Result);
         var restored=await fixture.AssetsStore.ReadAssetsAsync(fixture.Account,default);
         Check.True(restored.Receipts.ContainsKey("quest:"+quest.Id));
+        Check.True(!fixture.Account.Selected!.Gameplay.Quests.Active.ContainsKey(quest.Id));
+        Check.True(fixture.Account.Selected.Gameplay.Quests.Cleared.GetValueOrDefault(quest.Id)>0);
+        await fixture.Reconnect(Guid.NewGuid());
+        string committed=await fixture.ReadFactsAsync();
+        var replay=await claim.ExecuteAsync(request,fixture.Context(),default);
+        Check.True(replay.Prepared is null);
+        Check.Equal(LocalGameplayStatus.Completed,((LocalGameplayOutcome)replay.Outcome!).Result);
+        Check.Equal(committed,await fixture.ReadFactsAsync());
     }
 
     private sealed class TestExperience : ILocalDungeonExperienceCatalog

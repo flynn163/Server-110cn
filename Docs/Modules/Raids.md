@@ -4,6 +4,39 @@
 
 ## 110CN 巴卡尔、军团与机械崛起：开战
 
+### 军团、开战、盖波加与贵族机要的通关箱
+
+110CN 原生路由在 [GameplayRoutes](../../Server/src/Serve100.Host/GameplayRoutes.cs) 加载一份 [通关奖励目录](../../Server/src/Serve100.Infrastructure/Resources/Client110ClearRewardCatalog.cs)，与巴卡尔共用 [奖励箱解析](../../Server/src/Serve100.Infrastructure/Resources/Client110BakalFlipCatalog.cs) 和 [虚拟物品解析](../../Server/src/Serve100.Infrastructure/Resources/Client110VirtualItemResolver.cs)。启动时检查奖励箱、权重、数量、智能掉落组和最终模板。未注入原生资源的独立测试路由保留旧计算方式。
+
+| 玩法 | 选箱依据 | 结算范围 |
+|---|---|---|
+| 伊斯大陆、次元回廊、幽暗岛 | `contents/2022/stolenlandispins/etc/legionsystem.etc` 的 party / normal / basic，加各自 `stolenlandispins.etc`、`myresdimensioncloister.etc`、`duskyisland.etc` 的作战档位 `[reward data]` | 每次合资格阶段结算各抽一次基础箱和作战箱。同档重复的相同表只使用一次 |
+| 机械崛起：开战 | `etc/dungeonspecialreward.etc` 的 100003219 | 普通渠道，含惊喜箱。虚拟装备 10336742、10336743 没有立即开启标签，按组 6000、6001 解析 |
+| 代号：盖波加 | 同表 100003325 | 四层全通后按本服 400、600、800、1100 分划入一至四档，按成员独立抽取。零档乱入另计。同一箱内的多个 `[booster info]` 都要结算 |
+| 贵族机要 | 同表 400001978 | 普通、冒险、勇士分别按难度 0、1、2 抽通关箱。按实际数量发放，移除原通关材料十倍计算和独立卡片抽取。棋盘战利品与角色槽位另行分配 |
+
+军团结算界面的槽位有限，合并重复材料只影响显示。发奖和失败重试保留逐件数量及装备词条规则。基础与作战池之外的账号、通行证、网吧、独立任务和特殊条件奖励不自动叠加，旧代码额外补发的光迹、奖章等也不会凭空补齐。盖波加积分分档沿用本服规则，PVF 特殊奖励表提供档号及奖池。
+
+经济调整应覆盖实际启用的全部候选箱。在选定的一层箱内增加独立必得材料池，避免同时在基础和作战两层重复设置。真实 PVF 回归入口为 [Client110BakalRaidTests](../../Server/tests/Serve100.Tests/Client110BakalRaidTests.cs) 的 NativeFlipRewards。
+
+### 巴卡尔翻牌与虚拟物品调研
+
+`contents/2022/bakalraid/etc/bakal.etc` 的普通和困难阶段分别有 `[CLEAR REWARD ITEM]`。普通 `party_card` 选择器 0、`squad_item` 选择器 -1，困难两者为 1。样本分别为 5+11、8+13 个容器。两类独立抽取，竞拍、网吧奖励另计。容器的 `[booster info]` 每段按自身权重和抽取，保留相同道具不同数量的行。37 个容器中 74 段 `[equipment random option]` 都引用 10337809 和 10337810，权重 47400 和 926000。按 [现有礼盒抽取](../../Server/src/Serve100.Game/LocalGiftBoxes.Random.cs) 归一化后分别约 4.87% 和 95.13%，不补 26600 空奖。其他同类段权重总和从 9300 到 10000085，未发现统一百万分母的依据。
+
+两件 `[virtual]` 都带 `[instantly open]`、`[smart drop group id]` 和占位符 490000001。应在结算时替换为真实装备，沿用外层词条等级规则。`etc/dungeondroptablebygroup.etc` 的 6003 为 134 件武器，6004 为 11 个非武器部位各 27 件，总权重 643973。6004 的 `[creation rate]` 是 0 0，仍有非零条目，不能据此清空掉落。两个组并非固定史诗与自定义史诗的分类。
+
+`etc/smartdropjob.etc` 定义职业偏好，`etc/smartdropjobexpand.etc` 直接列出转职武器 ID。6003 中 39 件通用武器各重 300，另 95 件对应 65 个转职，每个转职权重合计 300（剑魂 5×60、狂战士 3×100）。排除缪斯和旅人的各两件通用、专属武器后，两类合计恰为 11100 和 18900，与 creation rate 相符。样本中第二项非零的 23 组均覆盖 95 件专属武器，但也有第二项为零仍覆盖这些武器的组。分类抽取是本服推断，原版职业倾斜比例和触发公式未证实。数值仅用于说明样本，不能作为解析常量。
+
+### 110CN 翻牌结算规则
+
+[服务注册](../../Server/src/Serve100.Host/Program.Services.cs) 在原生 110 资源路径加载 [翻牌目录](../../Server/src/Serve100.Infrastructure/Resources/Client110BakalFlipCatalog.cs)。改奖励时先按阶段和牌种查找容器，再改对应的 stackable 脚本。调整某难度必给材料须覆盖该牌种所有可能抽中的容器。支持独立的 `etc`、`stackable`、`equipment` 和 `equipment random option` 段。直接装备按原条目发放，随机装备段继承现有礼盒解析器读取的词条等级规则。旧代码的额外三倍稀有概率、固定材料和晶体加抽不再叠加。没有原生目录的独立路由仍使用兼容奖励。
+
+[虚拟物品解析器](../../Server/src/Serve100.Infrastructure/Resources/Client110VirtualItemResolver.cs) 处理带立即展开标记、单次占位奖励的智能装备组。按职业及转职顺序匹配扩展表。对有匹配且存在通用候选、第二项权重大于零的武器池，按两项 creation rate 先分通用和本转职专属，再按该类内的条目权重抽取。样本 6003 的分类比例为 37% 和 63%，通用类保留全职业武器。未匹配或两项均为零时从全组按权重抽取。未额外套用根特的武器及防具偏好过滤。该策略仅在虚拟装备奖励解析时生效，不改变地下城地面掉落。
+
+[结算](../../Server/src/Serve100.Host/Client110BakalRaidModule.Coordinator.RewardsAuction.cs) 按团次和角色生成一次两类牌，保留各自数量，按个人牌、攻坚队牌顺序合并为发放清单。重发沿用原清单及词条规则。原生目录加载时检查奖励池、虚拟组、最终模板和数量，配置错误直接报错。竞拍沿用单独目录。验证时提供 DNF110_PVF_PATH 和 DNF110_PROFILE_PATH，从主仓库运行 `.ServerTEST.bat --group Client110BakalRaidTests`，核对输出中包含 `native PVF flip pools`，缺少外部文件时该用例不注册。
+
+### 战斗与切房
+
 独立切房的 C45 与 C2069 使用同一套按接收会话、RunId 和房坐标管理的建房记录。首次完整 N29 建房批次成功进入该接收者的有序发送队列后才登记，随后才能发送依赖缓存的轻量 N29；队列拒绝不占用首次建房资格。选择完整/轻量批次与投递在短同步段内完成，不等待网络写出，异人 N29 和 N30 保持同批。N3 是角色入房注册，不等同全员就绪，不为独立切房强制增加全员同房或 C37 屏障。
 
 正殿转阶段销毁巴卡尔时，零参与者、owner=FFFF、reason=0 的 74B C39 不代表战斗击杀。对正殿 100003149 的真实 Boss 109014482/109014483，该报文在自动完成加载和队伍击杀归属转换之前静默忽略，不写死亡、不发移除通知、不触发通关；Loading 保留到正常加载完成。普通有归属的击杀仍走既有结算，其他剧情副本的销毁规则不变。此限制同时用于剧情 Boss 死亡规则的现场与收据复核入口。

@@ -43,6 +43,8 @@ public sealed record LocalSellCommand(ushort Seq,uint Npc,uint Shop,ImmutableArr
 }
 public sealed record LocalDisassembleCommand(ushort Seq,byte List,ushort Tool,uint Npc,ImmutableArray<ushort> Slots) : LocalCommerceCommand(Seq)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public LocalSalvageSelection? Assistant {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool AllowClient110PetArtifacts {get;init;}
 
@@ -333,6 +335,9 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     published?.Current(account)==true?published:null));
             }
             var before=await store.ReadAssetsAsync(account,published?.BelongsTo(account)==true?published:null,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(before,account);
+            if (commerce is LocalDisassembleCommand {Assistant:{ } preview} assistant &&
+                (!town || !preview.Matches(assistant,account,context.Snapshot.Get<LocalChannelState>(),before)))
+                return Failure(LocalCommerceStatus.Rejected,"Salvage preview changed or item is protected");
             if(owlCargoRoom is not null&&LocalDungeonOwlSummons.AuthorizedRoom(context.Snapshot,account,run,before,nowUnixSeconds) is null)
                 return Failure(LocalCommerceStatus.Rejected,"Dungeon account cargo requires an active owl summon",
                     commerce is LocalAccountCargoGoldCommand?(ushort)10:(ushort)4);

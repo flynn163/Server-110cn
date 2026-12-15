@@ -17,7 +17,7 @@ internal static class RaidPhase2HostProjectionTests
         yield return("Phase2 N576 offline, N823 disconnect slot, C660 rejoin, C652 card, C658 skip break and Siroco guide C39 routes",Phase2RoutesAndDisconnectNotices);
         yield return("Phase2 N588+N587 settlement rewards and failure banners deliver before raid removal without duplicate popups",SettlementRewardAndFailureDelivery);
         yield return("Phase2 Ozma guide settlement splits N587 party_card(0) and squad_item(3) and waits for town restoration",OzmaGuideSettlementSplitsChannelsAndWaitsForTownRestoration);
-        yield return("Normal Ozma coalesced phase reward precedes phase two after the full rest",()=>CoalescedSettlementAfterBreak(7));
+        yield return("Normal Ozma coalesced town rewards survive phase two reset after the full rest",()=>CoalescedSettlementAfterBreak(7));
         yield return("Normal Siroco coalesced phase reward precedes phase two after the full rest",()=>CoalescedSettlementAfterBreak(6));
     }
 
@@ -227,9 +227,16 @@ internal static class RaidPhase2HostProjectionTests
             var combatRuntime=BuildRuntime(raidType,raid,[],combatStage,prepMech with {SharedSource=combatSource},origin,prepStage,prepMech);
 
             var combatFlip=LocalRaidSharedFrames.CombatStarted(combatRuntime);
-            Check.Equal(2,combatFlip.Length);
+            Check.Equal(raidType==6?3:2,combatFlip.Length);
+            Check.Equal(LocalRaidPackets.StateOpcode,combatFlip[0].Opcode);
             Check.Bytes([2,0],combatFlip[0].Body);
-            Check.Equal(((byte)0,860u),ReadRemaining(combatFlip[1].Body));
+            if(raidType==6)
+            {
+                Check.Equal(LocalRaidStagePackets.TimerOpcode,combatFlip[1].Opcode);
+                Check.Equal(((sbyte)7,99999u,0u,0u),ReadTimer(combatFlip[1].Body));
+            }
+            Check.Equal(LocalRaidStagePackets.RemainingOpcode,combatFlip[^1].Opcode);
+            Check.Equal(((byte)0,860u),ReadRemaining(combatFlip[^1].Body));
 
             var timerKey=new StageTimerKey(StageTimerFamily.Ordinary,3,100000601);
             var activeTimer=new StagePendingTimer(timerKey,120,170_000,1);
@@ -289,7 +296,10 @@ internal static class RaidPhase2HostProjectionTests
             };
             var phase2Frames=LocalRaidSharedFrames.Plans(phase2Event,null,0,phase2Runtime);
             Check.Bytes([2,1],phase2Frames.Single(f=>f.Opcode==LocalRaidPackets.StateOpcode).Body);
-            Check.Equal(((sbyte)13,99999u,1_700_000_530u,40u),ReadTimer(phase2Frames.Single(f=>f.Opcode==LocalRaidStagePackets.TimerOpcode).Body));
+            var phase2Timers=phase2Frames.Where(f=>f.Opcode==LocalRaidStagePackets.TimerOpcode).Select(f=>ReadTimer(f.Body)).ToArray();
+            Check.Equal(raidType==6?2:1,phase2Timers.Length);
+            if(raidType==6)Check.Equal(((sbyte)14,99999u,0u,0u),phase2Timers[0]);
+            Check.Equal(((sbyte)13,99999u,1_700_000_530u,40u),phase2Timers[^1]);
             Check.Equal(((byte)0,2400u),ReadRemaining(phase2Frames.Single(f=>f.Opcode==LocalRaidStagePackets.RemainingOpcode).Body));
         }
     }
@@ -681,9 +691,9 @@ internal static class RaidPhase2HostProjectionTests
             return(session,id,frames,ctx,memberAssets);
         }
 
-        static async Task WaitFor(Func<bool> pred,string msg)
+        static async Task WaitFor(Func<bool> pred,string msg,long presentationMs=0)
         {
-            long end=Environment.TickCount64+1500;
+            long end=Environment.TickCount64+presentationMs+1500;
             while(!pred()){if(Environment.TickCount64>end)throw new InvalidOperationException(msg);await Task.Delay(10);}
         }
 
@@ -721,7 +731,7 @@ internal static class RaidPhase2HostProjectionTests
             await WaitFor(()=>{lock(leaderFrames)return leaderFrames.Any(p=>p.Opcode==574);},"initial state missing");
             lock(leaderFrames)leaderFrames.Clear();
 
-            // 1. Settle Phase 0 -> delivers N588(1, 0, clearSec) + N587(0, ...) once, with gold card for 490021380 and normal for 10308807:
+            // 1. Settle Phase 0 -> delivers one N588 and split N587 lists for the party card and individual item:
             source.ClearPhase0OnClock=true;
             source.Tick=130_000; // 120s after StartedAtTick=10_000
             var p0Cleared=await recruiting.AdvanceRuntimeClockAsync(activated.Runtime!.RaidId);
@@ -732,35 +742,43 @@ internal static class RaidPhase2HostProjectionTests
             await recruiting.ConfirmRuntimeRewardAsync(p0Cleared.Runtime.RaidId,LocalRaidSharedCommittedReward.Commit(p0Req,rewardCatalog,p0Prep));
 
             delivery.Publish();
-            await WaitFor(()=>{lock(leaderFrames)return leaderFrames.Any(p=>p.Opcode==588)&&leaderFrames.Any(p=>p.Opcode==587);},"Phase0 N588+N587 missing");
-            WirePacket result0,rewards0;
+            await WaitFor(()=>{lock(leaderFrames)return leaderFrames.Any(p=>p.Opcode==588)&&leaderFrames.Count(p=>p.Opcode==587)==2;},"Phase0 N588+N587 missing");
+            WirePacket result0;
+            WirePacket[] rewards0;
             lock(leaderFrames)
             {
                 result0=leaderFrames.Single(p=>p.Opcode==588);
-                rewards0=leaderFrames.Single(p=>p.Opcode==587);
+                rewards0=leaderFrames.Where(p=>p.Opcode==587).ToArray();
                 leaderFrames.Clear();
             }
             Check.Equal((byte)0,result0.Body[0]);
             Check.Equal((byte)0,result0.Body[1]);
             Check.Equal(120u,BinaryPrimitives.ReadUInt32LittleEndian(result0.Body.AsSpan(2,4)));
 
-            var rReader=new PacketReader(rewards0.Body);
-            Check.Equal((byte)0,rReader.U8()); // phaseIndex
-            Check.Equal((byte)2,rReader.U8()); // playerCount == 2 (LEADER slot 0 + PEER slot 1)
-            Check.Equal((ushort)101,rReader.U16());
-            Check.Equal((byte)0,rReader.U8()); // slot 0
-            Check.Bytes(LocalEntryPackets.EncodeCharacterName("LEADER"),rReader.Block(255).ToArray());
-            Check.Equal((byte)0,rReader.U8());
-            Check.Equal((byte)2,rReader.U8()); // 2 cards: 490021380 (gold=1) + 10308807 (gold=0)
-            _ = rReader.U8();
-            Check.Equal(490021380u,rReader.U32());
-            Check.Equal((ushort)1,rReader.U16());
-            Check.Equal((byte)1,rReader.U8()); // IsGoldRaw == 1!
-            _ = rReader.U32(); _ = rReader.U32();
-            _ = rReader.U8();
-            Check.Equal(490021193u,rReader.U32());
-            Check.Equal((ushort)50,rReader.U16());
-            Check.Equal((byte)0,rReader.U8()); // IsGoldRaw == 0!
+            Check.Equal(2,rewards0.Length);
+            ReadReward(rewards0[0],0,490021380,1,1);
+            ReadReward(rewards0[1],3,490021193,50,0);
+            static void ReadReward(WirePacket packet,byte channel,uint template,ushort count,byte gold)
+            {
+                var reader=new PacketReader(packet.Body);
+                Check.Equal(channel,reader.U8());
+                Check.Equal((byte)2,reader.U8());
+                foreach(var (uid,slot,name) in new[]{(101,0,"LEADER"),(102,1,"PEER")})
+                {
+                    Check.Equal((ushort)uid,reader.U16());
+                    Check.Equal((byte)slot,reader.U8());
+                    Check.Bytes(LocalEntryPackets.EncodeCharacterName(name),reader.Block(255).ToArray());
+                    Check.Equal((byte)0,reader.U8());
+                    Check.Equal((byte)1,reader.U8());
+                    Check.Equal((byte)0,reader.U8());
+                    Check.Equal(template,reader.U32());
+                    Check.Equal(count,reader.U16());
+                    Check.Equal(gold,reader.U8());
+                    Check.Equal(0u,reader.U32());
+                    Check.Equal(0u,reader.U32());
+                }
+                reader.End();
+            }
 
             // Repeated Publish() does not duplicate Phase 0 popup:
             delivery.Publish();
@@ -781,7 +799,7 @@ internal static class RaidPhase2HostProjectionTests
             }
             lock(leaderFrames)leaderFrames.Clear();
 
-            // 3. Clear final Phase 2 -> delivers N588(1, 1, ...) + N587(1, ...) BEFORE N578 Removed!
+            // 3. Final result and party card must both precede N578 Removed.
             source.ClearFinalPhaseOnClock=true;
             source.Tick=685_000; // 185s into Phase 2
             var p1Cleared=await recruiting.AdvanceRuntimeClockAsync(activated.Runtime.RaidId);
@@ -792,7 +810,7 @@ internal static class RaidPhase2HostProjectionTests
 
             delivery.Publish();
             await WaitFor(()=>{lock(leaderFrames)return leaderFrames.Any(p=>p.Opcode==587)&&leaderFrames.Any(p=>p.Opcode==578&&BinaryPrimitives.ReadUInt32LittleEndian(p.Body.AsSpan(4,4))==1);},
-                "Phase 2 final N587 and N578 Removed missing");
+                "Phase 2 final N587 and N578 Removed missing",(long)LocalRaidRecruitDelivery.GuideTerminalRemoveDelay.TotalMilliseconds);
             lock(leaderFrames)
             {
                 int idx588=leaderFrames.FindIndex(p=>p.Opcode==588);
@@ -906,15 +924,29 @@ internal static class RaidPhase2HostProjectionTests
             Check.Equal((byte)1,p2.Runtime!.Stage.Scope.StageIndex);
 
             delivery.Publish();
-            await WaitFor(()=>{lock(leaderFrames)return leaderFrames.Any(p=>p.Opcode==587)&&leaderFrames.Any(p=>p.Opcode==574&&p.Body.SequenceEqual(new byte[]{2,1}));},"coalesced phase0 settlement + phase2 N574 missing");
+            await WaitFor(()=>{lock(leaderFrames)return leaderFrames.Count(p=>p.Opcode==587)==2&&leaderFrames.Any(p=>p.Opcode==574&&p.Body.SequenceEqual(new byte[]{2,1}));},"coalesced phase0 settlement + phase2 N574 missing");
             lock(leaderFrames)
             {
                 int idx588=leaderFrames.FindIndex(p=>p.Opcode==588);
                 int idx587=leaderFrames.FindIndex(p=>p.Opcode==587);
                 int idx574Phase2=leaderFrames.FindIndex(p=>p.Opcode==574&&p.Body.SequenceEqual(new byte[]{2,1}));
                 Check.Equal(1,leaderFrames.Count(p=>p.Opcode==588));
-                Check.Equal(1,leaderFrames.Count(p=>p.Opcode==587));
-                Check.True(idx588>=0&&idx587>idx588&&idx574Phase2>idx587,$"Expected N588<N587<N574(2,1), got {idx588},{idx587},{idx574Phase2}");
+                var lists=leaderFrames.Where(p=>p.Opcode==587).ToArray();
+                Check.Equal(2,lists.Length);
+                Check.Equal((byte)0,lists[0].Body[0]);
+                Check.Equal((byte)3,lists[1].Body[0]);
+                int lastCard=leaderFrames.FindLastIndex(p=>p.Opcode==587);
+                Check.True(idx588>=0&&idx587>idx588&&lastCard>idx587,"Both reward lists must follow the result");
+                if(raidType==7)
+                {
+                    // Ozma restores the town first. A phase reset after N587 would clear the reward panel.
+                    int banner=leaderFrames.FindIndex(idx588+1,p=>p.Opcode==574&&p.Body.SequenceEqual(new byte[]{3,0}));
+                    int panel=leaderFrames.FindIndex(idx588+1,p=>p.Opcode==574&&p.Body.SequenceEqual(new byte[]{4,0}));
+                    Check.True(idx574Phase2>=0&&idx574Phase2<idx588&&idx588<banner&&banner<panel&&panel<idx587,
+                        "Ozma requires the phase reset before the town banner, panel and both lists");
+                    Check.Equal(idx574Phase2,leaderFrames.FindLastIndex(p=>p.Opcode==574&&p.Body.SequenceEqual(new byte[]{2,1})));
+                }
+                else Check.True(idx574Phase2>lastCard,"Siroco must finish both reward lists before phase two");
             }
         }
         finally

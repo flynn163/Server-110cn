@@ -61,7 +61,11 @@ internal static partial class MySqlLocalAssetsTests
         Check.Equal(10,commands.Count);
         foreach(var command in commands)
         {
-            Check.True(command.Contains("FROM local_entry_characters c WHERE account=@account AND c.id=@id",StringComparison.Ordinal),
+            // The mailbox header join sits between the character table and the owner filter.
+            var profiles=command.Split(';').Where(sql=>sql.Contains("SELECT id,storage_slot,name,job,level",StringComparison.Ordinal)).ToArray();
+            Check.Equal(1,profiles.Length);
+            Check.True(profiles[0].Contains("FROM local_entry_characters c ",StringComparison.Ordinal)
+                && profiles[0].Contains("WHERE account=@account AND c.id=@id ORDER BY storage_slot,id",StringComparison.Ordinal),
                 "A single-character mutation must not fetch the complete roster gameplay.");
             foreach(var table in new[]{"local_weapon_assets","local_item_assets"})
             {

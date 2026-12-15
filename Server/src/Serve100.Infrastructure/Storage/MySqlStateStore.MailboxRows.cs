@@ -56,14 +56,48 @@ internal sealed partial class MySqlStateStore
             """;
     }
 
-    // 校验 RowsVersion 一致性后原样返回 c.gameplay_json，严禁经 MySQL JSON_SET 重新格式化整份文档，
-    // 防止宠物 SatietyClock.Baseline 等 17 位 IEEE-754 double 被 MySQL 截断 1 ULP 导致冷热读 SameProfile 失配。
-    internal static string MailboxBaseGameplaySql(string character="c",string header="mh") => $"""
-        CASE WHEN {header}.payload IS NULL THEN
-            IF(JSON_CONTAINS_PATH(CONVERT({character}.gameplay_json USING utf8mb4),'one','$.Mailbox.RowsVersion'),NULL,{character}.gameplay_json)
-        WHEN NOT(COALESCE(JSON_EXTRACT(CONVERT({character}.gameplay_json USING utf8mb4),'$.Mailbox.RowsVersion')=1,FALSE)) THEN NULL
-        ELSE {character}.gameplay_json END
-        """;
+    // Read the unmodified UTF-8 blob. Reformatting through SQL JSON functions can
+    // round 17-digit pet clocks. Only the root Mailbox.RowsVersion is a marker.
+    private static void ValidateMailboxMarker(ReadOnlySpan<byte> blob, bool rowMailbox)
+    {
+        var reader = new Utf8JsonReader(blob);
+        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            throw new InvalidDataException("Gameplay aggregate is absent");
+        bool mailboxSeen = false, marker = false;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+        {
+            bool mailbox = reader.ValueTextEquals("Mailbox"u8);
+            reader.Read();
+            if (!mailbox)
+            {
+                reader.Skip();
+                continue;
+            }
+            if (mailboxSeen)
+                throw new InvalidDataException("Ambiguous gameplay mailbox");
+            mailboxSeen = true;
+            if (reader.TokenType != JsonTokenType.StartObject)
+            {
+                reader.Skip();
+                continue;
+            }
+            while (reader.Read() && reader.TokenType != JsonTokenType.EndObject)
+            {
+                bool version = reader.ValueTextEquals("RowsVersion"u8);
+                reader.Read();
+                if (version)
+                {
+                    if (marker || !rowMailbox || reader.TokenType != JsonTokenType.Number
+                        || !reader.TryGetInt32(out int value) || value != 1)
+                        throw new InvalidDataException("Invalid gameplay mailbox row marker");
+                    marker = true;
+                }
+                reader.Skip();
+            }
+        }
+        if (marker != rowMailbox)
+            throw new InvalidDataException("Mailbox header and gameplay marker disagree");
+    }
 
     // 仅在存在行级邮箱且未命中版本缓存时，单独聚合返回 local_character_mail_rows 对应的 JSON 对象。
     internal static string MailboxRowPayloadSql(string character="c",string header="mh",string offer="FALSE") => $"""
@@ -123,13 +157,13 @@ internal sealed partial class MySqlStateStore
         };
     }
 
-    private LocalGameplayProfile ReadCharacterGameplay(MySqlDataReader reader,int profileColumn,int mailboxColumn,int versionColumn,int reusedColumn,
+    private LocalGameplayProfile ReadCharacterGameplay(MySqlDataReader reader,byte[] blob,int mailboxColumn,int versionColumn,int reusedColumn,
         ushort character,LocalMailboxState? offered)
     {
         bool rowMailbox=!reader.IsDBNull(versionColumn);
         bool reused=rowMailbox&&reader.GetBoolean(reusedColumn);
         // With a validated row header the raw profile may only contain a mailbox version marker.
-        var profile=ReadGameplayJson(ReadLocalUtf8(reader,profileColumn),partial:rowMailbox);
+        var profile=ReadGameplayJsonCore(StrictUtf8.GetString(blob),true,null,false,rowMailbox,blob);
         if(!rowMailbox)
         {
             _characterMailVersions.TryRemove(character,out _);

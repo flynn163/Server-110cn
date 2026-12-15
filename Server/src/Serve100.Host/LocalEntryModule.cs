@@ -540,6 +540,15 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                 await context.RecordResultAsync("LocalEntryPositionIgnored","C2S35 after roster return has no selected character; connection retained");
                 return new("LocalEntryPositionIgnored");
             }
+            // C120 and C143 can trail C7. Only ignore validated town syncs on the owning roster.
+            if(context.Client110Bridge&&command is LocalTownSyncCommand
+                &&outcome.Status==LocalEntryStatus.InvalidPhase
+                &&outcome.State is {Phase:LocalEntryPhase.CharacterList,Selected:null}
+                &&LocalEntryRules.Owns(outcome.State,context.Session.Id))
+            {
+                await context.RecordResultAsync("LocalEntryRosterSyncIgnored",$"C{packet.Opcode} with no selected character");
+                return new("LocalEntryRosterSyncIgnored");
+            }
             // Native lobby motion has no ACK. A valid report can arrive while the
             // previous room is closing or outside the new lobby's bounds.
             if(outcome.Status is LocalEntryStatus.InvalidPhase or LocalEntryStatus.Invalid
@@ -596,11 +605,6 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
             }
             if(packet.Opcode is 35 or LocalEntryPackets.MotionOpcode
                 && outcome.Status is LocalEntryStatus.Invalid or LocalEntryStatus.InvalidPhase)
-                return new("LocalEntry"+outcome.Status,outcome.FailurePhase);
-            // 110CN 玩家点击 C7 返回选择角色界面时，客户端在过渡帧可能滞后发来一条 C120；
-            // 与 C35/MotionOpcode 同等静默忽略，避免误抛 ProtocolException 把玩家踢断线。
-            if(context.Client110Bridge && packet.Opcode==LocalEntryPackets.BootstrapOpcode
-                && outcome.Status==LocalEntryStatus.InvalidPhase && outcome.State.Phase==LocalEntryPhase.CharacterList)
                 return new("LocalEntry"+outcome.Status,outcome.FailurePhase);
             if(packet.Opcode==LocalEntryPackets.TownChangeOpcode
                 && outcome.Status is LocalEntryStatus.Invalid or LocalEntryStatus.InvalidPhase or LocalEntryStatus.TownRouteUnavailable)

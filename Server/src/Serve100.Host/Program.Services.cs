@@ -28,7 +28,13 @@ public static partial class Program
             {
                 var catalog=sp.GetService<LocalChannelCatalog>();
                 return new Client110DirectAdmission(client110DirectKey,
-                    id=>catalog?.Entries.FirstOrDefault(row=>row.Id==id)?.Name);
+                    id=>catalog?.Entries.FirstOrDefault(row=>row.Id==id)?.Name)
+                {
+                    Salvage = bridge110 && gameplay.LocalAccountEnabled
+                        ? new(id=>sp.GetRequiredService<LocalCommerceCatalog>().InspectSalvage(id),
+                            id=>sp.GetRequiredService<LocalCommerceCatalog>().SalvageMaterialName(id),
+                            ()=>sp.GetRequiredService<LocalCommerceCatalog>().BattlePass) : null
+                };
             });
         }
         bool degrade110Legacy=effective.ResourceBudget.IsClient110&&bridge110;
@@ -175,6 +181,7 @@ public static partial class Program
                 EndingMovieSeconds:options.Client110BakalEndingMovieSeconds,
                 EndingCardsSeconds:options.Client110BakalEndingCardsSeconds,
                 AuctionBreakSeconds:1,
+                FlipCatalog:nativeResources is not null && pvf is not null ? Client110BakalFlipCatalog.Load(nativeResources, pvf) : null,
                 AuctionCatalog:nativeResources is not null && pvf is not null ? Client110BakalAuctionCatalog.Load(nativeResources, pvf) : null,
                 MonsterBuffCatalog:nativeResources is not null ? Client110BakalMonsterBuffCatalog.Load(nativeResources) : null);
         });
@@ -489,6 +496,8 @@ public static partial class Program
                 ()=>LocalAradEconomyResources.Read(sp.GetRequiredService<PvfResourceProvider>()),EmptyAradEconomyCatalog));
             builder.Services.AddSingleton<ILocalAradRosterProvider,LocalAradRosterProvider>();
             builder.Services.AddSingleton(_=>new LocalPlayerConnections(options.MaximumConnections));
+            if (bridge110 && DamageFeed.DirectoryPath() is not null)
+                builder.Services.AddHostedService<DungeonDamageService>();
             var channels=LocalChannelCatalog.Read(Path.GetFullPath(gameplay.ChannelScript,root),includeOculus:true,includeSpecialLobbies:true,includeRaids:gameplay.RaidLobbiesEnabled,includeClient110:bridge110);
             builder.Services.AddSingleton(sp=>new LocalEntryModule(sp.GetRequiredService<ILocalEntryStore>(),channels.ChannelScript,
                 ()=>sp.GetRequiredService<TcpServer>().GamePort,channels,id=>sp.GetRequiredService<TcpServer>().GameChannelPort(id),raidLobbies:gameplay.RaidLobbiesEnabled,

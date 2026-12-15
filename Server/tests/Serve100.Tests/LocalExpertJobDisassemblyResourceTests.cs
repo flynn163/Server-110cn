@@ -48,7 +48,7 @@ internal static class LocalExpertJobDisassemblyResourceTests
         string Read(string path)
         {
             if(jobFiles.TryGetValue(path,out var text))return text;
-            reads++;
+            Interlocked.Increment(ref reads);
             return path switch
             {
                 "ordinary.equ"=>"[rarity]\n1\n[minimum level]\n85",
@@ -60,13 +60,13 @@ internal static class LocalExpertJobDisassemblyResourceTests
 
         Check.Equal(32767,catalog.PrepareDisassembly(ids.Take(32768).Append(uint.MaxValue)));
         Check.Equal(total-1,catalog.PrepareDisassembly(ids.Skip(32768).Append((uint)total)));
-        Check.Equal(total,reads);
+        Check.Equal(total,Volatile.Read(ref reads));
         Check.Equal((uint)total,catalog.FindDisassemblyEquipment((uint)total)!.TemplateId);
         Check.True(catalog.FindDisassemblyEquipment(broken) is null);
         Check.Equal(broken,catalog.UnsupportedDisassemblyEquipment.Keys.Single());
         Check.True(catalog.FindDisassemblyEquipment(uint.MaxValue) is null);
         Check.Equal(total-1,catalog.PrepareDisassembly(ids.Reverse().Append(uint.MaxValue)));
-        Check.Equal(total,reads);
+        Check.Equal(total,Volatile.Read(ref reads));
     }
     private sealed class MinimumRandom:Random {public override int Next(int maximum)=>0;}
     private sealed class MaximumRandom:Random {public override int Next(int maximum)=>maximum-1;}

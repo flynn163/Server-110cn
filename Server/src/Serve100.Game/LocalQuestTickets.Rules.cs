@@ -169,7 +169,10 @@ public static class LocalQuestTicketRules
         int scopeLevelCap=ticket.Kind==LocalQuestTicketKind.Epic?epicCap:ticket.Kind==LocalQuestTicketKind.Gm?Math.Min(90,(int)character.Level):character.Level;
         var scoped=ticket.Kind==LocalQuestTicketKind.AnyQuest
             ?explicitIds.Select(id=>catalog.GetValueOrDefault(id)).OfType<LocalQuestTicketQuestDefinition>():definitions.Where(Scope);
-        var candidates=scoped.OrderBy(q=>q.MinimumLevel).ThenBy(q=>q.Id).ToArray();
+        // 同级先处理二觉身份才能领取的卷轴任务，再结算三觉奖励。否则 6423 会抢在 12313 前改变觉醒阶段。
+        var candidates=scoped.OrderBy(q=>q.MinimumLevel)
+            .ThenBy(q=>ticket.VerifiedPerfectAll110&&q.AwakeningAward?.Stage==3)
+            .ThenBy(q=>q.Id).ToArray();
         var selectedIds=candidates.Select(q=>q.Id).ToHashSet();
         var children=new Queue<ushort>(candidates.SelectMany(q=>q.Children));
         while(children.TryDequeue(out ushort childId))
@@ -179,13 +182,22 @@ public static class LocalQuestTicketRules
                 foreach(ushort id in child.Children)children.Enqueue(id);
         }
         bool ignoresExternalPrerequisites=ticket.Kind is LocalQuestTicketKind.AnyQuest or LocalQuestTicketKind.Quest or LocalQuestTicketKind.LevelUp
-            or LocalQuestTicketKind.FirstAwakening or LocalQuestTicketKind.SecondAwakening or LocalQuestTicketKind.ThirdAwakening;
+            or LocalQuestTicketKind.FirstAwakening or LocalQuestTicketKind.SecondAwakening or LocalQuestTicketKind.ThirdAwakening
+            // The verified perfect 110CN all-quest ticket is proven by its pinned
+            // resource hash; it clears the whole ordinary mainline in one use, so a
+            // later chapter must not stay blocked behind an unrelated earlier quest.
+            or LocalQuestTicketKind.All;
         var current=character;var completed=new List<ushort>();long gold=0;
         var titles=new Dictionary<uint,uint>();
 
         bool Prerequisite(LocalCharacter c,ushort id)
         {
             if(c.Gameplay.Quests.Cleared.GetValueOrDefault(id)!=0)return true;
+            // An all-quest ticket clears its whole scope in one use, so a
+            // prerequisite that this same ticket will also clear is satisfied by
+            // that sweep. Rejecting it only because it is still pending would make
+            // every chained chapter unreachable and leave almost nothing cleared.
+            if(ticket.Kind==LocalQuestTicketKind.All&&selectedIds.Contains(id))return true;
             if(!ignoresExternalPrerequisites||selectedIds.Contains(id)||!catalog.TryGetValue(id,out var previous)
                 ||previous.UnsupportedReason is not null||!previous.ProhibitedFlags.IsEmpty
                 ||previous.AdvancementChain!=0||previous.AwakeningAward is not null)return false;

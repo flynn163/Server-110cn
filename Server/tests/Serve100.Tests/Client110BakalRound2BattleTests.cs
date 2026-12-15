@@ -441,8 +441,11 @@ public static partial class Client110BakalRaidTests
                     }
 
                     clock.AdvanceMilliseconds(10_000);
-                    var newEntry = await DispatchAsync(p1, 2061, Enter(100003160, 3), 15);
-                    Check.Equal("Client110BakalDirectMoveAccepted", newEntry.Outcome);
+                    var duringCooldown = await DispatchAsync(p1, 2061, Enter(100003160, 3), 15);
+                    Check.Equal("Retreat penalty cooldown remaining=5s", duringCooldown.Detail);
+                    clock.AdvanceSeconds(5);
+                    var newEntry = await DispatchAsync(p1, 2061, Enter(100003160, 3), 16);
+                    Check.True(newEntry.Outcome == "Client110BakalDirectMoveAccepted", newEntry.ToString());
                     Check.True(p2.Session.Snapshot.Get<LocalDungeonState>() is { Phase: LocalDungeonPhase.Loading, Definition.Id: 100003160u });
                     return;
                 }
@@ -527,7 +530,11 @@ public static partial class Client110BakalRaidTests
                 await coordinator.AdvanceInvaderWavesAsync(p1, 16, CancellationToken.None);
                 Check.True(ContainsMapMonster(framesBySession[p3.Session.Id], 20, 13, 10),
                     "The invader carries its remaining HP into the room once it becomes available.");
-                await DispatchAsync(p3, 2061, Enter(100003160, 2), 17);
+                var waitingEntry = await DispatchAsync(p3, 2061, Enter(100003160, 2), 17);
+                Check.Equal("Retreat penalty cooldown remaining=10s", waitingEntry.Detail);
+                clock.AdvanceSeconds(10);
+                var breakthroughEntry = await DispatchAsync(p3, 2061, Enter(100003160, 2), 18);
+                Check.True(breakthroughEntry.Outcome == "Client110BakalDirectMoveAccepted", breakthroughEntry.ToString());
                 Check.True(p3.Session.Snapshot.Get<LocalDungeonState>()?.Room is { MapId: 100007499u, Monsters.Length: 1 },
                     "Entry after the breakthrough must instantiate the invader that N2294 advertises.");
                 return;

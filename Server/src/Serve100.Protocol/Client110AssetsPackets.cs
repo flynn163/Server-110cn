@@ -70,7 +70,16 @@ public static class Client110AssetsPackets
     public static byte[] ItemRow(LocalBagItemView item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        return ExpandItemRow(LocalAssetsPackets.ItemRow(item), item.Client110Extension);
+        var row=ExpandItemRow(LocalAssetsPackets.ItemRow(item), item.Client110Extension);
+        // 110CN N14 -> item+0x5c4. C1421 checks the attach type in the high nibble,
+        // distinct from the consumed trade count in the low nibble.
+        if(item.BoundByWear)
+        {
+            if(!item.Equipment||item.Binding!=0||item.CompletedTrades!=1)
+                throw new ProtocolException("Invalid 110CN wear-bound equipment");
+            row[120]|=0x10;
+        }
+        return row;
     }
 
     // Native N14 (0x143fedcae / 0x143feddac): templateId == 0xFFFFFFFF deletes the target slot.

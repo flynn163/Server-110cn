@@ -76,8 +76,12 @@ public static class LocalWisdomStory
             &&!LocalDungeonScriptTerminal.SharedAwakeningLayer(definition,room)&&!LocalNoireCinematic.SharedLayer(definition,room)
             &&!LocalWeiyangStory.Layer(definition,room)
             &&!LocalSkyTowerFinaleStory.Layer(definition,room);
-    public static bool Loaded(LocalDungeonState run)=>run.InCinematicLayer&&!run.InCinematicInterlude&&run.Room is {} room
-        &&Layer(run.Definition,room)&&run.InitializedLayers.Contains((room.X,room.Y));
+    // 蓝调甲板是独立战斗层。中间层加载只切到 Ready，InitializedLayers 留给同坐标的最终层。
+    public static bool Loaded(LocalDungeonState run)=>run.InCinematicLayer&&run.Room is {} room
+        &&(run.InCinematicInterlude
+            ?run.Phase==LocalDungeonPhase.Ready&&run.InitializedRooms.Contains((room.X,room.Y))
+                &&SolidarisBirdieSequence(run.Definition,room)
+            :Layer(run.Definition,room)&&run.InitializedLayers.Contains((room.X,room.Y)));
     private static bool LayerHasBlockingDeath(LocalDungeonState run,LocalDungeonRoom room)
     {
         var layer=room.CinematicLayer!;

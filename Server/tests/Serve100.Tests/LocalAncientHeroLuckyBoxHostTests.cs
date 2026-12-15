@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Text.Json;
 using Serve100.Game;
+using DNF110.Danjin;
 using Serve100.Host;
 using Serve100.Protocol;
 
@@ -12,6 +13,7 @@ internal static class LocalAncientHeroLuckyBoxHostTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Ancient hero lucky box host committed inventories precede result and failure has notice",Opening);
+        yield return("Danjin assistant owner fence simultaneous clicks and read only receipt",Assistant);
         yield return("Danjin C2039 source failures refresh the exact slot before the failure response",DanjinSourceRefresh);
         yield return("Ancient hero lucky box window C1831 immediately projects the authoritative gauge",WindowGauge);
         yield return("Ancient hero lucky box does not send gauge on town heartbeat and still refreshes when opened",FinishAndHeartbeat);
@@ -19,7 +21,7 @@ internal static class LocalAncientHeroLuckyBoxHostTests
     }
     private sealed record Seed(LocalAccountSnapshot Account,LocalAssetsSnapshot Assets,LocalDungeonState? Run=null):SessionCommand;
     private sealed record Boot(LocalAccountSnapshot Account,LocalAssetsSnapshot Assets,LocalDungeonState? Run):IModuleOutcome
-    {public string Status=>"Boot";public ImmutableArray<IModuleState> StateChanges=>Run is null?[Account,Assets]:[Account,Assets,Run];}
+    {public string Status=>"Boot";public ImmutableArray<IModuleState> StateChanges=>Run is null?[Account,Assets,new LocalChannelState(LocalChannelKind.Town)]:[Account,Assets,Run];}
     private sealed class Executor:ICommandExecutor
     {
         public LocalAncientHeroLuckyBoxStatus Status=LocalAncientHeroLuckyBoxStatus.Opened;
@@ -41,6 +43,18 @@ internal static class LocalAncientHeroLuckyBoxHostTests
                 return ValueTask.FromResult(new CommandEffect("LocalEntry",new LocalEntryOutcome(LocalEntryStatus.Heartbeat,account)));
             if(command is not LocalAncientHeroLuckyBoxOpenCommand)throw new InvalidOperationException("Unexpected host command");
             Opens++;
+            if(command is LocalAncientHeroLuckyBoxOpenCommand {Batch:{} batch} open)
+            {
+                var before=context.Snapshot.Get<LocalAssetsSnapshot>()!;
+                var item=before.Items.Single();
+                var changed=before with {Items=[item with {Count=item.Count-(uint)batch.Count}]};
+                var replay=new LocalAncientHeroLuckyBoxReplay(account.OwnerGuid,account.Epoch,account.Selected!.Id,
+                    open,changed.Revision,changed.AccountRevision);
+                return ValueTask.FromResult(new CommandEffect("LocalAncientHeroLuckyBox",
+                    new LocalAncientHeroLuckyBoxOutcome(Status,account,changed,
+                        Enumerable.Repeat(new LocalAncientHeroLuckyBoxResult(1,1,490709560,2,490709561,1),batch.Count).ToImmutableArray(),
+                        Replay:replay)));
+            }
             return ValueTask.FromResult(new CommandEffect("LocalAncientHeroLuckyBox",new LocalAncientHeroLuckyBoxOutcome(Status,
                 account,context.Snapshot.Get<LocalAssetsSnapshot>(),[new(1,1,490709560,2,0,0)],Reason){SourceRejection=SourceRejection}));
         }
@@ -56,6 +70,66 @@ internal static class LocalAncientHeroLuckyBoxHostTests
         var character=new LocalCharacter(1,0,"Cinema",0,22,1,1,template.Stats,38,1,200,240,5,0,template.SourceHash);
         var account=new LocalAccountSnapshot("local",owner,1,LocalEntryPhase.TownReady,[character],character);
         return new(account,new(owner,account.Epoch,character.Id,character.Revision,[]){TreasureGauge=gauge});
+    }
+
+    private static async Task Assistant()
+    {
+        var executor=new Executor();
+        await using var session=new GameSession(8,executor);
+        var seed=TownSeed(session.Id,0);
+        var source=new LocalItemAsset(Guid.NewGuid(),LocalAncientHeroLuckyBoxTests.Template(490711263),40,0,65,
+            new(0,0),new byte[119].ToImmutableArray(),[]);
+        await session.SubmitAsync(seed with {Assets=seed.Assets with {Items=[source]}},default);
+        var frames=new List<WirePacket>();
+        var context=Context(session,frames) with {Client110Bridge=true,AuthenticatedAccount="local"};
+        Task<JarReply> Call(JarAction action)=>DanjinAssistant.ExecuteAsync(context,"local",action,default);
+        Check.Equal("Offline",(await DanjinAssistant.ExecuteAsync(context,"other",new("list"),default)).State);
+        var view=await Call(new("list"));
+        Check.Equal("Ready",view.State);
+        var stack=view.Stacks!.Single();
+        var op=new JarAction("open",Guid.NewGuid(),stack.Preview,1);
+        Check.Equal("Stale",(await Call(op with {Count=41})).State);
+        Check.Equal("Stale",(await Call(op with {Preview=new string('A',64)})).State);
+        Check.Equal(0,executor.Opens);
+        var both=await Task.WhenAll(Call(op),Call(op));
+        Check.True(both.All(result=>result.State=="Opened" && result.Debited==1));
+        Check.Equal("Opened",(await Call(new("receipt",op.Operation))).State);
+        Check.Equal("Unknown",(await Call(new("receipt",Guid.NewGuid()))).State);
+        Check.Equal(1,executor.Opens);
+        Check.True(frames.Any(f=>f.Opcode==14) && frames.All(f=>f.Opcode!=2039));
+        Check.Equal(39u,both[0].Remaining);
+        Check.Equal("Stale",(await Call(op with {Operation=Guid.NewGuid()})).State);
+        Check.Equal(1,executor.Opens);
+        var next=op with {Operation=Guid.NewGuid(),Preview=(await Call(new("list"))).Stacks!.Single().Preview,Count=10};
+        var disconnected=context with {SendAsync=(_,_)=>throw new IOException("simulated disconnected game")};
+        var result=await DanjinAssistant.ExecuteAsync(disconnected,"local",next,default);
+        Check.Equal("Opened",result.State);
+        Check.Equal(29u,result.Remaining);
+        Check.Equal(20L,result.Rewards!.Single(r=>r.Template==490709560).Count);
+        Check.Equal("Opened",(await Call(new("receipt",next.Operation))).State);
+        Check.Equal(2,executor.Opens);
+        using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var dir=Directory.CreateTempSubdirectory("jar-test-");
+        try
+        {
+            byte[] key=System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            var id=Guid.NewGuid();
+            var file=Path.Combine(dir.FullName,id.ToString("N")+".jar");
+            DanjinMailbox.Write(file,new JarRequest(id,"local","binding",DateTimeOffset.UtcNow.AddSeconds(4),
+                new("receipt",next.Operation)),key);
+            var worker=DanjinAssistant.RunAsync(dir.FullName,key,(user,binding)=>
+                user=="local" && binding=="binding"?context:null,
+                Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,stop.Token);
+            try
+            {
+                while(!File.Exists(file+".reply"))await Task.Delay(20,stop.Token);
+                var reply=DanjinMailbox.Read<JarResponse>(file+".reply",key);
+                Check.Equal(next.Operation,reply.Reply.Operation);
+                Check.Equal(29u,reply.Reply.Remaining);
+            }
+            finally { stop.Cancel(); await worker; }
+        }
+        finally { dir.Delete(recursive:true); }
     }
 
     private static async Task Opening()

@@ -12,6 +12,7 @@ internal static class NativeStatPotionTests
             "[cooltime group]\n62\n").Replace("`[waste]` 4","`[waste]` 0",StringComparison.Ordinal);
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN combined food and speed consumables debit once and respect dungeon exclusions",CombinedFood);
         yield return("Native self-stat potion complete resource family retains raw values and rejects partial effects or unknown restrictions",Resources);
         yield return("Native self-stat potion raw defense and critical labels preserve amounts and verified aliases",PropertyMappings);
         yield return("Potion native cooldown scalar last-write validates every occurrence without relaxing other repeated fields",CooldownScalars);
@@ -25,10 +26,64 @@ internal static class NativeStatPotionTests
     {
         yield return("Native self-stat potion matching PVF93 family sources and three mall potions complete acquisition and use registration",ActualResources);
     }
+    private static async Task CombinedFood()
+    {
+        await using var f=await QuestCinematicTests.Fixture.Create("food");
+        var c=f.Account.Selected!;
+        await f.Save(c with {Stats=c.Stats with {Values=c.Stats.Values.SetItem("hp_max",10000)},
+            Gameplay=c.Gameplay with {Progression=c.Gameplay.Progression with {Hp=1000}}});
+        const string extra="[hp recovery]\n`%` 20 1000 `myself`\n[limit dungeon]\n101 102\n[/limit dungeon]\n[item category]\n`disible limit dungeon`\n[/item category]\n";
+        var food=Text("`%` 20 `physical attack` `%` 20 `physical defense` `%` 20 `magical attack` `%` 20 `magical defense`","20000 `myself`",extra);
+        foreach(var id in new uint[]{920010,920011})
+        {
+            bool cake=id==920010;
+            var template=PotionTests.Template(id);
+            var text=(cake?food:Text("`+` 300 `attack speed` `+` 300 `move speed`","5000 `myself`").Replace("10000","1000"))
+                .Replace("`[waste]` 0","`[waste]` 1").Replace("[cooltime group]\n62\n","");
+            var catalog=new LocalPvfPotionCatalog();
+            Check.True(catalog.Prepare(template,text,true));Check.True(catalog.Prepare(template,text,true));
+            var definition=catalog.GetPotion(id)!;
+            var stats=definition.NativeSelfStatChanges!;
+            Check.Equal(cake?20000u:5000u,stats.DurationMilliseconds);
+            Check.Equal(cake?4:2,stats.Changes.Length);
+            Check.True(stats.Changes.All(c=>c.Percent==cake&&c.Amount==(cake?20:300)));
+            var grant=LocalAssetsRules.PlanGrant(f.Account,f.Assets,[new LocalAssetGrant(template,2,new(0,0))]);
+            using(var write=await f.AssetsStore.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,grant,default))
+            {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
+            var assets=f.Assets;
+            var source=LocalItemRules.All(assets).Single(i=>i.Template.TemplateId==id);
+            var request=new LocalPotionUseCommand(920,source.Slot,0,0x01020304,id);
+            if(cake)
+            {
+                Check.Equal(new LocalPotionRecovery(true,20,1000),definition.Hp!);
+                Check.True(definition.ExcludedDungeons.SetEquals([101,102]));
+                var blocked=LocalDungeonState.Empty with {Phase=LocalDungeonPhase.Ready,Definition=new(101,1,0,0,0,null!)};
+                Check.Throws<InvalidDataException>(()=>LocalPotionRules.Plan(f.Account,assets,request,definition,1000000,blocked));
+                foreach(var bad in new[]{text.Replace("101 102","0"),text.Replace("[/limit dungeon]",""),text.Replace("physical defense","move speed")})
+                    Check.Throws<InvalidDataException>(()=>LocalPvfPotionCatalog.Parse(template,bad,true));
+            }
+            var plan=LocalPotionRules.Plan(f.Account,assets,request,definition,1000000);
+            Check.Equal(cake?3000u:1000u,plan.Character.Gameplay.Progression.Hp);
+            Check.Equal(1u,LocalItemRules.All(plan.Assets).Single(i=>i.Template.TemplateId==id).Count);
+            Check.Equal(cake?1010000L:1001000L,plan.Character.Gameplay.PotionCooldowns[$"item:{id}"]);
+        }
+    }
     private static Task Resources()
     {
         // A new synthetic ID must use the same resource contract as mall items.
         var template=PotionTests.Template(920001);
+        var capsule=Text("`+` 300 `attack speed` `+` 300 `move speed`","5000 `myself`","[price]\n1\n")
+            .Replace("`[waste]` 0","`[waste]` 1",StringComparison.Ordinal);
+        var speed=LocalPvfPotionCatalog.Parse(PotionTests.Template(1298),capsule,true);
+        Check.True(!speed.PreserveStack);
+        Check.Equal(5000u,speed.NativeSelfStatChanges!.DurationMilliseconds);
+        Check.Equal(new LocalPotionNativeStatChange(LocalPotionNativeStat.AttackSpeed,300),speed.NativeSelfStatChanges.Changes[0]);
+        Check.Equal(new LocalPotionNativeStatChange(LocalPotionNativeStat.MoveSpeed,300),speed.NativeSelfStatChanges.Changes[1]);
+        var copy=LocalPvfPotionCatalog.Parse(template,capsule.Replace("`[waste]` 1","`[waste]`\n1"),true);
+        Check.True(!copy.PreserveStack);
+        Check.Equal(speed.NativeSelfStatChanges.Changes[0],copy.NativeSelfStatChanges!.Changes[0]);
+        Check.Throws<InvalidDataException>(()=>LocalPvfPotionCatalog.Parse(template,capsule.Replace("`+`","`%`"),true));
+        Check.Throws<InvalidDataException>(()=>LocalPvfPotionCatalog.Parse(PotionTests.Template(1298),capsule));
         var parsed=LocalPvfPotionCatalog.Parse(template,Text());
         var stats=parsed.NativeSelfStatChanges!;
         Check.Equal(300000u,stats.DurationMilliseconds);Check.Equal(5,stats.Changes.Length);

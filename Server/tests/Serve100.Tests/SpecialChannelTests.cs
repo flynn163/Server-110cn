@@ -176,7 +176,13 @@ internal static partial class SpecialChannelTests
                 await Dispatch(623,Convert.FromHexString("FFFF0000058700030000000000"));
                 Check.Equal(channel,owner.Snapshot.Get<LocalChannelState>()!);
                 Check.Equal(0,frames.Count);
-                await Check.ThrowsAsync<ProtocolException>(()=>Dispatch(623,Convert.FromHexString("F4014A01058700030100000000")));
+                // The body is structurally valid. The owner ignores the invalid
+                // state/parameter pair without disconnecting or moving the player.
+                await Dispatch(623,Convert.FromHexString("F4014A01058700030100000000"));
+                Check.Equal(channel,owner.Snapshot.Get<LocalChannelState>()!);
+                Check.Equal(0,frames.Count);
+                Check.Equal(saves,store.Saves);
+                // A non-zero reserved trailer is still a protocol error.
                 await Check.ThrowsAsync<ProtocolException>(()=>Dispatch(623,Convert.FromHexString("F4014A01058700030000010000")));
                 await Dispatch(623,Convert.FromHexString("F4014A01058700030000000000"));
                 Check.Equal(channel.Position! with {X=500,Y=330},owner.Snapshot.Get<LocalChannelState>()!.Position!);

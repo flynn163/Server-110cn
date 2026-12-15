@@ -8,7 +8,8 @@ public static partial class LocalAssetsRules
         ILocalCommerceCatalog? repairCatalog=null,ILocalEquipmentCraftCatalog? craftCatalog=null,ILocalItemTemplates? craftTemplates=null,
         LocalCashFreePurchaseProof? freePurchase=null,ILocalCommerceCatalog? freeCatalog=null,ILocalItemTemplates? freeTemplates=null,LocalSeriaExchangeProof? seriaPurchase=null,ILocalCommerceCatalog? seriaCatalog=null,LocalNpcTradeProof? npcPurchase=null,ILocalCommerceCatalog? npcCatalog=null,
         ImmutableHashSet<Guid>? socketedAvatars=null,ImmutableHashSet<Guid>? socketedItems=null,LocalContractGrantProof? contractGrant=null,bool rentalGrant=false,bool expertJobOperation=false,ImmutableHashSet<uint>? expertJobBeads=null,
-        LocalChannelTownScene? townScene=null,bool allowSpecialRemoval=false,bool allowPetArtifactDisassembly=false)
+        LocalChannelTownScene? townScene=null,bool allowSpecialRemoval=false,bool allowPetArtifactDisassembly=false,
+        ILocalItemTemplates? moveTemplates=null)
     {
         if(expertJobBeads is not null&&!expertJobOperation)throw new InvalidDataException("Expert bead products require a dedicated operation proof");
         LocalExpertJobRules.ValidateTransition(account,before,character,next,expertJobOperation);
@@ -161,6 +162,8 @@ public static partial class LocalAssetsRules
                     && !(row.Location==3 && old.Location!=3 && old.Attributes.Binding==1 && row.Attributes.Binding==0
                         && old.Raw119.Length==119 && row.Raw119.Length==119
                         && Frozen(old with {Attributes=old.Attributes with {Binding=0},Raw119=old.Raw119.SetItem(13,0)},row))
+                    && !(moveTemplates is not null && next.LastMove is not null && row.Attributes.TradeState is {BoundByWear:true}
+                        && Frozen(LocalItemTradeRules.BindByWear(old,row.Location,moveTemplates),row))
                     && !LocalInventorySortRules.IsOnlyBagSortLockChange(old,row)
                     && !LocalItemLockRules.IsOnlyItemLockChange(old,row)
                     && !(socketedItems is {} socketed && socketed.Contains(row.InstanceId)

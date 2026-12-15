@@ -75,9 +75,28 @@ def quest_rows(dest, quests):
                                                 for r in flow["Routes"]),
                 number_list(flow["Unlocked"]), raw.get("Path")]
 
-    review(dest / "主线明细.csv", ["任务", "类型", "条件", "最低等级", "待核对", "接取", "展示", "目标", "交付",
-                                  "区域/副本/迷宫/难度", "后继候选", "资源路径"],
-           map(export, sorted(rows, key=lambda r: (not r["Flow"]["Findings"], r["Id"]))))
+    headings = ["任务", "类型", "条件", "最低等级", "待核对", "接取", "展示", "目标", "交付",
+                "区域/副本/迷宫/难度", "后继候选", "资源路径"]
+    review(dest / "主线明细.csv", headings, map(export, sorted(rows, key=lambda r: (not r["Flow"]["Findings"], r["Id"]))))
+    # Keep pending coverage separate from observed transaction failures.
+    pending = []
+    for row in sorted(rows, key=lambda row: row["Id"]):
+        flow = row["Flow"]
+        submitted = flow["Submission"].endswith("/ submitted / replay")
+        if submitted and not flow["Findings"]:
+            continue
+        if flow["Acceptance"] == "probe failed":
+            status = "检查异常"
+        elif not row["Definition"] and not row["Raw"]:
+            status = "依赖定义未收录"
+        elif submitted:
+            status = "已提交并重放，另有待核对项"
+        elif flow["Submission"].startswith(("not exercised", "not run")):
+            status = "未验证交付"
+        else:
+            status = "交付流程待查"
+        pending.append([status, *export(row)])
+    review(dest / "任务待查.csv", ["检查结果", *headings], pending)
     return Counter(r["Flow"]["Objective"] for r in main), Counter(r["Flow"]["Submission"].split(" / ")[0] for r in main)
 
 
@@ -126,6 +145,7 @@ def summarize(dest):
     flagged = quests["Acceptance"].get("probe failed", 0)
     simulated = sum(count for label, count in quests["Submission"].items() if "synthetic clear" in label)
     dialogue = sum(count for label, count in quests["Submission"].items() if " / callback / " in label)
+    arrival = sum(count for label, count in quests["Submission"].items() if "movement receipt restored" in label)
     report = f"""# 110CN 三项 P0 检查
 
 检查按本地代码和指定资源执行。输入版本与 SHA-256 在 [inputs.json](inputs.json) 中。扫描完成仅表示清单通过一致性核对。
@@ -144,10 +164,10 @@ def summarize(dest):
 
 索引 {quests['Indexed']:,} 项，逐条检查主线 {quests['Mainline']} 项、剧情外传 {quests['Episodes']} 项、额外依赖 {quests['DependencyRows']} 项。预置前置条件和职业分支后，主线接取成功 {quests['Acceptance'].get('accepted with seeded prerequisites and character branch', 0)} 项，匹配副本路线 {quests['MainlineWithRoute']} 项，检查异常 {flagged} 项。
 
-- {submissions['SQLite accepted']} 项通过隔离 SQLite 的接取、提前提交拒绝、对话或模拟清图、交付、重复提交验证。其中清图 {simulated} 项、对话 {dialogue} 项。其余见交付列。匹配路线不验证打怪、出生和开门。
+- {submissions['SQLite accepted']} 项通过隔离 SQLite 的接取、提前提交拒绝、目标推进、交付、重复提交验证。其中模拟清图 {simulated} 项、对话 {dialogue} 项、移动到达并重连 {arrival} 项。其余见交付列。匹配路线不验证打怪、出生和开门。
 - {quests['MainlineWithFindings']} 项带待核对记录，其中城镇目标采样未命中 {objectives['no sampled reachable target position']} 项。只预置直接前置，城镇相位和原生移动仍需交叉核对。
-- 后继候选由状态差异推算。未执行事务的任务用模拟完成状态推算。单任务验证未模拟同一角色连续升级。
-- [主线明细](主线明细.csv) · [任务汇总](quests/summary.json) · [完整任务记录](quests/inventory.json) · [迷宫异常](quests/maze-issues.json)
+- 后继候选根据提交前后的实际状态差异推算。未执行交付的任务保留空候选。单项验证按任务准备角色，未模拟同一角色连续升级。
+- [任务待查](任务待查.csv) · [主线明细](主线明细.csv) · [任务汇总](quests/summary.json) · [完整任务记录](quests/inventory.json) · [迷宫异常](quests/maze-issues.json)
 
 ## 可堆叠道具
 

@@ -9,6 +9,7 @@ public partial class SettingsWindow : Window
     public SettingsWindow(Launcher110Settings current)
     {
         InitializeComponent();
+        DefaultAddress.Text = $"默认：{Launcher110Settings.DefaultServerUrl}";
         UpdatedSettings = current;
         ServerUrlInput.Text = current.ServerUrl;
         FingerprintInput.Text = current.CertificateSha256;

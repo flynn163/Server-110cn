@@ -217,7 +217,24 @@ function Write-DiagnosticJson([string]$Path,$Value){
     }finally{if([IO.File]::Exists($sourcePath)){[IO.File]::Delete($sourcePath)}}
 }
 function Read-DiagnosticSession{
-    $value=[IO.File]::ReadAllText((Convert-DiagnosticIOPath $SessionFile),$utf8)|ConvertFrom-Json
+    # The owner atomically replaces a complete receipt. Read one version and
+    # allow replacement while the handle is open. Only sharing conflicts retry.
+    $path=Convert-DiagnosticIOPath $SessionFile
+    for($attempt=0;;$attempt++){
+        try{
+            $stream=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::Read -bor [IO.FileShare]::Delete))
+            break
+        }catch{
+            $cause=$_.Exception.GetBaseException()
+            if($attempt -ge 5 -or $cause -isnot [IO.IOException] -or ($cause.HResult -band 65535) -notin 32,33){throw}
+            Start-Sleep -Milliseconds 20
+        }
+    }
+    try{
+        $reader=[IO.StreamReader]::new($stream,$utf8,$true)
+        try{$raw=$reader.ReadToEnd()}finally{$reader.Dispose()}
+    }finally{$stream.Dispose()}
+    $value=$raw|ConvertFrom-Json
     if($value.RunId -cne $RunId -or ![string]::Equals([string]$value.ProjectRoot,$Root,[StringComparison]::OrdinalIgnoreCase) -or ![string]::Equals([string]$value.ServerRoot,$ServerRoot,[StringComparison]::OrdinalIgnoreCase)){throw 'Session receipt does not match Root, ServerRoot and RunId.'}
     if($clientDirectory -and ![string]::Equals([string]$value.ClientDirectory,$clientDirectory,[StringComparison]::OrdinalIgnoreCase)){throw 'ClientDirectory changed after monitoring began.'}
     return $value
@@ -565,9 +582,10 @@ function Complete-DiagnosticIncident($Incident){
         if(!(Test-Path -LiteralPath $bundle -PathType Leaf)){throw 'New-DiagnosticBundle.ps1 is unavailable.'}
         # An isolated helper keeps bundle exit codes from terminating this watcher.
         $ps=Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
-        $command="& '"+$bundle.Replace("'","''")+"' -SessionFile '"+$SessionFile.Replace("'","''")+"' -IncidentFile '"+$Incident.Path.Replace("'","''")+"' -OutputDirectory '"+$Incident.Value.Bundle.OutputDirectory.Replace("'","''")+"'; exit `$LASTEXITCODE"
-        $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
-        $helper=Start-Process -FilePath $ps -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand',$encoded) -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Incident.Directory 'bundle.stdout.txt') -RedirectStandardError (Join-Path $Incident.Directory 'bundle.stderr.txt') -PassThru
+        $arguments=@('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',('"'+$bundle+'"'),
+            '-SessionFile',('"'+$SessionFile+'"'),'-IncidentFile',('"'+$Incident.Path+'"'),
+            '-OutputDirectory',('"'+$Incident.Value.Bundle.OutputDirectory+'"'))
+        $helper=Start-Process -FilePath $ps -ArgumentList $arguments -WindowStyle Hidden -RedirectStandardOutput (Join-Path $Incident.Directory 'bundle.stdout.txt') -RedirectStandardError (Join-Path $Incident.Directory 'bundle.stderr.txt') -PassThru
         $null=$helper.Handle
         $Incident.BundleProcess=$helper;$Incident.BundleIdentity=@{ProcessId=$helper.Id;ExecutablePath=$helper.Path;StartedUtcTicks=$helper.StartTime.ToUniversalTime().Ticks};$Incident.BundleDeadline=[DateTime]::UtcNow.AddSeconds(30)
     }catch{$Incident.Value.Bundle.State='Failed';$Incident.Value.Bundle.Error=$_.Exception.Message;$script:failedBundles++;Write-DiagnosticLog 'BUNDLE_START_FAILED' ($_.Exception.ToString()+"`n"+$_.ScriptStackTrace)}

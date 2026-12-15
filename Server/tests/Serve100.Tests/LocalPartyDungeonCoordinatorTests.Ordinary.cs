@@ -8,9 +8,28 @@ namespace Serve100.Tests;
 
 internal static partial class LocalPartyDungeonCoordinatorTests
 {
-    private static async Task OrdinaryCombat(int members,bool departure=false,bool concurrent=false,ushort opcode=42,ushort last=0)
+    private static async Task RejectCoordinateDrift()
     {
-        await using var f=await Fixture.Create(members);
+        await using var fixture=await Fixture.Create(2);
+        Check.True((await fixture.Enter()).Accepted);
+        var peer=fixture.Players[1];
+        var original=peer.Session.Snapshot.Get<LocalDungeonState>()!;
+        Check.Equal(1,original.Visited.Count);
+        var commits=fixture.Store.Commits;
+        await peer.Publish(original with {Visited=ImmutableHashSet.Create<(byte X,byte Y)>((252,251))});
+        var invalid=await fixture.Coordinator.ExecuteAsync(peer.Identity,new LocalDungeonLoadedCommand());
+        Check.True(!invalid.Accepted,"Mismatched room coordinates must not release the loading barrier");
+        Check.Equal(0,fixture.Coordinator.For(fixture.Leader)!.Loaded.Count);
+        Check.Equal(commits,fixture.Store.Commits);
+        await peer.Publish(original);
+        Check.True((await fixture.Coordinator.ExecuteAsync(peer.Identity,new LocalDungeonLoadedCommand())).Accepted);
+    }
+
+    private static async Task OrdinaryCombat(int members,bool departure=false,bool concurrent=false,ushort opcode=42,ushort last=0,bool raceReports=false,bool rollback=false,
+        LocalPartyWorld? world=null,int idOffset=0,Func<Task>? rendezvous=null,Action<double>? observe=null,bool grandine=false)
+    {
+        await using var f=await Fixture.Create(members,world:world,idOffset:idOffset);
+        if(rendezvous is not null)await rendezvous();
         if(departure)
         {
             string[] keys=["hp_max","mp_max","strength","vitality","intelligence","spirit","fire_resistance","water_resistance",
@@ -20,11 +39,14 @@ internal static partial class LocalPartyDungeonCoordinatorTests
                 {Stats=new(keys.ToImmutableDictionary(key=>key,key=>key is "hp_max" or "mp_max"?100L:1L))},f.Store);
         }
         var rooms=f.Catalog.Definition.Rooms.Select(r=>r with {Monsters=r.Monsters.Select(m=>m with {BlocksRoom=true}).ToImmutableArray()}).ToImmutableArray();
-        f.Catalog.Definition=f.Catalog.Definition with {ResourceHash=new('A',64),Start=rooms[0],Rooms=rooms};
+        if(grandine)rooms=rooms.SetItem(0,rooms[0] with {MapId=42002});
+        uint dungeon=grandine?104u:42u;
+        var towns=new Towns(grandine?19:1);
+        f.Catalog.Definition=f.Catalog.Definition with {Id=dungeon,HellDungeon=grandine,ResourceHash=new('A',64),Start=rooms[0],Rooms=rooms};
         var quests=new LocalGuildPartyDungeonTests.Quests();
         ICommandExecutor Planner(ILocalAssetsStore assets,ILocalGuildDungeonStore guild)
         {
-            ICommandExecutor executor=new LocalDungeonExecutor(f.Store,new Towns(),f.Catalog,new FoundationExecutor(),assets,quests,true);
+            ICommandExecutor executor=new LocalDungeonExecutor(f.Store,towns,f.Catalog,new FoundationExecutor(),assets,quests,true);
             executor=new LocalDungeonCombatExecutor(assets,quests,new LocalGuildPartyDungeonTests.Progression(),
                 new LocalGuildPartyDungeonTests.Experience(),executor,true,new LocalGuildPartyDungeonTests.Drops(),
                 enableServerQuestDropRolls:false,nativeDropOnly:true);
@@ -32,21 +54,28 @@ internal static partial class LocalPartyDungeonCoordinatorTests
             executor=new LocalRevivalExecutor(assets,executor);
             return new LocalDungeonSettlementExecutor(f.Store,assets,executor);
         }
-        var coordinator=new LocalPartyDungeonCoordinator(f.World,f.Store,f.Store,f.Store,new Towns(),f.Catalog,quests,
+        var coordinator=new LocalPartyDungeonCoordinator(f.World,f.Store,f.Store,f.Store,towns,f.Catalog,quests,
             peerReady:_=>true,guildEventPlannerFactory:Planner);
         async Task Call(LocalPartyIdentity who,SessionCommand command)
         {
+            long start=System.Diagnostics.Stopwatch.GetTimestamp();
             var result=await coordinator.ExecuteAsync(who,command);
+            observe?.Invoke(System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             Check.True(result.Accepted,result.Reason??result.Status);
         }
         await Call(f.Leader,new LocalDungeonSelectCommand(0));
         Check.True(!(await coordinator.ExecuteAsync(f.Players[1].Identity,new LocalDungeonSelectionReturnCommand())).Accepted);
         Check.True(!(await coordinator.ExecuteAsync(f.Players[1].Identity,new LocalDungeonReturnCommand())).Accepted);
-        await Call(f.Leader,new LocalDungeonEnterCommand(42,true,0));
+        await Call(f.Leader,new LocalDungeonEnterCommand(dungeon,true,0));
         Check.True(!(await coordinator.ExecuteAsync(f.Leader,new LocalDungeonSelectionReturnCommand())).Accepted);
         foreach(var player in f.Players)await Call(player.Identity,new LocalDungeonLoadedCommand());
         var run=coordinator.For(f.Leader)!.Run;
         var follower=f.Players[1].Identity;
+        if(grandine)
+        {
+            Check.Equal(19,run.Gate);
+            Check.True(LocalOperationHopeAdmission.IsOrdinaryPartyRun(run));
+        }
         var death=LocalGuildPartyDungeonTests.Death(run.ActorFirst,follower.Character);
         var sharedModule=new LocalGuildDungeonModule(coordinator,new LocalGuildPartyDungeonTests.Store(f.Store),new LocalGuildPartyDungeonTests.Catalog(),quests);
         var handlers=sharedModule.Routes(LocalDungeonSettlementModule.Routes(LocalDungeonCombatModule.Routes([],quests))).ToDictionary(pair=>pair.Key.Opcode,pair=>pair.Value);
@@ -82,7 +111,32 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         }
         await f.Players[1].Publish(original);
         Check.True(!(await coordinator.ExecuteAsync(follower,LocalGuildPartyDungeonTests.Death(run.ActorFirst,65534))).Accepted);
-        await Call(follower,death);
+        if(rollback)
+        {
+            int writes=f.Store.Commits;
+            f.Store.CommitError=new LocalEntryPersistenceException("TestRollback",new IOException("death rollback"));
+            var rejected=await coordinator.ExecuteAsync(follower,death);
+            Check.False(rejected.Accepted);
+            Check.Equal(writes,f.Store.Commits);
+            Check.True(ReferenceEquals(run,coordinator.For(f.Leader)!.Run));
+            Check.True(f.Players.All(p=>p.Session.Snapshot.Get<LocalDungeonState>()!.DeadActors.IsEmpty));
+            f.Store.CommitError=null;
+        }
+        if(raceReports)
+        {
+            int writes=f.Store.Commits;
+            await Task.WhenAll(f.Players.Select(p=>Call(p.Identity,death)));
+            Check.Equal(writes+1,f.Store.Commits);
+        }
+        else await Call(follower,death);
+        var shared=coordinator.For(f.Leader)!.Run;
+        Check.True(!run.DeadActors.Contains(run.ActorFirst),"Prior room snapshots must remain immutable");
+        foreach(var member in f.Players)
+        {
+            var view=member.Session.Snapshot.Get<LocalDungeonState>()!;
+            Check.True(ReferenceEquals(shared.DeadActors,view.DeadActors),"A kill must publish one shared death set");
+            Check.True(ReferenceEquals(shared.ClearedRooms,view.ClearedRooms),"Room completion must be shared");
+        }
         int commits=f.Store.Commits;
         await Call(f.Leader,death);
         Check.Equal(commits,f.Store.Commits);
@@ -185,7 +239,28 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         BinaryPrimitives.WriteUInt16LittleEndian(confirmation.AsSpan(2),boss);
         await Call(follower,new LocalDungeonBossConfirmationCommand(boss,follower.Character,confirmation.ToImmutableArray()));
         byte[] resultBody=new byte[42];resultBody[10]=5;
-        await Call(follower,new LocalDungeonPlayResultCommand(5,resultBody.ToImmutableArray()));
+        var finish=new LocalDungeonPlayResultCommand(5,resultBody.ToImmutableArray());
+        if(rollback)
+        {
+            int writes=f.Store.Commits;
+            f.Store.CommitError=new LocalEntryPersistenceException("TestRollback",new IOException("settlement rollback"));
+            Check.False((await coordinator.ExecuteAsync(follower,finish)).Accepted);
+            var frozen=coordinator.For(captain)!.PendingGuildEvent;
+            Check.True(frozen is not null);
+            f.Store.CommitError=null;
+            byte[] different=resultBody.ToArray();
+            different[10]=6;
+            Check.False((await coordinator.ExecuteAsync(captain,new LocalDungeonPlayResultCommand(6,different.ToImmutableArray()))).Accepted);
+            Check.True(ReferenceEquals(frozen,coordinator.For(captain)!.PendingGuildEvent));
+            Check.Equal(writes,f.Store.Commits);
+        }
+        if(raceReports)
+        {
+            int writes=f.Store.Commits;
+            await Task.WhenAll(active.Select(p=>Call(p.Identity,finish)));
+            Check.Equal(writes+1,f.Store.Commits);
+        }
+        else await Call(follower,finish);
         commits=f.Store.Commits;
         await Call(captain,new LocalDungeonPlayResultCommand(5,resultBody.ToImmutableArray()));
         Check.Equal(commits,f.Store.Commits);

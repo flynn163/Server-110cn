@@ -473,10 +473,10 @@ function Add-LocalCandidateConfigValues($Node, [string]$Prefix, $Values) {
     }
 }
 
-function Get-LocalCandidateMySqlTarget([string]$Repository) {
+function Get-LocalStorageSettings([string]$ServerRoot) {
     $settings = New-Object 'Collections.Generic.Dictionary[string,object]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($relative in @('Server/config/server.json', 'Server/config/local.json')) {
-        $path = Get-LocalCandidateChildPath $Repository $relative
+    foreach ($relative in @('config/server.json', 'config/local.json')) {
+        $path = Get-LocalCandidateChildPath $ServerRoot $relative
         if (![IO.File]::Exists($path)) {
             if ($relative.EndsWith('/server.json')) { throw 'The required server configuration is absent.' }
             continue
@@ -498,6 +498,12 @@ function Get-LocalCandidateMySqlTarget([string]$Repository) {
         if (!$seen.Add($key)) { throw 'The effective MySQL configuration has a duplicated environment override.' }
         $settings[$key] = $environment[$name]
     }
+    return ,$settings
+}
+
+function Get-LocalCandidateMySqlTarget([string]$Repository) {
+    $serverDirectory = Get-LocalCandidateChildPath $Repository 'Server'
+    $settings = Get-LocalStorageSettings $serverDirectory
     $database = $settings['Storage:MySql:Database']
     $variable = $settings['Storage:MySql:ConnectionStringEnvironmentVariable']
     $databaseId = [Guid]::Empty

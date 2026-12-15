@@ -257,7 +257,7 @@ internal static class BatTests
                     CounterDatabaseId=counterState?.DatabaseId,CounterEnabled=counterEnabled,SharedBoundaryEnabled=sharedBoundaryEnabled}));
         }
     }
-    private static async Task<MySqlStorageState> PrepareBatDatabase(MySqlTestDatabase fixture,string[] modules,CancellationToken token)
+    internal static async Task<MySqlStorageState> PrepareBatDatabase(MySqlTestDatabase fixture,string[] modules,CancellationToken token)
     {
         var state=await MySqlSchemaMigrations.PrepareAsync(fixture.Factory,modules,token);
         // Only these disposable fixture schemas bypass the reviewed activation command.

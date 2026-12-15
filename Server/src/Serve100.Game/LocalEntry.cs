@@ -557,10 +557,7 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     // Native35 and623 use the same grid-axis producer. Scene
                     // projection direction is updated by a confirmed transition,
                     // never by treating this movement axis as facing.
-                    if(position.SkipTransientPersistence)
-                        return new("LocalEntry",new LocalEntryOutcome(LocalEntryStatus.PositionSaved,before)
-                            {LivePosition=new(before.OwnerGuid,before.Epoch,before.Selected!.Id,before.Selected.Town,before.Selected.Area,position.X,position.Y)});
-                    return await SaveTownMovement(position.X,position.Y,position.WireTail,LocalEntryStatus.PositionSaved);
+                    return await SaveTownMovement(position.X,position.Y,position.WireTail,LocalEntryStatus.PositionSaved,position.SkipTransientPersistence);
                 case LocalMotionCommand motion:
                     if(!LocalTownRules.ValidMotion(motion))return Result(LocalEntryStatus.Invalid);
                     if(specialLobby)return MoveSpecial(motion.X,motion.Y);
@@ -571,10 +568,7 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     if(towns==null)return Result(LocalEntryStatus.TownRouteUnavailable);
                     if(!towns.AllowsMovement(before.Selected!,LocalTownRules.Point(before.Selected!) with {X=motion.X,Y=motion.Y}))return Result(LocalEntryStatus.Invalid);
                     // Native35 and623 share the 1..9 grid axis; never store it in scene direction.
-                    if(motion.SkipTransientPersistence)
-                        return new("LocalEntry",new LocalEntryOutcome(LocalEntryStatus.MotionSaved,before)
-                            {LivePosition=new(before.OwnerGuid,before.Epoch,before.Selected!.Id,before.Selected.Town,before.Selected.Area,motion.X,motion.Y)});
-                    return await SaveTownMovement(motion.X,motion.Y,motion.Speed,LocalEntryStatus.MotionSaved);
+                    return await SaveTownMovement(motion.X,motion.Y,motion.Speed,LocalEntryStatus.MotionSaved,motion.SkipTransientPersistence);
                 case LocalSpecialLobbyTeleportCommand teleport:
                     if(!specialLobby)return Result(LocalEntryStatus.InvalidPhase);
                     if(context.Snapshot.Get<LocalDungeonState>() is {Phase:not LocalDungeonPhase.Idle})return Result(LocalEntryStatus.InvalidPhase);
@@ -757,23 +751,31 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                 return new("LocalEntry",new LocalEntryOutcome(LocalEntryStatus.OculusMovementObserved,before)
                     {Channel=channel with {Position=point},Arrival=LocalInitialTownArrival.Empty});
             }
-            ValueTask<CommandEffect> SaveTownMovement(ushort x,ushort y,ushort wireTail,LocalEntryStatus status)
+            ValueTask<CommandEffect> SaveTownMovement(ushort x,ushort y,ushort wireTail,LocalEntryStatus status,bool transient)
             {
                 var character=before.Selected!;
+                if(transient&&(quests is null||character.Gameplay.Quests.Active.IsEmpty))
+                    return ValueTask.FromResult(LiveTownMovement(character,x,y,status));
                 var destination=character.X==x&&character.Y==y&&character.WireTail==wireTail
-                    ?character:character with {X=x,Y=y,WireTail=wireTail,Revision=checked(character.Revision+1)};
-                return SaveTown(destination,status);
+                    ?character:character with {X=x,Y=y,WireTail=wireTail,Revision=transient?character.Revision:checked(character.Revision+1)};
+                return SaveTown(destination,status,transientMovement:transient);
             }
-            async ValueTask<CommandEffect> SaveTown(LocalCharacter character,LocalEntryStatus status,LocalTownPoint? requestedDestination=null)
+            CommandEffect LiveTownMovement(LocalCharacter character,ushort x,ushort y,LocalEntryStatus status) =>
+                new("LocalEntry",new LocalEntryOutcome(status,before)
+                    {LivePosition=new(before.OwnerGuid,before.Epoch,character.Id,character.Town,character.Area,x,y)});
+            async ValueTask<CommandEffect> SaveTown(LocalCharacter character,LocalEntryStatus status,
+                LocalTownPoint? requestedDestination=null,bool transientMovement=false)
             {
                 var previous=before.Selected!;
                 bool unchanged=ReferenceEquals(previous,character);
                 var definitions=quests is null||previous.Gameplay.Quests.Active.IsEmpty
-                    ?ImmutableArray<LocalQuestDefinition>.Empty:LocalQuestTownRange.Eligible(previous,quests);
+                    ?ImmutableArray<LocalQuestDefinition>.Empty:LocalQuestTownRange.Eligible(previous,quests,pendingOnly:transientMovement);
                 var arrived=definitions.IsEmpty?character:LocalQuestTownRange.Advance(previous,character,definitions,towns);
                 bool rangeChanged=!ReferenceEquals(arrived,character);
+                if(transientMovement&&!rangeChanged)
+                    return LiveTownMovement(character,character.X,character.Y,status);
                 if(unchanged&&!rangeChanged)return Result(status);
-                character=unchanged?arrived with {Revision=checked(previous.Revision+1)}:arrived;
+                character=unchanged||transientMovement?arrived with {Revision=checked(previous.Revision+1)}:arrived;
                 var next=before with {Selected=character,Characters=before.Characters.Select(c=>c.Id==character.Id?character:c).ToImmutableArray()};
                 long prepareStartedAt = context.Timing is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 var write=rangeChanged?await store.PrepareTownArrivalAsync(before,next,definitions,token)

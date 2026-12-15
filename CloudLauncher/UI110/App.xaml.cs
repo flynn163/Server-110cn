@@ -2,35 +2,54 @@ using System.IO;
 using System.Text;
 using System.Windows;
 using DNF100.Updates;
+using DNF100.CloudLauncher;
 
 namespace DNF110.CloudLauncher;
 
 public partial class App : Application
 {
-    protected override void OnStartup(StartupEventArgs e)
+    protected override async void OnStartup(StartupEventArgs e)
     {
         if (e.Args.Length >= 1 && e.Args[0] == "--self-test")
         {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
             int code = RunSelfTest(e.Args.Length >= 2 ? e.Args[1] : null);
             Shutdown(code);
             return;
         }
 
         base.OnStartup(e);
-        var window = new MainWindow();
-        MainWindow = window;
-        window.Show();
+        try
+        {
+            if (await LauncherUpdateHandoff.TryRunHelperAsync(e.Args))
+            {
+                Shutdown(Environment.ExitCode);
+                return;
+            }
+            var window = new MainWindow();
+            if (LauncherUpdateHandoff.TryReadCompletion(e.Args, out string message))
+                window.Title = "DNF110 · " + message;
+            MainWindow = window;
+            window.Show();
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(error.Message, "登录器启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+        }
     }
 
     private static int RunSelfTest(string? dumpFixturePath)
     {
         try
         {
+            JarWindow.VerifyPanel();
+            DpsWindow.VerifyPanel();
             // 1. 共享内存二进制布局自检（与 local_startup_fixture.py 对齐）
             byte[] payload = TclsSharedMemoryLauncher.BuildSharedMemoryPayload(
                 pid: 12345u,
                 executablePath: @"C:\Test\DNF.exe",
-                channelHost: "103.236.92.250",
+                channelHost: new Uri(Launcher110Settings.DefaultServerUrl).Host,
                 channelPort: 28001,
                 uin: 1u,
                 token16: Encoding.ASCII.GetBytes("LOCAL-ONLY-TEST!"));
@@ -40,11 +59,13 @@ public partial class App : Application
                 File.WriteAllBytes(dumpFixturePath, payload);
 
             // 2. 默认服务器地址与指纹归一化校验
-            if (Launcher110Settings.NormalizeServerUrl("103.236.92.250:7443/") != Launcher110Settings.DefaultServerUrl)
+            var endpoint = new Uri(Launcher110Settings.DefaultServerUrl);
+            if (Launcher110Settings.NormalizeServerUrl(endpoint.Authority + "/") != Launcher110Settings.DefaultServerUrl)
                 throw new InvalidOperationException("ServerUrl normalization failed.");
-            string fp = Launcher110Settings.NormalizeFingerprint("02:EF:1B:8A:56:84:FD:BA:8A:87:79:4B:09:6A:4B:0A:1C:08:C1:21:F5:58:30:DD:87:03:B1:87:86:03:87:D2");
-            if (fp != Launcher110Settings.DefaultCertificateSha256 || fp.Length != 64)
-                throw new InvalidOperationException("Default fingerprint length invalid.");
+            var fingerprint = Launcher110Settings.DefaultCertificateSha256;
+            if (fingerprint.Length != 64 ||
+                Launcher110Settings.NormalizeFingerprint(BitConverter.ToString(Convert.FromHexString(fingerprint))) != fingerprint)
+                throw new InvalidOperationException("Default fingerprint invalid.");
 
             // The previous 110 executable allowlist and the regular 100 profile remain supported.
             UpdateRules.ValidatePath("DNF.exe", UpdateRules.Profile110);
@@ -81,6 +102,7 @@ public partial class App : Application
             try
             {
                 Directory.CreateDirectory(tempDir);
+                VerifySettingsIsolation(tempDir);
                 Directory.CreateDirectory(Path.Combine(tempDir, "AntiCheatExpert"));
                 Directory.CreateDirectory(Path.Combine(tempDir, "TCLS"));
                 File.WriteAllText(Path.Combine(tempDir, "AntiCheatExpert", "dummy.dat"), "ace");
@@ -123,5 +145,28 @@ public partial class App : Application
             File.WriteAllText(Path.Combine(Path.GetTempPath(), "dnf110-launcher-selftest-error.txt"), ex.ToString());
             return 1;
         }
+    }
+
+    private static void VerifySettingsIsolation(string root)
+    {
+        string dir = Launcher110Settings.ProfileDirectory(root);
+        string path = Path.Combine(dir, "settings.json");
+        string other = Path.Combine(root, "DNF110CloudLauncher");
+        if (dir.Equals(other, StringComparison.OrdinalIgnoreCase))
+            other = Path.Combine(root, "DNF110CloudLauncher-Other");
+        Directory.CreateDirectory(other);
+        string foreign = Path.Combine(other, "settings.json");
+        const string oldSettings = """{"serverUrl":"https://other.invalid:7443","showDps":false}""";
+        File.WriteAllText(foreign, oldSettings);
+        var fresh = Launcher110Settings.LoadFrom(path);
+        if (fresh.ServerUrl != Launcher110Settings.DefaultServerUrl ||
+            fresh.CertificateSha256 != Launcher110Settings.DefaultCertificateSha256 ||
+            Path.GetDirectoryName(Launcher110Settings.CredentialPath) != Launcher110Settings.SettingsDirectory)
+            throw new InvalidOperationException("Launcher settings crossed profiles.");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(path, """{"serverUrl":"https://saved.invalid:7443","showDps":false}""");
+        var saved = Launcher110Settings.LoadFrom(path);
+        if (saved.ServerUrl != "https://saved.invalid:7443" || saved.ShowDps || File.ReadAllText(foreign) != oldSettings)
+            throw new InvalidOperationException("Launcher did not preserve its own saved profile.");
     }
 }

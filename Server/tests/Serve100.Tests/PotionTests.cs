@@ -10,6 +10,7 @@ namespace Serve100.Tests;
 
 internal static class PotionTests
 {
+    internal const string PotionTcpCase="Potion native44 TCP success old source ordering replay refusal rollback and reconnect";
     internal static readonly string Hash=new('A',64);
     internal static LocalItemTemplate Template(uint id)=>new(id,LocalItemKind.Stackable,65,120,ushort.MaxValue,99,0,1,ushort.MaxValue,Hash);
     internal static string Text(string effect="[hp recovery]\n`+` 180 1000 `myself`\n",string group="[cooltime group]\n0\n")=>
@@ -42,7 +43,7 @@ internal static class PotionTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
-        yield return("Potion native44 TCP success old source ordering replay refusal rollback and reconnect",CommerceIntegrationTests.PotionTcp);
+        yield return(PotionTcpCase,CommerceIntegrationTests.PotionTcp);
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
@@ -625,6 +626,12 @@ internal static class PotionTests
         {var write=await actual.PrepareTownSceneGameplayChangeAsync(expected,before,character,next,scene,token);var fault=Next;Next=Fault.None;return new Write(this,write,fault);}
         public Fault Next;public int Calls,Disposals;public IOException Cause {get;}=new("Synthetic uncertain potion COMMIT");
         public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected,CancellationToken token)=>actual.ReadAssetsAsync(expected,token);
+        public LocalAssetsSnapshot? LastReadHint {get;private set;}
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot? previous,CancellationToken token)
+        {
+            LastReadHint=previous;
+            return actual.ReadAssetsAsync(expected,previous,token);
+        }
         public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalAssetsSnapshot next,CancellationToken token)=>actual.PrepareAssetsAsync(expected,before,next,token);
         public async ValueTask<IPreparedLocalAssetsWrite> PreparePetCareAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalPetCarePlan plan,CancellationToken token)
         {var write=await actual.PreparePetCareAsync(expected,before,plan,token);var fault=Next;Next=Fault.None;return new Write(this,write,fault);}

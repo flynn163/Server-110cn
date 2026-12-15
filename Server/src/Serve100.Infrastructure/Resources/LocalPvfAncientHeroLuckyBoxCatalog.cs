@@ -63,6 +63,14 @@ public sealed class LocalPvfAncientHeroLuckyBoxCatalog:ILocalAncientHeroLuckyBox
                         allowTown=set.Contains("[village]");
                     }
                     var source=ParseRewardTemplate(id,text,_resources.Hash(path),allowClient110Fallback:client110DanjinJar);
+                    var names=ImmutableDictionary.CreateBuilder<uint,string>();
+                    void Remember(uint template,string script)
+                    {
+                        if(!client110DanjinJar)return;
+                        string name=CommerceResourceTexts.Section(script,"name").Trim().Trim('`').Trim();
+                        if(name.Length is >0 and <=96 && !name.Contains('\n'))names[template]=name;
+                    }
+                    Remember(id,text);
                     var pending=new Dictionary<uint,LocalItemTemplate>{{id,source}};
                     LocalItemTemplate Reward(uint rewardId)
                     {
@@ -71,6 +79,7 @@ public sealed class LocalPvfAncientHeroLuckyBoxCatalog:ILocalAncientHeroLuckyBox
                         string rewardText=_resources.Text(rewardPath);
                         try
                         {
+                            Remember(rewardId,rewardText);
                             LocalPvfContractResources.Register(_resources,rewardId,new GiftResourceScript(rewardText));
                             return pending[rewardId]=ParseRewardTemplate(rewardId,rewardText,_resources.Hash(rewardPath),allowClient110Fallback:client110DanjinJar);
                         }
@@ -98,6 +107,7 @@ public sealed class LocalPvfAncientHeroLuckyBoxCatalog:ILocalAncientHeroLuckyBox
                         definition=ParseClient110DanjinJar(source,danjinText,_resources.Hash(Client110ConfigurationPath),Reward,MaxBeadUpgrade);
                     else
                         definition=Parse(source,_resources.Text(ConfigurationPath),_resources.Hash(ConfigurationPath),Reward);
+                    if(client110DanjinJar)definition=definition with {RewardNames=names.ToImmutable()};
                     if(allowTown)definition=definition with {AllowTown=true};
                     definitions.Add(id,definition);foreach(var pair in pending)templates[pair.Key]=pair.Value;
                 }

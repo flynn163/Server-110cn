@@ -14,35 +14,51 @@ internal sealed partial class MySqlStateStore
     private const int GameplayJsonTotalCharacterLimit = 32 * 1024 * 1024;
     private const int GameplayJsonEntryLimit = 256;
     private sealed record GameplayJsonMemo(string Json, ILocalItemTemplates? Templates,
-        LocalGameplayProfile Profile, LocalGameplayProfile? Restored, string? Fingerprint, bool RowMailbox, bool Partial);
+        LocalGameplayProfile Profile, LocalGameplayProfile? Restored, string? Fingerprint, bool RowMailbox, bool Partial, bool ValidatedBase);
     private readonly object _gameplayJsonGate = new();
     private readonly Dictionary<string,LinkedListNode<GameplayJsonMemo>> _gameplayJson = new(StringComparer.Ordinal);
     private readonly LinkedList<GameplayJsonMemo> _gameplayJsonLru = new();
     private int _gameplayJsonCharacters;
 
     internal LocalGameplayProfile ReadGameplayJson(string json, bool restoreWeapons = true,string? databaseFingerprint=null, bool rowMailbox=false, bool partial=false)
+        => ReadGameplayJsonCore(json,restoreWeapons,databaseFingerprint,rowMailbox,partial,null);
+
+    private LocalGameplayProfile ReadGameplayJsonCore(string json, bool restoreWeapons, string? databaseFingerprint,
+        bool rowMailbox, bool partial, byte[]? baseBlob)
     {
         var templates = Volatile.Read(ref _weaponTemplates);
         LocalGameplayProfile? parsed = null;
         LocalGameplayProfile? retainedRestored = null;
         string? fingerprint = null;
+        // A foreign/partial read may omit Mailbox. Only reuse marker validation
+        // for identical bytes and the same current header presence (partial).
+        bool validatedBase = false;
         lock (_gameplayJsonGate)
         {
-            if (_gameplayJson.TryGetValue(json, out var node) && node.Value.RowMailbox == rowMailbox && node.Value.Partial == partial && ReferenceEquals(node.Value.Templates, templates))
+            if (_gameplayJson.TryGetValue(json, out var node) && node.Value.RowMailbox == rowMailbox
+                && node.Value.Partial == partial
+                && ReferenceEquals(node.Value.Templates, templates))
             {
                 _gameplayJsonLru.Remove(node);
                 _gameplayJsonLru.AddLast(node);
+                validatedBase = node.Value.ValidatedBase;
                 fingerprint = node.Value.Fingerprint;
                 if (!restoreWeapons && fingerprint is not null && (databaseFingerprint is null||fingerprint==databaseFingerprint)) return node.Value.Profile;
-                if (restoreWeapons && node.Value.Restored is { } ready) return ready;
+                if (restoreWeapons && (baseBlob is null || validatedBase) && node.Value.Restored is { } ready) return ready;
                 parsed = node.Value.Profile;
                 retainedRestored = node.Value.Restored;
             }
         }
+        if (baseBlob is not null && !validatedBase)
+        {
+            ValidateMailboxMarker(baseBlob, partial);
+            validatedBase = true;
+        }
         var options = partial ? MySqlMailboxReadJson.GameplayWithoutMailbox : rowMailbox ? MySqlMailboxReadJson.Options : null;
         var profile = parsed ?? (json == "{}" ? LocalGameplayProfile.Empty : JsonSerializer.Deserialize<LocalGameplayProfile>(json, options)
             ?? throw new InvalidDataException("Gameplay aggregate is absent"));
-        var restored = !restoreWeapons ? retainedRestored : profile.ReservedAssets().IsEmpty ? profile : profile.MapReservedAssets(RestoreReservedWeapon);
+        var restored = !restoreWeapons || retainedRestored is not null ? retainedRestored
+            : profile.ReservedAssets().IsEmpty ? profile : profile.MapReservedAssets(RestoreReservedWeapon);
         if (json.Length <= GameplayJsonCharacterLimit)
         {
             // Only foreign profiles are eligible for the global-query offer.
@@ -69,7 +85,7 @@ internal sealed partial class MySqlStateStore
                     _gameplayJsonLru.RemoveFirst();
                     _gameplayJsonCharacters -= oldest.Value.Json.Length;
                 }
-                _gameplayJson.Add(json, _gameplayJsonLru.AddLast(new GameplayJsonMemo(json, templates, profile, restored, fingerprint, rowMailbox, partial)));
+                _gameplayJson.Add(json, _gameplayJsonLru.AddLast(new GameplayJsonMemo(json, templates, profile, restored, fingerprint, rowMailbox, partial, validatedBase)));
                 _gameplayJsonCharacters += json.Length;
             }
         }
@@ -118,7 +134,7 @@ internal sealed partial class MySqlStateStore
                 _gameplayJsonLru.RemoveFirst();
                 _gameplayJsonCharacters -= oldest.Value.Json.Length;
             }
-            _gameplayJson.Add(json, _gameplayJsonLru.AddLast(new GameplayJsonMemo(json, templates, profile, restored, null, false, partial)));
+            _gameplayJson.Add(json, _gameplayJsonLru.AddLast(new GameplayJsonMemo(json, templates, profile, restored, null, false, partial, false)));
             _gameplayJsonCharacters += json.Length;
         }
     }

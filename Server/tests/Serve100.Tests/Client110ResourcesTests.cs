@@ -10,12 +10,51 @@ namespace Serve100.Tests;
 
 internal static class Client110ResourcesTests
 {
-    internal static IEnumerable<(string, Func<Task>)> Cases()
+    internal static IEnumerable<(string, Func<Task>)> Cases(bool full)
     {
+        if (full && Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is { Length: > 0 } pvf
+            && Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") is { Length: > 0 } profile)
+            yield return ("110CN C160 sewing boxes retain all avatar choices after historical gift prewarm",
+                () => SewingBoxPrewarm(pvf, profile));
         yield return ("110CN resource budget policy preserves 100-cap defaults and enables 110CN limits via ForVersion", ResourceBudgetPolicyDefaultsAndVersionResolution);
         yield return ("110CN SegmentedSkEnvelope reads accurately across encrypted prefixes and segment boundaries with bounded prefix cache", SegmentedSkEnvelopeMultiSegmentBoundaryReads);
         yield return ("110CN SegmentedSkEnvelope validates key lengths, truncation, bounds and disposal strictly", SegmentedSkEnvelopeErrorAndBoundaryValidation);
         yield return ("110CN SegmentedSkEnvelope TryReadNkpiHeader and external sk.dat sidecar decoding work end-to-end", SegmentedSkEnvelopeTryReadNkpiHeaderAndSidecarRoundtrip);
+    }
+
+    private static Task SewingBoxPrewarm(string pvf, string profile)
+    {
+        var policy = ResourceBudgetPolicy.Client110;
+        using var provider = new PvfResourceProvider(pvf, profile, budgetPolicy: policy);
+        var gifts = new LocalPvfGiftBoxCatalog(provider);
+        // Warm the earlier cash avatar sets first, leaving the three later sewing boxes for C160.
+        var roots = provider.ReadCommerceIndex("stackable").Entries
+            .Where(row => row.Key is >= 490705000 and < 490712800
+                && row.Value.StartsWith("stackable/cash/", StringComparison.OrdinalIgnoreCase))
+            .Where(row =>
+            {
+                var text = provider.ReadText(row.Value, policy.MaxScriptBytes);
+                return text.Contains("装扮", StringComparison.Ordinal) && text.Contains("[booster selection]", StringComparison.Ordinal);
+            })
+            .Select(row => (uint)row.Key).Order().ToArray();
+        gifts.Prepare(roots);
+        Check.True(gifts.SpecialProducts.Count() > ResourceBudgetPolicy.Default100.MaxGiftSpecialVariants);
+        Check.True(!gifts.UnavailableReasons.Values.Any(reason => reason.Contains("variant budget", StringComparison.Ordinal)));
+
+        foreach (var (id, expected) in new[] { (490712809u, 384), (490712819u, 35), (490712862u, 512) })
+        {
+            gifts.Prepare([id]);
+            var box = gifts.Get(id);
+            Check.True(box is not null, $"C160 {id} missing: {gifts.UnavailableReasons.GetValueOrDefault(id)}");
+            Check.Equal((ushort)160, box!.RequestOpcode);
+            var choices = box.Categories.SelectMany(category => category.Rewards).ToArray();
+            Check.Equal(expected, choices.Length);
+            Check.True(choices.All(reward => reward.SpecialProduct?.Template.Kind == Serve100.Game.LocalSpecialItemKind.Avatar));
+            gifts.Prepare([id]);
+            Check.True(ReferenceEquals(box, gifts.Get(id)));
+        }
+        Check.True(gifts.SpecialProducts.Count() <= policy.MaxGiftSpecialVariants);
+        return Task.CompletedTask;
     }
 
     private static Task ResourceBudgetPolicyDefaultsAndVersionResolution()
@@ -32,6 +71,7 @@ internal static class Client110ResourcesTests
         Check.Equal(4 * 1024 * 1024, p100.GetCommerceIndexBudget("equipment"));
         Check.Equal(1024 * 1024, p100.GetCommerceIndexBudget("stackable"));
         Check.Equal(2 * 1024 * 1024, p100.MaxCommerceTextBytes);
+        Check.Equal(32768, p100.MaxGiftSpecialVariants);
         Check.True(p100.IsSupportedJob(0) && p100.IsSupportedJob(15), "100-cap supports jobs 0..15");
         Check.True(!p100.IsSupportedJob(16), "100-cap rejects Archer job 16");
         Check.True(!p100.IsSupportedLevel(0) && p100.IsSupportedLevel(1) && p100.IsSupportedLevel(100) && !p100.IsSupportedLevel(101), "100-cap supports levels 1..100");
@@ -50,6 +90,7 @@ internal static class Client110ResourcesTests
         Check.Equal(8 * 1024 * 1024, p110.GetCommerceIndexBudget("equipment"));
         Check.Equal(8 * 1024 * 1024, p110.GetCommerceIndexBudget("stackable"));
         Check.Equal(4 * 1024 * 1024, p110.MaxCommerceTextBytes);
+        Check.Equal(65536, p110.MaxGiftSpecialVariants);
         Check.True(p110.IsSupportedJob(16) && !p110.IsSupportedJob(17), "110CN supports Archer job 16 only up to MaxJobId");
         Check.True(!p110.IsSupportedLevel(0) && p110.IsSupportedLevel(110) && !p110.IsSupportedLevel(111), "110CN supports levels 1..110");
 

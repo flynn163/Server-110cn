@@ -48,6 +48,18 @@ internal static class LauncherSelfUpdateVerification
                 check(rejected && File.ReadAllBytes(target).SequenceEqual(original), name);
                 check(!Directory.EnumerateFiles(root,"candidate.exe",SearchOption.AllDirectories).Any(), name + " leaves no staged executable");
             }
+            var client110=new LauncherSelfUpdater(http,target,new Version(0,0,0),UpdateRules.Profile110);
+            handler.Manifest=manifest with {Profile=UpdateRules.Profile110};
+            await Reject("100 rejects a 110 launcher");
+            var candidate110=await client110.PrepareAsync(null,CancellationToken.None);
+            check(candidate110 is not null && File.ReadAllBytes(candidate110.Path).SequenceEqual(executable),
+                "110 accepts the complete verified 110 launcher");
+            LauncherSelfUpdater.Discard(candidate110!);
+            handler.Manifest=manifest;
+            bool mismatch=false;
+            try { await client110.PrepareAsync(null,CancellationToken.None); }
+            catch(InvalidDataException) { mismatch=true; }
+            check(mismatch && File.ReadAllBytes(target).SequenceEqual(original),"110 rejects a 100 launcher");
             handler.Payload = executable[..^1]; await Reject("truncated payload rejected");
             handler.Payload = [..executable, 1]; await Reject("oversized payload rejected");
             handler.Payload = executable.ToArray(); handler.Payload[^1] ^= 1; await Reject("wrong SHA rejected");

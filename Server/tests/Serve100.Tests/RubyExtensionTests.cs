@@ -73,6 +73,10 @@ internal static class RubyExtensionTests
         Check.Equal(ushort.MaxValue,LocalPvfGiftItemTemplates.Parse(10312271,false,box,new('A',64)).UsableJobs);
         Check.Equal(ushort.MaxValue,LocalPvfGiftItemTemplates.Parse(10319994,false,box,new('A',64)).UsableJobs);
         Check.Equal(ushort.MaxValue,LocalPvfGiftItemTemplates.Parse(10312935,false,box,new('A',64)).UsableJobs);
+        foreach(uint id in new uint[]{10318809,10318822,10323709,490017525,490017528,490710434})
+            Check.Equal(ushort.MaxValue,LocalPvfGiftItemTemplates.Parse(id,false,box,new('A',64)).UsableJobs);
+        Check.Throws<InvalidDataException>(()=>LocalPvfGiftItemTemplates.Parse(10318823,false,box,new('A',64)));
+        Check.Throws<InvalidDataException>(()=>LocalPvfGiftItemTemplates.Parse(490710434,false,box.Replace("[attach type]\n`[account]`","[attach type]\n`[trade]`",StringComparison.Ordinal),new('A',64)));
         Check.Throws<InvalidDataException>(()=>LocalPvfGiftItemTemplates.Parse(9000,false,box,new('A',64)));
         Check.Throws<InvalidDataException>(()=>LocalPvfGiftItemTemplates.Parse(10312271,false,box.Replace("[attach type]\n`[account]`","[attach type]\n`[free]`",StringComparison.Ordinal),new('A',64)));
         return Task.CompletedTask;

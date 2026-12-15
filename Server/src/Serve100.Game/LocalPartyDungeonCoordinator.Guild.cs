@@ -26,10 +26,11 @@ public sealed partial class LocalPartyDungeonCoordinator
             &&a.Definition.Difficulty==b.Definition.Difficulty&&a.Definition.WisdomReward?.Pool==b.Definition.WisdomReward?.Pool);
     private static bool SameGuildWorld(LocalDungeonState a,LocalDungeonState b)=>SameGuildSource(a,b)
         &&a.Phase==b.Phase&&a.Scene?.MapId==b.Scene?.MapId&&a.InCinematicLayer==b.InCinematicLayer
-        &&a.DeadActors.SetEquals(b.DeadActors)&&a.ClearedRooms.SetEquals(b.ClearedRooms)&&a.DungeonCleared==b.DungeonCleared
-        &&(a.Definition?.Id!=LocalWisdomRules.Dungeon&&a.WeiyangEntry is null&&!LocalOperationHopeAdmission.IsOrdinaryPartyRun(a)||a.Scene?.X==b.Scene?.X&&a.Scene?.Y==b.Scene?.Y
-            &&a.Visited.SetEquals(b.Visited)&&a.InitializedRooms.SetEquals(b.InitializedRooms)
-            &&a.PendingBossCleanup.Count==b.PendingBossCleanup.Count&&a.PendingBossCleanup.All(pair=>
+        &&a.Progress.SameFacts(b.Progress)&&a.InCinematicInterlude==b.InCinematicInterlude&&a.CinematicLayerIndex==b.CinematicLayerIndex
+        &&a.Room?.X==b.Room?.X&&a.Room?.Y==b.Room?.Y&&a.Scene?.X==b.Scene?.X&&a.Scene?.Y==b.Scene?.Y
+        &&a.Visited.SetEquals(b.Visited)&&a.InitializedRooms.SetEquals(b.InitializedRooms)&&a.InitializedLayers.SetEquals(b.InitializedLayers)
+        &&(a.Definition?.Id!=LocalWisdomRules.Dungeon&&a.WeiyangEntry is null&&!LocalOperationHopeAdmission.IsOrdinaryPartyRun(a)
+            ||a.PendingBossCleanup.Count==b.PendingBossCleanup.Count&&a.PendingBossCleanup.All(pair=>
                 b.PendingBossCleanup.TryGetValue(pair.Key,out var other)&&pair.Value.X==other.X&&pair.Value.Y==other.Y
                 &&pair.Value.MapId==other.MapId&&pair.Value.CompleteBody.AsSpan().SequenceEqual(other.CompleteBody.AsSpan())));
     private async Task<LocalPartyDungeonResult> ExecuteGuildEventReservedAsync(LocalPartyIdentity sender,SessionCommand command,Participant[] participants,
@@ -203,6 +204,15 @@ public sealed partial class LocalPartyDungeonCoordinator
                 outcome=deathOutcome with {SharedCoinAllowance=sharedAllowance};
             projections.Add(new(participant.Member.Identity,outcome));
         }
+        // Validate the entire proposed transition before freezing a reward or opening
+        // the shared write. Retried settlements must pass the same world check.
+        var source=projections.FirstOrDefault(p=>p.Identity.Session.Id==previous.Roster.Leader)??projections[0];
+        var canonical=personal?previous.Run:(GuildRun(source.Outcome)??previous.Run) with {Death=null,DeathCycle=0,LastRevived=false};
+        if(!personal)
+        {
+            if(!TryBindSharedProgress(previous,command,ref canonical,projections,commits))
+                return Rejected(previous.Roster,"Guild party members produced conflicting shared scene progression");
+        }
         var results=projections.ToImmutable();
         if(command is LocalDungeonPlayResultCommand&&commits.Count!=0&&previous.PendingGuildEvent is null)
         {
@@ -213,10 +223,6 @@ public sealed partial class LocalPartyDungeonCoordinator
                 return Rejected(previous.Roster,"Guild complete reward planning was cancelled before publication");
             return new(true,"GuildEventPlanned",null,previous.Roster,[]);
         }
-        var source=results.FirstOrDefault(p=>p.Identity.Session.Id==previous.Roster.Leader)??results[0];
-        var canonical=personal?previous.Run:(GuildRun(source.Outcome)??previous.Run) with {Death=null,DeathCycle=0,LastRevived=false};
-        if(!personal&&results.Any(p=>GuildRun(p.Outcome) is {} run&&!SameGuildWorld(canonical,run)))
-            return Rejected(previous.Roster,"Guild party members produced conflicting shared scene progression");
         IPreparedLocalPartyDungeonWrite? write=null;
         try
         {

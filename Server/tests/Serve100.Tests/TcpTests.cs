@@ -168,15 +168,19 @@ internal static class TcpTests
             try {await monitor;}catch(OperationCanceledException) when(timeout.IsCancellationRequested) { }
         }
     }
-    private static async Task ConcurrentTraffic()
+    private static Task ConcurrentTraffic()=>MeasureTraffic(4,192,TimeSpan.FromSeconds(10));
+
+    internal static async Task MeasureTraffic(int peerCount,int requestsPerPeer,TimeSpan limit)
     {
-        const int peerCount=4,requestsPerPeer=192;
         byte[] request=ProtocolTests.Sample("retry_pcap0854_C2S_op37.bin"),reply=ProtocolTests.Sample("retry_pcap0856_S2C_op37.bin");
         byte[] requests=Enumerable.Range(0,requestsPerPeer).SelectMany(_=>request).ToArray();
         byte[] expected=Enumerable.Range(0,requestsPerPeer).SelectMany(_=>reply).ToArray();
         var key=new RouteKey(TransportKind.Game,PacketDirection.ClientToServer,1,37);var sink=new MemorySink();
-        await using var server=Server(sink,new RouteRegistry([new(key,new SyntheticReplyHandler())]));await server.StartAsync();
-        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));var clients=new List<Socket>();
+        var options=Options();
+        options.MaximumConnections=Math.Max(options.MaximumConnections,peerCount);
+        await using var server=new TcpServer(options,new RouteRegistry([new(key,new SyntheticReplyHandler())]),sink,NullLogger.Instance);
+        await server.StartAsync();
+        using var timeout=new CancellationTokenSource(limit);var clients=new List<Socket>();
         try
         {
             for(int index=0;index<peerCount;index++)clients.Add(await Client(server.GamePort,timeout.Token));

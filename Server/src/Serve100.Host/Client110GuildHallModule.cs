@@ -63,11 +63,12 @@ public static class Client110GuildHallModule
     public static IFrameHandler WrapHallAction(
         IFrameHandler inner,
         Client110GuildStateStore extStore,
-        ILocalGuildStore? guilds)
+        ILocalGuildStore? guilds,
+        Func<DateTimeOffset>? now = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(extStore);
-        return new HallActionHandler(inner, extStore, guilds);
+        return new HallActionHandler(inner, extStore, guilds, now ?? (() => DateTimeOffset.UtcNow));
     }
 
     public static IFrameHandler WrapHallPopup(
@@ -309,7 +310,8 @@ public static class Client110GuildHallModule
     private sealed class HallActionHandler(
         IFrameHandler inner,
         Client110GuildStateStore extStore,
-        ILocalGuildStore? guilds) : IFrameHandler
+        ILocalGuildStore? guilds,
+        Func<DateTimeOffset> clock) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -339,7 +341,7 @@ public static class Client110GuildHallModule
 
             LocalGuildSnapshot? coreGuild = await TryReadCoreGuildAsync(guilds, account, token);
             byte grade = ResolveMemberGrade(coreGuild, actor.Id, membership.Grade);
-            DateTimeOffset now = DateTimeOffset.UtcNow;
+            DateTimeOffset now = clock();
 
             HallActionOutcome outcome = extStore.Mutate(
                 membership.Id,

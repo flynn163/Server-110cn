@@ -105,18 +105,9 @@ internal static partial class LocalRaidRecruitDeliveryTests
    var menuBody=new PacketWriter().U16(outsider.Identity.Uid).U8(15).U32(0).U16(0).U32(0).Bytes();
    var menuPacket=new WirePacket(TransportKind.Game,PacketDirection.ClientToServer,1,10,72,false,menuBody,[]);
    var menuResult=await menu.HandleAsync(menuPacket,context,default);
-   if(type<=2)
-   {
-    Check.Equal("LocalNearbyMenuRejected",menuResult.Outcome);
-    Check.Bytes([0,0,0,15],leader.Sender.Last(10).Body);
-    True(!leader.Sender.Has(7)&&leader.Closed==0,"unconfirmed N7 channel emitted a menu or closed the connection");
-   }
-   else
-   {
-    Check.Equal("LocalNearbyMenuQueued",menuResult.Outcome);
-    Check.Bytes([1],leader.Sender.Last(10).Body);
-    True(leader.Sender.Has(7),"established raid menu was lost");
-   }
+   Check.Equal("LocalNearbyMenuQueued",menuResult.Outcome);
+   Check.Bytes([1],leader.Sender.Last(10).Body);
+   True(leader.Sender.Has(7),"same-scene raid menu was lost");
    var request=new LocalRaidCreateCommand(type,[82],LocalRaidLobbyRules.IsGuideChannel(rules.ChannelType)?(byte)1:(byte)0,0,0,7);
    var created=await f.Raids.CreateAsync(leader.Identity,request);
    var other=await f.Raids.CreateAsync(otherLeader.Identity,request with {TitleBytes=[83]});
@@ -130,6 +121,10 @@ internal static partial class LocalRaidRecruitDeliveryTests
    Check.Equal<Guid?>(other.Raid!.RaidId,Audience(otherLeader));
    True(Audience(leader)!=Audience(otherLeader),"separate raids share a private audience");
    Check.Equal<Guid?>(null,Audience(outsider));
+   var rejected=await menu.HandleAsync(menuPacket,context,default);
+   Check.Equal("LocalNearbyMenuRejected",rejected.Outcome);
+   Check.Bytes([0,0,0,15],leader.Sender.Last(10).Body);
+   True(leader.Closed==0,"Rejecting an outsider must not close the connection");
    if(type==2)
    {
     foreach(int area in new[]{3,31,33,43}){await f.Change(leader,area:area);Check.Equal<Guid?>(created.Raid.RaidId,Audience(leader));}

@@ -41,6 +41,17 @@ public static class LocalExperienceItemRules
         ILocalSkillCatalog skills,ILocalTownRoutes towns,long now,CancellationToken token=default,
         LocalDungeonState? run=null,LocalTownRecovery? recovery=null,LocalDungeonSettlementState? settlement=null)
     {
+        var (character, source, award) = PlanGrowth(account, before, use, definition, progression, skills, towns, now,
+            token, run, recovery, settlement);
+        return new(character, LocalConsumableUse.Plan(account, before, source, character), award);
+    }
+
+    internal static (LocalCharacter Character, LocalItemAsset Source, uint Award) PlanGrowth(
+        LocalAccountSnapshot account, LocalAssetsSnapshot before, LocalExperienceItemCommand use,
+        LocalExperienceItemDefinition definition, ILocalProgressionCatalog progression, ILocalSkillCatalog skills,
+        ILocalTownRoutes towns, long now, CancellationToken token, LocalDungeonState? run,
+        LocalTownRecovery? recovery, LocalDungeonSettlementState? settlement)
+    {
         token.ThrowIfCancellationRequested();
         var character=account.Selected??throw new InvalidDataException("Experience item requires a selected character");
         if(!CanUse(account,run,recovery,settlement))
@@ -72,17 +83,16 @@ public static class LocalExperienceItemRules
             ||definition.UsablePlaces.Any(p=>p is not ("village" or "seria room" or "dungeon"))
             ||!definition.UsablePlaces.IsEmpty&&!definition.UsablePlaces.Contains(place))
             throw new InvalidDataException("Experience item cannot be used in this scene");
-        var source=LocalItemRules.All(before).SingleOrDefault(i=>i.Location==0&&i.Slot==use.Slot)
-            ??throw new InvalidDataException("Experience item source slot is empty");
+        var source=LocalConsumableUse.Source(before,0,use.Slot,"Experience item source slot is empty");
         long? resourceExpiration=LocalFixedExpirationPolicy.EffectiveResourceExpiration(template);
         bool lifetime=resourceExpiration is not null||template.RelativeLifetimeSeconds!=0
             ||template.DailyDeletion||template.WeeklyDeletionDay is not null
             ||template.FatigueTimeMonthlyDeletion&&!LocalFixedExpirationPolicy.DisableFixedExpirations;
-        if(!LocalItemRules.SameBoxSourceTemplate(source.Template,template)||source.InstanceId==Guid.Empty||source.Count==0
-            ||!LocalItemQuickSlots.OpenInventory(source,before)||source.Attributes.Locked
+        if(!LocalItemRules.SameBoxSourceTemplate(source.Template,template)||!LocalConsumableUse.UsableOrdinaryStack(source)
+            ||!LocalItemQuickSlots.OpenInventory(source,before)
             ||LocalFixedExpirationPolicy.IsExpired(source,now/1000)
             ||resourceExpiration is {} resourceExpiry&&resourceExpiry<=now/1000
-            ||lifetime&&source.Attributes.ExpiresAt is null||!source.Detail.IsEmpty||!LocalItemRules.OrdinaryNew(source))
+            ||lifetime&&source.Attributes.ExpiresAt is null||!source.Detail.IsEmpty)
             throw new InvalidDataException("Experience item source, resource identity, lifetime, lock or core is not qualified");
         string key=definition.CooldownGroup is {} group?$"group:{group}":$"item:{template.TemplateId}";
         var cooldowns=character.Gameplay.PotionCooldowns;
@@ -106,10 +116,7 @@ public static class LocalExperienceItemRules
             cooldowns=cooldowns.SetItem(key,checked(now+definition.CooldownMilliseconds));
         }
         var next=character with {Level=change.Level,Stats=change.Stats,Gameplay=profile with {PotionCooldowns=cooldowns}};
-        // Ordinary repeated consumption has no permanent reward identity. The
-        // source quantity, growth and shared cooldown are committed together.
-        var assets=LocalAssetsRules.PlanChange(account,before,[new(source.InstanceId,1,source)],[],new(),nextCharacter:next);
-        return new(next,assets,award);
+        return (next,source,award);
     }
 
     public static uint Award(LocalCharacter character,LocalExperienceItemDefinition definition,
@@ -191,32 +198,24 @@ public sealed class LocalExperienceItemExecutor(ILocalAssetsStore store,ILocalEx
             return Reject(LocalExperienceItemStatus.Rejected,"Experience item requires a living character in a ready town or loaded dungeon");
         try
         {
-            assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(assets,account);
+            assets=await LocalConsumableUse.ReadAsync(store,account,assets,token);
             string scene=LocalExperienceItemRules.Scene(account,run);
-            if(context.Snapshot.Get<LocalExperienceItemReplay>() is {} replay&&replay.Scene==scene
-                &&(book is null?replay.Request==use:replay.Request.NativeBook&&replay.Request.Sequence==book.Sequence&&replay.Request.Slot==book.Slot)
-                &&replay.Revision==assets.Revision&&replay.AccountRevision==assets.AccountRevision)
+            if(context.Snapshot.Get<LocalExperienceItemReplay>() is {} replay&&LocalConsumableUse.MatchesReplay(assets,scene,replay.Scene,replay.Revision,replay.AccountRevision)
+                &&(book is null?replay.Request==use:replay.Request.NativeBook&&replay.Request.Sequence==book.Sequence&&replay.Request.Slot==book.Slot))
                 return Reject(LocalExperienceItemStatus.Replay,"Already applied; return authoritative growth without applying the native callback twice");
             if(book is not null)
             {
-                var source=LocalItemRules.All(assets).SingleOrDefault(i=>i.Location==0&&i.Slot==book.Slot)
-                    ??throw new InvalidDataException("Experience book source slot is empty");
+                var source=LocalConsumableUse.Source(assets,0,book.Slot,"Experience book source slot is empty");
                 use=new(book.Sequence,book.Slot,0,0,source.Template.TemplateId){NativeBook=true};
             }
             var definition=catalog.GetExperienceItem(use!.TemplateId)??throw new InvalidDataException("Experience item resource is unavailable or requires another action owner");
             var plan=LocalExperienceItemRules.Plan(account,assets,use,definition,progression,skills,towns,
                 (clock??(()=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))(),token,run,recovery,settlement);
-            var write=await store.PrepareGameplayChangeAsync(account,assets,plan.Character,plan.Assets,token);
-            try
-            {
-                LocalPreparedGameplayProof.Validate(write,account,assets,plan.Character,plan.Assets);
-                var next=write.ProposedAccount;var items=write.ProposedAssets;
-                var saved=new LocalExperienceItemReplay(scene,use,items.Revision,items.AccountRevision);
-                var success=new CommandEffect("LocalExperienceItem",new LocalExperienceItemOutcome(LocalExperienceItemStatus.Used,
-                    next,items,Apply:true,Replay:saved,ExperienceAward:plan.ExperienceAward,InDungeon:inDungeon,MasteryAward:definition.Kind==LocalExperienceItemKind.Mastery));
-                return new("LocalExperienceItem",Prepared:new LocalDungeonPreparedEffect(write,success,Reject(LocalExperienceItemStatus.PersistenceFailure,"Commit rolled back")));
-            }
-            catch{write.Dispose();throw;}
+            return await LocalConsumableUse.PrepareAsync(store,account,assets,plan.Character,plan.Assets,null,
+                (next,items)=>new LocalExperienceItemOutcome(LocalExperienceItemStatus.Used,next,items,Apply:true,
+                    Replay:new(scene,use,items.Revision,items.AccountRevision),ExperienceAward:plan.ExperienceAward,
+                    InDungeon:inDungeon,MasteryAward:definition.Kind==LocalExperienceItemKind.Mastery),
+                Reject(LocalExperienceItemStatus.PersistenceFailure,"Commit rolled back"),token);
         }
         catch(LocalEntryLeaseException){return Reject(LocalExperienceItemStatus.LeaseLost);}
         catch(LocalEntryPersistenceException ex){return Reject(LocalExperienceItemStatus.PersistenceFailure,ex.Phase);}

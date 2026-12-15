@@ -10,13 +10,24 @@
     <AssemblyName>DNF110CloudLauncher</AssemblyName>
     <ApplicationIcon>../UI/Assets/launcher.ico</ApplicationIcon>
     <CETCompat>false</CETCompat>
-    <Version>1.0.3</Version>
+    <Version>1.2.1</Version>
     <Product>DNF110 云服登录器</Product>
     <Description>DNF110 原生直连云服登录器</Description>
     <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**;artifacts/**</DefaultItemExcludes>
     <Launcher110AssetsDirectory Condition="'$(Launcher110AssetsDirectory)' == ''">artifacts/ClientAssets</Launcher110AssetsDirectory>
   </PropertyGroup>
+  <PropertyGroup Condition="'$(Launcher110ProfileSource)' != ''">
+    <DefineConstants>$(DefineConstants);LAUNCHER110_ISOLATED_PROFILE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(Launcher110ProfileSource)' != ''">
+    <Compile Remove="Launcher110Profile.cs" />
+    <Compile Include="$(Launcher110ProfileSource)" Link="Launcher110Profile.cs" />
+  </ItemGroup>
   <ItemGroup>
+    <Compile Include="../../Server/src/Serve100.Host/DanjinContracts.cs" Link="DanjinContracts.cs" />
+    <Compile Include="../Updates/LauncherUpdateManifest.cs" Link="Updates/LauncherUpdateManifest.cs" />
+    <Compile Include="../UI/LauncherSelfUpdater.cs" Link="Shared/LauncherSelfUpdater.cs" />
+    <Compile Include="../UI/LauncherUpdateHandoff.cs" Link="Shared/LauncherUpdateHandoff.cs" />
     <Compile Include="../Updates/UpdateManifest.cs" Link="Updates/UpdateManifest.cs" />
     <Compile Include="../Updates/DeltaPatch.cs" Link="Updates/DeltaPatch.cs" />
     <Compile Include="../UI/RememberedCredentialStore.cs" Link="Shared/RememberedCredentialStore.cs" />

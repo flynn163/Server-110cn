@@ -38,6 +38,7 @@ internal static partial class CommerceIntegrationTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("Salvage assistant owner preview guards rollback and single receipt",SalvageAssistant);
         yield return("Epic book gift credits account fragments with source rollback replay and cold projection",EpicBookGiftStorage);
         yield return("Shared cube warehouse sale captured slot368 TCP partial batch rollback replay and cold restore",SharedCubeSaleTcp);
         yield return("Golden amplification books MySQL old singleton rows consolidate once and restore native template JSON",GoldenBooksMySql);

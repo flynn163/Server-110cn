@@ -13,13 +13,17 @@ using Serve100.Protocol;
 
 namespace Serve100.Tests;
 
-/// <summary>Independent synthetic rows, isolated MySQL and real TCP. No client UI or actual PVF is loaded.</summary>
+/// <summary>Independent synthetic rows, isolated MySQL and real TCP. A targeted 110 resource test uses explicit paths.</summary>
 internal static partial class AssetsTests
 {
     private const uint Template=0x11223344,Quality=0x01234567;
     private static readonly Guid Instance=Guid.Parse("11223344-5566-7788-99aa-bbccddeeff00");
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN wear-bound equipment uses independent trade counter and attach type on C19 and C1421",WearTrade);
+        if(Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is {Length:>0} pvf
+            &&Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") is {Length:>0} profile)
+            yield return("110CN wear-bound equipment matches only the limited Light Weapon bracelet in the actual PVF",()=>WearTradeResource(pvf,profile));
         yield return("Actor refresh skips ordinary bag moves and keeps the authoritative inventory reply",BagMoveProjection);
         yield return("Initial skill battle pass and special asset reads pass only same-owner history candidates",EntryAssetReadCandidates);
         yield return("Assets new moves reuse current owner snapshots while replay and stale reads preserve receipt candidate identity",MoveOwnerSnapshotReads);
@@ -37,6 +41,7 @@ internal static partial class AssetsTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN wear-bound equipment binds old worn gear on removal and persists through MySQL rollback and reload",WearTradeMySql);
         yield return("Assets reused owner snapshots still reject SQL revision instance changes and retired owners",MoveOwnerSnapshotFences);
         yield return("Assets MySQL prepared move disposal and SQL failure preserve revision weapon and opaque bytes",Storage);
         yield return("Assets real TCP weapon appearance refresh unequip equip immediate replay failure and restart project one durable instance",Tcp);
@@ -312,7 +317,12 @@ internal static partial class AssetsTests
             afterMoveAssets=write.ProposedAssets;
         }
         var postCommitRead=await store.ReadAssetsAsync(afterMoveAccount,default);
-        Check.True(ReferenceEquals(afterMoveAssets,postCommitRead),"Committed fast write must be immediately reusable on next read");
+        // The transaction result owns the C19 replay marker. The committed cache
+        // intentionally omits this transient field, as does a cold database read.
+        Check.True(afterMoveAssets.LastMove is not null&&postCommitRead.LastMove is null);
+        Check.True(LocalItemRules.SameAssets(afterMoveAssets,postCommitRead));
+        Check.True(ReferenceEquals(postCommitRead,await store.ReadAssetsAsync(afterMoveAccount,default)),
+            "The normalized committed snapshot must be reused on the next read");
         var coldStore=new MySqlStateStore(lease,fastRuntimePath:false);
         Check.True(LocalItemRules.SameAssets(afterMoveAssets,await coldStore.ReadAssetsAsync(afterMoveAccount,default)),
             "Fast write persisted bytes must match strict cold read");

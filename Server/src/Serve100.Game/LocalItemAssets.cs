@@ -262,7 +262,7 @@ public static class LocalItemRules
         0=>!item.Template.GuardianGem&&(LocalSharedMaterialRules.IsShared(item)?item.Template.Kind==LocalItemKind.Stackable:LocalItemQuickSlots.InventorySlot(item.Template,item.Slot)),
         2=>item.Slot<assets.PersonalCargoCapacity,
         ExtendedPersonalCargoLocation=>item.Slot<assets.ExtendedPersonalCargoCapacity,
-        12=>item.Slot<assets.AccountCargoCapacity,
+        12=>item.Slot<assets.AccountCargoCapacity&&item.Attributes.TradeState is not {BoundByWear:true},
         3=>WearSlot(item),
         LocalMedalInventory.Location=>LocalMedalInventory.Slot(item.Template,item.Slot),
         _=>false

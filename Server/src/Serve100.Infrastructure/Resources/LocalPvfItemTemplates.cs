@@ -28,6 +28,7 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
     private readonly LocalFatigueItemResources _fatigueItems=new();
     private volatile Dictionary<uint,LocalItemTemplate> _templates=[];
     private ImmutableDictionary<uint,string> _mythologyResources=ImmutableDictionary<uint,string>.Empty;
+    private ImmutableDictionary<uint,string> _bindOnWear=ImmutableDictionary<uint,string>.Empty;
     private ImmutableDictionary<uint,LocalInventoryDiscardDefinition> _discard=ImmutableDictionary<uint,LocalInventoryDiscardDefinition>.Empty;
     public LocalTeleportCatalog Teleports {get;}
     public LocalPvfItemTemplates(PvfResourceProvider resources)
@@ -129,7 +130,7 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
             if(isClient110&&prepared.UsableJobs!=ushort.MaxValue
                 &&CommerceResourceTexts.Block(row.Definition,"usable job").Contains("[archer]",StringComparison.OrdinalIgnoreCase))
                 prepared=prepared with {ArcherPermitted=true};
-            RememberMythology(prepared,row.Definition);
+            RememberEquipmentRules(prepared,row.Definition);
             (next??=new Dictionary<uint,LocalItemTemplate>(_templates))[row.Id]=prepared;
             if(row.Equipment&&row.Definition.Contains("[random option]",StringComparison.OrdinalIgnoreCase))
                 _magicSeal.Prepare(row.Id,row.Definition,Hash());
@@ -186,10 +187,20 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
         return prepared is {Kind:LocalItemKind.Stackable,FirstBagSlot:65,LastBagSlot:120}
             &&prepared.ResourceHash==saved.ResourceHash;
     }
-    private void RememberMythology(LocalItemTemplate template,string definition)
+    public bool BindsOnWear(LocalItemTemplate saved)=>saved.Kind is LocalItemKind.Weapon or LocalItemKind.Equipment
+        &&_bindOnWear.TryGetValue(saved.TemplateId,out var hash)&&hash==saved.ResourceHash;
+    internal static bool HasWearLimit110(string definition)
+        =>definition.Contains("[account equipped not trade]",StringComparison.Ordinal)
+            &&CommerceResourceTexts.Section(definition,"attach type").Trim().Length==0
+            &&Regex.IsMatch(CommerceResourceTexts.Section(definition,"trade limit").Trim(),
+                @"^1\s+`\[account equipped not trade\]`$",RegexOptions.CultureInvariant);
+    private void RememberEquipmentRules(LocalItemTemplate template,string definition)
     {
         if(template.Kind==LocalItemKind.Equipment&&CommerceResourceTexts.Section(definition,"rarity").Trim()=="7")
             _mythologyResources=_mythologyResources.SetItem(template.TemplateId,template.ResourceHash);
+        if(_resources.BudgetPolicy.IsClient110&&template.Kind is LocalItemKind.Weapon or LocalItemKind.Equipment
+            &&HasWearLimit110(definition))
+            _bindOnWear=_bindOnWear.SetItem(template.TemplateId,template.ResourceHash);
     }
     public LocalInventoryDiscardDefinition? GetDiscard(uint template)
     {
@@ -271,7 +282,7 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
     private void PrepareDiscard(LocalItemTemplate template)
     {
         string path=_resources.Resolve(template.Kind==LocalItemKind.Stackable?"stackable":"equipment",template.TemplateId);
-        string definition=_resources.Text(path);RememberMythology(template,definition);
+        string definition=_resources.Text(path);RememberEquipmentRules(template,definition);
         if(LocalPvfInventoryDiscard.Parse(template,definition,_resources.BudgetPolicy.IsClient110) is {} discard)
             _discard=_discard.SetItem(template.TemplateId,discard);
     }

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using Serve100.Game;
+using Serve100.Infrastructure.Resources;
 using static Serve100.Tests.LocalGmGameTests;
 
 namespace Serve100.Tests;
@@ -29,6 +30,9 @@ internal static class LocalAncientHeroLuckyBoxTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("Danjin batch exact debit stale preview capacity and immutable proof",Batch);
+        if(!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PRIVATE110_PVF")))
+            yield return("Danjin batch real 110 PVF sources rewards names and limits",RealBatch);
         yield return("Lucky-box ten-open grade floor doubles only selected ordinary result with sequential gauge",Ten);
         yield return("Lucky-box frozen proof rejects changed rewards gauge source quantities and unrelated state",Proof);
         yield return("Danjin lucky-box activates contracts without temporary bag slots",DanjinContractsAtCapacity);
@@ -55,6 +59,86 @@ internal static class LocalAncientHeroLuckyBoxTests
             LimitedRewards=[new(Template(DanjinPrizeId),1,100000,0)]
         };
         return new DanjinCatalog(definition);
+    }
+
+    private static LocalAncientHeroLuckyBoxOpenCommand BatchCommand(LocalAssetsSnapshot assets,int count)
+    {
+        var row=assets.Items[0];
+        return new(0,0,row.Slot,row.Template.TemplateId,0)
+        {
+            Batch=new(Guid.NewGuid(),count,assets.Owner,assets.Epoch,assets.CharacterId,
+                assets.Revision,assets.AccountRevision,row.InstanceId,row.Count)
+        };
+    }
+
+    private static Task Batch()
+    {
+        var (account,assets)=PlanningInputs();
+        var now=DateTimeOffset.UtcNow;
+        var towns=new Towns();
+        var definition=DanjinContractCatalog().FindLuckyBox(Definition.Source.TemplateId)! with {Source=Template(490711263)};
+        var catalog=new DanjinCatalog(definition);
+        var jar=assets.Items.Single() with {Template=definition.Source,Count=1000};
+        var before=assets with {Items=[jar]};
+        var cmd=BatchCommand(before,1000);
+        var plan=LocalAncientHeroLuckyBoxRules.Plan(account,before,cmd,catalog,towns,now,_=>0);
+        Check.Equal(1000,plan.Results.Length);
+        Check.Equal(1000u,plan.Debits.Single().Count);
+        Check.Equal(0u,Count(plan.Assets,490711263));
+        Check.Equal(1000u,Count(plan.Assets,DanjinPrizeId));
+        Check.Equal(1000,plan.ContractGrant!.Contracts);
+        Check.Throws<InvalidDataException>(()=>LocalAncientHeroLuckyBoxRules.ValidatePlan(account,before,
+            plan with {Request=cmd with {Batch=cmd.Batch! with {Count=999}}},towns));
+        var batch=cmd.Batch!;
+        foreach(var invalid in new[]{batch with {Count=1001},batch with {Count=0},batch with {Count=-1},
+            batch with {Owner=Guid.NewGuid()},batch with {Epoch=2},batch with {Character=2},batch with {Revision=55},
+            batch with {AccountRevision=55},batch with {Instance=Guid.NewGuid()},batch with {Available=3},batch with {Operation=Guid.Empty}})
+            Check.Throws<InvalidDataException>(()=>LocalAncientHeroLuckyBoxRules.Plan(account,before,
+                cmd with {Batch=invalid},catalog,towns,now,_=>throw new InvalidOperationException("Must reject before drawing")));
+        Check.Throws<InvalidDataException>(()=>LocalAncientHeroLuckyBoxRules.Plan(account,assets,
+            BatchCommand(assets,2),new Catalog(),towns,now,_=>0));
+        var filler=Enumerable.Range(4,5).Concat(Enumerable.Range(65,32))
+            .Select(slot=>new LocalItemAsset(Guid.NewGuid(),Template((uint)(50000+slot)),1,0,(ushort)slot,
+                new(0,0),new byte[119].ToImmutableArray(),[]));
+        var full=before with {Items=before.Items.AddRange(filler)};
+        Check.Throws<InvalidDataException>(()=>LocalAncientHeroLuckyBoxRules.Plan(account,full,BatchCommand(full,50),catalog,towns,now,_=>0));
+        Check.Equal(1000u,Count(full,490711263));
+        return Task.CompletedTask;
+    }
+
+    private static Task RealBatch()
+    {
+        var fixedExpiry=LocalFixedExpirationPolicy.DisableFixedExpirations;
+        var allExpiry=LocalFixedExpirationPolicy.DisableAllItemExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=true;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=true;
+            using var pvf=new PvfResourceProvider(Environment.GetEnvironmentVariable("PRIVATE110_PVF")!,
+                Path.GetFullPath("Server/Data/Client110Profile.json"),budgetPolicy:ResourceBudgetPolicy.Client110);
+            var catalog=new LocalPvfAncientHeroLuckyBoxCatalog(pvf);
+            Check.Equal(2,catalog.Prepare([490711263,490712403]));
+            var (account,assets)=PlanningInputs();
+            foreach(uint id in new uint[]{490711263,490712403})
+            {
+                var definition=catalog.FindLuckyBox(id)!;
+                Check.True(definition.IsClient110DanjinJar && definition.RewardNames[id].Contains("土罐"));
+                var jar=assets.Items.Single() with {Template=definition.Source,Count=1000,Slot=65};
+                var before=assets with {Items=[jar]};
+                var random=new Random(42);
+                var plan=LocalAncientHeroLuckyBoxRules.Plan(account,before,BatchCommand(before,1000),catalog,new Towns(),DateTimeOffset.UtcNow,random.NextInt64);
+                Check.Equal(1000u,plan.Debits.Single().Count);
+                Check.Equal(1000,plan.Results.Length);
+                Check.True(plan.Results.All(r=>r.Count>0 && r.LimitedCount>0 && definition.RewardNames.ContainsKey(r.TemplateId)
+                    && definition.RewardNames.ContainsKey(r.LimitedTemplateId)));
+            }
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=fixedExpiry;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=allExpiry;
+        }
+        return Task.CompletedTask;
     }
 
     private static Task DanjinInsufficientSource()

@@ -15,6 +15,7 @@ public sealed record LocalAncientHeroLuckyBoxDefinition(LocalItemTemplate Source
     ImmutableDictionary<byte,uint> TreasureGaugeIncrements,uint TreasureGaugeMaximum,uint MultiOpenMultiplier,
     ImmutableArray<LocalLuckyBoxReward> LimitedRewards)
 {
+    public ImmutableDictionary<uint,string> RewardNames { get; init; } = ImmutableDictionary<uint,string>.Empty;
     public bool AllowTown { get; init; }
     public bool IsClient110DanjinJar { get; init; }
 }

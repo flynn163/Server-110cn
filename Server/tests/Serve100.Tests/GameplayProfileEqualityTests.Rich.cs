@@ -36,6 +36,12 @@ internal static partial class GameplayProfileEqualityTests
             cold with {Mailbox=cold.Mailbox with {Mails=[mail with {Attachments=[new(1,asset with
                 {Attributes=asset.Attributes with {Mythology=new(hash,4,1,2,3,4)}})]}]}}};
         foreach(var candidate in variants)Check.Equal(Oracle(left,candidate),LocalItemRules.SameProfile(left,candidate));
+        // Frozen templates distinguish an omitted flag from explicit false in JSON.
+        var explicitFalse=cold with {Mailbox=cold.Mailbox with {Mails=[mail with {Attachments=[new(1,asset with
+            {Template=template with {AccountMaterialInventory=false}})]}]}};
+        Check.False(Oracle(left,explicitFalse));
+        Check.False(LocalItemRules.SameProfile(left,explicitFalse));
+        Check.True(LocalItemRules.SameProfile(explicitFalse,Clone(explicitFalse)));
         var defaultCoreLeft=left with {SpecialAssets=new(special.SetItem(0,special[0] with {Core153=default}))};
         var defaultCoreRight=cold with {SpecialAssets=new(special.SetItem(0,special[0] with {Core153=default}))};
         Check.Equal(Oracle(defaultCoreLeft,defaultCoreRight),LocalItemRules.SameProfile(defaultCoreLeft,defaultCoreRight));

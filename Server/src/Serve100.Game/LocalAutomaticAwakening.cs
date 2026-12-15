@@ -85,6 +85,23 @@ public static class LocalAutomaticAwakeningRules
         // an existing duel page does not receive its +5 learning allowance.
         var profile=LocalSkillMasterRules.Expire(account,original,catalog,now);
         bool master=LocalPremiumRules.Remaining(account.Premium,LocalPremiumRules.SkillMaster,now)>0;
+        // 旧版全任务券可能先完成三觉，漏掉卷轴任务及其级联折扣。只修复有用券记录且整条三觉链已完成的存档。
+        var quests=profile.Quests;
+        if(character.Level>=110&&profile.Progression.GrowType>>4==3
+            &&profile.QuestTicketCooldowns.ContainsKey(10319239)
+            &&quests.Cleared.GetValueOrDefault((ushort)6413)==0
+            &&quests.Cleared.GetValueOrDefault((ushort)12313)==0
+            &&!quests.Active.ContainsKey(6413)&&!quests.Active.ContainsKey(12313)
+            &&new ushort[]{12301,6420,6421,6422,6423}.All(id=>quests.Cleared.GetValueOrDefault(id)>0))
+        {
+            // 按本职业技能资源退还实际支付的折扣差额，不重发卷轴或其他实物奖励。
+            var effects=profile.Skills.Concat(profile.SkillStyles?.Other.Skills??[])
+                .Concat(profile.DuelSkills?.Skills??[]).Select(s=>s.Id).Distinct()
+                .Where(id=>catalog.Get(character.Job,id) is {OrdinarySp:true,QuestDiscount.QuestId:6413})
+                .Select(id=>new LocalSkillQuestEffect(character.Job,id,true,false)).ToImmutableArray();
+            var repaired=profile with {Quests=quests with {Cleared=quests.Cleared.SetItem(12313,1).SetItem(6413,1)}};
+            profile=LocalSkillsRules.ApplyQuestEffects(character.Job,character.Level,profile,repaired,effects,catalog,master);
+        }
         var current=RestorePage(character.Job,character.Level,profile,catalog,master);
         if(profile.SkillStyles is {} styles)
         {

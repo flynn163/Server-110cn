@@ -75,7 +75,7 @@
                 <TextBlock Text="账号登录" FontSize="20" Foreground="#DDD9D2" HorizontalAlignment="Center" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,26">
                     <Ellipse x:Name="ServerDot" Width="6" Height="6" Fill="#A19B8E" VerticalAlignment="Center" Margin="0,0,8,0" />
-                    <TextBlock x:Name="ServerText" Text="8.148.64.95:7443" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" MaxWidth="216" />
+                    <TextBlock x:Name="ServerText" FontSize="12" Foreground="{StaticResource MutedBrush}" TextTrimming="CharacterEllipsis" MaxWidth="216" />
                 </StackPanel>
                 <Label Content="账号（3~32位字母/数字/下划线）" Target="{Binding ElementName=AccountInput}" Padding="0,0,0,7" Foreground="#BFC0CD" FontSize="12.5" />
                 <TextBox x:Name="AccountInput" MaxLength="32" AutomationProperties.Name="账号" TextChanged="AccountInput_TextChanged" KeyDown="Input_KeyDown" />
@@ -112,7 +112,9 @@
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="110CN 云服公告" FontSize="21" Foreground="#D5C7A7" />
+                <Button Grid.Row="0" x:Name="JarButton" Content="冒险助手" Style="{StaticResource QuietButton}"
+                        HorizontalAlignment="Right" Click="JarButton_Click" ToolTip="在游戏中按 ~ 呼出助手，可批量开罐或分解背包装备" />
+                <TextBlock Grid.Row="0" HorizontalAlignment="Left" Text="110CN 云服公告" FontSize="21" Foreground="#D5C7A7" />
                 <Grid Grid.Row="1" Margin="0,16,0,18" Height="5">
                     <Rectangle Height="1" Fill="#777184" VerticalAlignment="Center" />
                     <Rectangle Width="5" Height="5" Fill="#B0A38C" HorizontalAlignment="Left" RenderTransformOrigin="0.5,0.5">
@@ -163,7 +165,8 @@
 
                 <StackPanel Grid.Row="4" Orientation="Horizontal">
                     <CheckBox x:Name="AutoUpdateCheck" Content="自动检查更新" FontSize="12" IsChecked="True" Margin="0,0,14,0" />
-                    <CheckBox x:Name="CloseAfterLaunchCheck" Content="进入后关闭登录器" FontSize="12" />
+                    <CheckBox x:Name="CloseAfterLaunchCheck" Content="启动后关闭" FontSize="12" Margin="0,0,14,0" />
+                    <CheckBox x:Name="ShowDpsCheck" Content="DPS 统计" FontSize="12" ToolTip="窗口模式下按击杀更新队伍伤害，关闭登录器后仍显示" />
                 </StackPanel>
             </Grid>
 

@@ -40,7 +40,7 @@ public sealed record LocalPotionNativeApcSummon(uint ActorCode,byte Level,uint D
 public enum LocalPotionNativeStat : byte
 {AllActiveStatusResistance=1,PhysicalAttack,MagicalAttack,HpMaximum,MpMaximum,MoveSpeed,CastSpeed,AttackSpeed,
     PhysicalDefense,MagicalDefense,PhysicalCriticalHit,MagicalCriticalHit}
-public readonly record struct LocalPotionNativeStatChange(LocalPotionNativeStat Stat,int Amount);
+public readonly record struct LocalPotionNativeStatChange(LocalPotionNativeStat Stat,int Amount,bool Percent=false);
 public sealed record LocalPotionNativeSelfStatChanges(uint DurationMilliseconds,ImmutableArray<LocalPotionNativeStatChange> Changes)
 {
     // Catalog preparation can encounter an identical resource through several
@@ -70,6 +70,7 @@ public sealed record LocalPotionDefinition(uint TemplateId,string ResourceHash,b
     public bool NativeDelilahSummon {get;init;}
     public LocalAlchemistPotionEffect? AlchemistEffect {get;init;}
     public ImmutableHashSet<uint> Dungeons { get; init; }=ImmutableHashSet<uint>.Empty;
+    public ImmutableHashSet<uint> ExcludedDungeons { get; init; }=ImmutableHashSet<uint>.Empty;
     public byte? WeeklyDeletionDay { get; init; }
     public LocalPotionNativeSelfStats? NativeSelfStats { get; init; }
     public int WatcherGaugeAward {get;init;}
@@ -81,6 +82,8 @@ public sealed record LocalPotionDefinition(uint TemplateId,string ResourceHash,b
     public byte WisdomEntries {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool Client110ClientEffect {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Client110QuickSlotRoar {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool Client110TownOnly {get;init;}
     // Waste-5 element flasks. The client applies the weapon element after ACK44.
@@ -224,6 +227,7 @@ public sealed record LocalPotionOutcome(LocalPotionStatus Result,LocalAccountSna
 {
     public string Status=>Result.ToString();
     public bool PetFed {get;init;}
+    public bool PreservedQuickSlotRoar {get;init;}
     public LocalDungeonState? SummonRun {get;init;}
     public LocalDungeonOwlSummonState? OwlSummon {get;init;}
     public bool WatcherGaugeChanged {get;init;}
@@ -283,6 +287,9 @@ public static class LocalPotionRules
         LocalPotionDefinition definition,long now,LocalDungeonState? run=null,LocalChannelTownScene? townScene=null,ILocalTownRoutes? towns=null)
     {
         var character=account.Selected??throw new InvalidDataException("Potion requires a selected character");
+        if(!definition.ExcludedDungeons.IsEmpty&&run is {Phase:not LocalDungeonPhase.Idle}
+            &&(run.Definition is null||definition.ExcludedDungeons.Contains(run.Definition.Id)))
+            throw new InvalidDataException("Potion is excluded from this dungeon");
         LocalAlchemistPotionRules.Validate(definition);
         LocalDungeonMerchantSummons.Validate(definition);
         LocalDungeonOwlSummons.Validate(definition);
@@ -407,8 +414,7 @@ public static class LocalPotionRules
             ||character.Level<definition.MinimumLevel||character.Level>definition.MaximumLevel
             ||!LocalItemRules.PermitsJob(definition.UsableJobs,character.Job)||!character.Gameplay.Initialized||character.Gameplay.Progression.Hp==0)
             throw new InvalidDataException("Potion identity, level, job or life state is not qualified");
-        var source=LocalItemRules.All(before).SingleOrDefault(i=>i.Location==0&&i.Slot==use.Slot)
-            ??throw new InvalidDataException("Potion source slot is empty");
+        var source=LocalConsumableUse.Source(before,0,use.Slot,"Potion source slot is empty");
         if(definition.WeeklyDeletionDay is {} day&&(day>6||!source.Template.PvfGiftItem
             ||source.Template.WeeklyDeletionDay!=day||source.Attributes.ExpiresAt is null))
             throw new InvalidDataException("Potion source has no frozen resource deletion deadline");
@@ -419,12 +425,12 @@ public static class LocalPotionRules
             throw new InvalidDataException("Native Oculus stat potion source has a different acquisition policy");
         long? sourceExpiry=LocalFixedExpirationPolicy.EffectiveExpiry(source);
         long? resourceExpiry=LocalFixedExpirationPolicy.EffectiveResourceExpiration(source.Template);
-        if(source.Template.TemplateId!=use.TemplateId||source.Template.Kind!=LocalItemKind.Stackable
-            ||source.Template.ResourceHash!=definition.ResourceHash||source.InstanceId==Guid.Empty||source.Count==0
+        if(source.Template.TemplateId!=use.TemplateId||!LocalConsumableUse.UsableOrdinaryStack(source)
+            ||source.Template.ResourceHash!=definition.ResourceHash
             ||!LocalItemQuickSlots.OpenInventory(source,before)||source.Template.FirstBagSlot!=65
-            ||source.Attributes.Locked||sourceExpiry is {} expiry&&expiry<=now/1000
+            ||sourceExpiry is {} expiry&&expiry<=now/1000
             ||resourceExpiry is {} end&&end<=now/1000
-            ||!source.Detail.IsEmpty||!LocalItemRules.OrdinaryNew(source))
+            ||!source.Detail.IsEmpty)
             throw new InvalidDataException("Potion source, resource identity, expiry, lock or core is not qualified");
         if(watcher&&(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.AcquisitionTemplate!)
             ||source.Template.StackLimit!=1000||source.Template.LastBagSlot!=120||source.Template.MinimumLevel!=1
@@ -450,8 +456,7 @@ public static class LocalPotionRules
                 throw new InvalidDataException("Storm's Wrath extra entry ticket differs from its frozen acquisition resource");
             var nowOffset=DateTimeOffset.FromUnixTimeMilliseconds(now);
             long week=LocalOculusEntryRules.Periods(nowOffset).Week;
-            var inventory=LocalAssetMutations.PlanChange(account,before,[new(source.InstanceId,1,source)],[],new(),
-                nextCharacter:character,debitTime:nowOffset);
+            var inventory=LocalConsumableUse.Plan(account,before,source,character,debitTime:nowOffset);
             inventory=LocalStormWrathWeeklyRules.AttachReset(inventory,week,source.Template.TemplateId,source.InstanceId);
             return new(character,inventory);
         }
@@ -464,8 +469,7 @@ public static class LocalPotionRules
             int gauge=Math.Min(LocalArbitratorGaugeRules.Maximum,
                 LocalArbitratorGaugeRules.Read(character.Gameplay)+definition.ArbitratorGaugeAward);
             var charged=character with {Gameplay=character.Gameplay with {ArbitratorGauge=gauge}};
-            var inventory=LocalAssetMutations.PlanChange(account,before,[new(source.InstanceId,1,source)],[],new(),
-                nextCharacter:charged,debitTime:DateTimeOffset.FromUnixTimeMilliseconds(now));
+            var inventory=LocalConsumableUse.Plan(account,before,source,charged,debitTime:DateTimeOffset.FromUnixTimeMilliseconds(now));
             return new(charged,inventory);
         }
         string key=definition.CooldownGroup is {} group?$"group:{group}":$"item:{definition.TemplateId}";
@@ -492,9 +496,7 @@ public static class LocalPotionRules
         // This is an inventory decrement, not a one-time reward. Quantity and
         // cooldown are the durable facts; do not grow a permanent reward ledger
         // on every potion use or pretend the native reference is a business ID.
-        var assets=LocalAssetsRules.PlanChange(account,before,
-            definition.PreserveStack?[]:[new(source.InstanceId,1,source)],
-            [],new(),nextCharacter:next);
+        var assets=LocalConsumableUse.Plan(account,before,source,next,preserveStack:definition.PreserveStack);
         return new(next,assets);
     }
     private static bool ValidNativeSelfStats(LocalPotionNativeSelfStatChanges effect)=>effect.DurationMilliseconds is >0 and <=int.MaxValue
@@ -619,13 +621,13 @@ public sealed class LocalPotionExecutor(ILocalAssetsStore store,ILocalPotionCata
         }
         try
         {
-            assets=await store.ReadAssetsAsync(account,assets?.BelongsTo(account)==true?assets:null,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(assets,account);
+            assets=await LocalConsumableUse.ReadAsync(store,account,assets,token);
             if(use.NativeRequestIsNew==false)
                 return Reject(use.List==0&&(LocalItemQuickSlots.Slot(use.Slot)||use.Slot>=65&&use.Slot<=96+assets.BagExpansion)
                     ?LocalPotionStatus.Replay:LocalPotionStatus.Rejected,"Old native potion request");
             string scene=LocalPotionRules.Scene(account,run)+":"+townScene?.TownIdentity;
-            if(context.Snapshot.Get<LocalPotionReplay>() is {} replay&&replay.Scene==scene&&replay.Request==use
-                &&replay.Revision==assets.Revision&&replay.AccountRevision==assets.AccountRevision)
+            if(context.Snapshot.Get<LocalPotionReplay>() is {} replay&&replay.Request==use
+                &&LocalConsumableUse.MatchesReplay(assets,scene,replay.Scene,replay.Revision,replay.AccountRevision))
                 return Reject(LocalPotionStatus.Replay,"Already applied; do not execute the native potion callback twice");
             var definition=catalog.GetPotion(use.TemplateId)??throw new InvalidDataException("Potion resource is unavailable or requires unsupported effects");
             if(definition.AlchemistEffect is {Kind:LocalAlchemistPotionKind.SacredBlessing}&&run is not null
@@ -661,18 +663,17 @@ public sealed class LocalPotionExecutor(ILocalAssetsStore store,ILocalPotionCata
                     plan=plan with {Character=progressed};
                 }
             }
-            var write=townScene is null?await store.PrepareGameplayChangeAsync(account,assets,plan.Character,plan.Assets,token)
-                :await store.PrepareTownSceneGameplayChangeAsync(account,assets,plan.Character,plan.Assets,townScene,token);
-            try
-            {
-                LocalPreparedGameplayProof.Validate(write,account,assets,plan.Character,plan.Assets);
-                var next=write.ProposedAccount;var items=write.ProposedAssets;
-                var saved=new LocalPotionReplay(scene,use,items.Revision,items.AccountRevision);
-                var success=new CommandEffect("LocalPotion",new LocalPotionOutcome(LocalPotionStatus.Used,next,items,Apply:true,Replay:saved)
-                    {SummonRun=summonRun,OwlSummon=owlSummon,WatcherGaugeChanged=definition.WatcherGaugeAward!=0,QuestProgressChanged=questProgress});
-                return new("LocalPotion",Prepared:new LocalDungeonPreparedEffect(write,success,Reject(LocalPotionStatus.PersistenceFailure,"Commit rolled back")));
-            }
-            catch{write.Dispose();throw;}
+            return await LocalConsumableUse.PrepareAsync(store,account,assets,plan.Character,plan.Assets,townScene,
+                (next,items)=>new LocalPotionOutcome(LocalPotionStatus.Used,next,items,
+                    Apply:true,Replay:new(scene,use,items.Revision,items.AccountRevision))
+                    {
+                        SummonRun=summonRun,OwlSummon=owlSummon,WatcherGaugeChanged=definition.WatcherGaugeAward!=0,
+                        QuestProgressChanged=questProgress,
+                        PreservedQuickSlotRoar=definition is {Client110QuickSlotRoar:true,Client110ClientEffect:true,PreserveStack:true}
+                            &&use is {List:0,Action507:null}&&LocalItemQuickSlots.Slot(use.Slot)
+                            &&run is {Phase:LocalDungeonPhase.Ready}&&run.Current(account)&&!unlimitedSettling
+                    },
+                Reject(LocalPotionStatus.PersistenceFailure,"Commit rolled back"),token);
         }
         catch(LocalEntryLeaseException){return Reject(LocalPotionStatus.LeaseLost);}
         catch(LocalEntryPersistenceException ex){return Reject(LocalPotionStatus.PersistenceFailure,ex.Phase);}

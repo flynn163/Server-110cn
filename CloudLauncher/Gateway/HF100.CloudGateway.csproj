@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
+    <DefaultItemExcludes>$(DefaultItemExcludes);publish/**</DefaultItemExcludes>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -8,10 +9,14 @@
     <PublishReadyToRun Condition="'$(PublishReadyToRun)' == '' and '$(Configuration)' == 'Release' and '$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Server/src/Serve100.Host/DanjinContracts.cs" Link="DanjinContracts.cs" />
+    <Compile Include="../../Server/src/Serve100.Host/DanjinMailbox.cs" Link="DanjinMailbox.cs" />
     <Compile Include="../Updates/CloudDirectPorts.cs" Link="CloudDirectPorts.cs" />
     <Compile Include="../Updates/UpdateManifest.cs" Link="Updates/UpdateManifest.cs" />
     <Compile Include="../Updates/LauncherUpdateManifest.cs" Link="Updates/LauncherUpdateManifest.cs" />
+    <ProjectReference Include="../../Server/src/Serve100.Host/Serve100.Host.csproj" Aliases="gmhost" />
     <ProjectReference Include="../../Server/src/Serve100.Infrastructure/Serve100.Infrastructure.csproj" />
+    <Compile Include="../../Server/src/Serve100.Host/DamageFeed.cs" Link="DamageFeed.cs" />
     <Compile Include="../../Server/src/Serve100.Host/CloudTunnelTicket.cs" Link="CloudTunnelTicket.cs" />
     <Compile Include="../../Server/src/Serve100.Host/CloudDirectTicket.cs" Link="CloudDirectTicket.cs" />
     <Compile Include="../../Server/src/Serve100.Host/Client110NativeTicket.cs" Link="Client110NativeTicket.cs" />

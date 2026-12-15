@@ -7,6 +7,7 @@ namespace Serve100.Tests;
 
 internal static partial class MySqlLocalAssetsTests
 {
+    internal const string SnapshotCommandsCase="MySQL gameplay snapshot batching preserves complete rollback and reduces projection commands";
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
         yield return ("MySQL C2152 Bakal weapon effect rollback and cold read", Client110ItemsAndGrowthTests.WeaponEffectRegistrationMySql);
@@ -16,7 +17,7 @@ internal static partial class MySqlLocalAssetsTests
         yield return ("MySQL gold pickup retains worn jade weight rules for the following material pickup", PickupAfterGoldWithJade);
         yield return ("MySQL single-character gameplay reads only selected profile and worn rows before and after mutation", SelectedCharacterSnapshot);
         yield return ("MySQL selected character rejects mismatched worn weapon and equipment owners before reads and writes", WornOwnership);
-        yield return ("MySQL gameplay snapshot batching preserves complete rollback and reduces projection commands", SnapshotCommands);
+        yield return (SnapshotCommandsCase, SnapshotCommands);
         yield return ("MySQL global identity reads bound warm foreign profile allocations and detect changed SQL bytes", GlobalProfileCost);
         yield return ("MySQL assets, receipt, wallets and UID rollback together and a stale writer cannot replay them", AtomicGrant);
         yield return ("MySQL bounded asset batches preserve mixed-case keys slot cycles and rollback after a later row fails", BatchedRows);

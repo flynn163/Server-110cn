@@ -336,6 +336,12 @@ internal static class Client110GoldAndStormDropsTests
         var dungeons = new LocalDungeonCatalog(provider, quests);
         var items = new LocalPvfItemTemplates(provider);
         var epicCatalog = LocalClient110EpicDropCatalog.Prepare(provider, items);
+        var definitions = dungeons.PreparedDefinitions();
+        var ordinary = definitions.First(d => d.Id == 104 && d.QuestConnections.IsEmpty);
+        var entry = MakeRun(ordinary.Id, ordinary.Difficulty, ordinary.Start) with { Gate = 19, Definition = ordinary };
+        Check.True(LocalDungeonCombatExecutor.CanBatchDeaths(entry), "Grandine ordinary solo combat should batch buffered deaths");
+        var whiteLand = definitions.First(d => d.Id == 100002950 && d.QuestConnections.IsEmpty);
+        Check.True(LocalDungeonCombatExecutor.CanBatchDeaths(entry with { Gate = 324, Definition = whiteLand, Room = whiteLand.Start }));
 
         Check.Equal(27, epicCatalog.StormCastleRareArtifactCount);
         Check.Equal(12, epicCatalog.StormCastleUniqueArtifactCount);

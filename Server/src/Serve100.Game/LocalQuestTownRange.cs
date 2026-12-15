@@ -33,16 +33,19 @@ public static class LocalQuestTownRange
     }
 
     /// <summary>Freeze only matching active objectives; unrelated missing or old resource definitions do not block motion.</summary>
-    public static ImmutableArray<LocalQuestDefinition> Eligible(LocalCharacter c, ILocalQuestCatalog catalog)
+    public static ImmutableArray<LocalQuestDefinition> Eligible(LocalCharacter c, ILocalQuestCatalog catalog, bool pendingOnly = false)
     {
         ArgumentNullException.ThrowIfNull(c);
         ArgumentNullException.ThrowIfNull(catalog);
         var active = c.Gameplay.Quests.Active;
         if (active.Count > MaximumActive) return [];
-        var eligible = ImmutableArray.CreateBuilder<LocalQuestDefinition>();
-        foreach (var (id, objective) in active.OrderBy(pair => pair.Key))
-            if (catalog.Get(id) is { } definition && definition.Id == id && Matches(objective, definition))
-                eligible.Add(definition);
+        ImmutableArray<LocalQuestDefinition>.Builder? eligible = null;
+        foreach (var (id, objective) in active)
+            if (catalog.Get(id) is { } definition && definition.Id == id && Matches(objective, definition)
+                && (!pendingOnly || !HasArrival(objective, definition)))
+                (eligible ??= ImmutableArray.CreateBuilder<LocalQuestDefinition>()).Add(definition);
+        if (eligible is null) return [];
+        eligible.Sort(static (first, second) => first.Id.CompareTo(second.Id));
         return eligible.ToImmutable();
     }
 

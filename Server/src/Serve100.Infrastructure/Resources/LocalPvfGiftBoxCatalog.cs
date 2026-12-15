@@ -94,6 +94,7 @@ public sealed class LocalPvfGiftBoxCatalog
     }
     private int PrepareCore(IEnumerable<uint> roots,uint? specialRoot=null)
     {
+        int maximumSpecialVariants=_resources.BudgetPolicy.MaxGiftSpecialVariants;
         var definitions=_definitions.ToBuilder();var templates=_templates.ToBuilder();var unavailable=_unavailable.ToBuilder();
         var attachTypes=_attachTypes.ToBuilder();
         var specialProducts=_specialProducts.ToBuilder();
@@ -106,7 +107,7 @@ public sealed class LocalPvfGiftBoxCatalog
         {
             if(prepared.Contains(id))return;
             // Ordinary and special acquisitions each have their own bounded catalog.
-            if(prepared.Count>=2*MaximumTemplates)throw new InvalidDataException("Gift dependency preparation exceeds the combined template budget");
+            if(prepared.Count>=MaximumTemplates+maximumSpecialVariants)throw new InvalidDataException("Gift dependency preparation exceeds the combined template budget");
             prepared.Add(id);active.Add(id);
             try
             {
@@ -292,7 +293,7 @@ public sealed class LocalPvfGiftBoxCatalog
             Visit(target);var key=new SpecialKey(target,model,period);
             if(specialProducts.TryGetValue(key,out var cached))
                 return new(target,count,null){SpecialProduct=cached,AttachType=cached.AttachType};
-            if(specialProducts.Count>=MaximumTemplates)throw new InvalidDataException("Gift special product preparation exceeds its variant budget");
+            if(specialProducts.Count>=maximumSpecialVariants)throw new InvalidDataException("Gift special product preparation exceeds its variant budget");
             string? path=_resources.TryResolve("equipment",target)??_resources.TryResolve("stackable",target);
             if(path is null)return new(target,count,null,"Gift special reward is absent from the resource indices");
             string text=_resources.Text(path);
@@ -323,7 +324,7 @@ public sealed class LocalPvfGiftBoxCatalog
         }
         foreach(uint id in roots.Distinct())Visit(id);
         if(specialRoot is {} direct)ResolveSpecial(direct,1,0,0);
-        if(specialProducts.Count>MaximumTemplates)throw new InvalidDataException("Gift special product preparation exceeds its variant budget");
+        if(specialProducts.Count>maximumSpecialVariants)throw new InvalidDataException("Gift special product preparation exceeds its variant budget");
         if(prepared.Count>MaximumTemplates)
         {
             // Runes and talismans are first probed as ordinary templates, then resolved by their special-item factory.

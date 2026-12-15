@@ -291,6 +291,7 @@ public static class LocalAssetsModule
                 Inherited=row.Attributes.Inherited,EpicExchangeInstance=row.Attributes.EpicExchangeInstance,
                 DisjointRestricted=row.Attributes.DisjointRestricted,BanTransportStone=row.Attributes.BanTransportStone,
                 CompletedTrades=row.Attributes.TradeState?.Completed??0,
+                BoundByWear=row.Attributes.TradeState?.BoundByWear==true,
                 Client110Extension=ResolveClient110Extension(row)};
     }
     // Use for actions whose only ordinary bag change is the requested stack.

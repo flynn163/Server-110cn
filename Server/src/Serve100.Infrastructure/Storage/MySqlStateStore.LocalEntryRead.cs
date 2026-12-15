@@ -188,9 +188,9 @@ internal sealed partial class MySqlStateStore
                     COALESCE((SELECT game_options FROM local_account_client110_options o WHERE o.account=local_entry_accounts.account),X'')
                 FROM local_entry_accounts WHERE account=@account;
                 SELECT id,storage_slot,name,job,level,created,revision,stats_json,resource_hash,town,area,x,y,direction,state,wire_tail,
-                    return_town,return_area,return_x,return_y,return_direction,{MailboxBaseGameplaySql()},
+                    return_town,return_area,return_x,return_y,return_direction,c.gameplay_json,
                     EXISTS(SELECT 1 FROM local_character_receipts r WHERE r.character_id=c.id),mh.payload,COALESCE(({MailOffer}),FALSE),
-                    SHA2(c.gameplay_json,256),{MailboxRowPayloadSql(offer:MailOffer)}
+                    {MailboxRowPayloadSql(offer:MailOffer)}
                 FROM local_entry_characters c {MailHeaderJoin} WHERE account=@account{characterFilter} ORDER BY storage_slot,id
                 """;
         const string rosterWorn = """
@@ -339,10 +339,10 @@ internal sealed partial class MySqlStateStore
                 checked((ushort)reader.GetInt64(18)), checked((ushort)reader.GetInt64(19)),
                 checked((byte)reader.GetInt64(20)));
             bool rowMailbox = !reader.IsDBNull(23);
-            string baseGameplaySha = reader.GetString(25);
-            var gameplay = ReadCharacterGameplay(reader,21,26,23,24,reader.GetUInt16(0),
+            var blob = reader.GetFieldValue<byte[]>(21);
+            var gameplay = ReadCharacterGameplay(reader,blob,25,23,24,reader.GetUInt16(0),
                 offeredRoster?.GetValueOrDefault(reader.GetUInt16(0))??offeredMailbox);
-            RememberGameplayBlobDigest(gameplay, baseGameplaySha, rowMailbox);
+            RememberGameplayBlobDigest(gameplay, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(blob)), rowMailbox);
             characters.Add(new(checked((ushort)reader.GetInt64(0)), checked((byte)reader.GetInt64(1)), reader.GetString(2),
                 checked((byte)reader.GetInt64(3)), checked((byte)reader.GetInt64(4)), checked((uint)reader.GetInt64(5)),
                 reader.GetInt64(6), stats, checked((ushort)reader.GetInt64(9)), checked((ushort)reader.GetInt64(10)),

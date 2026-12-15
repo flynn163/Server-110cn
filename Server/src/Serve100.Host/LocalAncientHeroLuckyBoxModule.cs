@@ -15,6 +15,21 @@ public static class LocalAncientHeroLuckyBoxModule
         yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,LocalAncientHeroLuckyBoxPackets.Client110OpenOpcode),LocalSessionProjectionGate.Serialize(new OpenHandler()));
     }
 
+    internal static void AddInventory(LocalAssetsSnapshot? beforeAssets,LocalAncientHeroLuckyBoxOutcome outcome,
+        LocalAssetsSnapshot assets,Action<byte,ushort,byte[]> Add)
+    {
+        foreach(var bagFrame in Client110AssetsSkillsModule.BuildOrdinaryBagChangePackets110(beforeAssets,assets))
+            Add(0,bagFrame.Opcode,bagFrame.Body);
+        var common=LocalItemRules.All(assets).Where(row=>row.Location==LocalItemRules.CommonInventoryLocation).Select(LocalAssetsModule.ItemView).ToArray();
+        if(common.Length>0)Add(0,13,Client110MallGiftPackets.PublicCargo188(common));
+        if(assets.Items.Any(row=>row.Location==7)&&outcome.Account.Selected is {} selected)
+        {
+            var petItems=selected.Gameplay.SpecialAssets.Items.Where(row=>row.Location==7).Select(LocalSpecialAssetsModule.ItemView).ToArray();
+            var petSupplies=assets.Items.Where(row=>row.Location==7&&row.Template.PetConsumable).Select(LocalAssetsModule.ItemView).ToArray();
+            Add(0,13,Client110MallGiftPackets.PetBag188(petItems,petSupplies));
+        }
+    }
+
     private sealed class OpenHandler:IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
@@ -32,6 +47,20 @@ public static class LocalAncientHeroLuckyBoxModule
                 ??throw new ProtocolException("Ancient hero lucky-box owner omitted its outcome");
             if(outcome.Result==LocalAncientHeroLuckyBoxStatus.LeaseLost)
                 throw new ProtocolException("Ancient hero lucky-box account owner is retired");
+            if(client110Open && outcome is {Result:LocalAncientHeroLuckyBoxStatus.Opened,Assets:{} committed})
+            {
+                // Keep one compact receipt even if a later inventory projection or ACK cannot be delivered.
+                try
+                {
+                    await context.RecordResultAsync("Client110DanjinCommitted",System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        packet.Sequence,Character=outcome.Account.Selected?.Id,request.SourceSlot,request.SourceTemplateId,
+                        Debited=outcome.Results.Length,committed.Revision,
+                        Rewards=DanjinAssistant.Summarize(outcome).Select(row=>new {row.Template,row.Count})
+                    }));
+                }
+                catch(Exception) { /* A diagnostic failure never changes the committed result. */ }
+            }
             var frames=new List<byte[]>();
             void Add(byte cls,ushort opcode,byte[] body)=>frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient,cls,opcode,packet.Sequence,body));
             if(outcome.Assets is {} assets)
@@ -48,16 +77,7 @@ public static class LocalAncientHeroLuckyBoxModule
                 }
                 else if(context.Client110Bridge)
                 {
-                    foreach(var bagFrame in Client110AssetsSkillsModule.BuildOrdinaryBagChangePackets110(beforeAssets,assets))
-                        Add(0,bagFrame.Opcode,bagFrame.Body);
-                    var common=LocalItemRules.All(assets).Where(row=>row.Location==LocalItemRules.CommonInventoryLocation).Select(LocalAssetsModule.ItemView).ToArray();
-                    if(common.Length>0)Add(0,13,Client110MallGiftPackets.PublicCargo188(common));
-                    if(assets.Items.Any(row=>row.Location==7)&&outcome.Account.Selected is {} selected)
-                    {
-                        var petItems=selected.Gameplay.SpecialAssets.Items.Where(row=>row.Location==7).Select(LocalSpecialAssetsModule.ItemView).ToArray();
-                        var petSupplies=assets.Items.Where(row=>row.Location==7&&row.Template.PetConsumable).Select(LocalAssetsModule.ItemView).ToArray();
-                        Add(0,13,Client110MallGiftPackets.PetBag188(petItems,petSupplies));
-                    }
+                    AddInventory(beforeAssets,outcome,assets,Add);
                 }
                 else
                 {
@@ -180,8 +200,8 @@ public static class LocalAncientHeroLuckyBoxModule
         return true;
     }
 
-    private static string Failure(LocalAncientHeroLuckyBoxStatus status,string? reason,bool danjin,LocalAssetDestinationCapacity? capacity,
-        LocalLuckyBoxSourceRejection? source,byte mode)
+    internal static string Failure(LocalAncientHeroLuckyBoxStatus status,string? reason,bool danjin,LocalAssetDestinationCapacity? capacity,
+        LocalLuckyBoxSourceRejection? source,byte mode,int? batchCount=null)
     {
         string item=danjin?"土罐的袖珍罐":"圣者遗物箱";
         string prefix=item+"开启失败：";
@@ -194,7 +214,7 @@ public static class LocalAncientHeroLuckyBoxModule
                 LocalLuckyBoxSourceIssue.Locked => "所选箱子已锁定，请解锁后再开启。",
                 LocalLuckyBoxSourceIssue.Expired => "所选箱子已过期。",
                 LocalLuckyBoxSourceIssue.Ineligible => "当前角色的等级或职业不符合使用条件。",
-                LocalLuckyBoxSourceIssue.InsufficientQuantity => $"所选格只有 {source.AvailableCount} 个，本次开启需要 {(mode==0?1:10)} 个。",
+                LocalLuckyBoxSourceIssue.InsufficientQuantity => $"所选格只有 {source.AvailableCount} 个，本次开启需要 {batchCount??(mode==0?1:10)} 个。",
                 _ => "当前无法开启该箱子。"
             });
         return prefix+

@@ -31,13 +31,14 @@ internal static partial class CommercePreparationCacheTests
         {
             string directory=Path.Combine(Program.Work,"title-durability-cache-"+client110);
             string legacyCategory=client110?"ordinary-template-110-v8":"ordinary-template";
+            string ordinaryCategory=client110?"ordinary-template-110-v9":legacyCategory;
             PvfResourceProvider Open()=>new(source,null,directory,sourceHash,
                 budgetPolicy:client110?ResourceBudgetPolicy.Client110:ResourceBudgetPolicy.Default100);
             // Seed the exact historical payload shape, under unchanged resource identity.
             using(var old=Open())
             {
                 old.Cached(legacyCategory,"20|"+titlePath,()=>new LegacyTitleTemplatePayload(oldTitle));
-                old.Cached(legacyCategory,"21|"+coatPath,()=>new LegacyTitleTemplatePayload(ordinaryCoat));
+                old.Cached(ordinaryCategory,"21|"+coatPath,()=>new LegacyTitleTemplatePayload(ordinaryCoat));
                 old.FlushPreparationCache();
             }
             using(var cold=Open())

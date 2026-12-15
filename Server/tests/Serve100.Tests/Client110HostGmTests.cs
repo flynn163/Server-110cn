@@ -135,8 +135,11 @@ public static class Client110HostGmTests
 
         var n342Accept = acceptFrames.Single(p => p.Class == 0 && p.Opcode == Client110QuestPackets.ClearedQuestsOpcode);
         var r342Accept = new PacketReader(n342Accept.Body);
-        Check.Equal(0u, r342Accept.U32());
+        Check.Equal(2u, r342Accept.U32());
+        Check.Equal(8734u, r342Accept.U32()); // Legacy weekly-mission UI flag
+        Check.Equal(26533u, r342Accept.U32()); // Legacy Nightmare Cloister UI flag
         r342Accept.End();
+        Check.Equal(0, h.Store.Account.Selected!.Gameplay.Quests.Cleared.Count);
 
         // 2) //questclear2 3145 -> active removed, cleared=1 persisted + 110CN N561(empty) + N342([3145])
         var clearFrames = await h.SendChatAsync(kind: 2, text: $"//questclear2 {SampleQuestId}");
@@ -152,9 +155,12 @@ public static class Client110HostGmTests
 
         var n342Clear = clearFrames.Single(p => p.Class == 0 && p.Opcode == Client110QuestPackets.ClearedQuestsOpcode);
         var r342Clear = new PacketReader(n342Clear.Body);
-        Check.Equal(1u, r342Clear.U32());
+        Check.Equal(3u, r342Clear.U32());
         Check.Equal((uint)SampleQuestId, r342Clear.U32());
+        Check.Equal(8734u, r342Clear.U32());
+        Check.Equal(26533u, r342Clear.U32());
         r342Clear.End();
+        Check.Equal(1, h.Store.Account.Selected!.Gameplay.Quests.Cleared.Count);
     }
 
     private static async Task AuthorizedGmLevelUpgradesDurablyAndProjects110Frames()

@@ -382,7 +382,9 @@ public static class Client110AssetsSkillsModule
                 return new("Client110Assets" + outcome.Result);
             }
 
-            if (move.SourceList == 0 || move.DestinationList == 0)
+            if ((move.SourceList, move.DestinationList) is (0, 3) or (3, 0))
+                await ReassertOrdinaryMoveSlots110Async(context, packet.Sequence, assets, command, move, token);
+            else if (move.SourceList == 0 || move.DestinationList == 0)
                 await NoticeAsync(context, packet.Sequence, Client110EntryPackets.CargoNoticeOpcode, OrdinaryBagPacket110(assets), token);
 
             foreach (byte list in new[] { move.SourceList, move.DestinationList }.Distinct().Where(list => list is 2 or 12 or 0x31))
@@ -456,7 +458,14 @@ public static class Client110AssetsSkillsModule
             foreach (var group in slotsByList)
             {
                 byte list = group.Key;
+                // Worn instances are restored separately, after any Mode0/Mode1 reset.
+                if (list == 3) continue;
                 ushort[] slots = group.Select(x => x.Slot).Distinct().ToArray();
+                // Auto-unequip may nominate a stale empty bag slot. Reassert its
+                // occupant as well as the free slot actually used by the owner.
+                if (list == 0 && move.SourceList == 0 && move.DestinationList == 3
+                    && move.SourceSlot != command.SourceSlot && command.SourceSlot is >= 3 and <= 374)
+                    slots = [move.SourceSlot, command.SourceSlot];
                 var present = allRows
                     .Where(row => row.Location == list && slots.Contains(row.Slot))
                     .Select(LocalAssetsModule.ItemView)

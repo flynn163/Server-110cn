@@ -691,7 +691,20 @@ try{
     Set-LocalRunProgress 80 '创建服务端进程' '正在启动本地服务端'
     # WMI creates a detached process with no inherited entry-console pipes.
     # The Host owns the bounded console log files.
-    $startup=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ShowWindow=[uint16]0}
+    # WMI does not inherit a process-scoped database variable. Forward only the
+    # effective runtime reference and essential host settings, never the test or
+    # maintenance environment wholesale. No credential goes in argv or receipts.
+    $startupOptions=@{ShowWindow=[uint16]0}
+    $storageSettings=Get-LocalStorageSettings $next
+    $reference=$storageSettings['Storage:MySql:ConnectionStringEnvironmentVariable']
+    if($storageSettings['Storage:Provider'] -ieq 'MySql' -and $reference -cmatch '\A[A-Za-z0-9_]+\z' -and [Environment]::GetEnvironmentVariable($reference)){
+        $keep=@('SystemRoot','WINDIR','SystemDrive','ComSpec','PATH','PATHEXT','TEMP','TMP','USERPROFILE','LOCALAPPDATA','APPDATA','ProgramData',
+            'ProgramFiles','ProgramFiles(x86)','ProgramW6432','PROCESSOR_ARCHITECTURE','NUMBER_OF_PROCESSORS','DOTNET_ROOT','DOTNET_ROOT_X64',$reference)
+        $startupOptions.EnvironmentVariables=[string[]]@(Get-ChildItem Env: | Where-Object {
+            $_.Name -in $keep -or $_.Name -like 'SERVE100_NEXT_*'
+        } | Sort-Object Name | ForEach-Object {$_.Name+'='+$_.Value})
+    }
+    $startup=New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property $startupOptions
     if($next.Contains('%') -or $dotnet.Contains('%')){throw 'Percent characters are unsupported in the server launch path.'}
     $storageArgument=''
     if($stoppedBackupProof){

@@ -129,11 +129,19 @@ internal static class WeiyangOddMutationTests
 
     private static Task FragmentedSeal()
     {
-        var f=new Fixture{SealCost=50};
+        VerifyFragmentedSeal(50,compressed:false);
+        // The full material tab crosses the receipt threshold with ordinary stacks.
+        VerifyFragmentedSeal(56,compressed:true);
+        return Task.CompletedTask;
+    }
+
+    private static void VerifyFragmentedSeal(uint materialCount,bool compressed)
+    {
+        var f=new Fixture{SealCost=materialCount};
         var odd=f.Assets.Items[0];
         odd=odd with {Attributes=odd.Attributes with {Binding=0},Raw119=odd.Raw119.SetItem(13,0)};
         var stack=f.Assets.Items[2];
-        var stacks=Enumerable.Range(121,50).Select(slot=>stack with {Slot=(ushort)slot,Count=1,InstanceId=Guid.NewGuid()}).ToArray();
+        var stacks=Enumerable.Range(121,(int)materialCount).Select(slot=>stack with {Slot=(ushort)slot,Count=1,InstanceId=Guid.NewGuid()}).ToArray();
         var before=f.Assets with {Items=[odd,..stacks]};
         var command=f.Command(LocalWeiyangOddOperation.Seal);
         var recipe=LocalWeiyangOddMutationRules.CreateRecipe(f.Account,before,command,f.Planner,_=>0);
@@ -142,16 +150,22 @@ internal static class WeiyangOddMutationTests
         Check.True(plan.Debits.Select(d=>d.InstanceId).SequenceEqual(stacks.Select(s=>s.InstanceId)));
         Check.True(plan.Receipt.Input.Length<=65536);
         using var wrapper=JsonDocument.Parse(plan.Receipt.Input);
-        Check.Equal("BrotliJson/v1",wrapper.RootElement.GetProperty("ProofEncoding").GetString());
-        using var encoded=new MemoryStream(wrapper.RootElement.GetProperty("FrozenProof").GetBytesFromBase64());
-        using var decoder=new BrotliStream(encoded,CompressionMode.Decompress);
-        using var decoded=new MemoryStream();decoder.CopyTo(decoded);
-        Check.Equal(decoded.Length,wrapper.RootElement.GetProperty("DecodedLength").GetInt64());
-        using var receipt=JsonDocument.Parse(decoded.ToArray());
         var expected=JsonSerializer.SerializeToElement(new{Command=command,Recipe=recipe,Sources=plan.Sources,Debits=plan.Debits,Wallet=plan.Wallet});
-        Check.True(JsonElement.DeepEquals(expected,receipt.RootElement));
+        if(!compressed)
+        {
+            Check.True(JsonElement.DeepEquals(expected,wrapper.RootElement));
+        }
+        else
+        {
+            Check.Equal("BrotliJson/v1",wrapper.RootElement.GetProperty("ProofEncoding").GetString());
+            using var encoded=new MemoryStream(wrapper.RootElement.GetProperty("FrozenProof").GetBytesFromBase64());
+            using var decoder=new BrotliStream(encoded,CompressionMode.Decompress);
+            using var decoded=new MemoryStream();decoder.CopyTo(decoded);
+            Check.Equal(decoded.Length,wrapper.RootElement.GetProperty("DecodedLength").GetInt64());
+            using var receipt=JsonDocument.Parse(decoded.ToArray());
+            Check.True(JsonElement.DeepEquals(expected,receipt.RootElement));
+        }
         LocalWeiyangOddMutationRules.Validate(f.Account,before,plan,f.Planner,f,f);
-        return Task.CompletedTask;
     }
 
     private sealed class Store(Fixture fixture):ILocalAssetsStore

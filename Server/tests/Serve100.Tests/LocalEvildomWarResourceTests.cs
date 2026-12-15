@@ -54,6 +54,13 @@ internal static class LocalEvildomWarResourceTests
         Check.Equal(ushort.MaxValue,parsed.UsableJobs);Check.Equal(hash,parsed.ResourceHash);Check.Equal((ushort)65,parsed.FirstBagSlot);
         Check.Equal(ushort.MaxValue,LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(10310787,false,
             source.Replace("`[rune random box]` 1 1","`[rune random box]` 0 1",StringComparison.Ordinal),hash).UsableJobs);
+        string account=source.Replace("`[rune random box]` 1 1","`[rune random box]` 1 5",StringComparison.Ordinal);
+        string trade=account.Replace("[attach type]\n`[account]`","[attach type]\n`[trade]`",StringComparison.Ordinal);
+        Check.Equal(ushort.MaxValue,LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(490016754,false,account,hash).UsableJobs);
+        Check.Equal(ushort.MaxValue,LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(490018313,false,account,hash).UsableJobs);
+        Check.Equal(ushort.MaxValue,LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(490017224,false,trade,hash).UsableJobs);
+        Check.Throws<InvalidDataException>(()=>LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(490017224,false,account,hash));
+        Check.Throws<InvalidDataException>(()=>LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(490016754,false,source,hash));
         Check.Throws<InvalidDataException>(()=>LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(10310784,false,source,hash));
         Check.Throws<InvalidDataException>(()=>LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(10310785,false,source.Replace("`[rune random box]` 1 1","`[rune random box]` 1 0",StringComparison.Ordinal),hash));
         return Task.CompletedTask;

@@ -51,7 +51,7 @@ internal sealed partial class MySqlStateStore
     }
 
     private static readonly string DeathProjectionSql=$"""
-        SELECT a.owner,a.epoch,a.phase,a.selected_id,a.asset_revision,c.revision,c.level,c.state,c.job,{MailboxBaseGameplaySql()},mh.payload,COALESCE(({MailOffer}),FALSE),{MailboxRowPayloadSql(offer:MailOffer)}
+        SELECT a.owner,a.epoch,a.phase,a.selected_id,a.asset_revision,c.revision,c.level,c.state,c.job,c.gameplay_json,mh.payload,COALESCE(({MailOffer}),FALSE),{MailboxRowPayloadSql(offer:MailOffer)}
         FROM local_entry_accounts a JOIN local_entry_characters c ON c.account=a.account {MailHeaderJoin}
         WHERE a.account=@account AND c.id=@id
         """;
@@ -66,7 +66,7 @@ internal sealed partial class MySqlStateStore
             ||reader.GetInt64(3)!=character.Id||reader.GetInt64(4)!=account.AssetRevision
             ||reader.GetInt64(5)!=character.Revision||reader.GetInt64(6)!=character.Level||reader.GetInt64(7)!=character.State
             ||reader.GetInt64(8)!=character.Job
-            ||!LocalItemRules.SameProfile(ReadCharacterGameplay(reader,9,12,10,11,character.Id,character.Gameplay.Mailbox),character.Gameplay))
+            ||!LocalItemRules.SameProfile(ReadCharacterGameplay(reader,reader.GetFieldValue<byte[]>(9),12,10,11,character.Id,character.Gameplay.Mailbox),character.Gameplay))
             throw new LocalEntryLeaseException();
         if(await reader.ReadAsync(token))throw new InvalidDataException("Dungeon death owner projection is not unique");
         // Every field written by this scope was read above. All other fields

@@ -6,16 +6,18 @@ namespace Serve100.Tests;
 
 internal static class QuestTicketTransactionTests
 {
+    internal const string AwardsCase="Quest ticket MySQL preview is readonly and gold or title-only awards share the source transaction";
+    internal const string UpperScrollCase="DPL upper coupon MySQL scroll and flag commit together rollback bag-full replay and reconnect";
     private const uint TicketId=990001,TitleId=990002,OrdinaryRewardId=990003;
     private const ushort QuestId=100;
     private static readonly string Hash=new('A',64);
     internal static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
         yield return("Quest ticket MySQL debit flags replay claim refusal and replacement owner recover one committed use",Lifecycle);
-        yield return("Quest ticket MySQL preview is readonly and gold or title-only awards share the source transaction",AwardsAndPreview);
+        yield return(AwardsCase,AwardsAndPreview);
         yield return("Quest ticket MySQL qualification discard and SQL failure preserve the complete prior state",RejectionsAndRollback);
         yield return("Quest ticket uncertain MySQL COMMIT retires the owner and recovers only actual persisted facts",UnknownCommit);
-        yield return("DPL upper coupon MySQL scroll and flag commit together rollback bag-full replay and reconnect",UpperScroll);
+        yield return(UpperScrollCase,UpperScroll);
     }
 
     private sealed class Catalog(ImmutableArray<LocalQuestTicketQuestDefinition> quests):ILocalQuestTicketCatalog

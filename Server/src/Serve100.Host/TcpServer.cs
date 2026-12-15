@@ -45,6 +45,12 @@ public sealed class TcpServer : IAsyncDisposable
         .Where(connection=>connection.IsOnlineGame).Select(connection=>connection.Context()).ToArray();
     internal RouteContext? FindOnlineGameContext(Guid sessionId)
         =>_connections.TryGetValue(sessionId.ToString("N"),out var connection)&&connection.IsOnlineGame?connection.Context():null;
+    private RouteContext? ResolveDanjin(string account,string binding)
+    {
+        var matches=_connections.Values.Where(c=>c.MatchesDanjin(account,binding)).Take(2).ToArray();
+        return matches.Length==1 ? matches[0].Context() : null;
+    }
+
     private LocalPartyTcpRelayRegistration? ResolveRelayMemberDetailed(uint key,IPAddress address)
     {
         if(key==0)return null;
@@ -212,6 +218,9 @@ public sealed class TcpServer : IAsyncDisposable
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if(_options.Client110BridgeEnabled && _client110DirectAdmission is {} admission
+                && DNF110.Danjin.DanjinMailbox.Root() is {} root)
+                _acceptors.Add(admission.RunDanjinAsync(root,ResolveDanjin,_log,_stop.Token));
             _udpIdentify?.Start();
             if(_tcpRelay is not null)
             {
@@ -395,6 +404,9 @@ public sealed class TcpServer : IAsyncDisposable
         private readonly int _channelId;
         private readonly uint _nativePeerKey;
         private readonly GameSession _session;
+        private volatile string? _jarBinding;
+        public bool MatchesDanjin(string account,string binding)=>_jarBinding is {} current && current==binding
+            && _authenticatedAccount==account && IsOnlineGame && _session.Snapshot.Get<LocalAccountSnapshot>()?.Selected is not null;
         private string _authenticatedAccount=LocalAccountSnapshot.LocalAccount;
         private LocalPlayerConnectionBinding? _playerBinding;
         private readonly CancellationTokenSource _closed;
@@ -754,6 +766,7 @@ public sealed class TcpServer : IAsyncDisposable
                 {
                     var admitted=await direct110.AuthenticateAsync(_socket,_frames,_channelId,_server._udpIdentify?.Endpoint,_server._options.MaximumFrameBytes,_closed.Token);
                     _authenticatedAccount=admitted.Account;
+                    _jarBinding=admitted.JarBinding;
                     _client110Crypto=admitted.Crypto;
                     _n1PreSent=true;
                     PeerAddress=admitted.PeerAddress;

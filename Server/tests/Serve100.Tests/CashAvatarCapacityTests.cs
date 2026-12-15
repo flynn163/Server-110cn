@@ -13,7 +13,7 @@ internal static class CashAvatarCapacityTests
 {
     private const string Definition="[name]\n`cargo display`\n[grade]\n1\n[rarity]\n2\n[stackable type]\n`[etc]` 0\n[attach type]\n`[trade]`\n[usable job]\n`[all]`\n[/usable job]\n[minimum level]\n1\n[impossible contents]\n`gift`\n[/impossible contents]\n";
     private static readonly uint[] Prices=Enumerable.Repeat(1980u,45).ToArray();
-    private static string CatalogText=>"[item etc]\n"+string.Join("\n",LocalCashAvatarCapacityRules.Stages.Select((stage,i)=>
+    private static string CatalogText=>"[item etc]\n"+string.Join("\n",LocalCashAvatarCapacityRules.Stages.Take(Prices.Length).Select((stage,i)=>
         $"{stage.Commodity} {stage.TemplateId} 1 0 0 {Prices[i]} `display` 0 0"))+"\n[/item etc]\n";
     private static Dictionary<uint,string> Definitions()=>LocalCashAvatarCapacityRules.Stages.ToDictionary(stage=>stage.TemplateId,_=>Definition);
     internal static ImmutableArray<LocalCashOffer> Offers=>LocalCashAvatarCapacityCatalog.Parse(CatalogText,Definitions());
@@ -55,7 +55,9 @@ internal static class CashAvatarCapacityTests
         Check.Bytes(Convert.FromHexString("0100000000"),LocalSpecialAssetsPackets.AvatarBag([]));
         Check.Bytes(Convert.FromHexString("0168000000"),LocalSpecialAssetsPackets.AvatarBag([],104));
         Check.Bytes(Convert.FromHexString("0168010000"),LocalSpecialAssetsPackets.AvatarBag([],360));
-        Check.Throws<ProtocolException>(()=>LocalSpecialAssetsPackets.AvatarBag([],368));
+        Check.Bytes(Convert.FromHexString("0170010000"),LocalSpecialAssetsPackets.AvatarBag([],368));
+        Check.Bytes(Convert.FromHexString("0108020000"),LocalSpecialAssetsPackets.AvatarBag([],520));
+        Check.Throws<ProtocolException>(()=>LocalSpecialAssetsPackets.AvatarBag([],528));
         Check.Throws<ProtocolException>(()=>LocalSpecialAssetsPackets.AvatarBag([],7));
         var avatar=SpecialAssetsTests.Asset(LocalSpecialItemKind.Avatar,479);
         var view=Serve100.Host.LocalSpecialAssetsModule.ItemView(avatar);
@@ -148,7 +150,7 @@ internal static class CashAvatarCapacityTests
     private static Task ActualResources()
     {
         using var config=EffectiveConfiguration.Load(Program.Root);using var provider=new PvfResourceProvider(config.PvfPath,config.ClientProfilePath);
-        var index=provider.ReadIndex("stackable",1024*1024);var definitions=LocalCashAvatarCapacityRules.Stages.ToDictionary(stage=>stage.TemplateId,
+        var index=provider.ReadIndex("stackable",1024*1024);var definitions=LocalCashAvatarCapacityRules.Stages.Take(Prices.Length).ToDictionary(stage=>stage.TemplateId,
             stage=>provider.ReadText(index.Entries[stage.TemplateId],1024*1024));
         var offers=LocalCashAvatarCapacityCatalog.Parse(provider.ReadCommerceText("etc/(r)cerashop.etc"),definitions,
             provider.ReadText("etc/chn_cerashop_multibonus.etc",1024*1024),provider.ReadText("etc/chn_coupon.etc",1024*1024));

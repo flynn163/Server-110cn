@@ -13,7 +13,10 @@ internal static partial class Client110MainlineAuditTests
 
     private static async Task<Flow> Probe(LocalQuestDefinition? quest, LocalQuestCatalog catalog, LocalDungeonCatalog dungeons,
         int[] gates, ILookup<ushort, LocalQuestDefinition> dependents, LocalPvfItemTemplates items,
-        LocalProgressionCatalog progression, LocalTownRoutes towns, LocalSkillCatalog skills, bool useMySql = false)
+        LocalProgressionCatalog progression, LocalTownRoutes towns, LocalSkillCatalog skills, bool useMySql = false,
+        IEnumerable<uint>? connectedDungeons = null, IEnumerable<uint>? huntDungeons = null,
+        uint[]? regionalDungeons = null, bool extended = false,
+        LocalDungeonExperienceCatalog? experience = null)
     {
         if (quest is null)
             return new("missing from prepared catalog", null, null, "not run", "not run", [], [], []);
@@ -30,7 +33,8 @@ internal static partial class Client110MainlineAuditTests
         LocalCharacter? actor = null;
         foreach (var group in groups.OrderByDescending(group => group.Count(id => catalog.Get(id) is not null)))
         {
-            var cleared = flags.SetItems(group.Where(id => !flags.ContainsKey(id)).Select(id => KeyValuePair.Create(id, (byte)1)));
+            var cleared = flags.SetItems(group.Where(id => catalog.Get(id) is not null && !flags.ContainsKey(id))
+                .Select(id => KeyValuePair.Create(id, (byte)1)));
             var state = LocalQuestState.Empty with { Cleared = cleared };
             if (quest.Parent != 0 && catalog.Get(quest.Parent) is { } parent)
             {
@@ -78,31 +82,60 @@ internal static partial class Client110MainlineAuditTests
         var dungeonObjective = LocalQuestsRules.IsDungeonObjective(quest) || quest.DungeonCinematicTarget is not null;
         if (!quest.DestinationDungeons.IsEmpty || dungeonObjective)
         {
-            foreach (int gate in gates)
-            foreach (uint dungeon in dungeons.AvailableForCharacter(gate, accepted))
+            uint[] destinations = quest.DestinationDungeons.IsEmpty
+                ? regionalDungeons ?? (huntDungeons ?? connectedDungeons)?.Distinct().Order().ToArray() ?? []
+                : quest.DestinationDungeons.Where(id => id > 0).Select(id => (uint)id).Distinct().Order().ToArray();
+            var unmatched = destinations.ToHashSet();
+            IEnumerable<int> routeGates = gates;
+            if (regionalDungeons is not null)
+                routeGates = destinations.Length == 0 ? [] : gates.Where(gate => gate == quest.Data[1]);
+            else if (huntDungeons is not null && destinations.Length == 0)
+                routeGates = [];
+            foreach (int gate in routeGates)
             {
-                if (!quest.DestinationDungeons.IsEmpty && !quest.DestinationDungeons.Contains((int)dungeon)) continue;
-                foreach (byte difficulty in new byte[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 })
+                var candidates = destinations.Length == 0
+                    ? dungeons.AvailableForCharacter(gate, accepted).AsEnumerable() : destinations.Where(unmatched.Contains);
+                foreach (uint dungeon in candidates)
                 {
-                    try
+                    for (byte difficulty = 0; difficulty <= 9; difficulty++)
                     {
-                        if (dungeons.GetForCharacter(gate, dungeon, accepted, quest.Id, [quest.Id], difficulty) is not { } definition)
-                            continue;
-                        if (dungeonObjective)
-                            LocalQuestsRules.RequireDungeonObjective(quest, LocalDungeonState.Empty with { Definition = definition }, catalog);
-                        else if (!definition.QuestConnections.Contains(quest.Id))
-                            continue;
-                        var noHint = dungeons.GetForCharacter(gate, dungeon, accepted, 0, [quest.Id], difficulty);
-                        var prior = dungeons.GetForCharacter(gate, dungeon, actor, 0, [], difficulty);
-                        firstDefinition ??= definition;
-                        routes.Add(new(gate, dungeon, definition.MazeIndex, difficulty,
-                            noHint?.MazeIndex == definition.MazeIndex, prior?.MazeIndex == definition.MazeIndex));
-                        break;
+                        try
+                        {
+                            if (dungeons.GetForCharacter(gate, dungeon, accepted, quest.Id, [quest.Id], difficulty) is not { } definition)
+                                continue;
+                            if (dungeonObjective)
+                                LocalQuestsRules.RequireDungeonObjective(quest, LocalDungeonState.Empty with { Definition = definition }, catalog);
+                            else if (!definition.QuestConnections.Contains(quest.Id))
+                                continue;
+                            if (destinations.Length != 0 && !dungeons.AvailableForCharacter(gate, accepted).Contains(dungeon)) continue;
+                            if (huntDungeons is not null && !LocalDungeonStoryLayers.CombatRooms(definition)
+                                .SelectMany(room => room.Monsters).Any(monster => !monster.Dummy && monster.Code == (uint)quest.Data[2]))
+                                continue;
+                            var noHint = dungeons.GetForCharacter(gate, dungeon, accepted, 0, [quest.Id], difficulty);
+                            var prior = dungeons.GetForCharacter(gate, dungeon, actor, 0, [], difficulty);
+                            firstDefinition ??= definition;
+                            routes.Add(new(gate, dungeon, definition.MazeIndex, difficulty,
+                                noHint?.MazeIndex == definition.MazeIndex, prior?.MazeIndex == definition.MazeIndex));
+                            unmatched.Remove(dungeon);
+                            break;
+                        }
+                        catch (InvalidDataException) { /* Candidate maze does not own this objective. */ }
                     }
-                    catch (InvalidDataException) { /* Candidate maze does not own this objective. */ }
+                    if (destinations.Length == 0 && firstDefinition is not null) break;
                 }
+                // The generic selector fallback repeats the same story route across gates.
+                // The audit needs one qualified route per named destination, not every alias gate.
+                if (destinations.Length == 0 ? firstDefinition is not null : unmatched.Count == 0) break;
             }
-            if (routes.Count == 0 && dungeonObjective) findings.Add("No matching route in synthetic acceptance scenario");
+            if (routes.Count == 0 && dungeonObjective)
+            {
+                if (regionalDungeons is not null)
+                    findings.Add($"Worldmap {quest.Data[1]} contains {regionalDungeons.Length} dungeon entries; none qualify in the runtime catalog");
+                else if (huntDungeons is not null && destinations.Length == 0)
+                    findings.Add($"Monster {quest.Data[2]} has no matching spawn in prepared dungeon definitions");
+                else
+                    findings.Add("No matching route in synthetic acceptance scenario");
+            }
         }
 
         string objective = $"not exercised: {quest.Kind}";
@@ -120,11 +153,12 @@ internal static partial class Client110MainlineAuditTests
                 objective = "room-clear rule accepts matched maze/map and rejects wrong map and duplicate (synthetic event)";
             else findings.Add("Room-clear event rule did not satisfy expected progress/negative checks");
         }
+        LocalTownPoint? arrival = null;
         if (quest.Kind == LocalQuestKind.ReachRange)
         {
-            var arrived = ProbeTownRange(accepted, quest, towns);
-            objective = arrived ? "town route and arrival rule accept sampled position" : "no sampled reachable target position";
-            if (!arrived) findings.Add(objective);
+            arrival = ProbeTownRange(accepted, quest, towns);
+            objective = arrival is null ? "no sampled reachable target position" : "town route and arrival rule accept sampled position";
+            if (arrival is null) findings.Add(objective);
         }
         if (quest.Kind == LocalQuestKind.ClientAction)
             findings.Add("Client-action classification: verify original objective fact and native callback before claiming coverage");
@@ -134,16 +168,36 @@ internal static partial class Client110MainlineAuditTests
             uint remaining = LocalQuestsRules.Remaining(triggered, assets, quest, catalog);
             objective = remaining == 0 ? "dialogue callback advances to zero" : $"dialogue callback leaves {remaining}";
         }
-        var completed = quest.Kind == LocalQuestKind.Question ? accepted : LocalQuestsRules.MarkCompleted(accepted, quest);
+        var completed = accepted;
         var clearMap = quest.Kind == LocalQuestKind.ClearMap ? firstDefinition : null;
-        if (objective == "dialogue callback advances to zero" || clearMap is not null)
+        if (objective == "dialogue callback advances to zero" || clearMap is not null || arrival is not null
+            || extended && SupportsExtendedObjective(quest))
         {
-            var transaction = await TurnInTransaction(actor, quest, catalog, items, progression, towns, skills, clearMap, useMySql);
+            var transaction = await TurnInTransaction(actor, quest, catalog, items, progression, towns, skills,
+                clearMap, arrival, useMySql, extended ? firstDefinition : null, extended, experience: experience);
             submission = transaction.Status;
-            if (transaction.Character is { } committed) completed = committed;
+            if (extended && quest.Kind == LocalQuestKind.Question && transaction.Character is not null)
+            {
+                for (byte answer = 1; answer < quest.QuestionChoices; answer++)
+                {
+                    var alternate = await TurnInTransaction(actor, quest, catalog, items, progression, towns, skills,
+                        clearMap, arrival, useMySql, firstDefinition, extended, answer, experience);
+                    if (alternate.Character is null)
+                    {
+                        transaction = ($"answer {answer}: {alternate.Status}", null);
+                        submission = transaction.Status;
+                        break;
+                    }
+                    submission += $"; answer {answer} submitted / replay";
+                }
+            }
+            if (transaction.Character is { } committed)
+            {
+                completed = committed;
+                if (extended && SupportsExtendedObjective(quest)) objective = submission;
+            }
             else
             {
-                completed = accepted;
                 findings.Add(transaction.Status);
             }
         }
@@ -154,28 +208,34 @@ internal static partial class Client110MainlineAuditTests
             submission, routes.ToArray(), unlocked, findings.ToArray());
     }
 
-    private static bool ProbeTownRange(LocalCharacter accepted, LocalQuestDefinition quest, LocalTownRoutes towns)
+    private static LocalTownPoint? ProbeTownRange(LocalCharacter accepted, LocalQuestDefinition quest, LocalTownRoutes towns)
     {
         if (quest.Subtype == 0 && quest.NpcRangeTarget is { Town: > 0 } npc)
             return Try(npc.Town, npc.Area, npc.X, npc.Y);
-        if (quest.Subtype != 1 || quest.Data.Length != 6) return false;
+        if (quest.Subtype != 1 || quest.Data.Length != 6) return null;
         int[] row = quest.Data.ToArray();
         IEnumerable<int> Samples(int left, int length) => Enumerable.Range(0, 7)
             .Select(i => Math.Max(0, left + (length - 1) * i / 6)).Distinct();
-        return Samples(row[2], row[4]).Any(x => Samples(row[3], row[5]).Any(y => Try((ushort)row[0], (ushort)row[1], x, y)));
+        foreach (int x in Samples(row[2], row[4]))
+        foreach (int y in Samples(row[3], row[5]))
+            if (Try((ushort)row[0], (ushort)row[1], x, y) is { } target) return target;
+        return null;
 
-        bool Try(ushort town, ushort area, int x, int y)
+        LocalTownPoint? Try(ushort town, ushort area, int x, int y)
         {
-            if (x > short.MaxValue || y > short.MaxValue) return false;
+            if (x > short.MaxValue || y > short.MaxValue) return null;
             var position = accepted with { Town = town, Area = area, X = (ushort)x, Y = (ushort)y };
-            if (!towns.AllowsPosition(position, LocalTownRules.Point(position))) return false;
+            var point = LocalTownRules.Point(position);
+            if (!towns.AllowsPosition(position, point)) return null;
             var arrival = LocalQuestTownRange.Advance(accepted, position, [quest], towns);
-            return LocalQuestTownRange.HasArrival(arrival.Gameplay.Quests.Active[quest.Id], quest);
+            return LocalQuestTownRange.HasArrival(arrival.Gameplay.Quests.Active[quest.Id], quest) ? point : null;
         }
     }
     private static async Task<(string Status, LocalCharacter? Character)> TurnInTransaction(LocalCharacter actor,
         LocalQuestDefinition quest, LocalQuestCatalog catalog, LocalPvfItemTemplates items,
-        LocalProgressionCatalog progression, LocalTownRoutes towns, LocalSkillCatalog skills, LocalDungeonDefinition? dungeon, bool useMySql)
+        LocalProgressionCatalog progression, LocalTownRoutes towns, LocalSkillCatalog skills, LocalDungeonDefinition? dungeon,
+        LocalTownPoint? arrival, bool useMySql, LocalDungeonDefinition? objectiveDungeon = null, bool extended = false,
+        byte answer = 0, LocalDungeonExperienceCatalog? experience = null)
     {
         if (!useMySql && actor.Job > 15) return ("not exercised: job 16 outside legacy SQLite fixture", null);
         string store = useMySql ? "MySQL" : "SQLite";
@@ -184,15 +244,45 @@ internal static partial class Client110MainlineAuditTests
             || (actor.Gameplay.Progression.GrowType & 15) != 0) skills.Prepare([actor.Job]);
         var executor = new LocalQuestsExecutor(fixture.AssetsStore, catalog, progression, items.Get,
             new FoundationExecutor(), towns, skills, delegatedCombat: true);
+        var answerExecutor = new LocalQuestAnswerExecutor(fixture.AssetsStore, catalog, towns, executor);
         var accept = await Apply(new LocalQuestAcceptCommand(quest.Id));
         if (accept.Result != LocalGameplayStatus.Accepted) return ($"accept rejected in {store}: {accept.Reason}", null);
         var claim = new LocalQuestCompleteCommand(quest.Id, quest.SelectionRewardRows.IsEmpty ? ushort.MaxValue : (ushort)0);
+        string acceptedFacts = await fixture.ReadFactsAsync();
+        var acceptReplay = await Apply(new LocalQuestAcceptCommand(quest.Id));
+        if (acceptReplay.Result != LocalGameplayStatus.Accepted || acceptedFacts != await fixture.ReadFactsAsync())
+            return ("acceptance replay changed stored facts or failed", null);
         var early = await Apply(claim);
-        if (early.Result != LocalGameplayStatus.Rejected)
-            return ($"premature submission returned {early.Result}", null);
+        if (early.Result != LocalGameplayStatus.Rejected || acceptedFacts != await fixture.ReadFactsAsync())
+            return ($"premature submission returned {early.Result} or changed stored facts", null);
+        string? extendedAction = null;
         if (dungeon is not null)
         {
             if (await ApplyClearMap(fixture, quest, catalog, dungeon) is { } issue) return (issue, null);
+        }
+        else if (arrival is { } point)
+        {
+            // Place the test character in the PVF scene without awarding quest progress.
+            // The production movement owner must recognize and persist the same-position arrival.
+            await fixture.Position(point.Town, point.Area, point.X, point.Y);
+            var movement = new LocalEntryExecutor(fixture.EntryStore, new LocalEntryTests.SyntheticTemplates(), towns, catalog);
+            var effect = await movement.ExecuteAsync(new LocalPositionCommand(point.X, point.Y, 5), fixture.Context(), default);
+            using var prepared = effect.Prepared;
+            var moved = (prepared?.Success ?? effect).Outcome as LocalEntryOutcome;
+            if (moved is not { Status: LocalEntryStatus.PositionSaved } || prepared is null)
+                return ($"town arrival not committed: {moved?.Status}", null);
+            Check.True(prepared.Commit() is null);
+            await fixture.Reconnect(Guid.NewGuid());
+            if (!LocalQuestTownRange.HasArrival(fixture.Account.Selected!.Gameplay.Quests.Active[quest.Id], quest))
+                return ("town arrival receipt missing after reconnect", null);
+        }
+        else if (extended && SupportsExtendedObjective(quest))
+        {
+            var outcome = await ExerciseExtendedObjective(fixture, quest, catalog, items, towns, objectiveDungeon,
+                command => Apply(command), Apply, answer, progression, experience!);
+            if (outcome.Error is not null) return (outcome.Error, null);
+            extendedAction = outcome.Action;
+            await fixture.Reconnect(Guid.NewGuid());
         }
         else
         {
@@ -206,16 +296,35 @@ internal static partial class Client110MainlineAuditTests
             || fixture.Account.Selected.Gameplay.Quests.Active.ContainsKey(quest.Id)
             || !fixture.Assets.Receipts.ContainsKey("quest:" + quest.Id))
             return ($"{store} completion facts missing", null);
-        long revision = fixture.Assets.Revision;
+        if (quest.Kind == LocalQuestKind.Question && fixture.Account.Selected.Gameplay.Quests.Cleared[quest.Id] != answer + 1)
+            return ("submitted question branch flag does not match the confirmed answer", null);
+        if (extended && !quest.Materials.IsEmpty && quest.Materials.Any(row => HeldCount(fixture.Assets, row.Template) != 0))
+            return ("material debit did not remove the exact hand-in quantities", null);
+        await fixture.Reconnect(Guid.NewGuid());
+        string committed = await fixture.ReadFactsAsync();
         var replay = await Apply(claim);
-        if (replay.Result != LocalGameplayStatus.Completed || fixture.Assets.Revision != revision)
-            return ($"submission replay returned {replay.Result} or changed revision", null);
-        var action = dungeon is null ? "callback" : "room receipt after synthetic clear";
+        if (replay.Result != LocalGameplayStatus.Completed || committed != await fixture.ReadFactsAsync())
+            return ($"submission replay returned {replay.Result} or changed stored facts after reconnect", null);
+        if (quest.Kind == LocalQuestKind.Question)
+        {
+            var answerReplay = await Apply(new LocalQuestAnswerCommand(quest.Id, answer));
+            if (answerReplay.Result != LocalGameplayStatus.Progressed || committed != await fixture.ReadFactsAsync())
+                return ("confirmed answer did not replay after completion and reconnect", null);
+        }
+        var stale = await Apply(new LocalQuestAcceptCommand(quest.Id));
+        if (stale.Result != LocalGameplayStatus.Rejected || committed != await fixture.ReadFactsAsync())
+            return ($"acceptance after completion returned {stale.Result} or changed stored facts", null);
+        var action = extendedAction ?? (dungeon is not null ? "room receipt after synthetic clear"
+            : arrival is not null ? "movement receipt restored after reconnect" : "callback");
         return ($"{store} accepted / early submission rejected / {action} / submitted / replay", fixture.Account.Selected);
 
-        async Task<LocalGameplayOutcome> Apply(SessionCommand command)
+        async Task<LocalGameplayOutcome> Apply(SessionCommand command, LocalDungeonState? run = null)
         {
-            var effect = await executor.ExecuteAsync(command, fixture.Context(), default);
+            var context = fixture.Context();
+            if (run is not null)
+                context = context with { Snapshot = context.Snapshot with
+                    { Modules = context.Snapshot.Modules!.Add(typeof(LocalDungeonState), run) } };
+            var effect = await answerExecutor.ExecuteAsync(command, context, default);
             using var prepared = effect.Prepared;
             var publication = prepared?.Success ?? effect;
             Check.True(prepared?.Commit() is null);

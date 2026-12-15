@@ -55,11 +55,31 @@ internal static class ExperienceItemProtocolTests
         Check.Equal(new LocalPotionUseRequest(65,0,0x01020304,7001,0),use);
         Check.Equal(12,Accepted.Length);Check.Equal(12,Rejected.Length);
         Check.Bytes(Accepted,LocalPotionPackets.Accepted(use));Check.Bytes(Rejected,LocalPotionPackets.Rejected(use));
-        foreach(byte[] malformed in new[]{Use[..14],Use.Concat(new byte[]{0}).ToArray(),
-            Convert.FromHexString("41000104030201591B000000000000"),Convert.FromHexString("41000000000000591B000000000000"),
-            Convert.FromHexString("410000040302010000000000000000"),Convert.FromHexString("41000004030201FFFFFFFF00000000"),
-            Convert.FromHexString("41000004030201591B000001000000")})
+        // Both routes read the same logical body. The 110CN transport also
+        // accepts one zero padding byte. Effect-specific argument checks run in Game.
+        foreach(var (body, expected) in new (string, LocalPotionUseRequest)[]
+        {
+            ("41000000000000591B000000000000",use with {NativeReference=0}),
+            ("41000004030201591B000001000000",use with {Reserved=1})
+        })
+        {
+            byte[] logicalBody=Convert.FromHexString(body);
+            Check.Equal(expected,LocalPotionPackets.Read(logicalBody));
+            Check.Equal(expected,Client110FestivalItemsPackets.ReadPotion110([..logicalBody,0]));
+        }
+        foreach(byte[] malformed in new[]{Use[..14],
+            Convert.FromHexString("41000104030201591B000000000000"),
+            Convert.FromHexString("D7000704030201591B000000000000"),
+            Convert.FromHexString("410000040302010000000000000000"),
+            Convert.FromHexString("41000004030201FFFFFFFF00000000")})
+        {
             Check.Throws<ProtocolException>(()=>LocalPotionPackets.Read(malformed));
+            Check.Throws<ProtocolException>(()=>Client110FestivalItemsPackets.ReadPotion110(malformed));
+        }
+        Check.Throws<ProtocolException>(()=>LocalPotionPackets.Read([..Use,0]));
+        Check.Equal(use,Client110FestivalItemsPackets.ReadPotion110([..Use,0]));
+        Check.Throws<ProtocolException>(()=>Client110FestivalItemsPackets.ReadPotion110([..Use,1]));
+        Check.Throws<ProtocolException>(()=>Client110FestivalItemsPackets.ReadPotion110([..Use,0,0]));
         return Task.CompletedTask;
     }
     private sealed class Original:IFrameHandler

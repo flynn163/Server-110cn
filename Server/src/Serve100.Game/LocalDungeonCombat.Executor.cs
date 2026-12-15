@@ -663,10 +663,6 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         bool arbitratorPity=LocalDungeonCombatRules.IsArbitratorDropDummy(run.Definition,monster)&&LocalArbitratorGaugeRules.IsFull(character.Gameplay);
         try{ground=removal&&!pillarReward?ImmutableArray<LocalDungeonGroundDrop>.Empty:LocalDungeonDropRules.Freeze(run,room,actor,character.Id,rewards,_time.GetUtcNow(),growth110:growth110,monsterId:(int)monster.Code,arbitratorBalancePity:arbitratorPity);}
         catch(InvalidDataException error){return Result(LocalDungeonCombatStatus.Rejected,actor,error.Message);}
-        var nextRun=run with {DeadActors=run.DeadActors.Add(actor),PendingBossCleanup=run.PendingBossCleanup.Remove(actor),
-            NativeSummon=summoned is null?run.NativeSummon:new(summoned.AuthorizationKey,summoned.Actor),
-            GroundDrops=run.GroundDrops.AddRange(ground.Select(d=>new KeyValuePair<uint,LocalDungeonGroundDrop>(d.ObjectKey,d))),
-            NextGroundSlot=checked(run.NextGroundSlot+ground.Length)};
         // 非阻塞占位房（[monster team] 0）若还有活动 [hunt monster] 目标在本房间，
         // 不能由占位清理/提前清房触发 DungeonCleared，必须等目标击杀收据（任务6210）。
         // 任务要求的 [hunt monster] 目标即使由 ACT 以零行 owner=FFFF reason7 移除，也按
@@ -675,17 +671,10 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         // 其它房间仍按 ClearedRooms 去重。
         bool questTargetRemoval=removal&&monster.Type==3
             &&LocalQuestsRules.IsPendingMonsterKillTarget(character,quests,run,monster.Code);
-        bool clear=LocalDungeonCombatRules.ClearsRoomAfterDeath(character,quests,run,nextRun,room,monster,removal);
-        if(clear)nextRun=nextRun with {ClearedRooms=nextRun.ClearedRooms.Add((room.X,room.Y))};
-        bool dungeonClear=LocalDungeonCombatRules.IsDungeonClearedAfterRoomClear(run,nextRun,room,clear,cinematic);
-        if(dungeonClear)nextRun=nextRun with {DungeonCleared=true,ClearElapsedMilliseconds=report.EvildomParty?.ElapsedMilliseconds??Elapsed(run.StartedAtTimestamp)};
-        if(dungeonClear&&!removal&&!report.GmAuthorized)
-        {
-            var hiddenDragonActors=LocalDungeonCombatRules.BakalDragonLadyCleanupActors(run,nextRun,actor);
-            if(!hiddenDragonActors.IsEmpty)
-                nextRun=nextRun with {DeadActors=nextRun.DeadActors.Union(hiddenDragonActors),
-                    PendingBossCleanup=nextRun.PendingBossCleanup.RemoveRange(hiddenDragonActors)};
-        }
+        var (nextRun,clear,dungeonClear)=AdvanceDeath(run,character,ground,
+            summoned is null?run.NativeSummon:new(summoned.AuthorizationKey,summoned.Actor),room,monster,actor,removal,
+            cinematic,report.GmAuthorized,report.EvildomParty?.ElapsedMilliseconds);
+        nextRun=nextRun with { Damage=removal?run.Damage:LocalDungeonDamage.AfterKill(run,report) };
         nextRun=LocalAbaddonMechanicsRules.Killed(run,nextRun,monster,clear,_time.GetTimestamp(),_time.TimestampFrequency);
         var change=removal?new LocalProgressionChange(character.Level,character.Stats,character.Gameplay.Progression)
             :LocalProgressionRules.AddExperience(character.Job,character.Level,character.Stats,character.Gameplay.Progression,award,progression);

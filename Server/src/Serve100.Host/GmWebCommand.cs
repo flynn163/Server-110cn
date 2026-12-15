@@ -68,20 +68,29 @@ public static partial class GmWebCommand
         using var config = EffectiveConfiguration.Load(root);
         bool client110 = config.ResourceBudget.IsClient110 || config.Settings.GetValue<bool>("Server:Client110BridgeEnabled");
         LocalFixedExpirationPolicy.DisableFixedExpirations = config.Settings.GetValue<bool>("Gameplay:DisableFixedExpirations");
-        LocalFixedExpirationPolicy.DisableAllItemExpirations = client110 && LocalFixedExpirationPolicy.DisableFixedExpirations;
-        LocalFixedExpirationPolicy.ExtendFixedExpirationsOnWire = client110;
         string pvf = config.PvfPath;
         var policy = new LocalGmPolicy(config.Settings.GetSection("Gameplay:GmAccounts").Get<string[]>() ?? [],
             config.Settings.GetValue<bool>("Gameplay:OperatorGmEnabled"));
-        MySqlRuntimeConfiguration? storage;
         string? storageError = null;
-        try { storage = MySqlRuntimeConfiguration.Load(config.Settings); }
-        catch (Exception error) when (error is InvalidOperationException or ArgumentException) { storage = null; storageError = error.Message; }
-        var directory = storage is null ? null : new MySqlCharacterDirectory(storage.Factory, storage.DatabaseId);
         string origin = $"http://127.0.0.1:{port}";
         string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         string pvfHash = "missing";
         if (File.Exists(pvf)) { using var input = File.OpenRead(pvf); pvfHash = Convert.ToHexString(SHA256.HashData(input)); }
+        GmBackend? storage;
+        if (Environment.GetEnvironmentVariable("DNF_GM_TUNNEL_PORT") is { } tunnel)
+        {
+            storage = await GmBackend.ConnectAsync(tunnel, pvfHash);
+            policy = storage.Policy;
+        }
+        else
+        {
+            try { storage = GmBackend.Local(root, config, policy); }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException)
+            { storage = null; storageError = error.Message; }
+        }
+        LocalFixedExpirationPolicy.DisableAllItemExpirations = client110 && LocalFixedExpirationPolicy.DisableFixedExpirations;
+        LocalFixedExpirationPolicy.ExtendFixedExpirationsOnWire = client110;
+        using var backendLifetime = storage;
         string? source = storage is null ? null : SourceIdentity(storage.DatabaseId, pvfHash);
         string? creditSource = storage is null ? null : CreditSourceIdentity(storage.DatabaseId);
         var catalog = new GmWebCatalog();
@@ -133,20 +142,20 @@ public static partial class GmWebCommand
             string file = Path.Combine(assets, name);
             app.MapGet("/" + name, () => File.Exists(file) ? Results.File(file, "text/css") : Results.NotFound());
         }
-        app.MapGet("/api/s9a1/status", () => Results.Json(new
+        app.MapGet("/api/s9a1/status", async (CancellationToken cancellationToken) => Results.Json(new
         {
             mode = "S9A1", clientVersion = client110 ? "110" : "100", root, databaseId = storage?.DatabaseId, pvf, sourceIdentity = source, token,
             creditSourceIdentity = creditSource,
             ready = catalog.Ready, loaded = catalog.Loaded, catalogError = catalog.Error, storageError,
-            serverRunning = storage is not null && (policy.OperatorAllAccounts || policy.CanUse("local")) && ServerRunning(root, storage.DatabaseId, pvfHash),
+            serverRunning = storage is not null && (policy.OperatorAllAccounts || policy.CanUse("local")) && await storage.RunningAsync(pvfHash, cancellationToken),
             operatorEnabled = policy.OperatorAllAccounts,
             instruction = "请选择收件角色。投递后可在游戏邮箱领取。"
         }));
         app.MapGet("/api/s9a1/characters", async (HttpContext context) =>
         {
-            var roles = directory is null
+            var roles = storage is null
                 ? new CharacterDirectorySnapshot(CharacterDirectoryStatus.Unavailable, [])
-                : await directory.ReadAsync(context.RequestAborted);
+                : await storage.ReadAsync(context.RequestAborted);
             return Results.Json(new { status = roles.Status.ToString(), characters = roles.Characters });
         });
         app.MapGet("/api/s9a1/items", (HttpRequest request) =>
@@ -221,11 +230,11 @@ public static partial class GmWebCommand
             if (request.CharacterId == 0 || request.RequestId == Guid.Empty
                 || (!request.IsGoldOnly && (request.TemplateId <= 2 || request.Count is 0 or > 1_000_000)))
                 return Results.Json(new { error = "角色、物品、数量或请求编号无效" }, statusCode: 400);
-            if (storage is null || directory is null)
+            if (storage is null)
                 return DatabaseUnavailable();
             if (request.SourceIdentity != source)
                 return Results.Json(new { error = "数据源已变化；请保留原请求，回到原服务端后核对" }, statusCode: 409);
-            var roles = await directory.ReadAsync(context.RequestAborted, request.CharacterId);
+            var roles = await storage.ReadAsync(context.RequestAborted, request.CharacterId);
             if (roles.Status != CharacterDirectoryStatus.Ready)
                 return DatabaseUnavailable();
             var target = roles.Characters.SingleOrDefault(row => row.CharacterId == request.CharacterId);
@@ -233,7 +242,7 @@ public static partial class GmWebCommand
                 return Results.Json(new { error = "角色不属于当前 S9A1 存档" }, statusCode: 400);
             if (!policy.CanOperate(target.Account))
                 return Results.Json(new { error = "此账号未授权运营发放", status = "Forbidden" }, statusCode: 403);
-            if (!ServerRunning(root, storage.DatabaseId, pvfHash))
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
                 return Results.Json(new { error = "此逻辑库的游戏服务端尚未就绪，请保留原请求。" }, statusCode: 503);
             GmWebItem? item = null;
             if (!request.IsGoldOnly)
@@ -260,7 +269,7 @@ public static partial class GmWebCommand
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
                 timeout.CancelAfter(TimeSpan.FromSeconds(25));
                 var intent = BuildMailCommand(target.Account, request);
-                var reply = await LocalGmOperatorService.CallMailAsync(root, intent, timeout.Token, storage.DatabaseId);
+                var reply = await storage.CallMailAsync(intent, timeout.Token);
                 bool confirmed = (reply.Status is "Granted" or "Replay") && reply.ReadBack && reply.MailGrant is not null;
                 bool queued = reply.Status == "Queued" && reply.ReadBack;
                 string itemName = request.IsGoldOnly ? "金币邮件" : item!.Name;
@@ -277,13 +286,13 @@ public static partial class GmWebCommand
         {
             if (batch?.Requests is null || batch.Requests.Length is 0 or > 100)
                 return Results.Json(new { error = "每批请求数量必须为 1–100 条" }, statusCode: 400);
-            if (storage is null || directory is null)
+            if (storage is null)
                 return DatabaseUnavailable();
-            if (!ServerRunning(root, storage.DatabaseId, pvfHash))
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
                 return Results.Json(new { error = "此逻辑库的游戏服务端尚未就绪，请保留原请求。" }, statusCode: 503);
             bool needCatalog = batch.Requests.Any(r => r is not null && !r.IsGoldOnly);
             if (needCatalog && !catalog.Ready) return Results.Json(new { error = catalog.Error ?? "索引未就绪" }, statusCode: 503);
-            var roles = await directory.ReadAsync(context.RequestAborted);
+            var roles = await storage.ReadAsync(context.RequestAborted);
             if (roles.Status != CharacterDirectoryStatus.Ready)
                 return DatabaseUnavailable();
             var roleById = roles.Characters.ToDictionary(row => row.CharacterId);
@@ -334,8 +343,8 @@ public static partial class GmWebCommand
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
                     timeout.CancelAfter(TimeSpan.FromSeconds(120));
-                    var batchReply = await LocalGmOperatorService.CallMailBatchAsync(root,
-                        new(pending.Select(p => p.Intent).ToArray()), timeout.Token, storage.DatabaseId);
+                    var batchReply = await storage.CallMailBatchAsync(
+                        new(pending.Select(p => p.Intent).ToArray()), timeout.Token);
                     if (batchReply.Replies is null || batchReply.Replies.Length != pending.Count)
                         throw new IOException("批量发放回执数量与请求不一致");
                     for (int k = 0; k < pending.Count; k++)
@@ -357,9 +366,9 @@ public static partial class GmWebCommand
             { return Results.Json(new { error = "批量发放未确认：" + error.Message + "。请确认服务端和管理页已连接，然后核对原请求。" }, statusCode: 503); }
             finally { grants.Release(); }
         });
-        MapCredit(app, root, directory, storage, creditSource, pvfHash, policy, grants, audit);
-        MapQuestChapters(app, client110, root, directory, storage, source, pvfHash, policy, grants, audit);
-        MapAdmin(app, root, directory, storage, catalog, creditSource, pvfHash, policy, grants, audit, client110);
+        MapCredit(app, root, storage, creditSource, pvfHash, policy, grants, audit);
+        MapQuestChapters(app, client110, storage, source, pvfHash, policy, grants, audit);
+        MapAdmin(app, storage, catalog, creditSource, pvfHash, policy, grants, audit, client110);
         await app.RunAsync();
         await load;
         return 0;
@@ -426,7 +435,7 @@ public static partial class GmWebCommand
         file.Write(bytes);
         if (flushToDisk) file.Flush(true);
     }
-    private static bool ServerRunning(string root, Guid databaseId, string pvfSha256)
+    internal static bool ServerRunning(string root, Guid databaseId, string pvfSha256)
     {
         try
         {

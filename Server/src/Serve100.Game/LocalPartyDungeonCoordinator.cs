@@ -319,15 +319,11 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                     canonical=canonical with {GuildParty=new(roster.Generation,canonical.RunId,guildId,canonical.Definition!.Id,canonical.Definition.ResourceHash,
                         canonical.Definition.BasisLevel,participants.Select(p=>p.Member.Identity.Character).ToImmutableArray())};
                 }
-                if(canonical.RunId!=Guid.Empty)
-                {
-                    var mergedDeadActors=canonical.DeadActors;
-                    foreach(var plan in plans)
-                        if(plan.Participant.Run.RunId==canonical.RunId&&!plan.Participant.Run.DeadActors.IsEmpty)
-                            mergedDeadActors=mergedDeadActors.Union(plan.Participant.Run.DeadActors);
-                    if(!ReferenceEquals(mergedDeadActors,canonical.DeadActors))
-                        canonical=canonical with {DeadActors=mergedDeadActors};
-                }
+                // SameProjection has already checked each member against this owner.
+                // A scene change must never revive a committed kill or borrow one from a previous run.
+                if(previous is not null && canonical.RunId!=Guid.Empty && previous.Run.RunId==canonical.RunId
+                    && !previous.Run.DeadActors.IsSubsetOf(canonical.DeadActors))
+                    return Rejected(roster,"Shared room transition lost a committed death");
                 foreach(var plan in plans)
                 {
                     var projection=Project(canonical,plan.Outcome.Account,plan.Participant.Run);
@@ -821,7 +817,9 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         &&definition.Tournament is null&&definition.RubyFloor is null&&definition.RubyResources is null&&!definition.Abaddon
         &&definition.Watcher is null&&definition.WatcherReward is null&&!definition.TowerOfGrief
         &&(definition.Id==LocalWisdomRules.Dungeon?definition is {HellDungeon:true,WisdomReward:not null,Difficulty:0 or 1,ChallengeStage:0,
-            DisableClearReward:true,EntryTicketCount:>0}:!definition.HellDungeon&&definition.WisdomReward is null);
+            DisableClearReward:true,EntryTicketCount:>0}
+            :definition.HellDungeon?LocalOperationHopeAdmission.OrdinaryPartyDefinition(definition,count)
+            :definition.WisdomReward is null);
     private static bool SameWisdomAdmission(LocalDungeonState canonical,LocalDungeonState member)
     {
         if(canonical.Definition?.WisdomReward is not {} common||member.Definition?.WisdomReward is not {} personal
@@ -835,15 +833,29 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         &&expected.Leader==actual.Leader&&expected.Members.SequenceEqual(actual.Members);
     private static LocalDungeonState Project(LocalDungeonState canonical,LocalAccountSnapshot account,LocalDungeonState? personal=null)=>canonical with
         {Owner=account.OwnerGuid,Epoch=account.Epoch,CharacterId=account.Selected!.Id,RewardLevel=account.Selected.Level,
-            // 110CN 组队共享副本的死亡位图属于整队事实上报，按同 RunId 取并集，
-            // 防止任一成员因投影而丢失自己已经持有的死亡位。
-            DeadActors=personal is {} mine&&mine.RunId==canonical.RunId?canonical.DeadActors.Union(mine.DeadActors):canonical.DeadActors,
             ReceiptOwner=personal is {ReceiptOwner:var ro}&&ro!=Guid.Empty&&personal.RunId==canonical.RunId?ro:Guid.Empty,
             ReceiptEpoch=personal is {ReceiptEpoch:var re}&&re!=0&&personal.RunId==canonical.RunId?re:0};
     private static bool SameProjection(LocalDungeonState canonical,LocalDungeonState projected,LocalAccountSnapshot account)
         =>projected.Current(account)&&(canonical.GuildParty is not null||LocalOperationHopeAdmission.IsSharedCombatRun(canonical)?SameGuildWorld(canonical,projected):SameWorld(canonical,projected));
-    private static bool SameWorld(LocalDungeonState a,LocalDungeonState b)=>Fingerprint(a)==Fingerprint(b);
-    private static string Fingerprint(LocalDungeonState run)=>JsonSerializer.Serialize(run with {Owner=Guid.Empty,Epoch=0,ReceiptOwner=Guid.Empty,ReceiptEpoch=0,CharacterId=0,RewardLevel=0});
+    private static bool SameWorld(LocalDungeonState a,LocalDungeonState b)
+    {
+        if (ReferenceEquals(a,b)) return true;
+        // ValueTuple coordinates are fields, and a default JSON fingerprint
+        // writes every coordinate as {}. Compare all such sets by value first.
+        if (!a.Progress.SameFacts(b.Progress) || !a.Visited.SetEquals(b.Visited)
+            || !a.InitializedRooms.SetEquals(b.InitializedRooms) || !a.InitializedLayers.SetEquals(b.InitializedLayers)
+            || !a.DeadPassiveObjects.SetEquals(b.DeadPassiveObjects)) return false;
+        var other = b with
+        {
+            Owner=a.Owner, Epoch=a.Epoch, ReceiptOwner=a.ReceiptOwner, ReceiptEpoch=a.ReceiptEpoch,
+            CharacterId=a.CharacterId, RewardLevel=a.RewardLevel, Progress=a.Progress, Visited=a.Visited,
+            InitializedRooms=a.InitializedRooms, InitializedLayers=a.InitializedLayers, DeadPassiveObjects=a.DeadPassiveObjects
+        };
+        // Shared snapshots normally reuse immutable definitions and collections.
+        // Retain a full comparison for independently materialized admission plans.
+        return a == other || JsonSerializer.SerializeToUtf8Bytes(a).AsSpan()
+            .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(other));
+    }
     private static LocalPartyDungeonResult Replay(LocalPartyIdentity sender,Participant[] participants,LocalPartyRoster roster,LocalDungeonStatus status,string? result=null)
     {
         var participant=participants.Single(p=>p.Member.Identity==sender);

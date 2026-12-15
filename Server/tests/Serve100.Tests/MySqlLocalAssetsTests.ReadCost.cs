@@ -20,10 +20,13 @@ internal static partial class MySqlLocalAssetsTests
 
     private static async Task SnapshotCommands()
     {
-        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));var token=timeout.Token;
-        await using var f=await MySqlTestDatabase.CreateAsync(token);
+        // Creating an isolated schema can take longer than the read-cost budget on its own.
+        using var setup=new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        await using var f=await MySqlTestDatabase.CreateAsync(setup.Token);
         await using var lease=await MySqlLocalEntryTests.Activate(f);var store=new MySqlStateStore(lease);
-        var account=await CostCharacter(store,token);var assets=await store.ReadAssetsAsync(account,token);
+        var account=await CostCharacter(store,setup.Token);
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));var token=timeout.Token;
+        var assets=await store.ReadAssetsAsync(account,token);
         int projections=0,batchedReceipts=0,separateReceipts=0,lockedReceipts=0,historyScans=0,newBlocks=0;bool measuring=false;
         using var listener=new ActivityListener
         {

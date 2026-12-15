@@ -1,10 +1,11 @@
 ﻿[CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][string]$ClientDirectory
+    [Parameter(Mandatory=$true)][string]$ClientDirectory,
+    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'artifacts/ClientAssets')
 )
 $ErrorActionPreference='Stop'
 $clientRoot=[IO.Path]::GetFullPath($ClientDirectory)
-$outputRoot=Join-Path $PSScriptRoot 'artifacts/ClientAssets'
+$outputRoot=[IO.Path]::GetFullPath($OutputDirectory)
 $mediaRoot=Join-Path $clientRoot 'TCLS/ui/movie/static/media'
 $cssRoot=Join-Path $clientRoot 'TCLS/ui/movie/static/css'
 $images=@(
@@ -19,13 +20,13 @@ function Assert-ImageSize([string]$Path,[int]$Width,[int]$Height){
     $bitmap=[Drawing.Image]::FromFile($Path)
     try{
         if($bitmap.Width -ne $Width -or $bitmap.Height -ne $Height){
-            throw ('Unexpected 100 client UI image dimensions: '+$Path+'; expected '+$Width+'x'+$Height)
+            throw ('Unexpected client UI image dimensions: '+$Path+'; expected '+$Width+'x'+$Height)
         }
     }finally{$bitmap.Dispose()}
 }
 foreach($image in $images){
     $source=Join-Path $mediaRoot $image.Name
-    if(!(Test-Path -LiteralPath $source -PathType Leaf)){throw ('Missing 100 client UI resource: '+$source)}
+    if(!(Test-Path -LiteralPath $source -PathType Leaf)){throw ('Missing client UI resource: '+$source)}
     Assert-ImageSize $source $image.Width $image.Height
 }
 $logoPattern='\.aside-logo:before\s*\{[^}]*?url\(data:image/png;base64,([A-Za-z0-9+/=]+)\)'
@@ -59,4 +60,4 @@ foreach($embedded in @(
     $manifest+= [ordered]@{file=$embedded.Name;source=($relativeCss+' '+$embedded.Selector);sha256=(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash}
 }
 [IO.File]::WriteAllText((Join-Path $outputRoot 'source-manifest.json'),([ordered]@{schema=1;files=$manifest}|ConvertTo-Json -Depth 4),[Text.UTF8Encoding]::new($false))
-Write-Output ('Prepared native 100 client UI assets: '+$outputRoot)
+Write-Output ('Prepared native client UI assets: '+$outputRoot)

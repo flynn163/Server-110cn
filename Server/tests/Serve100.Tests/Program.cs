@@ -14,6 +14,8 @@ internal static class Program
     {
         try
         {
+            if (args.Length > 0 && args[0] == "--party-load")
+                return await LocalPartyDungeonCoordinatorTests.RunLoadAsync(args);
             if (args.Length > 0 && args[0] == "--audit-110cn-items")
                 return Client110ItemUsageAudit.Run(args);
             var options=TestOptions.Parse(args);string suite=options.Suite;bool evidenceSeen=options.EvidenceRoot!=null;
@@ -61,7 +63,7 @@ internal static class Program
                 .Concat(Group(nameof(Client110DumplingMissionTests),Client110DumplingMissionTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(Client110DumplingMissionTests),Client110DumplingMissionTests.FullCases()):[])
                 .Concat(Group(nameof(Client110M5Tests),Client110M5Tests.Cases()))
-                .Concat(Group(nameof(Client110ResourcesTests),Client110ResourcesTests.Cases()))
+                .Concat(Group(nameof(Client110ResourcesTests),Client110ResourcesTests.Cases(suite=="full")))
         .Concat(Group(nameof(Client110ResourcesPhase2Tests),Client110ResourcesPhase2Tests.Cases()))
         .Concat(Group(nameof(Client110HostM2Tests),Client110HostM2Tests.Cases()))
         .Concat(Group(nameof(Client110HostM3Tests),Client110HostM3Tests.Cases()))
@@ -605,7 +607,7 @@ internal static class Program
             .Concat(Group(nameof(PvfTextDiskCacheTests),PvfTextDiskCacheTests.Cases()))
             .Concat(Group(nameof(QuestPreparationCacheTests),QuestPreparationCacheTests.Cases()))
                 .Concat(Group(nameof(CommercePreparationCacheTests),CommercePreparationCacheTests.Cases())).Concat(Group(nameof(SharedBoundaryTests),SharedBoundaryTests.Cases(suite=="full"))).Concat(Group(nameof(LongTaskTests),LongTaskTests.Cases())).Concat(suite=="full"?Group(nameof(PublicationTests),PublicationTests.Cases()):[])
-                .Concat(Group(nameof(ConnectionQuotaTests),ConnectionQuotaTests.Cases())).Concat(suite=="full"?Group(nameof(CommitDiagnosticTests),CommitDiagnosticTests.Cases()):[]).Concat(Group(nameof(DiagnosticsTests),DiagnosticsTests.Cases())).Concat(Group(nameof(ServerLoggingTests),ServerLoggingTests.Cases())).Concat(Group(nameof(DiagnosticHostFailureTests),DiagnosticHostFailureTests.Cases())).Concat(OperatingSystem.IsWindows() && suite!="portable"?Group(nameof(DiagnosticLifecycleTests),DiagnosticLifecycleTests.Cases()):[]).Concat(Group(nameof(ConfigurationTests),configuration)).Concat(Group(nameof(BatTests),bats))
+                .Concat(Group(nameof(ConnectionQuotaTests),ConnectionQuotaTests.Cases())).Concat(suite=="full"?Group(nameof(CommitDiagnosticTests),CommitDiagnosticTests.Cases()):[]).Concat(Group(nameof(DiagnosticsTests),DiagnosticsTests.Cases())).Concat(Group(nameof(ServerLoggingTests),ServerLoggingTests.Cases())).Concat(Group(nameof(DiagnosticHostFailureTests),DiagnosticHostFailureTests.Cases())).Concat(OperatingSystem.IsWindows() && suite!="portable"?Group(nameof(DiagnosticLifecycleTests),DiagnosticLifecycleTests.Cases(suite=="full")):[]).Concat(Group(nameof(ConfigurationTests),configuration)).Concat(Group(nameof(BatTests),bats))
                 .Concat(Group(nameof(BoundedLogRetentionTests),BoundedLogRetentionTests.Cases())).Concat(Group(nameof(BoundedConsoleTests),BoundedConsoleTests.Cases()))
                 .Concat(Group(nameof(ResourceProfileTests),ResourceProfileTests.Cases())).Concat(suite=="full"?Group(nameof(LocalEntryHostTests),LocalEntryHostTests.Cases()):[]).Concat(suite=="full"?Group(nameof(LocalTownResourceTests),LocalTownResourceTests.FullCases()):[])
                 .Concat(Group(nameof(CommonInventoryTests),CommonInventoryTests.Cases())).Concat(Group(nameof(FateBoxProtocolTests),FateBoxProtocolTests.Cases()))
@@ -1051,14 +1053,24 @@ internal static class Program
                 // readiness deadline and process-tree cleanup. RaidCloudHostTests owns a 240-second
                 // cancellation/cleanup deadline; its outer wait must not abandon that child process.
                 int timeoutSeconds=test.Group is nameof(LocalEntryHostTests) or nameof(RaidCloudHostTests)?420:120;
-                if(test.Group==nameof(Client110MainlineAuditTests))timeoutSeconds=1200;
+                // The optional inventory audit creates a fresh database for each eligible
+                // objective. An unsharded pass covers over a thousand independent rows.
+                if(test.Group==nameof(Client110MainlineAuditTests))
+                    timeoutSeconds=test.Name==Client110MainlineAuditTests.FlowAuditCase?7200:1200;
                 if(test.Group=="Client110ArcherMainlineMySql")timeoutSeconds=300;
+                // Allow for the observed setup and cleanup of isolated MySQL schemas.
+                // SnapshotCommands separately bounds its measured work to 60 seconds.
+                if(test.Name is MySqlLocalAssetsTests.SnapshotCommandsCase or QuestTicketTransactionTests.AwardsCase
+                    or QuestTicketTransactionTests.UpperScrollCase or PotionTests.PotionTcpCase)
+                    timeoutSeconds=360;
                 // These cases each bootstrap and dispose two or three independent MySQL schemas.
                 if(test.Group=="FatigueItemMySql" && test.Name is FatigueItemTests.RollbackCase or FatigueItemTests.DailyUsesCase)
                     timeoutSeconds=360;
                 // Each Storm Wrath case provisions and disposes six isolated MySQL schemas.
                 if(test.Group=="LocalDungeonSettlementMySql" && test.Name is LocalDungeonSettlementTests.StormWrathReturnCase or LocalDungeonSettlementTests.StormWrathMenuCase)
                     timeoutSeconds=600;
+                // Isolated MySQL schema provisioning sits outside the diagnostic start/stop deadlines.
+                if(test.Name==DiagnosticLifecycleTests.LocalEntryCase)timeoutSeconds=360;
                 if(test.Name==DungeonDropIntegrationTests.LargeHistoryEntryCase)timeoutSeconds=330;
                 if(test.Name==MySqlSchemaLifecycleTests.DdlPrefixesCase)
                     timeoutSeconds=checked((int)MySqlSchemaLifecycleTests.DdlPrefixesDeadline.TotalSeconds+30);

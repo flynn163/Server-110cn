@@ -466,7 +466,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             emblem is null?null:LocalEmblemRules.SocketedAvatars(emblem),socketedItems,contractGrant,rental is not null,expertJobOperation:expertJob is not null||luckyBoxBeads is not null,
             expertJobBeads:expertJob is not null?LocalExpertJobOperations.BeadProducts(before,expertJob):luckyBoxBeads,townScene:townScene,
             allowSpecialRemoval:inventoryAction is LocalInventoryAction.Sell or LocalInventoryAction.Discard,
-            allowPetArtifactDisassembly:inventoryAction==LocalInventoryAction.Disassemble);
+            allowPetArtifactDisassembly:inventoryAction==LocalInventoryAction.Disassemble,
+            moveTemplates:inventoryAction==LocalInventoryAction.Move?_weaponTemplates:null);
         LocalMythologyRules.ValidateNewWear(before,next,_weaponTemplates);
         LocalAssetCarryingRules.ValidateTransition(expected,before,next,nextCharacter);
         if(playerMail is not null)LocalPlayerMailValidation.ValidatePlan(expected,before,playerMail);
@@ -683,17 +684,25 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 return checked((uint)nextPet++);
             }
 
-            var materialized=deathScope!=DeathReadScope.Full?next:
-                LocalItemRules.WithItems(next,LocalItemRules.All(next).Select(x=>x.InstanceId==Guid.Empty?x with {InstanceId=Allocate()}:x));
+            // Ordinary consumables keep or remove existing rows. Preserve the
+            // immutable arrays so unchanged inventory stays cheap to validate.
+            var materialized=deathScope!=DeathReadScope.Full
+                ||next.Weapons.All(row=>row.Weapon.InstanceId!=Guid.Empty)
+                    &&next.Items.All(row=>row.InstanceId!=Guid.Empty&&row.Template.Kind!=LocalItemKind.Weapon)
+                ?next
+                :LocalItemRules.WithItems(next,LocalItemRules.All(next).Select(x=>x.InstanceId==Guid.Empty?x with {InstanceId=Allocate()}:x));
             long revision=checked(before.Revision+1);
             bool shared=!LocalEpicBookRules.Same(next,before)||next.RentalPoints!=before.RentalPoints||next.AccountCargoGold!=before.AccountCargoGold||next.UniqueAvatarGauge!=before.UniqueAvatarGauge||next.Cera!=before.Cera||next.Mileage!=before.Mileage||next.Summer2021!=before.Summer2021||!LocalBackgroundRules.Same(next.Backgrounds,before.Backgrounds)||next.Premium!=before.Premium||next.TreasureGauge!=before.TreasureGauge||next.AccountCargoCapacity!=before.AccountCargoCapacity||!LocalItemRules.SameSharedAssets(before,next)||!LocalItemRules.SameCashPurchases(before,next)||!LocalOculusGuideBindingRules.Same(before,next);
             materialized=materialized with {Revision=revision,LastMove=next.LastMove,
                 AccountRevision=shared?checked(before.AccountRevision+1):before.AccountRevision};
-            var completeGrants=LocalAssetMutations.Granted(before,materialized);
             var plannedReceipts=LocalReceiptChanges.NewReceipts(before,next);
-            materialized=LocalReceiptChanges.MapNewReceipts(before,materialized,receipt=>receipt with
-                {Revision=revision,Grants=LocalReceiptChanges.MaterializedGrants(receipt,materialized,completeGrants),PlannedGrants=default});
-            LocalReceiptChanges.ValidatePickupGrantTotals(plannedReceipts,materialized,completeGrants);
+            if(!plannedReceipts.IsEmpty)
+            {
+                var completeGrants=LocalAssetMutations.Granted(before,materialized);
+                materialized=LocalReceiptChanges.MapNewReceipts(before,materialized,receipt=>receipt with
+                    {Revision=revision,Grants=LocalReceiptChanges.MaterializedGrants(receipt,materialized,completeGrants),PlannedGrants=default});
+                LocalReceiptChanges.ValidatePickupGrantTotals(plannedReceipts,materialized,completeGrants);
+            }
             materialized=materialized with {Exchange=LocalFateExchangeRules.Materialize(before,next,materialized),PendingExchange=null};
             battlePassCombat?.ValidateMaterialized(current,actual,materialized);
             var character=nextCharacter with {Revision=revision,Gameplay=nextCharacter.Gameplay.MaterializePendingAssets(Allocate)

@@ -541,7 +541,8 @@ internal static class LocalGameplayJsonEquality
             ||member.DeclaringType==typeof(LocalAuctionSale)&&member.Name==nameof(LocalAuctionSale.Gross));
 
     private static bool PureModelGetter(PropertyInfo member)=>
-        member.DeclaringType==typeof(LocalItemTemplate)&&member.Name==nameof(LocalItemTemplate.WornSlotIsNative)
+        member.DeclaringType==typeof(LocalItemTemplate)&&member.Name is nameof(LocalItemTemplate.WornSlotIsNative)
+            or "StoredAccountMaterialInventory"
         ||member.DeclaringType==typeof(LocalWeaponQualification)&&member.Name==nameof(LocalWeaponQualification.Valid)
         ||member.DeclaringType==typeof(LocalMythologyState)&&member.Name==nameof(LocalMythologyState.Valid)
         ||member.DeclaringType==typeof(LocalMail)&&member.Name==nameof(LocalMail.FullyClaimed)

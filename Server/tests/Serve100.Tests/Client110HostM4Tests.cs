@@ -349,7 +349,10 @@ public static partial class Client110HostM4Tests
         Check.Equal("LocalDungeonLoaded", loadRes.Outcome);
 
         ushort bossActor = LocalDungeonNavigation.ActorBase(host.Run);
-        var (bossResult, bossSent) = await host.SendAsync(39, BuildMonsterDeath110(bossActor, host.Character.Id, entryCount: 1), seq: 15);
+        var (early, earlySent) = await host.SendAsync(117, BuildBossConfirm39(host.Character.Id, bossActor), seq: 15);
+        Check.Equal("LocalDungeonSettlementPendingConfirmation", early.Outcome);
+        Check.True(earlySent.All(p => p.Opcode != 31));
+        var (bossResult, bossSent) = await host.SendAsync(39, BuildMonsterDeath110(bossActor, host.Character.Id, entryCount: 1), seq: 16);
         Check.Equal("LocalDungeonCombatAccepted", bossResult.Outcome);
         Check.True(host.Run.DungeonCleared, "Boss kill must mark DungeonCleared");
 
@@ -659,13 +662,30 @@ public static partial class Client110HostM4Tests
         Check.Equal("LocalDungeonRoomStarted", (await host.SendAsync(45, BuildMoveRoom118(1, 0), seq: 11)).Result.Outcome);
         Check.Equal("LocalDungeonLoaded", (await host.SendAsync(37, new byte[8], seq: 12)).Result.Outcome);
         ushort bossActor = LocalDungeonNavigation.ActorBase(host.Run);
-        Check.Equal("LocalDungeonCombatAccepted", (await host.SendAsync(39, BuildMonsterDeath110(bossActor, host.Character.Id), seq: 13)).Result.Outcome);
+        var (kill, killSent) = await host.SendAsync(39, BuildMonsterDeath110(bossActor, host.Character.Id), seq: 13);
+        Check.Equal("LocalDungeonCombatAccepted", kill.Outcome);
+        Check.Equal(0, killSent.Single(p => p.Class == 0 && p.Opcode == 31).Body.Length);
 
-        // 1) C117 (39B) boss confirmation -> N115 (4B BossConfirmed) + N31 (0B)
+        // 1) A separate C117 still confirms the boss, without opening the score window twice.
         var (c117Res, c117Sent) = await host.SendAsync(117, BuildBossConfirm39(host.Character.Id, bossActor), seq: 14);
         Check.Equal("LocalDungeonSettlementEntered", c117Res.Outcome);
         Check.Bytes(LocalDungeonSettlementPackets.BossConfirmed(bossActor), c117Sent.Single(p => p.Class == 0 && p.Opcode == 115).Body);
-        Check.Equal(0, c117Sent.Single(p => p.Class == 0 && p.Opcode == 31).Body.Length);
+        Check.True(c117Sent.All(p => p.Class != 0 || p.Opcode != 31));
+
+        // A new connection projecting the same run did not receive the original C39 result.
+        await using (var fresh = new GameSession(8, new FoundationExecutor()))
+        {
+            var freshFrames = new List<WirePacket>();
+            var freshContext = new RouteContext(fresh, (frame, _) =>
+            {
+                freshFrames.Add(PacketCodec.Decode(frame, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+            var entered = new LocalDungeonSettlementOutcome(LocalDungeonSettlementStatus.Entered,
+                host.Account, host.Run, host.Session.Snapshot.Get<LocalDungeonSettlementState>());
+            await Client110DungeonModule.ProjectConfirmationAsync(entered, freshContext, 14, default);
+            Check.True(freshFrames.Select(p => p.Opcode).SequenceEqual(new ushort[] { 115, 31 }));
+        }
 
         // 2) C46 (49B = 42+7*1) play result -> N34 (16B) + N37 (91B) + N35 (277 + 29*2 = 335B) + N36 (11B)
         var (c46Res, c46Sent) = await host.SendAsync(46, BuildPlayResult(rankPoint: 92, memberCount: 1), seq: 15);
@@ -727,8 +747,13 @@ public static partial class Client110HostM4Tests
         Check.Equal("LocalDungeonRoomStarted", (await host.SendAsync(45, BuildMoveRoom118(1, 0), seq: 24)).Result.Outcome);
         Check.Equal("LocalDungeonLoaded", (await host.SendAsync(37, new byte[8], seq: 25)).Result.Outcome);
         ushort boss2 = LocalDungeonNavigation.ActorBase(host.Run);
-        Check.Equal("LocalDungeonCombatAccepted", (await host.SendAsync(39, BuildMonsterDeath110(boss2, host.Character.Id), seq: 26)).Result.Outcome);
-        Check.Equal("LocalDungeonSettlementEntered", (await host.SendAsync(117, BuildBossConfirm39(host.Character.Id, boss2), seq: 27)).Result.Outcome);
+        var (retryKill, retryKillSent) = await host.SendAsync(39, BuildMonsterDeath110(boss2, host.Character.Id), seq: 26);
+        Check.Equal("LocalDungeonCombatAccepted", retryKill.Outcome);
+        Check.Equal(1, retryKillSent.Count(p => p.Class == 0 && p.Opcode == 31));
+        var (retryConfirm, retryConfirmSent) = await host.SendAsync(117, BuildBossConfirm39(host.Character.Id, boss2), seq: 27);
+        Check.Equal("LocalDungeonSettlementEntered", retryConfirm.Outcome);
+        Check.True(retryConfirmSent.Any(p => p.Class == 0 && p.Opcode == 115));
+        Check.True(retryConfirmSent.All(p => p.Class != 0 || p.Opcode != 31));
         Check.Equal("LocalDungeonSettlementCompleted", (await host.SendAsync(46, BuildPlayResult(rankPoint: 88, memberCount: 1), seq: 28)).Result.Outcome);
 
         var (townExitRes, townExitSent) = await host.SendAsync(72, [1, 2, 1], seq: 29);

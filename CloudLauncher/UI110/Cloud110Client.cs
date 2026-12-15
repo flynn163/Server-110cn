@@ -7,6 +7,8 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DNF100.CloudLauncher;
 using DNF100.Updates;
+using DNF110.Danjin;
+using System.IO;
 
 namespace DNF110.CloudLauncher;
 
@@ -30,7 +32,14 @@ public sealed record Launch110Grant(
     string Transport,
     string ChannelHost,
     int ChannelPort,
-    DateTimeOffset ExpiresUtc);
+    DateTimeOffset ExpiresUtc)
+{
+    public string? JarTicket { get; init; }
+    public string? DpsTicket { get; init; }
+}
+
+internal sealed record DpsView(long ElapsedMs, bool Cleared, DpsRow[] Rows);
+internal sealed record DpsRow(string Name, decimal Damage, decimal Percent, decimal Dps, byte? Job = null);
 
 internal sealed record GatewayError(string Code, string Message);
 
@@ -75,6 +84,56 @@ public sealed class Cloud110Client : IDisposable
                 Convert.FromHexString(expectedPin));
         }
         return errors == SslPolicyErrors.None;
+    }
+
+    internal async Task<JarReply> DanjinAsync(string ticket, JarAction action, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/danjin");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer",ticket);
+        request.Content = JsonContent.Create(action,options:Json);
+        using var response = await http.SendAsync(request,token);
+        response.EnsureSuccessStatusCode();
+        var reply = await response.Content.ReadFromJsonAsync<JarReply>(Json,token) ?? throw new InvalidDataException();
+        if (reply.State is "Opened" or "Salvaged" or "Rejected" && reply.Operation != action.Operation)
+            throw new InvalidDataException("回执与本次操作不匹配");
+        return reply;
+    }
+
+    internal async Task<bool> TryUpdateLauncherAsync(string directory, IProgress<UpdateProgress> progress, CancellationToken ct)
+    {
+        // Editing the server field never grants a third party permission to replace the launcher.
+        if (http.BaseAddress?.GetLeftPart(UriPartial.Authority) != Launcher110Settings.DefaultServerUrl ||
+            certificatePin != Launcher110Settings.DefaultCertificateSha256) return false;
+        bool GameOpen() => Directory.Exists(directory) && TclsSharedMemoryLauncher.IsClientRunning(directory);
+        if (GameOpen()) return false;
+        var executable = Environment.ProcessPath ?? throw new IOException("无法确认当前登录器。");
+        var updater = new LauncherSelfUpdater(http, executable, typeof(App).Assembly.GetName().Version!, UpdateRules.Profile110);
+        var candidate = await updater.PrepareAsync(progress,ct);
+        if (candidate is null) return false;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (GameOpen()) throw new IOException("游戏已启动，请退出游戏后再更新登录器。");
+            progress.Report(new($"登录器 {candidate.Version} 已校验，正在重启…",100,false));
+            await LauncherUpdateHandoff.BeginAsync(candidate.Path,candidate.Sha256,ct);
+            return true;
+        }
+        catch
+        {
+            try { LauncherSelfUpdater.Discard(candidate); }
+            catch (Exception e) when(e is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+
+    internal async Task<DpsView?> ReadDpsAsync(string ticket, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/dps");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ticket);
+        using var response = await http.SendAsync(request, token).ConfigureAwait(false);
+        if (response.StatusCode == System.Net.HttpStatusCode.NoContent) return null;
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<DpsView>(Json, token).ConfigureAwait(false);
     }
 
     public async Task<Server110Info> GetInfoAsync(CancellationToken token = default)

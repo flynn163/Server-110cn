@@ -11,13 +11,15 @@ public static class Client110HostM2Tests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN C7 roster return ignores late C120 and C143 without changing selection or blocking re-entry",
+            LateSyncAfterRosterReturn);
         yield return ("110CN C36 Seon warp gate accepts only the qualified native sentinel and replays without saving again",
             SeonWarpGateC36);
         yield return ("110CN Host M2 initial town entry projects 1028B N376, N19 skills and 188B N13/N14 bag, cargo and worn",
             EntryProjectionEmits188BagAnd1028CommandLock);
         yield return ("110CN Host M2 initialized town entry emits N2082 and N376/N19 strictly before N124 without duplicating N19",
             InitializedEntryEmitsN2082AndSkillsBeforeN124);
-        yield return ("110CN Host M2 C19 equip/unequip emits 188B N13/N14 updates and rejects invalid moves cleanly",
+        yield return ("110CN Host M2 C19 equip/unequip reasserts only affected 188B bag slots before worn restore and rejects invalid moves",
             MoveEquipmentC19Refreshes188BagWornAndRejectsInvalid);
         yield return ("110CN Host M2 C19 0->3 Count=1 DestinationTemplate=0 swaps equipped weapon and keeps strict source validation",
             MoveEquipmentC19SwapsEquippedWhenDestinationTemplateZero);
@@ -39,6 +41,34 @@ public static class Client110HostM2Tests
             BuffRegistrationCacheAndSelectiveN1360);
         yield return ("110CN Host M2 N19 orders single-key commands before hold-key '&' commands and preserves 1024B N376 tail",
             SkillCommandRegistrationOrderAnd1024Locks);
+    }
+
+    private static async Task LateSyncAfterRosterReturn()
+    {
+        await using var h = new HostHarness();
+        h.SeedCharacter(id: 1, name: "RosterHero", job: 0, level: 10, growType: 0, initialized: true);
+        await h.EnterTownReadyAsync();
+        await h.DispatchAsync(7, []);
+        await h.DispatchAsync(7, []);
+        var roster = h.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+        Check.Equal(LocalEntryPhase.CharacterList, roster.Phase);
+        Check.True(roster.Selected is null);
+        var persisted = h.Store.Account;
+        h.Sent.Clear();
+
+        await h.DispatchAsync(120, []);
+        await h.DispatchAsync(143, [0, 31, 0, 0, 0, 1]);
+        await Check.ThrowsAsync<ProtocolException>(async () => { await h.DispatchAsync(120, [1]); });
+        Check.Equal(0, h.Sent.Count);
+        Check.True(ReferenceEquals(roster, h.Session.Snapshot.Get<LocalAccountSnapshot>()));
+        Check.True(ReferenceEquals(persisted, h.Store.Account));
+
+        await h.DispatchAsync(8, [255, 255, 2]);
+        await h.DispatchAsync(4, [0, 0]);
+        await h.DispatchAsync(120, []);
+        await h.DispatchAsync(120, []);
+        Check.Equal(LocalEntryPhase.TownReady, h.Session.Snapshot.Get<LocalAccountSnapshot>()!.Phase);
+        Check.True(h.Sent.Any(p => p.Class == 0 && p.Opcode == 2));
     }
 
     private static async Task SeonWarpGateC36()
@@ -236,6 +266,30 @@ public static class Client110HostM2Tests
         Check.Equal((byte)1, n2082.Body[24]);
     }
 
+    private static WirePacket CheckWeaponMove(HostHarness h, ushort bagSlot, params uint[] expectedRows)
+    {
+        Check.True(h.Sent.All(p => p.Class != 0 || p.Opcode != 13), "C19 must not rebuild the bag on equipment moves");
+        var bag = h.Sent.Where(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 0).ToArray();
+        Check.Equal(expectedRows.Length, bag.Length);
+        for (int i = 0; i < bag.Length; i++)
+        {
+            Check.Equal(3 + 188, bag[i].Body.Length);
+            Check.Equal((ushort)1, BinaryPrimitives.ReadUInt16LittleEndian(bag[i].Body.AsSpan(1)));
+            Check.Equal(bagSlot, BinaryPrimitives.ReadUInt16LittleEndian(bag[i].Body.AsSpan(3)));
+            Check.Equal(expectedRows[i], BinaryPrimitives.ReadUInt32LittleEndian(bag[i].Body.AsSpan(5)));
+        }
+        var worn = h.Sent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 3);
+        var mode0 = h.Sent.Single(p => p.Class == 0 && p.Opcode == 2 && p.Body[0] == 0);
+        var mode1 = h.Sent.Single(p => p.Class == 0 && p.Opcode == 2 && p.Body[0] == 1);
+        var fame = h.Sent.Single(p => p.Class == 0 && p.Opcode == 2265);
+        var specificity = h.Sent.Single(p => p.Class == 0 && p.Opcode == 2432);
+        int ack = h.Sent.FindIndex(p => p.Class == 1 && p.Opcode == 19);
+        Check.True(ack >= 0 && ack < h.Sent.IndexOf(bag[0]) && h.Sent.IndexOf(bag[^1]) < h.Sent.IndexOf(mode0)
+            && h.Sent.IndexOf(mode0) < h.Sent.IndexOf(mode1) && h.Sent.IndexOf(mode1) < h.Sent.IndexOf(worn)
+            && h.Sent.IndexOf(worn) < h.Sent.IndexOf(fame) && h.Sent.IndexOf(fame) < h.Sent.IndexOf(specificity));
+        return worn;
+    }
+
     private static async Task MoveEquipmentC19Refreshes188BagWornAndRejectsInvalid()
     {
         await using var h = new HostHarness();
@@ -252,11 +306,7 @@ public static class Client110HostM2Tests
         var ackEquip = h.Sent.Single(p => p.Class == 1 && p.Opcode == 19);
         Check.Bytes(LocalAssetsPackets.MoveAccepted(0, 9, 1, 3, 12), ackEquip.Body);
 
-        var bagAfterEquip = h.Sent.Single(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 0);
-        Check.Equal(5 + 2 * Client110AssetsPackets.ItemRowBytes, bagAfterEquip.Body.Length);
-        Check.Equal((ushort)2, BinaryPrimitives.ReadUInt16LittleEndian(bagAfterEquip.Body.AsSpan(3)));
-
-        var wornAfterEquip = h.Sent.Single(p => p.Class == 0 && p.Opcode == 14);
+        var wornAfterEquip = CheckWeaponMove(h, 9, uint.MaxValue);
         Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornAfterEquip.Body.Length);
         Check.Equal((ushort)12, BinaryPrimitives.ReadUInt16LittleEndian(wornAfterEquip.Body.AsSpan(3)));
         Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(wornAfterEquip.Body.AsSpan(3 + 2)));
@@ -277,11 +327,7 @@ public static class Client110HostM2Tests
         var ackUnequip = h.Sent.Single(p => p.Class == 1 && p.Opcode == 19);
         Check.Bytes(LocalAssetsPackets.MoveAccepted(0, 9, 1, 3, 12), ackUnequip.Body);
 
-        var bagAfterUnequip = h.Sent.Single(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 0);
-        Check.Equal(5 + 3 * Client110AssetsPackets.ItemRowBytes, bagAfterUnequip.Body.Length);
-        Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(bagAfterUnequip.Body.AsSpan(5 + 2 * 188 + 2)));
-
-        var wornAfterUnequip = h.Sent.Single(p => p.Class == 0 && p.Opcode == 14);
+        var wornAfterUnequip = CheckWeaponMove(h, 9, WeaponTemplate.TemplateId);
         Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornAfterUnequip.Body.Length);
         Check.Equal(uint.MaxValue, BinaryPrimitives.ReadUInt32LittleEndian(wornAfterUnequip.Body.AsSpan(3 + 2)));
 
@@ -296,6 +342,31 @@ public static class Client110HostM2Tests
             ushort count = BinaryPrimitives.ReadUInt16LittleEndian(n14.Body.AsSpan(1));
             Check.Equal(3 + count * Client110AssetsPackets.ItemRowBytes, n14.Body.Length);
         }
+
+        // Dragging directly from worn to bag uses the resolved destination in ACK19.
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(0, 9, WeaponTemplate.TemplateId, 1, 3, 12, 0, 0));
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(3, 12, WeaponTemplate.TemplateId, 1, 0, 11, 0, 0));
+        CheckWeaponMove(h, 11, WeaponTemplate.TemplateId);
+
+        // In a loaded room, both slot corrections must avoid actor recreation.
+        var account = h.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+        var room = new LocalDungeonRoom(0, 0, 901, [new(11, 1, 0)]);
+        var definition = new LocalDungeonDefinition(3, 1, 0, 0, 0, room) { ResourceHash = ResourceHashA };
+        var run = new LocalDungeonState(account.OwnerGuid, account.Epoch, account.Selected!.Id,
+            LocalDungeonPhase.Ready, 2, [3], definition) { RunId = Guid.NewGuid(), Room = room,
+            InitializedRooms = ImmutableHashSet.Create(((byte)0, (byte)0)) };
+        await h.SeedStateAsync(run);
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(0, 11, WeaponTemplate.TemplateId, 1, 3, 12, 0, 0));
+        Check.True(h.Sent.Select(p => p.Opcode).SequenceEqual(new ushort[] { 19, 14, 14 }));
+        Check.Equal((byte)0, h.Sent[1].Body[0]);
+        Check.Equal((ushort)11, BinaryPrimitives.ReadUInt16LittleEndian(h.Sent[1].Body.AsSpan(3)));
+        Check.Equal(uint.MaxValue, BinaryPrimitives.ReadUInt32LittleEndian(h.Sent[1].Body.AsSpan(5)));
+        Check.Equal((byte)3, h.Sent[2].Body[0]);
+        Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(h.Sent[2].Body.AsSpan(5)));
+        Check.Equal(run.RunId, h.Session.Snapshot.Get<LocalDungeonState>()!.RunId);
     }
 
     private static async Task MoveEquipmentC19SwapsEquippedWhenDestinationTemplateZero()
@@ -310,32 +381,40 @@ public static class Client110HostM2Tests
         h.Sent.Clear();
 
         // 110CN client sends 0->3 Count=1 DestinationTemplate=0 DestinationStack=0 even when 3:12 already holds a weapon.
-        await h.DispatchAsync(19, MoveBody(0, 9, WeaponTemplate.TemplateId, 1, 3, 12, 0, 0));
-
+        byte[] swap = MoveBody(0, 9, WeaponTemplate.TemplateId, 1, 3, 12, 0, 0);
+        ushort sequence = await h.DispatchAsync(19, swap);
         var ackSwap = h.Sent.Single(p => p.Class == 1 && p.Opcode == 19);
         Check.Bytes(LocalAssetsPackets.MoveAccepted(0, 9, 1, 3, 12), ackSwap.Body);
 
-        // Old worn weapon (100200) must move back to bag slot 9 in 188B N13.
-        var bagAfterSwap = h.Sent.Single(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 0);
-        Check.Equal(5 + 3 * Client110AssetsPackets.ItemRowBytes, bagAfterSwap.Body.Length);
-        Check.Equal((ushort)9, BinaryPrimitives.ReadUInt16LittleEndian(bagAfterSwap.Body.AsSpan(5 + 2 * 188)));
-        Check.Equal(WornWeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(bagAfterSwap.Body.AsSpan(5 + 2 * 188 + 2)));
-
-        // New weapon (100100) must occupy worn slot 12 in 188B N14, and Mode 1 must precede N14(list=3).
-        var wornAfterSwap = h.Sent.Single(p => p.Class == 0 && p.Opcode == 14);
+        // The old weapon replaces the bag item. Clear the stale slot before its absolute update.
+        var wornAfterSwap = CheckWeaponMove(h, 9, uint.MaxValue, WornWeaponTemplate.TemplateId);
         Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornAfterSwap.Body.Length);
         Check.Equal((ushort)12, BinaryPrimitives.ReadUInt16LittleEndian(wornAfterSwap.Body.AsSpan(3)));
         Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(wornAfterSwap.Body.AsSpan(3 + 2)));
 
-        var mode1 = h.Sent.Single(p => p.Class == 0 && p.Opcode == 2 && p.Body[0] == 1);
-        Check.True(h.Sent.IndexOf(mode1) < h.Sent.IndexOf(wornAfterSwap),
-            "110CN Mode 1 must precede N14(list=3) on weapon swap");
+        long revision = h.Session.Snapshot.Get<LocalAssetsSnapshot>()!.Revision;
+        h.Sent.Clear();
+        await h.DispatchWithSeqAsync(19, swap, sequence);
+        Check.Bytes(wornAfterSwap.Body, CheckWeaponMove(h, 9, uint.MaxValue, WornWeaponTemplate.TemplateId).Body);
+        Check.Equal(revision, h.Session.Snapshot.Get<LocalAssetsSnapshot>()!.Revision);
 
         // Strict source template validation must remain enforced (wrong SourceTemplate is still rejected).
         h.Sent.Clear();
         await h.DispatchAsync(19, MoveBody(0, 9, 999999, 1, 3, 12, 0, 0));
         var ackReject = h.Sent.Single(p => p.Class == 1 && p.Opcode == 19);
         Check.Bytes(LocalAssetsPackets.MoveRejected110(0, 3), ackReject.Body);
+
+        // The requested empty slot is in fact occupied. The owner selects 10
+        // for unequip, and the projection must preserve the original slot 9.
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(0, 9, 0, 1, 3, 12, WeaponTemplate.TemplateId, 0));
+        Check.Bytes(Convert.FromHexString("01000A0001000000030C00"), h.Sent.Single(p => p.Class == 1 && p.Opcode == 19).Body);
+        var redirect = h.Sent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 0).Body;
+        Check.Equal(3 + 2 * 188, redirect.Length);
+        Check.Equal((ushort)9, BinaryPrimitives.ReadUInt16LittleEndian(redirect.AsSpan(3)));
+        Check.Equal(WornWeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(redirect.AsSpan(5)));
+        Check.Equal((ushort)10, BinaryPrimitives.ReadUInt16LittleEndian(redirect.AsSpan(3 + 188)));
+        Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(redirect.AsSpan(5 + 188)));
     }
 
     private static async Task DiscardAndSkillMaterialConsumeC18EmitsAck18And188Bag()

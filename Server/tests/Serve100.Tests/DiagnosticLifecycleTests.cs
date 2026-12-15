@@ -4,29 +4,34 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using MySqlConnector;
 using Serve100.Host;
 
 namespace Serve100.Tests;
 
 internal static class DiagnosticLifecycleTests
 {
-    public static IEnumerable<(string,Func<Task>)> Cases()
+    private const string DatabaseVariable="S9A1_MYSQL_DIAGNOSTIC_FIXTURE";
+    internal const string LocalEntryCase="Local entry diagnostics: detached observer, run identity, real TCP and planned drain";
+    public static IEnumerable<(string,Func<Task>)> Cases(bool includeMySql)
     {
         yield return ("Diagnostic bundle scripts preserve evidence, budgets and incident isolation",()=>Script("Test-DiagnosticBundle.ps1",120));
         yield return ("Client observer and minidump scripts classify exact owned process exits",()=>Script("Test-ClientDiagnostics.ps1",120));
-        yield return ("Local entry diagnostics: detached observer, run identity, real TCP and planned drain",LocalEntry);
+        if(includeMySql)yield return (LocalEntryCase,LocalEntry);
         yield return ("Local diagnostics reject linked sessions and stop marker before external writes",LinkedPaths);
         yield return ("Interrupted diagnostic monitors recover without changing evidence or accepting unsafe receipts",InterruptedRecovery);
     }
     private static string Repository=>Directory.GetParent(Program.Root)!.FullName;
     private static string PowerShellPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"System32/WindowsPowerShell/v1.0/powershell.exe");
-    private static Process Start(string script,string[] args)
+    private static Process Start(string script,string[] args,string? testConnection=null)
     {
         var info=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"System32/WindowsPowerShell/v1.0/powershell.exe"))
             {UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=Repository};
         info.ArgumentList.Add("-NoProfile");info.ArgumentList.Add("-ExecutionPolicy");info.ArgumentList.Add("Bypass");info.ArgumentList.Add("-File");info.ArgumentList.Add(script);
         foreach(string arg in args)info.ArgumentList.Add(arg);
         foreach(string key in info.Environment.Keys.Where(k=>k.StartsWith(EffectiveConfiguration.EnvironmentPrefix,StringComparison.OrdinalIgnoreCase)).ToArray())info.Environment.Remove(key);
+        info.Environment.Remove(DatabaseVariable);
+        if(testConnection is not null)info.Environment[DatabaseVariable]=testConnection;
         return Process.Start(info) ?? throw new InvalidOperationException("Cannot start diagnostic script");
     }
     private static async Task Script(string name,int seconds)
@@ -40,10 +45,10 @@ internal static class DiagnosticLifecycleTests
         await File.WriteAllTextAsync(Path.Combine(Program.Work,name+".stderr.log"),error);
         Check.True(process.ExitCode==0,$"{name} failed ({process.ExitCode}): {output}\n{error}");
     }
-    private static async Task<(int Exit,string Out,string Error)> Local(string next,string mode,int timeoutSeconds=60)
+    private static async Task<(int Exit,string Out,string Error)> Local(string next,string mode,int timeoutSeconds=60,string? testConnection=null)
     {
         var elapsed=Stopwatch.StartNew();var started=DateTimeOffset.UtcNow;
-        using var process=Start(Path.Combine(Repository,"Tool/Local-Run.ps1"),["-Root",Repository,"-ServerRoot",next,"-Mode",mode,"-ServerOnly","-NoCapture","-NonInteractive","-ReadyTimeoutSeconds","20"]);
+        using var process=Start(Path.Combine(Repository,"Tool/Local-Run.ps1"),["-Root",Repository,"-ServerRoot",next,"-Mode",mode,"-ServerOnly","-NoCapture","-NonInteractive","-ReadyTimeoutSeconds","20"],testConnection);
         long startedUtcTicks=process.StartTime.ToUniversalTime().Ticks;
         Task<string> output=process.StandardOutput.ReadToEndAsync(),error=process.StandardError.ReadToEndAsync();
         Exception? failure=null;
@@ -72,29 +77,27 @@ internal static class DiagnosticLifecycleTests
         Directory.CreateDirectory(runtime);Directory.CreateDirectory(outside);BatTests.CopyHost(next);
         Directory.CreateDirectory(Path.Combine(next,"config"));
         File.WriteAllText(Path.Combine(next,"config/server.json"),"{\"Diagnostics\":{\"Frames\":\"runtime/logs/frames.jsonl\"}}");
-        string link=Path.Combine(runtime,"diagnostics");Directory.CreateSymbolicLink(link,outside);
-        try
+        string link=Path.Combine(runtime,"diagnostics");
+        using(await TestReparseLink.Create(link,outside,sandbox,directory:true))
         {
             var started=await Local(next,"Start",20);
             Check.True(started.Exit!=0 && (started.Out+started.Error).Contains("Reparse",StringComparison.OrdinalIgnoreCase),"Linked startup must reach its path check: "+started.Out+started.Error);
             Check.True(!Directory.EnumerateFileSystemEntries(outside).Any(),"Reject linked sessions before creating a directory outside runtime");
         }
-        finally{Directory.Delete(link);}
         string runId=Guid.NewGuid().ToString("N"),sessionDir=Path.Combine(runtime,"diagnostics/sessions",runId);
         Directory.CreateDirectory(sessionDir);string sessionFile=Path.Combine(sessionDir,"session.json");
         File.WriteAllText(sessionFile,"{}");
         File.WriteAllText(Path.Combine(runtime,"local-run.json"),JsonSerializer.Serialize(new
         {Schema=2,ProjectRoot=Repository,ServerRoot=next,RunId=runId,DiagnosticSessionFile=sessionFile,ClientDirectory="",ClientProcesses=Array.Empty<object>()}));
         string externalMarker=Path.Combine(outside,"marker.txt"),marker=Path.Combine(sessionDir,"stop.request");
-        File.WriteAllText(externalMarker,"independent outside marker");File.CreateSymbolicLink(marker,externalMarker);
-        try
+        File.WriteAllText(externalMarker,"independent outside marker");
+        using(await TestReparseLink.Create(marker,externalMarker,sandbox))
         {
             var stopped=await Local(next,"Stop",20);
             Check.True(stopped.Exit!=0 && (stopped.Out+stopped.Error).Contains("Reparse",StringComparison.OrdinalIgnoreCase),"Linked stop marker must reach its path check: "+stopped.Out+stopped.Error);
             Check.Equal("independent outside marker",File.ReadAllText(externalMarker));
             Check.True(File.Exists(Path.Combine(runtime,"local-run.json")),"Rejected stop keeps its receipt for recovery");
         }
-        finally{File.Delete(marker);}
     }
     private static string Sha256(string path)=>Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
     private static void CheckEvidence(Dictionary<string,string> evidence)
@@ -223,9 +226,14 @@ internal static class DiagnosticLifecycleTests
             }
             string recoveryPath=Path.Combine(sessionDir,"stop-recovery.json"),savedRecovery=Path.Combine(sessionDir,"successful-stop-recovery.json");
             string externalRecovery=Path.Combine(outside,"protected-recovery.json");File.WriteAllText(externalRecovery,"independent outside evidence");
-            File.Move(recoveryPath,savedRecovery);File.CreateSymbolicLink(recoveryPath,externalRecovery);
-            try{await Reject("Linked recovery path");Check.Equal("independent outside evidence",File.ReadAllText(externalRecovery));}
-            finally{File.Delete(recoveryPath);File.Move(savedRecovery,recoveryPath);}
+            File.Move(recoveryPath,savedRecovery);
+            try
+            {
+                using var link=await TestReparseLink.Create(recoveryPath,externalRecovery,sandbox);
+                await Reject("Linked recovery path");
+                Check.Equal("independent outside evidence",File.ReadAllText(externalRecovery));
+            }
+            finally{File.Move(savedRecovery,recoveryPath);}
             string archivePath=Path.Combine(sessionDir,"interrupted-local-run.json");byte[] archiveBytes=File.ReadAllBytes(archivePath);
             byte[] conflictingArchive="independent prior receipt"u8.ToArray();File.WriteAllBytes(archivePath,conflictingArchive);
             try{await Reject("Conflicting recovery archive");Check.Bytes(conflictingArchive,File.ReadAllBytes(archivePath));}
@@ -277,6 +285,13 @@ internal static class DiagnosticLifecycleTests
     }
     private static async Task LocalEntry()
     {
+        // The shipped host requires MySQL even with local accounts disabled.
+        // Use a private schema and pass its credential only to the startup child.
+        using var setup=new CancellationTokenSource(TimeSpan.FromSeconds(180));
+        await using var database=await MySqlTestDatabase.CreateAsync(setup.Token);
+        var state=await BatTests.PrepareBatDatabase(database,["foundation"],setup.Token);
+        var (profile,_,_)=await MySqlTestDatabase.LoadProfileAsync(setup.Token);
+        var options=new MySqlConnectionStringBuilder(profile){Database=database.Schema};
         string next=Path.Combine(Repository,"Work/DiagnosticLifecycle",Guid.NewGuid().ToString("N"),"Next with spaces");
         Directory.CreateDirectory(Path.Combine(next,"config"));BatTests.CopyHost(next);
         using var vector=JsonDocument.Parse(File.ReadAllText(Path.Combine(Program.Fixtures,"SyntheticPvf.json")));
@@ -285,7 +300,12 @@ internal static class DiagnosticLifecycleTests
         {
             ["Server"]=new JsonObject{["Address"]="127.0.0.1",["ChannelPort"]=0,["GamePort"]=0},
             ["Gameplay"]=new JsonObject{["LocalAccountEnabled"]=false},
-            ["Storage"]=new JsonObject{["Database"]="runtime/data/isolated.db"},
+            ["Storage"]=new JsonObject{["Provider"]="MySql",["MySql"]=new JsonObject
+            {
+                ["Database"]=database.Schema,["DatabaseId"]=state.DatabaseId.ToString("D"),
+                ["ServerUuid"]=database.Factory.ServerUuid.ToString("D"),
+                ["ConnectionStringEnvironmentVariable"]=DatabaseVariable
+            }},
             ["Diagnostics"]=new JsonObject{["Frames"]="runtime/logs/frames.jsonl"},
             ["Resources"]=new JsonObject{["Pvf"]=pvf,["Probe"]=vector.RootElement.GetProperty("ResourcePath").GetString(),["ClientProfile"]=""},
             ["Lifecycle"]=new JsonObject{["StopFile"]="runtime/stop.request"}
@@ -296,7 +316,7 @@ internal static class DiagnosticLifecycleTests
         int Remaining(int maximum,int deadline=85)=>Math.Max(1,Math.Min(maximum,(int)(deadline-budget.Elapsed.TotalSeconds)));
         try
         {
-            var started=await Local(next,"Start",Remaining(35));
+            var started=await Local(next,"Start",Remaining(35),options.ConnectionString);
             Check.True(started.Exit==0,"Local diagnostics startup failed: "+started.Out+started.Error);
             using var ready=JsonDocument.Parse(File.ReadAllText(ClientLaunchPreparation.ReadyPath(next)));
             string receiptFile=Path.Combine(next,"runtime/local-run.json");byte[] receiptBytes=File.ReadAllBytes(receiptFile);

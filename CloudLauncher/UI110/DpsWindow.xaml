@@ -1,0 +1,129 @@
+<Window x:Class="DNF110.CloudLauncher.DpsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None" ResizeMode="NoResize" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowActivated="False" ShowInTaskbar="False" SizeToContent="WidthAndHeight"
+        FontFamily="Microsoft YaHei UI" FontSize="12" UseLayoutRounding="True" SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Display" Title="队伍伤害统计">
+    <Window.Resources>
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#FFF4D8"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Width" Value="25"/>
+            <Setter Property="Foreground" Value="#DFC089"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Face" Background="Transparent">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="#4BCEA362"/>
+                                <Setter Property="Foreground" Value="#FFF8CF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Face" Property="Background" Value="#94000000"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Number" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+        </Style>
+        <Style x:Key="Heading" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="Foreground" Value="#D3C5AC"/>
+            <Setter Property="FontSize" Value="11"/>
+        </Style>
+    </Window.Resources>
+    <Border Width="358" Background="#DE0E1013" BorderBrush="#FF16130F" BorderThickness="1" CornerRadius="3">
+        <Border.LayoutTransform><ScaleTransform x:Name="Zoom"/></Border.LayoutTransform>
+        <Border BorderBrush="#CA998056" BorderThickness="1" CornerRadius="2">
+            <StackPanel>
+                <DockPanel Height="27" MouseWheel="ResizeMeter">
+                    <DockPanel.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#FF394454" Offset="0"/>
+                            <GradientStop Color="#FF1C2736" Offset="0.48"/>
+                            <GradientStop Color="#FF131920" Offset="1"/>
+                        </LinearGradientBrush>
+                    </DockPanel.Background>
+                    <Button DockPanel.Dock="Right" Click="Dismiss" ToolTip="关闭本次统计" AutomationProperties.Name="关闭本次统计">
+                        <Path Data="M0,0 L9,9 M0,9 L9,0" StrokeThickness="1.6" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                    </Button>
+                    <Button DockPanel.Dock="Right" Click="Toggle" ToolTip="收起或展开" AutomationProperties.Name="收起或展开">
+                        <Path x:Name="Fold" Data="M0,5 L5,0 L10,5" StrokeThickness="1.7" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                    </Button>
+                    <DockPanel Background="Transparent" MouseLeftButtonDown="Drag" Cursor="SizeAll"
+                               ToolTip="拖动调整位置，双击收起或展开，滚轮缩放">
+                        <Path Data="M0,12 V7 H3 V12 Z M5,12 V3 H8 V12 Z M10,12 V0 H13 V12 Z"
+                              VerticalAlignment="Center" Margin="9,0,7,0" Fill="#F3BC5A"/>
+                        <TextBlock Text="伤害统计" Foreground="#FFDE8B" FontWeight="Bold" FontSize="13"/>
+                        <TextBlock x:Name="Elapsed" DockPanel.Dock="Right" Margin="12,0,7,0"
+                                   FontFamily="Consolas" FontSize="14" Foreground="#FFEAC0"/>
+                        <TextBlock x:Name="Status" HorizontalAlignment="Right" Foreground="#C2CAD5" FontSize="11"/>
+                    </DockPanel>
+                </DockPanel>
+                <StackPanel x:Name="Details">
+                    <Border Background="#C9151412" BorderBrush="#705F513D" BorderThickness="0,1">
+                        <Grid Margin="3,0,9,0" Height="19">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/><ColumnDefinition Width="81"/>
+                                <ColumnDefinition Width="54"/><ColumnDefinition Width="81"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="角色" Margin="25,0,0,0" Style="{StaticResource Heading}" HorizontalAlignment="Left"/>
+                            <TextBlock Grid.Column="1" Text="累计伤害" Style="{StaticResource Heading}"/>
+                            <TextBlock Grid.Column="2" Text="占比" Style="{StaticResource Heading}"/>
+                            <TextBlock Grid.Column="3" Text="平均 DPS" Style="{StaticResource Heading}"/>
+                        </Grid>
+                    </Border>
+                    <ItemsControl x:Name="Ranking" Margin="3,1,3,3" IsHitTestVisible="True">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Height="24" Margin="0,2,0,0" Background="#BE252831" ClipToBounds="True" ToolTip="{Binding Summary}">
+                                    <Rectangle Fill="{Binding Accent}" Opacity="0.52">
+                                        <Rectangle.RenderTransform><ScaleTransform ScaleX="{Binding Fraction}"/></Rectangle.RenderTransform>
+                                    </Rectangle>
+                                    <Rectangle>
+                                        <Rectangle.Fill>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                                <GradientStop Color="#22FFFFFF" Offset="0"/>
+                                                <GradientStop Color="#02000000" Offset="0.42"/>
+                                                <GradientStop Color="#58000000" Offset="1"/>
+                                            </LinearGradientBrush>
+                                        </Rectangle.Fill>
+                                    </Rectangle>
+                                    <Border Width="3" Background="{Binding Accent}" HorizontalAlignment="Left"/>
+                                    <Grid Margin="0,0,6,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="25"/><ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="81"/><ColumnDefinition Width="54"/><ColumnDefinition Width="81"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border Margin="3,0,3,0" Background="#73000000">
+                                            <TextBlock Text="{Binding Rank}" HorizontalAlignment="Center" FontFamily="Segoe UI" FontWeight="Bold" Foreground="#FFE39A"/>
+                                        </Border>
+                                        <TextBlock Grid.Column="1" Text="{Binding Name}" Foreground="White"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding Total}" Style="{StaticResource Number}"/>
+                                        <TextBlock Grid.Column="3" Text="{Binding Share}" Foreground="#FFE09D" Style="{StaticResource Number}"/>
+                                        <TextBlock Grid.Column="4" Text="{Binding Average}" Foreground="#C8EEFF" Style="{StaticResource Number}"/>
+                                    </Grid>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </StackPanel>
+        </Border>
+    </Border>
+</Window>

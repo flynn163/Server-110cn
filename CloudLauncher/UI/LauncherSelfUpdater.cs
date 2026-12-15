@@ -11,7 +11,7 @@ namespace DNF100.CloudLauncher;
 
 internal sealed record PreparedLauncherUpdate(string Path, string Version, string Sha256);
 
-internal sealed class LauncherSelfUpdater(HttpClient http, string executablePath, Version currentVersion)
+internal sealed class LauncherSelfUpdater(HttpClient http, string executablePath, Version currentVersion, string profile = LauncherUpdateRules.Profile)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -47,7 +47,7 @@ internal sealed class LauncherSelfUpdater(HttpClient http, string executablePath
         try { manifest = JsonSerializer.Deserialize<LauncherUpdateManifest>(memory.ToArray(), Json)
                 ?? throw new InvalidDataException("登录器更新清单为空。"); }
         catch (JsonException error) { throw new InvalidDataException("登录器更新清单无效。", error); }
-        LauncherUpdateRules.Validate(manifest);
+        LauncherUpdateRules.Validate(manifest,profile);
         var version = Version.Parse(manifest.Version);
         var current = new Version(currentVersion.Major, currentVersion.Minor, Math.Max(0, currentVersion.Build));
         if (version <= current) return null;

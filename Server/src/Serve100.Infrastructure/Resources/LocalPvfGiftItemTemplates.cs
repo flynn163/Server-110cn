@@ -312,12 +312,17 @@ public static class LocalPvfGiftItemTemplates
             else if(minimum=="-1"&&LocalExperienceBookResources.TryReadMasteryCapsule(script,out _))
                 minimum=monthly?"110":"1";
             string usableJobs=LocalEvildomWarGiftCompatibility.Jobs(id,script);
-            // The five Ruby containers and their16 guide-stone box children put the attachment label in
-            // the job block. Admit their intact, account-bound booster core
-            // for all jobs under this local compatibility rule only. Keep the
-            // original hash and every reward tuple; never generalize this label.
-            if(((LocalRubyTreasure.BoxIds.Contains(id)||id is 10319993 or 10319994 or 10319995 or 10319997)||id is >=10312935 and <=10312950)&&usableJobs=="`[account]`"&&attach=="`[account]`"
-                &&stackableType=="`[booster]` 0"&&minimum=="1")usableJobs="`[all]`";
+            // These shipped booster families put their attachment in [usable job].
+            // Preserve the 110 island chests, contracts and guide-stone variants as
+            // well as the Ruby containers. Never change the resource hash or rewards.
+            if(usableJobs=="`[account]`"&&attach=="`[account]`"&&stackableType=="`[booster]` 0"&&script.Section("minimum level")=="1"
+                &&(LocalRubyTreasure.BoxIds.Contains(id)||id is 10319993 or 10319994 or 10319995 or 10319997
+                    or >=10312935 and <=10312950 or >=10318809 and <=10318822 or 10323709
+                    or >=490017525 and <=490017528 or 490710434))
+                usableJobs="`[all]`";
+            if((stackableType is "`[booster]` 0" or "`[legacy]` 0")
+                &&usableJobs.Contains("`[account]`",StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Gift usable-job account label requires verified resource identity and metadata");
             string plain="[minimum level]\n"+minimum
                 +"\n[usable job]\n"+usableJobs+"\n[/usable job]\n[stackable type]\n`["
                 +storageType+"]` 0\n[stack limit]\n"+Default(script.Section("stack limit"),uint.MaxValue.ToString(CultureInfo.InvariantCulture))+"\n";

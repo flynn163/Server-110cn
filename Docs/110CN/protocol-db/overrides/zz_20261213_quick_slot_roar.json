@@ -1,0 +1,34 @@
+{
+  "domain": "inventory_assets",
+  "packets": [
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 44,
+      "logical_len": "12B",
+      "client_rvas": [
+        "0x3fa83e0"
+      ],
+      "server_status": "implemented",
+      "server_handler": "Client110FestivalItemsModule.PotionHandler / LocalPotionPackets",
+      "wire_layout": "OK U8(1) U16(slot) U8(list) U32(nativeReference) U32(templateId) / FAIL U8(0) U16(error) U8(list) U32(nativeReference) U32(templateId)",
+      "notes": "成功回包按原 list、slot 回读格位。数量改变时先 ACK44，再按真实存量同步 N14。490714196 副本自动使用成功且原快捷格不变时试行只回 ACK44，图标仍待实测。",
+      "verified_source": "DNF.exe E33229FD RVA 0x3fa83e0 / LocalPotionPackets.cs"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x3fa83e0",
+      "name": "HandlePotionAck44",
+      "class_or_module": "Inventory",
+      "summary_cn": "成功路径按 list、slot 获取原物品。类型值 0x4B 或模板检测为真时跳过本地 -1，再对原格执行使用回调。静态分支未证明具体模板的运行时类型值。",
+      "related_opcodes": [
+        "ACK44",
+        "C44",
+        "N14"
+      ],
+      "key_offsets": "0x3fa8480 get inventory, 0x3fa8499 read slot, 0x3fa85cd template check, 0x3fa85e3 type check, 0x3fa85f7 decrement, 0x3fa86d1 slot callback",
+      "verified_source": "DNF.exe e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b / Capstone 5.0.7 x64"
+    }
+  ]
+}

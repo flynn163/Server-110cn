@@ -37,6 +37,28 @@ internal static class LocalGuildPartyDungeonTests
         foreach(var p in fixture.Players)await Call(p.Identity,new LocalDungeonLoadedCommand());
         await LocalPartyDungeonPersonalActionsTests.Verify(fixture.Players[0].Session);
         var run=fixture.Players[0].Session.Snapshot.Get<LocalDungeonState>()!;
+        if(failure==0&&!defeatedFollower)
+        {
+            var peer=fixture.Players[1];
+            var before=peer.Session.Snapshot.Get<LocalDungeonState>()!;
+            int writes=store.Commits;
+            var room=before.Room!;
+            // Reused maps have the same map id, but do not identify the same room.
+            foreach(var stale in new[]
+            {
+                before with {Room=room with {X=(byte)(room.X^1)}},
+                before with {Visited=before.Visited.Add((254,254))},
+                before with {InitializedLayers=before.InitializedLayers.Add((254,254))}
+            })
+            {
+                await peer.Publish(stale);
+                var attempt=await coordinator.ExecuteAsync(peer.Identity,Death(run.ActorFirst,fixture.Leader.Character));
+                Check.False(attempt.Accepted,"A guild member in a different room or layer must not claim a shared death");
+                Check.Equal(writes,store.Commits);
+                Check.True(coordinator.For(fixture.Leader)!.Run.DeadActors.IsEmpty);
+            }
+            await peer.Publish(before);
+        }
         await Call(fixture.Players[1].Identity,Death(run.ActorFirst,fixture.Leader.Character));
         Check.True(fixture.Players.All(p=>p.Session.Snapshot.Get<LocalDungeonState>()!.DeadActors.Contains(run.ActorFirst)));
         // The other real member reports the same kill with its own native C39

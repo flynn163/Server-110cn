@@ -13,6 +13,16 @@ public partial class MainWindow : Window
     private readonly RememberedCredentialStore credentials = new(Launcher110Settings.CredentialPath);
     private Launcher110Settings settings;
     private bool busy;
+    private JarWindow? jarWindow;
+    private void JarButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (jarWindow is null)
+        {
+            SetStatus("请先通过本登录器进入游戏，再按 ~ 打开冒险助手。","WarnBrush");
+            return;
+        }
+        jarWindow.Present();
+    }
     private CancellationTokenSource? operationCts;
     private TclsSharedMemoryLauncher.LaunchHandle? activeLaunchHandle;
 
@@ -27,6 +37,7 @@ public partial class MainWindow : Window
         RememberPasswordCheck.IsChecked = settings.RememberPassword;
         AutoUpdateCheck.IsChecked = settings.AutoCheckUpdates;
         CloseAfterLaunchCheck.IsChecked = settings.CloseAfterLaunch;
+        ShowDpsCheck.IsChecked = settings.ShowDps;
         RestoreRememberedPassword();
 
         RefreshServerDisplay();
@@ -99,7 +110,8 @@ public partial class MainWindow : Window
             RememberAccount = rememberAcc,
             RememberPassword = rememberPwd,
             AutoCheckUpdates = AutoUpdateCheck.IsChecked == true,
-            CloseAfterLaunch = CloseAfterLaunchCheck.IsChecked == true
+            CloseAfterLaunch = CloseAfterLaunchCheck.IsChecked == true,
+            ShowDps = ShowDpsCheck.IsChecked == true
         };
         if (!rememberPwd)
             try { credentials.Clear(); } catch { }
@@ -181,6 +193,7 @@ public partial class MainWindow : Window
         RememberPasswordCheck.IsEnabled = !value;
         AutoUpdateCheck.IsEnabled = !value;
         CloseAfterLaunchCheck.IsEnabled = !value;
+        ShowDpsCheck.IsEnabled = !value;
 
         ProgressBar.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         ProgressBar.IsIndeterminate = value;
@@ -224,9 +237,7 @@ public partial class MainWindow : Window
         bool reachable = await ProbeServerSilentlyAsync();
         if (!reachable || AutoUpdateCheck.IsChecked != true)
             return;
-        if (string.IsNullOrWhiteSpace(settings.ClientDirectory) || !Directory.Exists(settings.ClientDirectory))
-            return;
-        if (TclsSharedMemoryLauncher.IsClientRunning(settings.ClientDirectory))
+        if (Directory.Exists(settings.ClientDirectory) && TclsSharedMemoryLauncher.IsClientRunning(settings.ClientDirectory))
         {
             SetStatus("检测到 DNF.exe 正在运行，已跳过启动自动更新；关闭游戏后可点击“检查更新”。", "WarnBrush");
             return;
@@ -252,17 +263,17 @@ public partial class MainWindow : Window
 
     private async Task RunClientUpdateAsync()
     {
-        if (string.IsNullOrWhiteSpace(settings.ClientDirectory) || !Directory.Exists(settings.ClientDirectory))
-        {
-            SetStatus("请先选择 110CN 客户端目录再检查更新", "WarnBrush");
-            return;
-        }
-
         await RunAsync(async ct =>
         {
             var progress = CreateUpdateProgress();
             SetStatus("正在检查客户端与 PVF 更新…", "MutedBrush");
             using var client = new Cloud110Client(settings.ServerUrl, settings.CertificateSha256);
+            if (await client.TryUpdateLauncherAsync(settings.ClientDirectory, progress, ct))
+            {
+                Application.Current.Shutdown();
+                return "正在重启登录器";
+            }
+            if (!Directory.Exists(settings.ClientDirectory)) return "登录器已是最新，请先选择游戏目录。";
             return await client.CheckAndApplyUpdatesAsync(settings.ClientDirectory, progress, ct);
         }, allowCancel: true);
     }
@@ -441,6 +452,11 @@ public partial class MainWindow : Window
             {
                 var progress = CreateUpdateProgress();
                 SetStatus("正在检查客户端资源更新…", "MutedBrush");
+                if (await client.TryUpdateLauncherAsync(settings.ClientDirectory, progress, ct))
+                {
+                    Application.Current.Shutdown();
+                    return "正在重启登录器";
+                }
                 await client.CheckAndApplyUpdatesAsync(settings.ClientDirectory, progress, ct);
             }
 
@@ -478,6 +494,15 @@ public partial class MainWindow : Window
                 token16);
 
             uint launchedPid = activeLaunchHandle.ProcessId;
+            if (settings.ShowDps && grant.DpsTicket is { Length: 64 } ticket)
+                DpsWindow.Start(launchedPid, settings, ticket);
+            if (grant.JarTicket is { Length:64 } jarTicket)
+            {
+                var panel = JarWindow.Attach(launchedPid,settings,jarTicket,CloseAfterLaunchCheck.IsChecked == true);
+                jarWindow = panel;
+                if (panel is not null)
+                    panel.Closed += (_,_) => { if (ReferenceEquals(jarWindow,panel)) jarWindow=null; };
+            }
             var handleToRelease = activeLaunchHandle;
             _ = Task.Delay(TimeSpan.FromSeconds(12)).ContinueWith(_ => Dispatcher.InvokeAsync(() =>
             {

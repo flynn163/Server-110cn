@@ -621,6 +621,7 @@ public static partial class Client110NoblesseCodeModule
         Client110LegionEquipmentRewardPool? equipmentPool,
         IClient110AdvancedDungeonStore? advancedStore)
     {
+        public Client110ClearRewardCatalog? ClearRewards { get; init; }
         public readonly ConcurrentDictionary<uint, BoardSessionState> Characters = new();
         public readonly object PrepareLock = new();
         public Func<DateTimeOffset> Clock { get; } = clock;
@@ -641,10 +642,11 @@ public static partial class Client110NoblesseCodeModule
         ILocalItemTemplates? itemTemplates = null,
         Action<IReadOnlyList<uint>>? prepareItems = null,
         Client110LegionEquipmentRewardPool? equipmentPool = null,
-        IClient110AdvancedDungeonStore? advancedStore = null)
+        IClient110AdvancedDungeonStore? advancedStore = null,
+        Client110ClearRewardCatalog? clearRewards = null)
     {
         ArgumentNullException.ThrowIfNull(inner);
-        var runtime = new RuntimeState(clock ?? (() => DateTimeOffset.UtcNow), itemTemplates, prepareItems, equipmentPool, advancedStore);
+        var runtime = new RuntimeState(clock ?? (() => DateTimeOffset.UtcNow), itemTemplates, prepareItems, equipmentPool, advancedStore) { ClearRewards = clearRewards };
         var owned = new HashSet<ushort>(OwnedOpcodes);
         var wrapped = new HashSet<ushort>(WrappedOpcodes);
 
@@ -1528,9 +1530,15 @@ public static partial class Client110NoblesseCodeModule
                         deliverySeq = state.RewardDeliverySequence + 1;
                     }
 
-                    // 胜利通关附带 PVF 官方结算包材料（黑暗之眼储能器 ×10 / 金绿柱石 / 风暴逆鳞普通入场券 / 概率卡片）
+                    // 重试使用相同的角色、场次和发放序号，确保分配失败不会重抽。
+                    string clearSeed = $"noblesse:clear:{character.Id}:{runCounter}:{deliverySeq}";
+                    int step = 0;
                     ImmutableArray<(uint ItemId, uint Count)> clearMaterials = hadFinalVictory
-                        ? BuildNoblesseClearMaterials(clearDiff, $"noblesse:clear:{character.Id}:{runCounter}:{deliverySeq}")
+                        ? runtime.ClearRewards is { } catalog
+                            ? catalog.Draw(Client110ClearContent.Noblesse, clearDiff, character.Job,
+                                character.Gameplay.Progression.GrowType, n => DeterministicDraw(clearSeed, step++, n))
+                                .Select(i => (i.Id, (uint)i.Count)).ToImmutableArray()
+                            : BuildNoblesseClearMaterials(clearDiff, clearSeed)
                         : [];
 
                     // 铁律：先确认全部收件角色（含同账号副角色）邮件落库成功，再清空 LootItems 并复位状态，彻底杜绝异常丢奖！

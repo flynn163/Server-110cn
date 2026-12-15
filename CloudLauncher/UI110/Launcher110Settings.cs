@@ -11,16 +11,29 @@ public sealed record Launcher110Settings(
     bool RememberAccount = true,
     bool RememberPassword = false,
     bool AutoCheckUpdates = true,
-    bool CloseAfterLaunch = false)
+    bool CloseAfterLaunch = false,
+    bool ShowDps = true)
 {
-    public const string DefaultServerUrl = "https://103.236.92.250:7443";
-    public const string DefaultCertificateSha256 = "02EF1B8A5684FDBA8A87794B096A4B0A1C08C121F55830DD8703B187860387D2";
+    public const string DefaultServerUrl = Launcher110Profile.ServerUrl;
+    public const string DefaultCertificateSha256 = Launcher110Profile.CertificateSha256;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
-    public static string SettingsDirectory => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "DNF110CloudLauncher");
+    internal static string ProfileDirectory(string root)
+    {
+        string name = Launcher110Profile.DirectoryName;
+        if (string.IsNullOrWhiteSpace(name) || name != Path.GetFileName(name) ||
+            name.TrimEnd(' ', '.') != name || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            throw new InvalidDataException("Invalid launcher profile directory.");
+#if LAUNCHER110_ISOLATED_PROFILE
+        if (name.Equals("DNF110CloudLauncher", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("An isolated launcher cannot use the shared settings directory.");
+#endif
+        return Path.Combine(root, name);
+    }
+
+    public static string SettingsDirectory => ProfileDirectory(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
 
     public static string SettingsPath => Path.Combine(SettingsDirectory, "settings.json");
     public static string CredentialPath => Path.Combine(SettingsDirectory, "remembered-credential.bin");
@@ -33,13 +46,15 @@ public sealed record Launcher110Settings(
         return "";
     }
 
-    public static Launcher110Settings Load()
+    public static Launcher110Settings Load() => LoadFrom(SettingsPath);
+
+    internal static Launcher110Settings LoadFrom(string path)
     {
         try
         {
-            if (File.Exists(SettingsPath))
+            if (File.Exists(path))
             {
-                var loaded = JsonSerializer.Deserialize<Launcher110Settings>(File.ReadAllText(SettingsPath), Json);
+                var loaded = JsonSerializer.Deserialize<Launcher110Settings>(File.ReadAllText(path), Json);
                 if (loaded is not null)
                 {
                     if (string.IsNullOrWhiteSpace(loaded.ClientDirectory) || !Directory.Exists(loaded.ClientDirectory))
@@ -80,7 +95,7 @@ public sealed record Launcher110Settings(
         if (!value.Contains("://", StringComparison.Ordinal))
             value = "https://" + value;
         if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
-            throw new ArgumentException("服务器地址必须是有效的 HTTPS 地址，例如 https://103.236.92.250:7443");
+            throw new ArgumentException($"服务器地址必须是有效的 HTTPS 地址，例如 {DefaultServerUrl}");
         return uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
     }
 }

@@ -18,7 +18,7 @@ internal static class QuestTicketResourceTests
         yield return("Quest ticket resource action arguments restrictions and native identities remain frozen",Definitions);
         yield return("Quest ticket bounded gift dependency preparation exposes seven DPL rewards",Dependencies);
         yield return("Quest ticket metadata supports unimplemented objectives without relaxing ordinary quests",Metadata);
-        yield return("Quest ticket 10319239 matches only the verified 110 resource",VerifiedPerfectTicket110);
+        yield return("Quest ticket 10319239 accepts repricing only for the 110 all-quest action",VerifiedPerfectTicket110);
         yield return("Quest ticket action110 table preserves its own exclusions without broadening them",Policy);
     }
 
@@ -102,12 +102,14 @@ internal static class QuestTicketResourceTests
     }
     private static Task VerifiedPerfectTicket110()
     {
-        const string perfectHash="36D32A3E775A2DA3F05DE8B86E9B7292A4952F95E00B162FF17A88115FEB6B7F";
         var script=Ticket.Replace("first awaken clear]` 1 1","all quest clear]`",StringComparison.Ordinal)
             .Replace("\n50\n","\n110\n",StringComparison.Ordinal);
-        Check.True(LocalQuestTicketResources.Parse(10319239,script,perfectHash,true).UnsupportedReason is null);
-        Check.True(LocalQuestTicketResources.Parse(10319239,script,perfectHash).UnsupportedReason is not null);
-        Check.True(LocalQuestTicketResources.Parse(10319239,script,Hash,true).UnsupportedReason is not null);
+        var priced=LocalQuestTicketResources.Parse(10319239,script+"[price]\n1\n",Hash,true);
+        Check.True(priced.VerifiedPerfectAll110&&priced.UnsupportedReason is null&&priced.ResourceHash==Hash);
+        Check.True(LocalQuestTicketResources.Parse(10319239,Ticket.Replace("\n50\n","\n110\n"),Hash,true).UnsupportedReason is not null);
+        Check.Throws<InvalidDataException>(()=>LocalQuestTicketResources.Parse(10319239,script.Replace("all quest clear]`","all quest clear]` 1"),Hash,true));
+        Check.True(LocalQuestTicketResources.Parse(10319239,script,Hash).UnsupportedReason is not null);
+        Check.True(LocalQuestTicketResources.Parse(10319239,script.Replace("\n110\n","\n109\n"),Hash,true).UnsupportedReason is not null);
         Check.True(LocalQuestTicketResources.Parse(490017395,script,Hash,true).UnsupportedReason is not null);
         return Task.CompletedTask;
     }
