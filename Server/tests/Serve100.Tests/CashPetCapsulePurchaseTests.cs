@@ -104,7 +104,7 @@ internal static partial class CommerceIntegrationTests
             var bought=await Run(owner,new LocalCashBuyCommand(3502,102237));Check.Equal(LocalCommerceStatus.CashBought,bought.Result);
             Check.Equal(90200L,bought.Assets!.Cera);Check.Equal(new LocalCashPurchaseCount(1,1),bought.Assets.CashPurchases[70052]);
             var item=bought.Assets.Items.Single();capsuleUid=item.InstanceId;Check.Equal(2683241u,item.Template.TemplateId);Check.Equal(1u,item.Count);Check.Equal((byte)0,item.Location);
-            Check.True(item.Detail.IsEmpty&&item.Attributes.ExpiresAt is null);Check.Equal((ushort)3,item.Slot);
+            Check.True(item.Detail.IsEmpty&&item.Attributes.ExpiresAt is null);Check.Equal((ushort)65,item.Slot);
             Check.Equal(LocalCommerceStatus.Replayed,(await Run(owner,new LocalCashBuyCommand(3502,102237))).Result);
             Check.Equal(LocalCommerceStatus.Rejected,(await Run(owner,new LocalCashBuyCommand(3503,102237))).Result);
             await handler.HandleAsync(packet,context,default);Check.Bytes(Convert.FromHexString("000100A4110100"),frames.Single().Body);frames.Clear();

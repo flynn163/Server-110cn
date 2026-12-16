@@ -1,0 +1,244 @@
+{
+  "functions": [
+    {
+      "rva": "0x184d4b0",
+      "name": "RegisterLegionPartySelectors",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "注册频道、N9 末尾类型和军团类型三元组，尾跳 0x184cb80 建索引。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "0x7998e70/80/90 每项 16B，前三个 U32 依次为 (81,23,101)、(84,28,102)、(91,36,103)",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x184cb80",
+      "name": "IndexLegionPartySelectors",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "按 0x20 字节步长读取注册记录，以行内 +0xc 为键、+0x10 为值写入军团映射。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "0x184cd6f 8b560c，0x184cd75 8b4610，manager+0xc8",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x184bb90",
+      "name": "DispatchPartyContentRows",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "0x3ff67e4 传入 N9 末尾 U8 类型和队伍对象。按类型查找内容并经虚表 +0x108 调用数据读取函数。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "manager+0x1b0、+0xd0，0x184bc37、0x184bce6",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x11ac640",
+      "name": "ResolveLegionByChannel",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "频道 81、84、91 对应军团编号 0x65、0x66、0x67。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "0x11ac6ac 起的映射，与 0x184d4b0 常量交叉核对",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x11c1f30",
+      "name": "ReadLegionPartyRows",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "读取 U32 人数、U8 阶段数。每人依次读 U16 已用疲劳、上限、周入场已用数，再读各阶段 U16。依座位升序跳过空位，行内无 uid。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "0x11c1f58/6c，0x11c1f95/9f/a9/cc，0x11c201d 写 member+0xd1c，0x11c2029/34 写 +0xd24/+0xd28，0x11c2061 以疲劳上限减已用",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x11d5ef0",
+      "name": "FormatIspinsPartyPortrait",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "伊斯大陆头像读取队员疲劳及军团数据。每周上限减入场已用，四名领主各以 1 减奖励已用标记。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "虚表 0x77b7a58+0x2b0，member+0xd20/+0xd22/+0xd24/+0xd26/+0xd28，0x11d6051、0x11d6181",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0xe2cd60",
+      "name": "FormatCloisterPartyPortrait",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "次元回廊头像从成员军团区取周入场已用及三个阶段标记，各阶段以 1 减标记。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "0xe2cda8、0xe2cf2f、0xe2d0b8、0xe2d171、0xe2d232",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0xabb410",
+      "name": "FormatDuskyPartyPortrait",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "幽暗岛头像读成员军团区，以周上限减已用。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "0xabb587 取 member+0xd1c，0xabb5b2 右移 32 位，0xabb5ed 相减，0xabb5b8 类型 0x67",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x4a479f0",
+      "name": "GetPartyFatigueLimitAddress",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "返回队员疲劳上限地址。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "member+0xd64，488d81640d0000c3",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x4a47a00",
+      "name": "GetPartyFatigueRemainingAddress",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "返回队员剩余疲劳地址。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "member+0xd60，488d81600d0000c3",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x4a4dcc0",
+      "name": "SetPartyFatigueLimit",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "写入队员疲劳上限。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "member+0xd64，8991640d0000c3",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x4a4dcd0",
+      "name": "SetPartyFatigueRemaining",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "写入队员剩余疲劳。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "member+0xd60，8991600d0000c3",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x690a70",
+      "name": "FlushDungeonDamageQueues",
+      "class_or_module": "DungeonDamage",
+      "domain": "dungeon_combat",
+      "summary_cn": "从不同队列取出 C726 或 C727。C726 构造 82B 数据、U16 条数、每条 20B。C727 构造 U16 条数、每条 64B。尚未核实各字段语义、入队触发及普通副本发送频率。",
+      "related_opcodes": [
+        "C726",
+        "C727"
+      ],
+      "key_offsets": "0x690db6 bb d6 02 00 00，0x690edb bb d7 02 00 00，0x690f40 SendPacket。仅指发送前构造。",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x49ffbf0",
+      "name": "SendCheckDamageResultBlock",
+      "class_or_module": "DungeonDamage",
+      "domain": "dungeon_combat",
+      "summary_cn": "C1716 通过 WriteBlock 写块后发送。未证实包含普通副本中的逐人实时伤害。",
+      "related_opcodes": [
+        "C1716"
+      ],
+      "key_offsets": "0x49ffea7 ba b4 06 00 00，0x49ffec4 WriteBlock，0x49ffec9 SendPacket",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x11d7900",
+      "name": "CreateIspinsContent",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "以军团号 0x65 创建伊斯大陆内容对象。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "0x11d7bda ba65000000，0x11d7be2 调用 0x11d5cd0",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x11d5cd0",
+      "name": "InitIspinsContent",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "初始化伊斯大陆对象，虚表中的 +0x108 对应名册读取，+0x2b0 对应头像说明。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "key_offsets": "0x11d5cf3 488d055e1d5e06 指向 0x77b7a58",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。"
+    },
+    {
+      "rva": "0x1d3ba90",
+      "name": "ApplySelectedGuildTrainerBenefits",
+      "class_or_module": "GuildHall",
+      "domain": "guild",
+      "summary_cn": "训练官状态 2 为已购买，状态 3 才激活。",
+      "key_offsets": "0x1d38548 / 0x1d3ba90。0x1d3d0df..0x1d3d267 按 5001..5016 选择至多 12 个，0x1d3d281 发 C1762 action 6。N70 0x4006ffd..0x400700e 使用 class+3 选择大厅阶段，0x400703a / 0x400708f 状态 1 对已在城镇 8 的角色触发重载。",
+      "related_opcodes": [
+        "N70",
+        "C1762",
+        "N1822"
+      ],
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，静态核对。"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "party110_legion_portrait_tail",
+      "domain": "party_p2p",
+      "title": "军团频道队伍头像疲劳及周资格",
+      "sequence_summary": "N9 kind 0 或 2 的 post 段后读取 U32 配对数与若干 U16/U16。0x3ff526f 的 U8 选择器在 0x3ff67e4 分派。频道 81/84/91 对应选择器 23/28/36，军团号 101/102/103。0x11c1f30 按占用槽位顺序写入成员内的周信息与疲劳。",
+      "pitfalls": "末尾选择器与名册中的 SemiRaidType 分离。漏掉行会导致成员悬停数据缺失。每名领主最多显示 1，对应阶段字段表示奖励是否耗尽。",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，pefile 2024.8.26 / Capstone 5.0.7 x64，文件静态核对。 另见 Client110HostPartyTests 与 Client110LegionPreBakalTests。",
+      "related_opcodes": [
+        "N9"
+      ],
+      "related_rvas": [
+        "0x3ff3900",
+        "0x184d4b0",
+        "0x184bb90",
+        "0x11c1f30",
+        "0x11d5ef0"
+      ]
+    },
+    {
+      "flow_id": "party110_storm_score_before_boss",
+      "domain": "dungeon_combat",
+      "title": "普通风暴逆鳞多人评分可早于领主死亡",
+      "sequence_summary": "普通风暴逆鳞组队时队员 C46 可早于同局领主 C39 及通关确认 C117。服务端只在正式结算入口可用后接受有效评分。",
+      "pitfalls": "提前评分不发 ACK，不提交奖励，不用失败弹窗打断队伍，也不替代真正结算。不能把此例外推广到其他房间或所有 C46。",
+      "verified_source": "110CN 2026-12-14 普通风暴逆鳞六局服务端事件顺序，LocalGuildDungeonModule 及 LocalPartyDungeonCoordinatorTests.Ordinary。",
+      "related_opcodes": [
+        "C46",
+        "C39",
+        "C117"
+      ]
+    }
+  ]
+}

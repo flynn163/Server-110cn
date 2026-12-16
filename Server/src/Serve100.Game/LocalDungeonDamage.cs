@@ -64,5 +64,21 @@ public sealed record LocalDungeonDamage(Guid RunId, long ElapsedMs, ImmutableDic
     }
 }
 
-public sealed record DungeonDamageView(long ElapsedMs, bool Cleared, DungeonDamageRow[] Rows);
+public sealed record DungeonDamageMember(ushort Id, string Name, byte Job);
+public sealed record DungeonDamageView(long ElapsedMs, bool Cleared, DungeonDamageRow[] Rows)
+{
+    public DungeonDamageMember[]? Members { get; init; }
+    public ushort[]? Alive { get; init; }
+    public Guid RunId { get; init; }
+
+    // Supply only combat identities for the current room. Never add client samples to authoritative totals.
+    public static ushort[] LiveActors(LocalDungeonState run)
+    {
+        if (run.Phase != LocalDungeonPhase.Ready || run.DungeonCleared || run.Definition is null
+            || run.Room is null || run.Scene is not { Monsters.Length: > 0 and <= 256 } room) return [];
+        ushort first = LocalDungeonNavigation.SceneActorBase(run);
+        return Enumerable.Range(first, room.Monsters.Length).Where(i => i < ushort.MaxValue && !run.DeadActors.Contains((ushort)i))
+            .Select(i => (ushort)i).ToArray();
+    }
+}
 public sealed record DungeonDamageRow(string Name, decimal Damage, decimal Percent, decimal Dps, byte? Job = null);

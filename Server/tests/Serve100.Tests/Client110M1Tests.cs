@@ -348,19 +348,23 @@ internal static class Client110M1Tests
 
     private static Task HotkeyAndQuickChatDecoders()
     {
-        // C198 Hotkey: U32(len) + Raw(len) + U8(isPerChar) + U8(layout)
+        // C198 Hotkey: U32(len) + Raw(len) + U8(accountWide) + U8(layout)
         byte[] keyData = Encoding.ASCII.GetBytes("KEYMAP_110CN");
-        byte[] c198PerChar = new PacketWriter(6 + keyData.Length).Block(keyData).U8(1).U8(1).Bytes();
+        byte[] c198PerChar = new PacketWriter(6 + keyData.Length).Block(keyData).U8(0).U8(1).Bytes();
         var hk1 = Client110PreferencePackets.ReadHotkeySave(c198PerChar);
         Check.Bytes(keyData, hk1.Data);
         Check.Equal(true, hk1.PerCharacter);
         Check.Equal((byte)1, hk1.Layout);
 
-        byte[] c198Account = new PacketWriter(6 + 1).Block([0x41]).U8(0).U8(0).Bytes();
+        byte[] c198Account = new PacketWriter(6 + 1).Block([0x41]).U8(1).U8(0).Bytes();
         var hkMin = Client110PreferencePackets.ReadHotkeySave(c198Account);
         Check.Bytes([0x41], hkMin.Data);
         Check.Equal(false, hkMin.PerCharacter);
         Check.Equal((byte)0, hkMin.Layout);
+        Check.Bytes([1,1,0,0,0,0x41],Client110PreferencePackets.RestoreHotkeys(1,hkMin.Data));
+        Check.Bytes([1,1,0,0,0,0x41,0],Client110PreferencePackets.RestoreCharacterHotkeys(hkMin.Data));
+        Check.Bytes([0,0],Client110PreferencePackets.RestoreCharacterHotkeys([]));
+        Check.Throws<ProtocolException>(()=>Client110PreferencePackets.RestoreCharacterHotkeys(new byte[1400]));
 
         byte[] maxKeys = Enumerable.Repeat((byte)'K', Client110PreferencePackets.HotkeyMaxDataLength).ToArray();
         var hkMax = Client110PreferencePackets.ReadHotkeySave(new PacketWriter(6 + maxKeys.Length).Block(maxKeys).U8(1).U8(0).Bytes());

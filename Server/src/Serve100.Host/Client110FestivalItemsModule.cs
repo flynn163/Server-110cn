@@ -127,10 +127,11 @@ public static partial class Client110FestivalItemsModule
         Client110FestivalCatalog catalog,
         ILocalCollectBoxes? collectBoxes,
         Func<DateTimeOffset> clock,
-        Func<LocalBattlePassDefinition?>? battlePass = null)
+        Func<LocalBattlePassDefinition?>? battlePass = null,
+        Client110DaphneShelf? daphne = null)
     {
         var stamps = new ConditionalWeakTable<GameSession, EntryProjectionStamp>();
-        return (packet, context, result, token) => ProjectEntryAsync(packet, context, result, catalog, collectBoxes, clock, battlePass, stamps, token);
+        return (packet, context, result, token) => ProjectEntryAsync(packet, context, result, catalog, collectBoxes, clock, battlePass, stamps, token, daphne);
     }
 
     private static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> EnumerateRoutes(
@@ -187,7 +188,8 @@ public static partial class Client110FestivalItemsModule
         Func<DateTimeOffset> clock,
         Func<LocalBattlePassDefinition?>? battlePass,
         ConditionalWeakTable<GameSession, EntryProjectionStamp> stamps,
-        CancellationToken token)
+        CancellationToken token,
+        Client110DaphneShelf? daphne = null)
     {
         if (!context.Client110Bridge
             || result.Outcome is "LocalEntryAlreadyTownReady" or "LocalEntryTownSyncIgnored")
@@ -221,7 +223,15 @@ public static partial class Client110FestivalItemsModule
 
         var now = clock();
         uint? battlePassEndsAt = ResolveActiveBattlePassEndsAt(battlePass, now);
+        var assets = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
+        var currentAssets = assets is not null && assets.Owner == account.OwnerGuid && assets.Epoch == account.Epoch
+            && assets.CharacterId == character.Id
+            ? assets
+            : null;
         var activeEventIds = catalog.GetActiveEventIds();
+        bool showDaphne = inTown && currentAssets is not null && catalog.DaphneEnabled && daphne?.Available == true;
+        if (showDaphne)
+            activeEventIds = activeEventIds.Add(Client110DaphneStore.EventId);
         // Include all verified 110CN open_event flags so EventManager::isOpenEvent unlocks
         // all raid/legion/special channels 24x7 without open-day time restrictions.
         var endgameEvents = Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds;
@@ -255,11 +265,9 @@ public static partial class Client110FestivalItemsModule
                 collectBoxBodies[i], token);
         }
 
-        var assets = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
-        var currentAssets = assets is not null && assets.Owner == account.OwnerGuid && assets.Epoch == account.Epoch
-            && assets.CharacterId == character.Id
-            ? assets
-            : null;
+        if (showDaphne)
+            await daphne!.ProjectAsync(context, packet.Sequence, character, currentAssets!, now, token);
+
         var summer = LocalMidsummer2021Rules.ReadClient110State(currentAssets, account);
         bool lotteryEnabled = activeEventIds.Contains(Client110FestivalItemsPackets.FestivalLotteryEventId)
             || summer != LocalMidsummer2021State.Empty;

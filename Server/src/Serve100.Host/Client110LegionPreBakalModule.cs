@@ -163,6 +163,7 @@ public static partial class Client110LegionPreBakalModule
             battlePass,
             onContentCleared, dumplings) { ClearRewards = clearRewards };
 
+        if (parties is not null) parties.ReadLegionProgress = runtime.ReadPartyProgress;
         return BuildRoutes(inner, runtime);
     }
 

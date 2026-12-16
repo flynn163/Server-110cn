@@ -620,12 +620,15 @@ public static class Client110EquipmentBookTests
         var mistPart = MakeStack(LocalMistGearRules.MistGearPartTemplateId, 121, 2);
 
         var account = ReadyAccount();
-        var assets = MakeAssets(account, 2_000_000, coatA, coatB, pureMistC, mistPart);
+        var pureMistD = MakeEquip(100345884u, 0, 12, LocalItemKind.Equipment, 14, 105, epic110: pureMistC.Attributes.Epic110Options);
+        var pureMistE = pureMistD with { InstanceId = Guid.NewGuid(), Slot = 13 };
+        var assets = MakeAssets(account, 2_000_000, coatA, coatB, pureMistC, pureMistD, pureMistE, mistPart);
 
         var catalog = new FakeGrowthCatalog();
         catalog.Templates[100051204u] = EquipTemplate(100051204u, LocalItemKind.Equipment, 14, 105);
         catalog.Templates[100051205u] = EquipTemplate(100051205u, LocalItemKind.Equipment, 14, 105);
         catalog.Templates[100051206u] = EquipTemplate(100051206u, LocalItemKind.Equipment, 14, 105);
+        catalog.Templates[100345884u] = pureMistD.Template;
         catalog.Templates[LocalMistGearRules.MistGearPartTemplateId] = StackTemplate(LocalMistGearRules.MistGearPartTemplateId);
         catalog.Templates[3037u] = StackTemplate(3037u);
         catalog.FusionRecipes[LocalMistGearRules.MistGearPartTemplateId] = new Client110FusionRecipe(
@@ -706,6 +709,15 @@ public static class Client110EquipmentBookTests
         var disC = (LocalCommerceOutcome)(await session.SubmitAsync(new LocalDisassembleCommand(8, 0, ushort.MaxValue, 1, [11]))).Outcome!;
         Check.Equal(LocalCommerceStatus.Disassembled, disC.Result);
         Check.Equal(1u, disC.Grants.Single(g => g.TemplateId == LocalMistGearRules.MistGearPartTemplateId).Granted);
+        Check.Equal(10u, disC.Grants.Single(g => g.TemplateId == 3037u).Granted);
+
+        // A fixed PVF output already supplies one part for each source. Never add a second refund.
+        var batch = (LocalCommerceOutcome)(await session.SubmitAsync(new LocalDisassembleCommand(9, 0, ushort.MaxValue, 1, [12, 13]))).Outcome!;
+        Check.Equal(LocalCommerceStatus.Disassembled, batch.Result);
+        Check.Equal(2u, batch.Grants.Single().Granted);
+        Check.Equal(LocalMistGearRules.MistGearPartTemplateId, batch.Grants.Single().TemplateId);
+        var repeat = (LocalCommerceOutcome)(await session.SubmitAsync(new LocalDisassembleCommand(10, 0, ushort.MaxValue, 1, [12, 13]))).Outcome!;
+        Check.Equal(LocalCommerceStatus.Rejected, repeat.Result);
     }
 
     private sealed record MistSeedCommand(ImmutableArray<IModuleState> States) : SessionCommand;
@@ -730,7 +742,9 @@ public static class Client110EquipmentBookTests
         public uint SalePrice(uint template) => 1000;
         public void RequireNpc(LocalCharacter character, uint npc) { }
         public IReadOnlyDictionary<uint, uint> DisassemblyRewards(uint template, Random? random = null)
-            => new Dictionary<uint, uint> { [3037u] = 10u };
+            => template == 100345884u
+                ? new Dictionary<uint, uint> { [LocalMistGearRules.MistGearPartTemplateId] = 1u }
+                : new Dictionary<uint, uint> { [3037u] = 10u };
     }
 
     private sealed class InMemoryCommerceStore : ILocalAssetsStore

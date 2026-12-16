@@ -52,7 +52,7 @@ internal sealed class DungeonDamageService(LocalPlayerConnections players, ILogg
         foreach (var group in runs)
         {
             var damage = LocalDungeonDamage.ForRun(group.Key.RunId, group.Select(p => p.Run!.Damage));
-            if (damage is null) continue;
+
             var names = new Dictionary<ushort, string>();
             var jobs = new Dictionary<ushort, byte>();
             foreach (var player in group)
@@ -65,8 +65,19 @@ internal sealed class DungeonDamageService(LocalPlayerConnections players, ILogg
                 token.ThrowIfCancellationRequested();
                 var run = state!;
                 string file = Path.Combine(root, DamageFeed.Id(account.Account) + ".json");
+                ushort[] live;
+                try { live = DungeonDamageView.LiveActors(run); }
+                catch (Exception ex) when (ex is InvalidDataException or OverflowException) { live = []; }
+                if (damage is null && live.Length == 0) continue;
                 active.Add(file);
-                var data = JsonSerializer.SerializeToUtf8Bytes(damage.View(names, run.ClearElapsedMilliseconds, run.DungeonCleared, jobs));
+                var basis = damage?.View(names, run.ClearElapsedMilliseconds, run.DungeonCleared, jobs)
+                    ?? new DungeonDamageView(0, false, []);
+                var data = JsonSerializer.SerializeToUtf8Bytes(basis with
+                {
+                    RunId = run.RunId,
+                    Members = names.Select(pair => new DungeonDamageMember(pair.Key, pair.Value, jobs[pair.Key])).ToArray(),
+                    Alive = live
+                });
                 long now = Environment.TickCount64;
                 if (written.TryGetValue(file, out var prev) && prev.Data.AsSpan().SequenceEqual(data))
                 {

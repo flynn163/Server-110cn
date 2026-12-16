@@ -44,15 +44,19 @@ internal static class QuestTicketResourceTests
     }
     private static async Task RoomTicketTransactions()
     {
-        using var resources=new PvfResourceProvider(Path.Combine(Program.Root,"Data","Pvf","Script.pvf"),Path.Combine(Program.Root,"Data","Pvf","Client100Profile.json"));
+        string? pvf = Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        string? profile = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        using var resources = !string.IsNullOrWhiteSpace(pvf) && !string.IsNullOrWhiteSpace(profile)
+            ? new PvfResourceProvider(pvf, profile, budgetPolicy: ResourceBudgetPolicy.Client110)
+            : new PvfResourceProvider(Path.Combine(Program.Root, "Data", "Pvf", "Script.pvf"),
+                Path.Combine(Program.Root, "Data", "Pvf", "Client100Profile.json"));
         var quests=new LocalQuestCatalog(resources);quests.Prepare();
         var skills=new LocalSkillCatalog(resources);skills.Prepare([0]);
         await using var f=await QuestCinematicTests.Fixture.CreateMySql();
         var c=f.Account.Selected!;
         await f.Save(c with {Level=100,Gameplay=LocalSkillsRules.Advance(0,100,c.Gameplay,0x11,skills)});
         await f.Position(38,1,450,234);
-        var index=resources.ReadIndex("stackable",1024*1024);
-        long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var index=resources.ReadCommerceIndex("stackable");
         foreach(uint id in new uint[]{490016729,490016730,490016731,490016732})
         {
             string path=index.Entries[id],text=resources.ReadText(path,1024*1024),hash=resources.Probe(path).Sha256;
@@ -66,9 +70,15 @@ internal static class QuestTicketResourceTests
             using(var write=await f.AssetsStore.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,next,default))
             {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
             var source=LocalItemRules.All(f.Assets).Single(i=>i.Template.TemplateId==id);
+            // These DPL tickets have a fixed historical deadline. Test both sides of that deadline.
+            long now=checked(template.ResourceExpiration.Value*1000L);
             var executor=new LocalQuestTicketExecutor(f.AssetsStore,key=>key==id?ticket:null,quests,skills,
                 new LocalGameplayRulesTests.ProgressionCatalog(),new TicketItems(template),new TicketTown(),f.Executor(),()=>now);
             var request=new LocalQuestTicketCommand(source.Slot,0,0,ticket.NativeAction,0,0,1);
+            var expired=await executor.ExecuteAsync(request,f.Context(),default);
+            Check.Equal(LocalQuestTicketStatus.Rejected,((LocalQuestTicketOutcome)expired.Outcome!).Result);
+            Check.True(expired.Prepared is null);
+            now-=1000;
             var effect=await executor.ExecuteAsync(request,f.Context(),default);
             Check.True(effect.Prepared is not null,((LocalQuestTicketOutcome?)effect.Outcome)?.Reason??"Ticket did not prepare");
             using(var prepared=effect.Prepared!)

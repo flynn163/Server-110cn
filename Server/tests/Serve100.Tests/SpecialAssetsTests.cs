@@ -169,6 +169,15 @@ internal static partial class SpecialAssetsTests
         var active=aura with {InstanceId=Guid.NewGuid(),Location=3,Slot=9,Avatar=aura.Avatar! with {DetailId=Guid.NewGuid()}};
         var profile=LocalGameplayProfile.Empty with {AuraSkinUnlocked=true,SpecialAssets=new([aura,active])};
         var request=Move(1,8,401590070,3,11);
+        var lockedAura = aura with { Attributes = aura.Attributes with { Locked = true, UnlockAt = 2100000000 } };
+        var lockedProfile = profile with { SpecialAssets = new([lockedAura, active]) };
+        var lockedMove = LocalSpecialMoveRules.Plan(Account(lockedProfile), lockedProfile,
+            request with { Client110WearMove = true }).Next;
+        Check.True(LocalSpecialAssetsRules.Same(lockedAura with { Location = 3, Slot = 11 },
+            lockedMove.SpecialAssets.Items.Single(x => x.Slot == 11)));
+        var takeOff = LocalSpecialMoveRules.Plan(Account(lockedMove), lockedMove,
+            Move(3,11,401590070,1,8) with { Client110WearMove = true }).Next;
+        Check.True(LocalSpecialAssetsRules.Same(lockedAura, takeOff.SpecialAssets.Items.Single(x => x.Slot == 8)));
         var next=LocalSpecialMoveRules.Plan(Account(profile),profile,request).Next;
         Check.True(LocalSpecialAssetsRules.Same(aura with {Location=3,Slot=11},next.SpecialAssets.Items.Single(x=>x.Slot==11)));
         Check.True(LocalSpecialAssetsRules.Same(active,next.SpecialAssets.Items.Single(x=>x.Slot==9)));

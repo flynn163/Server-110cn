@@ -16,6 +16,9 @@ public sealed record LocalDungeonMonster(uint Code, byte Level, byte Type,bool B
     public byte? AiScriptIndex {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public uint? NativeSpawnIndex {get;init;}
+    // Zero-based index in the map's [special passive object] list.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public byte? SpecialPassiveObjectIndex {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool Dummy {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
@@ -272,6 +275,8 @@ public sealed record LocalDungeonState(Guid Owner, long Epoch, ushort CharacterI
     // party size into the same run state.
     public byte PartyMemberCount { get; init; }=1;
     public long StartedAtTimestamp { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public LocalVillageElevator? VillageElevator { get; init; }
     public ImmutableHashSet<ushort> DeadActors
     {
         get => Progress.DeadActors;
@@ -598,10 +603,14 @@ public sealed record LocalDungeonEnterCommand(uint Dungeon, bool NormalOptions, 
 public sealed record LocalDungeonLoadedCommand : SessionCommand
 {
     public bool? NativeRequestIsNew { get; init; }
+    internal DateTimeOffset ReceivedAt { get; } = DateTimeOffset.UtcNow;
 }
 public sealed record LocalDungeonSceneControlCommand(byte State,byte Kind) : SessionCommand;
 public sealed record LocalDungeonMoveCommand(byte X,byte Y) : SessionCommand
 {
+    // Shared movement plans must observe the same side of a landing boundary.
+    internal DateTimeOffset ReceivedAt { get; init; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? VillageLandingSentAt { get; init; }
     public bool Layer { get; init; }
     public ushort Sequence { get; init; }
     public bool PartyFollower {get;init;}
@@ -741,6 +750,8 @@ public static class LocalDungeonNavigation
                 ||r.Monsters.Any(m=>m.AiScriptIndex is {} index&&(index>=64||m.Code==0||m.Level==0||m.Type is not (0 or 3)||!m.BlocksRoom))
                 ||r.Monsters.Any(m=>m.NativeSpawnIndex is {} source&&(source<10000||source>=20000||m.AiScriptIndex is not null
                     ||m.Code==0||m.Level==0||m.Type>3||!m.BlocksRoom))
+                ||r.Monsters.Any(m=>m.SpecialPassiveObjectIndex is {} slot&&(slot>127||m.HellPhase!=0||m.AiScriptIndex is not null
+                    ||m.NativeSpawnIndex is not null||m.Code==0||m.Level==0||m.Type>3||!m.BlocksRoom))
                 ||r.Monsters.Where(m=>m.AiScriptIndex is not null).Select(m=>m.AiScriptIndex!.Value)
                     .Concat(r.Companions.Select(c=>c.ScriptIndex)).GroupBy(index=>index).Any(group=>group.Count()!=1)))
             throw new InvalidDataException("Dungeon actor identity space is exhausted");
@@ -821,9 +832,18 @@ public static class LocalDungeonNavigation
         return false;
     }
     public static LocalDungeonRoom Destination(LocalDungeonState run,byte x,byte y)
+        =>Destination(run,x,y,DateTimeOffset.UtcNow);
+
+    internal static LocalDungeonRoom Destination(LocalDungeonState run,byte x,byte y,DateTimeOffset receivedAt,DateTimeOffset? landingSentAt=null)
     {
         var room=run.Room??run.Definition?.Start??throw new InvalidDataException("Current room is missing");
         if(room.X==x&&room.Y==y)return room;
+        if(room.MapId==16408&&run.VillageElevator is {} elevator)
+        {
+            byte exitSide=elevator.OpenExitAt(receivedAt,landingSentAt);
+            if(exitSide==0||y!=room.Y||x!=room.X+(exitSide==LocalVillageElevator.Right?1:-1))
+                throw new InvalidDataException("The requested village elevator exit is closed");
+        }
         // A room with blockers needs a clear fact published with the permanent
         // death receipts. Native movement/report fields cannot mint that fact.
         // Exception: 110CN Ispins 3x3 mechanic dragons (Nemaug 100002987 / Nagor 100002988)
@@ -1102,12 +1122,17 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
         bool directMoveReplace=command is LocalDungeonSelectCommand {DirectMoveReplaceActive:true}
             or LocalDungeonEnterCommand {DirectMoveReplaceActive:true}
             or LocalDungeonMoveCommand {AllowBakalAfterMoveMap:true};
-        if(dungeonCommand&&!weiyangBacktrack&&!directMoveReplace&&context.Snapshot.Get<LocalDungeonSettlementState>() is {} settlement
+        bool storyExit=run.Definition is {Id:400000186,Client110RelaxedStory:true}&&run.DungeonCleared
+            &&LocalWeiyangStory.TerminalRoom(run)
+            &&(run.InCinematicLayer&&command is LocalDungeonMoveCommand {Layer:true,X:6,Y:1}
+                ||!run.InCinematicLayer&&run.TransitionMode==2&&command is LocalDungeonLoadedCommand);
+        if(dungeonCommand&&!weiyangBacktrack&&!storyExit&&!directMoveReplace&&context.Snapshot.Get<LocalDungeonSettlementState>() is {} settlement
             &&settlement.Current(account,run))
         {
             // Scene control is an appearance-only echo. After the result UI freezes
             // the run, repeated native C191 packets must not be rejected as progress.
-            if(command is LocalDungeonSceneControlCommand {State:<=1,Kind:0 or 1 or 3} control)
+            if(command is LocalDungeonSceneControlCommand {State:<=1} control
+                &&(control.Kind is 0 or 1 or 3||control.Kind==2&&run.Definition is {Client110RelaxedStory:true}))
                 return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.SceneControl,account,run,false,
                     "Scene control after settlement"){SceneControlState=control.State,SceneControlKind=control.Kind});
             return Result(LocalDungeonStatus.Rejected,run,reason:"The run is already in settlement");
@@ -1464,7 +1489,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     ClearedRooms=ImmutableHashSet<(byte,byte)>.Empty,DungeonCleared=false,ClearElapsedMilliseconds=0,MonsterExperienceTotals=[0,0,0,0],
                     Room=definition.Start,Visited=ImmutableHashSet.Create((definition.Start.X,definition.Start.Y)),InitializedRooms=ImmutableHashSet<(byte,byte)>.Empty,
                     InCinematicLayer=false,TransitionMode=0,LastLayerSequence=null,PendingWisdomLayer=null,InitializedLayers=ImmutableHashSet<(byte,byte)>.Empty,
-                    Seed=seed,RequestedDungeon=enter.Dungeon,StormWrathWeek=0,RubyEntry=null,AbaddonEntry=null,AbaddonClock=null,AbaddonSymbols=0,WeiyangEntry=null,
+                    Seed=seed,RequestedDungeon=enter.Dungeon,VillageElevator=null,StormWrathWeek=0,RubyEntry=null,AbaddonEntry=null,AbaddonClock=null,AbaddonSymbols=0,WeiyangEntry=null,
                     WeiyangAltarObservations=ImmutableDictionary<ushort,LocalWeiyangAltarObservation>.Empty,DisableCheckpoint=disableOrdinaryCheckpoints};
                 if(rubyAssetsEntry is not null)started=started with {RubyEntry=LocalRubyCurse.CreateEntry(rubyAssetsEntry,started)};
                 bool weeklyStorm=LocalStormWrathWeeklyRules.Supports(definition.Id);
@@ -1794,6 +1819,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 bool bakalEmptyRoomAutoClear=bakalRaidDungeon&&!room.Monsters.Any(m=>m.BlocksRoom)&&!run.ClearedRooms.Contains((room.X,room.Y));
                 bool storyAutoClearMove=clientDelegatedCombat&&assetsStore is not null&&quests is not null&&!scriptExit
                     &&run.Definition is {Client110RelaxedStory:true,AllowMoveWithLivingMonsters:false}
+                    &&!(room.MapId==16408&&run.VillageElevator is not null)
                     &&run.Definition.Id is not (100000197u or 100002987u or 100002988u)
                     &&room.Monsters.Any(m=>m.BlocksRoom)&&!run.ClearedRooms.Contains((room.X,room.Y));
                 LocalDungeonRoom destination;
@@ -1807,7 +1833,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     }
                     else
                     {
-                        destination=scriptExit?LocalDungeonScriptTransfers.Destination(run,room,move.X,move.Y):LocalDungeonNavigation.Destination(navRun,move.X,move.Y);
+                        destination=scriptExit?LocalDungeonScriptTransfers.Destination(run,room,move.X,move.Y)
+                            :LocalDungeonNavigation.Destination(navRun,move.X,move.Y,move.ReceivedAt,move.VillageLandingSentAt);
                         if(!scriptExit)destination=LocalDungeonNavigation.PrepareMemoryLandBossRoom(navRun,destination);
                     }
                     if(run.DungeonCleared&&run.WeiyangEntry is not null)
@@ -1920,6 +1947,9 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 }
                 var ready=run with {Phase=LocalDungeonPhase.Ready,InitializedRooms=run.InitializedRooms.Add((loadedRoom.X,loadedRoom.Y))};
                 var loadedStatus=run.Phase==LocalDungeonPhase.Ready?LocalDungeonStatus.LoadReplay:LocalDungeonStatus.Loaded;
+                if(loadedStatus==LocalDungeonStatus.Loaded&&run.VillageElevator is null&&run.Definition?.Id==53
+                    &&loadedRoom.MapId==16408&&loadedRoom.Monsters.Any(m=>m is {Code:56716,SpecialPassiveObjectIndex:0}))
+                    ready=ready with {VillageElevator=LocalVillageElevator.Start(loaded.ReceivedAt,run.ClearedRooms.Contains((loadedRoom.X,loadedRoom.Y)))};
                 // An empty practice floor stays open until the player leaves it.
                 if(clientDelegatedCombat&&assetsStore is not null&&quests is not null&&run.Definition is {IsTrainingRoom:false}
                     &&loadedRoom.Monsters.All(m=>!m.BlocksRoom)

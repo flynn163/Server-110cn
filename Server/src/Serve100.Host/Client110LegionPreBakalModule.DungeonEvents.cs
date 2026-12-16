@@ -294,6 +294,7 @@ public static partial class Client110LegionPreBakalModule
 
             // 机械崛起：开战副本内前置校验：超时失败结算、复活币上限校验（C41）、多人非队长禁止私自 C42 撤退
             uint? killedPreBakalMonsterCode = null;
+            ushort? preBakalActor = null;
             int preBakalDeadActorsBefore = 0;
             int preBakalClearedRoomsBefore = 0;
             if (inManagedBefore && dungeonBefore == runtime.Catalog.PreBakal.DungeonId
@@ -341,8 +342,11 @@ public static partial class Client110LegionPreBakalModule
                             preBakalClearedRoomsBefore = peekRun.ClearedRooms.Count;
                             int actorBase = LocalDungeonNavigation.SceneActorBase(peekRun);
                             int monsterIdx = checked((int)peekReport.ActorKey) - actorBase;
-                            if (monsterIdx >= 0 && monsterIdx < peekRoom.Monsters.Length)
+                            if (monsterIdx >= 0 && monsterIdx < peekRoom.Monsters.Length && peekReport.ActorKey <= ushort.MaxValue)
+                            {
+                                preBakalActor = (ushort)peekReport.ActorKey;
                                 killedPreBakalMonsterCode = peekRoom.Monsters[monsterIdx].Code;
+                            }
                         }
                     }
                     catch (ProtocolException) { }
@@ -415,7 +419,9 @@ public static partial class Client110LegionPreBakalModule
                     if (parsedReport is { ActorKey: > 0 and <= ushort.MaxValue } report)
                     {
                         var currentRun = context.Session.Snapshot.Get<LocalDungeonState>();
-                        if (currentRun is not null && currentRun.DeadActors.Contains((ushort)report.ActorKey))
+                        if (currentRun is not null && (currentRun.DeadActors.Contains((ushort)report.ActorKey)
+                            || (currentRun.Room is { } room && currentRun.ClearedRooms.Contains((room.X, room.Y))
+                                && MatchesPreBakalDragon(currentRun, preBakalActor, killedPreBakalMonsterCode))))
                         {
                             await SendNoticeFrameAsync(
                                 Client110DungeonModule.WithBridgeFlag(context),
@@ -462,8 +468,7 @@ public static partial class Client110LegionPreBakalModule
                     // 多人组队下若有同副本队友仍存活（或未全员满 10 秒团灭），迟到的 C41 绝不能走单人 LocalRevivalExecutor 的 goto default 把单人踢回城！
                     var currentRun = context.Session.Snapshot.Get<LocalDungeonState>();
                     long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-                    if (currentRun is { Phase: LocalDungeonPhase.Ready, Death: not null, DungeonCleared: false }
-                        && LocalRevivalRules.Due(currentRun, nowTicks, System.Diagnostics.Stopwatch.Frequency))
+                    if (currentRun is { Phase: LocalDungeonPhase.Ready, Death: not null, DungeonCleared: false })
                     {
                         bool anyPeerNotExpired = false;
                         foreach (var member in activeScope.OnlineMembers)
@@ -477,10 +482,17 @@ public static partial class Client110LegionPreBakalModule
                                     || !LocalRevivalRules.Due(peerRun, nowTicks, System.Diagnostics.Stopwatch.Frequency)))
                             {
                                 anyPeerNotExpired = true;
-                                break;
+                                // 开战的幽灵仍能按 X。只有同局存活队友可延长自救窗口，不能延长整队团灭倒计时。
+                                if (dungeonBefore == runtime.Catalog.PreBakal.DungeonId && peerRun.Definition?.Id == dungeonBefore
+                                    && peerRun.Death is null && !peerRun.DungeonCleared)
+                                {
+                                    context = context with { PreBakalLivePeerRevivalRun = currentRun.RunId };
+                                    break;
+                                }
                             }
                         }
-                        if (anyPeerNotExpired)
+                        if (anyPeerNotExpired && context.PreBakalLivePeerRevivalRun is null
+                            && LocalRevivalRules.Due(currentRun, nowTicks, System.Diagnostics.Stopwatch.Frequency))
                         {
                             await SendAckFrameAsync(context, 41, packet.Sequence, Client110DungeonPackets.ReviveRejected(), token);
                             await context.RecordResultAsync("Client110RevivalRejected",
@@ -905,8 +917,9 @@ public static partial class Client110LegionPreBakalModule
             {
                 var runAfter = context.Session.Snapshot.Get<LocalDungeonState>();
                 uint activeDungeon = dungeonAfter != 0 ? dungeonAfter : dungeonBefore;
-                if (packet.Opcode == 39)
-                    await MirrorMonsterDeathToPartyPeersAsync(scope, packet, context, activeDungeon, runAfter, result, token);
+                var confirmedPeer = packet.Opcode == 39
+                    ? await MirrorMonsterDeathToPartyPeersAsync(scope, packet, context, activeDungeon, runAfter, result, token)
+                    : null;
                 if (runAfter is not null && activeDungeon == runtime.Catalog.PreBakal.DungeonId)
                 {
                     bool boardUpdated;
@@ -914,9 +927,11 @@ public static partial class Client110LegionPreBakalModule
                     bool triggerAutoRevive;
                     bool allDragonsNowKilled;
                     ImmutableArray<(byte X, byte Y)> newlyClearedZoneRooms;
+                    // 幽灵先报 C39 时本人走无副作用分支，只有同局同房队友实际提交的目标死亡可推进龙域。
+                    bool peerDragon = MatchesPreBakalDragon(confirmedPeer, preBakalActor, killedPreBakalMonsterCode);
                     bool verifiedKill = packet.Opcode == 39
                         && (runAfter.DeadActors.Count > preBakalDeadActorsBefore
-                            || runAfter.ClearedRooms.Count > preBakalClearedRoomsBefore);
+                            || runAfter.ClearedRooms.Count > preBakalClearedRoomsBefore || peerDragon);
                     lock (state.SyncRoot)
                     {
                         boardUpdated = state.ApplyPreBakalKillProgress(
@@ -955,6 +970,26 @@ public static partial class Client110LegionPreBakalModule
                         runAfter = context.Session.Snapshot.Get<LocalDungeonState>();
                     }
 
+                    if (newlyKilledDragons > 0 && verifiedKill && preBakalActor is { } dragonActor
+                        && MatchesPreBakalDragon(runAfter, dragonActor, killedPreBakalMonsterCode))
+                    {
+                        // 阵亡者不会产生个人击杀收据，补发空掉落死亡通知，避免仍在本地等待开门。
+                        foreach (var member in scope.OnlineMembers)
+                        {
+                            var peer = member.Context;
+                            var spectator = peer.Session.Snapshot.Get<LocalDungeonState>();
+                            if (spectator is not { Death: not null, Room: { } peerRoom } || spectator.RunId != runAfter?.RunId
+                                || peerRoom.MapId != runAfter.Room?.MapId || spectator.DeadActors.Contains(dragonActor)
+                                || !MatchesPreBakalDragon(spectator, dragonActor, killedPreBakalMonsterCode))
+                                continue;
+                            var body = Client110DungeonPackets.DropsN38(dragonActor, [], member.Character.Id);
+                            if (peer.Session == context.Session)
+                                await SendNoticeFrameAsync(context, 38, packet.Sequence, body, token);
+                            else
+                                peer.TrySendBatch?.Invoke([EncodeNoticeFrame(38, 0, body)], () => peer.Session.Snapshot.Active
+                                    && peer.Session.Snapshot.Get<LocalDungeonState>()?.RunId == spectator.RunId);
+                        }
+                    }
                     if (triggerAutoRevive)
                         await TriggerPreBakalAutoReviveDeadPeersAsync(scope, context, packet.Sequence, runtime, token);
 

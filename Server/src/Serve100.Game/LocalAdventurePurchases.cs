@@ -60,7 +60,7 @@ public sealed class LocalAdventurePurchaseRules(ILocalItemTemplates items,ILocal
         else
         {
             var grant=LocalGiftBoxRules.Grant(template,request.Count,at);
-            try {assets=LocalAssetsRules.PlanGrant(account,before,grant);}
+            try {assets=LocalAssetMutations.PlanPurchase(account,before,[],[grant],new());}
             catch(InvalidDataException ex) when(ex.Message==LocalAssetMutations.DestinationFullReason){error=204;return null;}
         }
         uint remaining=balance-(uint)debit;

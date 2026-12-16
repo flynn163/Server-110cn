@@ -3,6 +3,7 @@ namespace Serve100.Game;
 /// <summary>The six native quick positions share list0 and the same real item UID.</summary>
 public static class LocalItemQuickSlots
 {
+    internal static IEnumerable<int> Positions {get;}=Enumerable.Range(3,6);
     public static bool Slot(ushort slot)=>slot is >=3 and <=8;
     // 0369BCF0 maps UI index+3 into the same ordinary inventory. Placement
     // accepts ordinary categories; use has its own rules.
@@ -14,7 +15,7 @@ public static class LocalItemQuickSlots
     public static IEnumerable<int> AcquisitionSlots(LocalItemTemplate template,LocalAssetsSnapshot assets)
     {
         if(PreferOnGrant(template))
-            for(int slot=3;slot<=8;slot++)yield return slot;
+            foreach(var slot in Positions)yield return slot;
         for(int slot=template.FirstBagSlot;slot<=LocalItemRules.BagLastSlot(template,assets);slot++)yield return slot;
     }
     public static bool InventorySlot(LocalItemTemplate template,ushort slot)

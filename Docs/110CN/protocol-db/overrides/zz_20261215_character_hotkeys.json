@@ -1,0 +1,75 @@
+{
+  "functions": [
+    {
+      "rva": "0x4288a70",
+      "name": "ReadCharacterHotkeys",
+      "class_or_module": "Preferences",
+      "domain": "entry_assets",
+      "summary_cn": "处理 N2302 的快捷键存在标志和快照。",
+      "key_offsets": "0x4288ade 调用 0x5921490 读取小于 1400 的块，0x428b000 保存角色数据 +0xcf0。",
+      "related_opcodes": [
+        "N2302"
+      ],
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，静态核对。"
+    },
+    {
+      "rva": "0x4289c00",
+      "name": "ReadCharacterQuickChat",
+      "class_or_module": "Preferences",
+      "domain": "entry_assets",
+      "summary_cn": "处理 N2302 的快捷聊天存在标志，0 沿用账号聊天。",
+      "key_offsets": "0x3fd16ea 调用。存在时两轮 300 字节块。",
+      "related_opcodes": [
+        "N2302"
+      ],
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，静态核对。"
+    },
+    {
+      "rva": "0x3fd13d0",
+      "name": "ApplyCharacterKeysAndChat",
+      "class_or_module": "Preferences",
+      "domain": "entry_assets",
+      "summary_cn": "按键区与聊天区分开。",
+      "key_offsets": "0x3fd15c4 → 0x428b000，0x3fd16b0 → 0x4287a30，0x3fd16ea → 0x4289c00。",
+      "related_opcodes": [
+        "N2302"
+      ],
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，静态核对。"
+    }
+  ],
+  "packets": [
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 198,
+      "domain": "entry_assets",
+      "name_cn": "快捷键配置保存",
+      "logical_len": "6 + len B (1..1399)",
+      "wire_layout": "U32(len) + Raw(len) + U8(scope) + U8(layout)",
+      "notes": "0x428a775 / 0x428a786。scope 0 仅角色，1 账号全角色。0x428a797..0x428a7cc 的两分支及 ui/hotkey/savetypeselectionwindow.xui option_confirm_00/01 交叉核对。0xd2ecf0 +0x470 至 0x86c8c0 +0x538，0x428a4e4 / 0x428a92d 比较 1。",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，静态核对。"
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 440,
+      "domain": "entry_assets",
+      "name_cn": "账号快捷键与布局",
+      "logical_len": "5 + len B",
+      "wire_layout": "U8(layout) + U32(len) + Raw(len)",
+      "notes": "0x428b043 读布局写 +0x520，0x42899d4..0x42899d9 读取长度小于 1400 的按键块。",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，静态核对。"
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 2302,
+      "domain": "entry_assets",
+      "name_cn": "角色快捷键和快捷聊天",
+      "logical_len": "变长",
+      "wire_layout": "U8(hasHotkey) + [U32(len) + Raw(len)] + U8(hasChat) + [2 × (U32(300) + Raw(300))]",
+      "notes": "0x3fd13d0，0x3fd15c4，0x3fd16b0，0x3fd16ea。按角色选择时跟在 N440 后应用，未覆盖聊天时 hasChat=0。",
+      "verified_source": "110CN DNF.exe 47.0.16.0 SHA256 8369dd5b5a0fb25d6f740a69540bf7e5d0168b097dce4fbf8670537756249bd6，ImageBase 0x140000000，静态核对。"
+    }
+  ]
+}

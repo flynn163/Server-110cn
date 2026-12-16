@@ -4,7 +4,8 @@ using Serve100.Protocol;
 
 namespace Serve100.Host;
 
-public sealed class LocalGuildLifecycleModule(ILocalGuildLifecycleStore guilds,ILocalSocialTransferStore social,TimeProvider? clock=null)
+public sealed class LocalGuildLifecycleModule(ILocalGuildLifecycleStore guilds,ILocalSocialTransferStore social,TimeProvider? clock=null,
+    Client110GuildStateStore? guildState110=null)
 {
     private readonly TimeProvider _clock=clock??TimeProvider.System;
     private long Now=>_clock.GetUtcNow().ToUnixTimeSeconds();
@@ -208,6 +209,18 @@ public sealed class LocalGuildLifecycleModule(ILocalGuildLifecycleStore guilds,I
             }
             await owners.ReleaseReservationsAsync();sendingSuccess=true;await Deliver(replies,context,token);
             if(packet.Opcode==350)await LocalGuildApplicationHandler.RefreshListAsync(context,packet.Sequence,token);
+            if(guildState110!=null && operation is LocalGuildLifecycleOperation.Join or LocalGuildLifecycleOperation.Approve)
+                foreach(var peer in contexts.Values)
+                {
+                    if(!peer.Client110Bridge || peer.Session.Snapshot.Get<LocalAccountSnapshot>() is not
+                        {Selected:{} joined} live || joined.Id!=plan.Target || joined.Gameplay.Guild?.Id!=plan.Guild.Id)continue;
+                    var core=await ReadGuild(live,token);
+                    if(core?.Id!=plan.Guild.Id)continue;
+                    var now=_clock.GetUtcNow();
+                    await Client110GuildManageModule.ProjectTownEntryAsync(peer,core,guildState110,packet.Sequence,token,now);
+                    await Client110GuildHallModule.ProjectTownHallAsync(peer,core,guildState110,packet.Sequence,token,now);
+                    await Client110GuildSocialExtModule.ProjectTownEntryAsync(peer,core,guildState110,packet.Sequence,token,now);
+                }
             return new("LocalGuildMembershipCommitted");
         }
         catch(Exception error)when(!commitInvoked&&!sendingSuccess&&error is ProtocolException or InvalidDataException or OverflowException or LocalEntryLeaseException or LocalEntryPersistenceException)

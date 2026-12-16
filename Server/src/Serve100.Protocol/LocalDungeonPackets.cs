@@ -6,6 +6,7 @@ public sealed record LocalDungeonWireMonster(uint Code,byte Level,byte Type)
 {
     public byte? AiScriptIndex {get;init;}
     public uint? NativeSpawnIndex {get;init;}
+    public byte? SpecialPassiveObjectIndex {get;init;}
     public ushort HellPhase {get;init;}
 }
 public sealed record LocalDungeonWireCompanion(uint Code,byte Level,byte Type,byte ScriptIndex);

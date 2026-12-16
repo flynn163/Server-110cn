@@ -11,6 +11,17 @@ internal static partial class DungeonCombatTests
     {
         var run = LocalDungeonState.Empty with { CharacterId=12, PartyCombatMembers=[12,23], RunId=Guid.NewGuid(),
             StartedAtTimestamp=Stopwatch.GetTimestamp(), Phase=LocalDungeonPhase.Ready };
+        var room=new LocalDungeonRoom(0,0,100,[new(1,20,0),new(2,20,0)]);
+        var active=run with {Definition=new LocalDungeonDefinition(3,1,0,0,0,room){Rooms=[room]},Room=room};
+        var firstId=LocalDungeonNavigation.SceneActorBase(active);
+        var alive=DungeonDamageView.LiveActors(active);
+        Check.True(alive.Length==2 && alive[0]==firstId && alive[1]==firstId+1);
+        Check.True(DungeonDamageView.LiveActors(active with {DeadActors=[firstId]}).SequenceEqual(alive.Skip(1)));
+        Check.True(DungeonDamageView.LiveActors(active with {Phase=LocalDungeonPhase.Loading}).Length==0);
+        Check.True(DungeonDamageView.LiveActors(active with {DungeonCleared=true}).Length==0);
+        var packet=new DungeonDamageView(0,false,[]){RunId=run.RunId,Alive=alive,Members=[new(12,"甲",0),new(23,"乙",1)]};
+        var received=JsonSerializer.Deserialize<DungeonDamageView>(JsonSerializer.Serialize(packet))!;
+        Check.True(received.Members!.SequenceEqual(packet.Members) && received.Alive!.SequenceEqual(alive) && received.RunId==run.RunId);
         byte[] body = new byte[74 + 5 * 14];
         body[0]=45; body[4]=12; body[30]=5;
         void Row(int index, ushort kind, ushort id, ulong amount, ushort hits)

@@ -279,7 +279,8 @@ public static class Client110AssetsSkillsModule
                 dto.DestinationList, dto.DestinationSlot, destinationTemplate, dto.DestinationStack,
                 dto.ActorIndex, dto.State0, dto.State1)
             {
-                Client110ImplicitDestination = implicitDestination
+                Client110ImplicitDestination = implicitDestination,
+                Client110WearMove = context.Client110Bridge
             };
 
             if (LocalSpecialMoveRules.IsSpecialRoute(command))
@@ -435,7 +436,38 @@ public static class Client110AssetsSkillsModule
                 }
             }
 
+            if (command.Client110WearMove && (move.SourceList, move.DestinationList) is (0,3) or (3,0))
+                await SyncMoveLocksAsync(context, packet.Sequence, move,
+                    LocalItemRules.All(assets).Select(i => (i.Location, i.Slot, i.Attributes)), token);
             return new("Client110Assets" + outcome.Result);
+        }
+
+        // N251 stores locks by slot. Clear the vacated lock before publishing its new slot.
+        private static async ValueTask SyncMoveLocksAsync(RouteContext context, ushort sequence, LocalAssetMoveResult move,
+            IEnumerable<(byte List, ushort Slot, LocalItemAttributes Attributes)> items, CancellationToken token)
+        {
+            static byte Bag(byte list) => list == 17 ? (byte)3 : list;
+            var a = (Bag(move.SourceList), move.SourceSlot);
+            var b = (Bag(move.DestinationList), move.DestinationSlot);
+            var locked = new List<Client110ItemLockEntry>(2);
+            bool atA = false, atB = false;
+            foreach (var (list, slot, attr) in items)
+            {
+                if (!attr.Locked || ((list, slot) != a && (list, slot) != b)) continue;
+                atA |= (list, slot) == a;
+                atB |= (list, slot) == b;
+                var until = (uint)Math.Clamp(attr.UnlockAt ?? 0, 0L, uint.MaxValue);
+                locked.Add(new(list, slot, until == 0 ? (byte)1 : (byte)2, until));
+            }
+            if (locked.Count == 0) return;
+            if (atA != atB)
+            {
+                var (list, slot) = atA ? b : a;
+                await NoticeAsync(context, sequence, Client110ItemLockPackets.ItemUnlockNoticeOpcode,
+                    Client110ItemLockPackets.ItemUnlockNotice(list, slot), token);
+            }
+            await NoticeAsync(context, sequence, Client110ItemLockPackets.ItemLockListNoticeOpcode,
+                Client110ItemLockPackets.ItemLockListNotice(locked), token);
         }
 
         private static async ValueTask ReassertOrdinaryMoveSlots110Async(
@@ -596,6 +628,9 @@ public static class Client110AssetsSkillsModule
                 if (move.SourceList == 1)
                 {
                     await NoticeAsync(context, packet.Sequence, Client110EntryPackets.CargoNoticeOpcode, AvatarBagPacket110(state), token);
+                    if (request.Client110WearMove)
+                        await SyncMoveLocksAsync(context, packet.Sequence, move,
+                            state.Items.Select(i => (i.Location, i.Slot, i.Attributes)), token);
                 }
                 else if (move.SourceList == 7)
                 {
@@ -645,6 +680,9 @@ public static class Client110AssetsSkillsModule
             uint specialFame = LocalActorProjection.ResolveClient110Fame(result.Account, c, assets);
             await NoticeAsync(context, packet.Sequence, Client110EntryPackets.FameUpdateNoticeOpcode,
                 Client110EntryPackets.FameUpdate(c.Id, specialFame), token);
+            if (avatar && request.Client110WearMove)
+                await SyncMoveLocksAsync(context, packet.Sequence, move,
+                    state.Items.Select(i => (i.Location, i.Slot, i.Attributes)), token);
             return new("Client110SpecialAssets" + result.Result);
         }
     }

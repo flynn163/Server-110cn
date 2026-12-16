@@ -78,12 +78,14 @@ public partial class JarWindow
     private Guid operation;
     private bool unconfirmed;
     private bool reviewing;
+    private Expander? protectedList;
     private readonly List<(SalvageItem Item,CheckBox Box)> choices=[];
     private IEnumerable<SalvageItem> Selected()=>choices.Where(c=>c.Box.IsChecked==true).Select(c=>c.Item);
 
     private void ShowGear(JarReply? reply)
     {
         reviewing=false;
+        protectedList=null;
         choices.Clear();
         Grades.Children.Clear();
         Gear.Children.Clear();
@@ -92,7 +94,26 @@ public partial class JarWindow
         BagCharacter.Text=reply?.Character??"装备分解";
         NoGear.Visibility=Visibility.Visible;
         NoGear.Text="请刷新背包";
-        if(reply?.Equipment is not {} rows)return;
+        if(reply?.Equipment is not {} ordinary)return;
+        var rows=ordinary.Concat(reply.AdditionalEquipment??[]).OrderBy(r=>r.Slot).ToArray();
+        if(reply.Protected is {Length:>0} blocked)
+        {
+            var reasons=new StackPanel {Margin=new(4,5,0,3)};
+            foreach(var entry in blocked)
+            {
+                var line=new DockPanel {Margin=new(0,4,0,4)};
+                var reason=new TextBlock {Text=entry.Reason,Foreground=(Brush)FindResource("WarnBrush"),
+                    TextWrapping=TextWrapping.Wrap,MaxWidth=146,Margin=new(8,0,0,0)};
+                DockPanel.SetDock(reason,Dock.Right);
+                line.Children.Add(reason);
+                line.Children.Add(new TextBlock {Text=$"{entry.Slot}   {entry.Name}",TextWrapping=TextWrapping.Wrap,
+                    Foreground=(Brush)FindResource("MutedBrush")});
+                reasons.Children.Add(line);
+            }
+            protectedList=new Expander {Header=$"已保护 {blocked.Length} 件 · 查看原因",Content=reasons,
+                IsExpanded=rows.Length==0,Foreground=(Brush)FindResource("GoldBrush"),Margin=new(0,4,0,6)};
+            Gear.Children.Add(protectedList);
+        }
         foreach(var (grade,label,color) in Qualities)
         {
             Brush brush=(Brush)new BrushConverter().ConvertFromString(color)!;
@@ -112,7 +133,11 @@ public partial class JarWindow
                 line.Children.Add(new TextBlock {Text=$"{item.Slot}",Width=32,Foreground=(Brush)FindResource("MutedBrush")});
                 line.Children.Add(new TextBlock {Text=label,Foreground=brush,Width=48});
                 line.Children.Add(new TextBlock {Text=$"Lv.{item.Level}",Width=54,Foreground=(Brush)FindResource("MutedBrush")});
-                line.Children.Add(new TextBlock {Text=item.Name,Foreground=brush,MaxWidth=212,TextWrapping=TextWrapping.Wrap});
+                var name=new StackPanel {MaxWidth=212};
+                name.Children.Add(new TextBlock {Text=item.Name,Foreground=brush,TextWrapping=TextWrapping.Wrap});
+                if(item.Note is {Length:>0} note)
+                    name.Children.Add(new TextBlock {Text=note,Foreground=(Brush)FindResource("WarnBrush"),FontSize=12});
+                line.Children.Add(name);
                 var box=new CheckBox {Content=line,Margin=new(0,7,0,7),ToolTip=details};
                 box.Click+=(_,_)=>{
                     toggle.IsChecked=choices.Where(c=>c.Item.Rarity==grade).All(c=>c.Box.IsChecked==true);
@@ -122,7 +147,7 @@ public partial class JarWindow
                 Gear.Children.Add(box);
             }
         }
-        NoGear.Visibility=choices.Count==0?Visibility.Visible:Visibility.Collapsed;
+        NoGear.Visibility=choices.Count==0 && protectedList==null?Visibility.Visible:Visibility.Collapsed;
         NoGear.Text="没有符合条件的装备";
     }
 
@@ -141,6 +166,7 @@ public partial class JarWindow
     {
         reviewing=review;
         foreach(var c in choices)c.Box.Visibility=!review || c.Box.IsChecked==true?Visibility.Visible:Visibility.Collapsed;
+        if(protectedList!=null)protectedList.Visibility=review?Visibility.Collapsed:Visibility.Visible;
         Grades.Visibility=review?Visibility.Collapsed:Visibility.Visible;
         BagHint.Text=review?"以下装备将永久分解，请核对角色、格子和装备名称。":"勾选品质后可逐件取消。";
         BagScroll.ScrollToHome();
@@ -162,7 +188,9 @@ public partial class JarWindow
         if(busy || unconfirmed || !Review.IsEnabled)return;
         if(!reviewing){SetReview(true);return;}
         var slots=Selected().Select(item=>item.Slot).ToArray();
-        if(MessageBox.Show(this,$"角色「{BagCharacter.Text}」将分解预览中的 {slots.Length} 件装备。\n分解后无法恢复，继续吗？",
+        int extra=Selected().Count(item=>item.Note!=null);
+        string notice=extra>0?$"\n其中 {extra} 件为兑换史诗或未净化装备。":"";
+        if(MessageBox.Show(this,$"角色「{BagCharacter.Text}」将分解预览中的 {slots.Length} 件装备。{notice}\n分解后无法恢复，继续吗？",
             "确认分解",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes || closing)return;
         operation=Guid.NewGuid();
         BagOperation.Text=operation.ToString("N");
@@ -231,15 +259,24 @@ public partial class JarWindow
     {
         busy=false;
         SelectPage(true);
-        ShowGear(new("Ready","","冒险家",Equipment:[new(9,1,"上衣",4,105),new(10,2,"长靴",6,100)],Preview:new string('A',64)));
+        ShowGear(new("Ready","","冒险家",Equipment:[],Protected:[new(12,"苍穹幕落拳套","增幅 +9")],Preview:new string('A',64)));
         UpdateSelection();
-        if(Review.IsEnabled || choices.Count!=2)throw new InvalidOperationException("Unsafe initial selection");
+        if(Review.IsEnabled || protectedList?.IsExpanded!=true || NoGear.Visibility==Visibility.Visible)
+            throw new InvalidOperationException("Protected gear must show reasons without allowing selection");
+        ShowGear(new("Ready","","冒险家",Equipment:[new(9,1,"上衣",4,105),new(10,2,"长靴",6,100)],Preview:new string('A',64),
+            AdditionalEquipment:[new(11,3,"捕梦者",4,95,"未净化"),new(14,4,"北极星的魅力",4,95,"兑换史诗")],
+            Protected:[new(12,"苍穹幕落拳套","增幅 +9")]));
+        UpdateSelection();
+        if(Review.IsEnabled || choices.Count!=4)throw new InvalidOperationException("Unsafe initial selection");
         var epic=Grades.Children.OfType<CheckBox>().Single(b=>(int)b.Tag==4);
         epic.IsChecked=true;
         epic.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
-        if(!Review.IsEnabled || Selected().Single().Slot!=9)throw new InvalidOperationException("Incorrect grade filter");
+        if(!Review.IsEnabled || !Selected().Select(x=>x.Slot).SequenceEqual(new ushort[]{9,11,14}))throw new InvalidOperationException("Incorrect grade filter");
         SetReview(true);
-        if(choices.Count(c=>c.Box.Visibility==Visibility.Visible)!=1 || Gear.IsEnabled)throw new InvalidOperationException("Invalid preview");
+        if(choices.Count(c=>c.Box.Visibility==Visibility.Visible)!=3 || Gear.IsEnabled || protectedList?.Visibility!=Visibility.Collapsed)
+            throw new InvalidOperationException("Invalid preview");
+        SetReview(false);
+        if(protectedList?.Visibility!=Visibility.Visible)throw new InvalidOperationException("Missing protection reasons");
         unconfirmed=true;
         UpdateSelection();
         if(Review.IsEnabled)throw new InvalidOperationException("Pending request replay");

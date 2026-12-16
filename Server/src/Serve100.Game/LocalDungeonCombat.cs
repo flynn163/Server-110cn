@@ -17,6 +17,8 @@ public interface ILocalDungeonExperienceCatalog
 }
 public sealed record LocalDungeonDeathCommand(uint ActorKey,ushort ReportedOwnerKey,ImmutableArray<byte> CompleteBody) : SessionCommand
 {
+    // All members of a shared run plan the same report, even across a time limit.
+    internal DateTimeOffset ReceivedAt { get; } = DateTimeOffset.UtcNow;
     // Only Game's authorized GM wrapper may synthesize this separate event source.
     internal bool GmAuthorized { get; init; }
     internal LocalEvildomWarCombatWitness? EvildomParty {get;init;}

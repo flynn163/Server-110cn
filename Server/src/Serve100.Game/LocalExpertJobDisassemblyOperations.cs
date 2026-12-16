@@ -17,6 +17,24 @@ public static class LocalExpertJobDisassemblyOperations
             ??throw new InvalidDataException("Expert disassembly equipment rules are not prepared");
         if(quote.DurabilityLoss==0||quote.DurabilityLoss>state.Durability||quote.Materials.IsDefaultOrEmpty)
             throw new InvalidDataException("Expert machine has insufficient durability or invalid products");
+        var products=LocalMistGearRules.DisassemblyProducts(source,Products(source,commerce,quote,random));
+        return new(new(source.InstanceId,1,source),products.OrderBy(p=>p.Key).Select(p=>new LocalExpertJobMaterial(p.Key,p.Value)).ToImmutableArray(),quote.DurabilityLoss,quote.Experience);
+    }
+    internal static IReadOnlyDictionary<uint,uint> AssistantProducts(LocalItemAsset source,ILocalExpertJobCatalog? expert,
+        ILocalCommerceCatalog commerce,Random random,long now)
+    {
+        RequireSource(source,now);
+        uint id=source.Template.TemplateId;
+        if(!source.Attributes.HasUnidentifiedAmplification || expert is null || !LocalSalvageSelection.SupportsUnidentified(expert,id))
+            throw new InvalidDataException("No prepared assistant machine rule for unidentified equipment");
+        var quote=expert.QuoteDisassembly(id,LocalSalvageSelection.MachineLevel,commerce.SalePrice(id),1,random,selfService:false);
+        if(quote is null || quote.Materials.IsDefaultOrEmpty)
+            throw new InvalidDataException("Assistant machine products are unavailable");
+        return Products(source,commerce,quote,random);
+    }
+    private static Dictionary<uint,uint> Products(LocalItemAsset source,ILocalCommerceCatalog commerce,
+        LocalExpertJobDisassemblyQuote quote,Random random)
+    {
         // A fixed independent recipe replaces all ordinary machine materials.
         // Normal equipment keeps the machine table plus only the six shared souls.
         var ordinary=commerce.QuoteProfessionalDisassembly(source.Template.TemplateId,random);var products=new Dictionary<uint,uint>();
@@ -29,7 +47,7 @@ public static class LocalExpertJobDisassemblyOperations
             foreach(var material in quote.Materials)Add(material.ItemId,material.Count);
             foreach(uint soul in LocalSharedMaterialRules.Templates.Skip(6))if(ordinary.Products.TryGetValue(soul,out uint count))Add(soul,count);
         }
-        return new(new(source.InstanceId,1,source),products.OrderBy(p=>p.Key).Select(p=>new LocalExpertJobMaterial(p.Key,p.Value)).ToImmutableArray(),quote.DurabilityLoss,quote.Experience);
+        return products;
     }
     private static byte OrdinaryState(uint template,byte machine,ILocalExpertJobCatalog expert)
     {
@@ -53,16 +71,20 @@ public static class LocalExpertJobDisassemblyOperations
             ||source.Attributes.Locked||source.Attributes.DisjointRestricted||source.Attributes.Amalgamation is not null
             ||LocalFixedExpirationPolicy.IsExpired(source,now))
             throw new InvalidDataException("Disassembly source is locked, expired, fused, restricted or outside ordinary equipment inventory");
+        if(!MatchesUpgrade(source))
+            throw new InvalidDataException("Disassembly equipment upgrade state or native core is inconsistent");
+    }
+    internal static bool MatchesUpgrade(LocalItemAsset source)
+    {
         var upgrade=LocalDisassemblySource.From(source);
         var attributes=source.Attributes;
         // A complete hidden roll is a saved type/value plus the native visible
         // 0x80/0 core. Never infer that roll from an old sentinel-only instance.
-        if(upgrade.Reinforcement>31||upgrade.Forge>8
-            ||upgrade.AmplificationType>4&&!attributes.InitialAmplification
-            ||attributes.InitialAmplification&&upgrade.AmplificationType==0
-            ||!LocalItemAmplificationRules.Complete(upgrade.AmplificationType,upgrade.AmplificationValue)
-            ||upgrade.CoreReinforcement!=upgrade.Reinforcement||upgrade.CoreForge!=upgrade.Forge
-            ||upgrade.CoreAmplificationType!=attributes.VisibleAmplificationType||upgrade.CoreAmplificationValue!=attributes.VisibleAmplificationValue)
-            throw new InvalidDataException("Disassembly equipment upgrade state or native core is inconsistent");
+        return upgrade.Reinforcement<=31 && upgrade.Forge<=8
+            && (upgrade.AmplificationType<=4 || attributes.InitialAmplification)
+            && (!attributes.InitialAmplification || upgrade.AmplificationType!=0)
+            && LocalItemAmplificationRules.Complete(upgrade.AmplificationType,upgrade.AmplificationValue)
+            && upgrade.CoreReinforcement==upgrade.Reinforcement && upgrade.CoreForge==upgrade.Forge
+            && upgrade.CoreAmplificationType==attributes.VisibleAmplificationType && upgrade.CoreAmplificationValue==attributes.VisibleAmplificationValue;
     }
 }

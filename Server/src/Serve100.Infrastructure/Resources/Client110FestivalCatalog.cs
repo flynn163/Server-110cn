@@ -105,7 +105,9 @@ public sealed class Client110FestivalCatalog
         {
             foreach (var ev in enabledEvents)
             {
-                if (ev.Enabled)
+                // Daphne needs a character's weekly counters. Never advertise it in the generic
+                // roster/channel list before the town projector has a prepared shelf.
+                if (ev.Enabled && ev.EventId != Client110DaphneStore.EventId)
                     activeIds.Add(ev.EventId);
             }
         }
@@ -113,6 +115,7 @@ public sealed class Client110FestivalCatalog
     }
 
     public ImmutableArray<ushort> GetActiveEventIds() => _activeEventIds;
+    public bool DaphneEnabled => EnabledEvents.Any(ev => ev.Enabled && ev.EventId == Client110DaphneStore.EventId);
 
     public bool IsSpringPackageAllowed(uint templateId) => _packagesById.ContainsKey(templateId);
 

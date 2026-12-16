@@ -1,0 +1,87 @@
+{
+  "domain": "event_festival",
+  "packets": [
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 680,
+      "client_rvas": [
+        "0x1b78a20",
+        "0x1b78a70",
+        "0x4ad8470"
+      ],
+      "notes": "活动 4163 子类型 0 为红包客空格交互，8B 无桌号。子类型 1 为任务领取，12B 带索引；均为逻辑体长。",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000, static RVA 0x4ad870c, 0x4ad8720, 0x1b78a20, 0x1b78a70"
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 1899,
+      "client_rvas": [
+        "0x4ad8a30",
+        "0x4ad9960",
+        "0x1b78340"
+      ],
+      "notes": "0x17d 进度达到阈值时选取红包客，下降至零时清理高亮并触发结算反馈。刷新时比较前后值。",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000, static RVA 0x1b77dd4, 0x4ad96b4, 0x4ad973c, 0x4ad9960"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x1b78a20",
+      "name": "DumplingHouse_SendHongbao",
+      "class_or_module": "Event4163/DumplingHouse",
+      "summary_cn": "红包客交互发 C680。0x4ad870c 检查当前客位 +0xa0 的高亮标记，0x4ad8720 调用本函数，优先于普通上菜判断。0x1b78a43 写活动 4163，0x1b78a55 写零后直接结束。正文没有客位、菜品、数量或道具 ID。",
+      "key_offsets": "I32(4163) + I32(0), logical 8B",
+      "related_opcodes": [
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000, static RVA 0x1b78a20"
+    },
+    {
+      "rva": "0x1b78a70",
+      "name": "DumplingHouse_SendMissionClaim",
+      "class_or_module": "Event4163/DumplingHouse",
+      "summary_cn": "任务领取与红包客共用 C680，0x1b78a99 写 4163，0x1b78aab 写 1，0x1b78abd 写任务索引。",
+      "key_offsets": "I32(4163) + I32(1) + I32(index), logical 12B",
+      "related_opcodes": [
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000, static RVA 0x1b78a70"
+    },
+    {
+      "rva": "0x4ad8a30",
+      "name": "DumplingHouse_RefreshFeverTransition",
+      "class_or_module": "Event4163/DumplingHouse",
+      "summary_cn": "N1899 刷新时 0x4ad96b4 比较上一状态的可见进度与新值。数值变化且新值达到阈值或归零时，0x4ad973c 调用高亮更新。旧值已达阈值且本次下降时，0x4ad97e7、0x4ad9828 触发 UI 和顾客反馈。0x1b77dd4..0x1b77dda 复制当前值留作下次比较。",
+      "key_offsets": "event+14=previous; event+195=N1899+17d=current; config+2c0=threshold",
+      "related_opcodes": [
+        "N1899"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000, static RVA 0x4ad8a30"
+    },
+    {
+      "rva": "0x4ad9960",
+      "name": "DumplingHouse_ApplyVisibleFeverGuestHighlight",
+      "class_or_module": "Event4163/DumplingHouse",
+      "summary_cn": "0x4ad9a4b 检查可用客位，0x4ad9a53 核对进度。0x4ad9aef..0x4ad9af7 对候选数取余，0x4ad9b4e 将选中客位 +0xa0 写 1。这次随机用于选择客位。该路径不再判断 PVF 概率，服务端是否重试、如何计分由本服规则决定。",
+      "key_offsets": "seat stride 0xa8, +8 active, +a0 highlighted",
+      "related_opcodes": [
+        "N1899",
+        "C680"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000, static RVA 0x4ad9960"
+    },
+    {
+      "rva": "0x1b78340",
+      "name": "DumplingHouse_HasTimedGuestOrder",
+      "class_or_module": "Event4163/DumplingHouse",
+      "summary_cn": "检查活动 4163 已开启，指定订单组的已等待秒数或首个菜品编号大于零则返回真。",
+      "key_offsets": "N1899+46+index*4 order0; +49+index*4 elapsed",
+      "related_opcodes": [
+        "N1899"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b, ImageBase 0x140000000, static RVA 0x1b78340"
+    }
+  ]
+}

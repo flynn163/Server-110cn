@@ -287,9 +287,39 @@
       ],
       "server_status": "implemented",
       "server_handler": "Client110DungeonPackets.cs :: RoomStateN29 / RoomStateSharedN29",
-      "wire_layout": "32B 固定头: U8(X)+U8(Y)+U8(transitionMode<=2)+U32(seed)+U8(2)+U8(0)+U32(1)+Raw[18](RoomExtension at +13..+30, 默认[00*4,FF*8,00*4,00*2])+U8(CreateRoom)。CreateRoom=0 接 U8(groupCount=0)+U8(recipientSlot)=34B；CreateRoom=1 接 U32(mapId)+U8(count)+count*22B[U16(hellPhase)+U32(spawnIdx)+U16(actorKey>=402)+U32(code)+U8(level)+U8(category)+U8(0)+U8(hellFlag)+U8(0xFF)+U32(team)+U8(0)]+U8(0)+U8(0)+U8(0)+U8(recipientSlot)",
-      "notes": "110CN 消费者 0x3fbf740 核心差异：① +13..+30 新增 18B RoomExtension；② 刷怪行由 21B 变为 22B，+16 必须显式写 0xFF 哨兵（非 SceneCompat 注入）；③ 末尾 recipientSlot 单人写 0xFF，多人共享写实际 physical slot 0..3。",
+      "wire_layout": "32B 固定头: U8(X)+U8(Y)+U8(transitionMode<=2)+U32(seed)+U8(2)+U8(0)+U32(1)+Raw[18](RoomExtension at +13..+30, 默认[00*4,FF*8,00*4,00*2])+U8(CreateRoom)。CreateRoom=0 接 U8(groupCount=0)+U8(recipientSlot)=34B；CreateRoom=1 接 U32(mapId)+U8(count)+count*22B[U16(hellPhase)+U32(spawnIdx)+U16(actorKey>=402)+U32(code)+U8(level)+U8(category)+U8(0)+U8(deferred)+I8(specialObjectIndex)+U32(team)+U8(0)]+U8(0)+U8(0)+U8(0)+U8(recipientSlot)",
+      "notes": "+13..+30 为 18B RoomExtension。刷怪行 +15/+16 写入 0x58B 场景行 +0x14/+0x18，后者经 0x3fc011a 符号扩展，缺省 -1。疑惑之村 56716 用 1/0 绑定第一个特殊对象 1112。末尾 recipientSlot 单人写 0xFF，多人共享写实际 physical slot 0..3。",
       "verified_source": "Client110DungeonPackets.cs:36-39,52-58,194-316; protocol-index-110cn.json; symbols-110cn-export.json"
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 254,
+      "name_cn": "疑惑之村电梯控制通知",
+      "name_en": "VillageElevatorNotice",
+      "domain": "dungeon_combat",
+      "logical_len": "2",
+      "expects_ack": 0,
+      "client_rvas": ["0x3fb6f70", "0x4c4bed0", "0x49fbda0"],
+      "server_status": "implemented",
+      "server_handler": "Client110VillageElevator.ProjectAsync / Client110DungeonModule.ProjectCombatAsync",
+      "wire_layout": "U8(effectStage)+U8(landing)",
+      "notes": "16408 实测 [0,1] 右侧通往 16414，[0,2] 左侧通往 16404。普通图从加载完成起暂定 60 秒，提前 13 秒发 [3,0]。本服要求完成清房且从停梯通知起已过 6 秒（右）或 8 秒（左）才提示和放行。任务 3352 的 76384 在击杀后固定发 [0,1]。N254 的方向与小地图的静态连通位分开读取。",
+      "verified_source": "110CN DNF.exe 47.0.16.0，0x3fc2f9a 注册 0xfe，0x3fb6f70 读取两字节，0x3fb7006 检查对象 1113，0x3fb705b/0x3fb7068 分别调用 0x4c4e8a0/0x4c4e8b0"
+    },
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 488,
+      "name_cn": "服务器通知与限时屏幕消息",
+      "domain": "entry_system",
+      "server_status": "implemented",
+      "server_handler": "LocalServerNoticePackets.Announcement / TimedMessage110",
+      "logical_len": "5+textBytes (mode 0/3)",
+      "wire_layout": "U8(mode)+DSTR(text) for mode 0/3",
+      "notes": "模式 0 走公告窗。模式 3 将文字交给定时消息队列，构造参数含 2000ms。其他模式另有分支。",
+      "client_rvas": ["0x3fe9d30"],
+      "verified_source": "110CN 47.0.16.0，0x3fe9da9 按模式索引 0x3fea1fc，0x3fe9e75..0x3fe9ef8 读字符串、构造并投递限时消息。"
     },
     {
       "transport": "game",
@@ -1442,12 +1472,66 @@
       "name": "dnf110_op29_noti_consumer_roomcachedbytes_3fbf740",
       "class_or_module": "NOTI29 / RoomState",
       "domain": "dungeon_combat",
-      "summary_cn": "110CN N29 房间与刷怪消费者：32B 固定头含 +13..+30 的 18B RoomExtension；CreateRoom=0 消费 34B，CreateRoom=1 消费 41+22*n B 且每刷怪行 +16 读显式 0xFF。",
+      "summary_cn": "110CN N29 房间与刷怪消费者，刷怪行 +16 为有符号特殊对象索引，缺省 0xFF。",
       "related_opcodes": [
         29
       ],
-      "key_offsets": "+13..30 RoomExtension(18B); +31 CreateRoom; spawn row 22B with +16 U8(0xFF)",
+      "key_offsets": "+13..30 RoomExtension(18B), +31 CreateRoom, spawn row 22B with +15 deferred and +16 I8(specialObjectIndex)",
       "verified_source": "Client110DungeonPackets.cs:36-39,194-316; symbols-110cn-export.json"
+    },
+    {
+      "rva": "0x46c2660",
+      "name": "BindSpecialPassiveObjectActors",
+      "domain": "dungeon_combat",
+      "summary_cn": "按地图特殊对象序号匹配延迟怪物。类别 0..3 且序号匹配的行经虚表 +0x1248 绑定怪物编号、等级、actorKey，标记为已消费。",
+      "related_opcodes": ["N29"],
+      "key_offsets": "0x46c2ac7 检查 +0x14，0x46c2adb 比较 +0x18，0x46c2b4f 标记 +0x56，0x46c4167 从常规生成列表移除",
+      "verified_source": "110CN DNF.exe 0x3fc011a, 0x46a9be0, 0x46c2ee0, 0x46c2660, 0x4c517b0"
+    },
+    {
+      "rva": "0x4c4dd10",
+      "name": "VillageElevatorSummonUpdate",
+      "domain": "dungeon_combat",
+      "summary_cn": "1112 按 int data 生成三波怪。生成数和死亡数均达到脚本总数时触发一次对象结束处理，释放已绑定的怪物。",
+      "related_opcodes": ["N29", "C39"],
+      "key_offsets": "+0x2af4 总数，+0x2af8 已生成，+0x2afc 已死亡，+0x2b08 已触发",
+      "verified_source": "ElevatorSummon.obj, 0x4c3105d, 0x4c4ae50, 0x4c4bb70, 0x4c4e23c, 0x4c556b0, 0x4c52530, 0x4c55760"
+    },
+    {
+      "rva": "0x3fb6f70",
+      "name": "OnVillageElevatorNotice",
+      "domain": "dungeon_combat",
+      "summary_cn": "读取 N254 的两个字节，找到当前场景对象 1113 并写入演出和停梯状态。",
+      "related_opcodes": ["N254"],
+      "key_offsets": "byte0 -> +0x29c8，byte1 -> +0x29c4",
+      "verified_source": "0x3fc2f9a, 0x3fb6f70..0x3fb7068, 0x4c4e8a0, 0x4c4e8b0"
+    },
+    {
+      "rva": "0x4c4bed0",
+      "name": "VillageElevatorControlUpdate",
+      "domain": "dungeon_combat",
+      "summary_cn": "控制器 1113 优先处理 landing。值 1 正常停梯约 6 秒后写右侧，值 2 坠落时触发爆炸并约 8 秒后写左侧。landing 为 0 时 effectStage=3 启动 3000ms 计时，转内部阶段 5，触发红灯和 Count9.ani。",
+      "related_opcodes": ["N254", "C45"],
+      "key_offsets": "+0x29c4 选择停梯分支，+0x29c8 选择效果。0x4c4c5a9/0x4c4c628 警报计时与倒数，0x4c4ca2d/0x4c4d2d9 两侧停靠计时，0x4c4d536 生成 30067。0x39f35a0 写房间 +0x3b30，0x39e2f90 读方向",
+      "verified_source": "0x4c4ce28, 0x4c4d928, 0x49fc545..0x49fc5e9, 0x49f3228。0x4c4d16b/0x4c4dc6b 分别匹配右门 5613、左门 5610，0x4c4dc79 调 0x4c59850 清门对象 +0x2a48。110CN SuspiciousVillage.dgn 的 [pathgate object] 普通门却为左 109006722、右 109006725。"
+    },
+    {
+      "rva": "0x4c58e80",
+      "name": "PathGateUpdateOpenState",
+      "domain": "dungeon_combat",
+      "summary_cn": "普通门的逐帧开关读取场景清怪状态。波次间没有存活敌人时也可能开门。另一路 0x4c591a0 检查电梯控制器 1113 并等待门对象 +0x2a48 解锁。",
+      "related_opcodes": ["N254", "C45"],
+      "key_offsets": "0x4c58f0a/0x4c58f94 经 0x238a2b0 读 Stage+0x280，0x4c59870 切换开关并写门对象 +0x29c1。0x4c59233 检查 1113，0x4c59289 读 +0x2a48。",
+      "verified_source": "110CN DNF.exe 47.0.16.0，0x494c022/0x494c22d，0x4c58e80..0x4c59001，0x4c591a0..0x4c5934e"
+    },
+    {
+      "rva": "0x5666ee0",
+      "name": "DungeonMinimapAdjacentRoomHighlight",
+      "domain": "dungeon_combat",
+      "summary_cn": "小地图普通相邻房间高亮取决于清怪状态及房间连通位。16408 的电梯方向由过门判定单独读取。",
+      "related_opcodes": ["N28", "N29", "N254"],
+      "key_offsets": "0x5666f8d 读取 Stage+0x280。0x5667098/0x5667143 调 0x39e6910，由相邻格坐标推算方向。0x39e69c0 读取房间 +0x36f0 的左 4、右 1、上 2、下 8。电梯方向位于房间 +0x3b30。",
+      "verified_source": "110CN DNF.exe 47.0.16.0，0x39d1d6d、0x39e6910..0x39e6a6e、0x5666f8d..0x5667148、0x49fc545..0x49fc5e9。普通入口 16408 的 [greed] 格为 FF（5）。"
     },
     {
       "rva": "0x3fca626",

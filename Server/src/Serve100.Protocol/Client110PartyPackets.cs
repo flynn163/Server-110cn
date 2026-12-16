@@ -2,6 +2,9 @@ using System.Buffers.Binary;
 
 namespace Serve100.Protocol;
 
+public readonly record struct Client110LegionPartyRow(byte Slot, ushort FatigueUsed, ushort FatigueLimit,
+    ushort WeeklyEntriesUsed, bool FirstExhausted, bool SecondExhausted, bool ThirdExhausted, bool FourthExhausted);
+
 /// <summary>
 /// Native 110CN party protocol codecs verified against DNF.exe-0x140000000.mapped.bin:
 /// - C12 (3 length variants ending with U32 0xFFFFFFFF sentinel: 22+t / 23+t / 30+t);
@@ -126,7 +129,7 @@ public static class Client110PartyPackets
     }
 
     /// <summary>
-    /// Native 110CN N9 kind=2 MemberUpdate (DNF.exe 0x3ff3900: header 12B + block B + block E 5B = 29 + 14*n bytes).
+    /// Native 110CN N9 kind=2 MemberUpdate (DNF.exe 0x3ff3900: 29 + 14*n bytes before optional legion rows).
     /// Updates member slots and leader in-place while preserving surviving members' stable slots so
     /// CNRDUdpModule::stop() is skipped (wasMyParty==1 &amp;&amp; isMyParty==1), surviving peers skip addPeer(),
     /// and departed slots cleanly detach CDungeonCharacter (0x4962980) and call removePeer(leftSlot) (0x5219560).
@@ -134,7 +137,8 @@ public static class Client110PartyPackets
     public static byte[] MembersUpdate110(
         LocalOculusPartySelfView view,
         IReadOnlyList<LocalPartyMemberView> members,
-        byte leaderSlot)
+        byte leaderSlot,
+        IReadOnlyList<Client110LegionPartyRow>? legion = null)
     {
         int maximum = view is { SemiRaidType: 16, ChannelIndex: 87 } ? 6 : 4;
         if (view is null || view.SemiRaidType > 21 || members is null || members.Count < 1 || members.Count > maximum)
@@ -153,7 +157,7 @@ public static class Client110PartyPackets
 
         var header = view.HeaderRaw;
         var post = view.PostRaw;
-        var writer = new PacketWriter(29 + 14 * members.Count)
+        var writer = new PacketWriter(29 + 14 * members.Count + LegionBudget(legion))
             .U16(1).U16(view.HeaderWordRaw).U16(view.PartyIndex)
             .U8(view.ChannelGroup).U8(view.ChannelIndex).U8(header.Raw2).U8(2).U8(header.Raw4).U8(header.Raw5)
             .U8((byte)members.Count);
@@ -167,9 +171,10 @@ public static class Client110PartyPackets
                 .U32(member.RawU32);
         }
 
-        return writer.U8(0).U8(post.Raw5A).U8(leaderSlot).U8(post.ResetDungeonFlag).U8(post.Raw64)
+        writer.U8(0).U8(post.Raw5A).U8(leaderSlot).U8(post.ResetDungeonFlag).U8(post.Raw64)
             .U8(post.Raw6D).U8(post.Raw6E).U8(post.Raw77).U8(view.SemiRaidType).U8(post.Raw239).U8(post.Raw78)
-            .U32(0).U8(0).Bytes();
+            .U32(0);
+        return WriteLegionTail(writer, view.ChannelIndex, members, legion);
     }
 
     public static byte[] Self110(ushort characterId, byte group = 0, byte channel = 0)
@@ -199,7 +204,8 @@ public static class Client110PartyPackets
         LocalOculusPartySelfView view,
         IReadOnlyList<LocalPartyMemberView> members,
         byte leaderSlot,
-        ReadOnlySpan<byte> slotRoles8 = default)
+        ReadOnlySpan<byte> slotRoles8 = default,
+        IReadOnlyList<Client110LegionPartyRow>? legion = null)
     {
         int maximum = view is {SemiRaidType:16,ChannelIndex:87} ? 6 : 4;
         if (view is null || view.SemiRaidType > 21 || members is null || members.Count < 1 || members.Count > maximum)
@@ -215,14 +221,15 @@ public static class Client110PartyPackets
         }
         if (!slots.Contains(leaderSlot))
             throw new ProtocolException("Native 110CN N9 leader must occupy a member slot");
-        return Write110(view, members, leaderSlot, slotRoles8);
+        return Write110(view, members, leaderSlot, slotRoles8, legion);
     }
 
     private static byte[] Write110(
         LocalOculusPartySelfView view,
         IReadOnlyList<LocalPartyMemberView> members,
         byte leaderSlot,
-        ReadOnlySpan<byte> slotRoles8)
+        ReadOnlySpan<byte> slotRoles8,
+        IReadOnlyList<Client110LegionPartyRow>? legion = null)
     {
         if (view.TitleBytes.Length > 63 || (view.TitleStyleRaw != 0 && !view.TitleBytes.IsEmpty))
             throw new ProtocolException("Native 110CN N9 custom title requires fewer than 64 encoded bytes and preset0");
@@ -235,7 +242,7 @@ public static class Client110PartyPackets
         ReadOnlySpan<byte> roles = slotRoles8.IsEmpty ? DefaultSlotRoleConfig : slotRoles8;
 
         // 110CN N9 FullSync (0x3ff3900): +13B header (8B after raw230, 5B after raw78) + 1B per member (after raw90)
-        var writer = new PacketWriter(88 + view.TitleBytes.Length + 14 * (members.Count - 1))
+        var writer = new PacketWriter(88 + view.TitleBytes.Length + 14 * (members.Count - 1) + LegionBudget(legion))
             .U16(1).U16(view.HeaderWordRaw).U16(view.PartyIndex)
             .U8(view.ChannelGroup).U8(view.ChannelIndex).U8(header.Raw2).U8(0).U8(header.Raw4).U8(header.Raw5)
             .U8(detail.Raw0).U8(view.TitleStyleRaw);
@@ -260,9 +267,37 @@ public static class Client110PartyPackets
                 .U32(member.RawU32);
         }
 
-        return writer.U8(0).U8(post.Raw5A).U8(leaderSlot).U8(post.ResetDungeonFlag).U8(post.Raw64)
+        writer.U8(0).U8(post.Raw5A).U8(leaderSlot).U8(post.ResetDungeonFlag).U8(post.Raw64)
             .U8(post.Raw6D).U8(post.Raw6E).U8(post.Raw77).U8(view.SemiRaidType).U8(post.Raw239).U8(post.Raw78)
-            .U32(0).U8(0).Bytes();
+            .U32(0);
+        return WriteLegionTail(writer, view.ChannelIndex, members, legion);
+    }
+
+    private static int LegionBudget(IReadOnlyList<Client110LegionPartyRow>? rows) => rows is null ? 0 : 5 + 14 * 4;
+
+    // N9 0x3ff526f -> 0x184bb90. The selector is distinct from the party's SemiRaidType.
+    // 0x11c1f30 assigns rows to occupied slots in ascending order without reading a uid.
+    private static byte[] WriteLegionTail(PacketWriter writer, byte channel, IReadOnlyList<LocalPartyMemberView> members,
+        IReadOnlyList<Client110LegionPartyRow>? rows)
+    {
+        if (rows is null) return writer.U8(0).Bytes();
+        byte selector = channel switch
+        {
+            81 => 23, 84 => 28, 91 => 36,
+            _ => throw new ProtocolException("Unexpected legion party channel")
+        };
+        if (rows.Count != members.Count || !rows.Select(row => row.Slot).SequenceEqual(members.Select(m => m.Slot).Order()))
+            throw new ProtocolException("Legion party rows must match occupied slots in ascending order");
+        byte phases = channel == 81 ? (byte)4 : (byte)3;
+        writer.U8(selector).U32((uint)rows.Count).U8(phases);
+        foreach (var row in rows)
+        {
+            writer.U16(row.FatigueUsed).U16(row.FatigueLimit).U16(row.WeeklyEntriesUsed)
+                .U16(Convert.ToUInt16(row.FirstExhausted)).U16(Convert.ToUInt16(row.SecondExhausted))
+                .U16(Convert.ToUInt16(row.ThirdExhausted));
+            if (phases == 4) writer.U16(Convert.ToUInt16(row.FourthExhausted));
+        }
+        return writer.Bytes();
     }
 
     /// <summary>

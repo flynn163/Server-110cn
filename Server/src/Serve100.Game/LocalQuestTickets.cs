@@ -91,7 +91,8 @@ public sealed class LocalQuestTicketExecutor(ILocalAssetsStore store,Func<uint,L
             var receipt=new LocalRewardReceipt($"quest-ticket:{source.InstanceId:N}:{checked(before.Revision+1)}",
                 JsonSerializer.Serialize(new{Request=(LocalQuestTicketCommand)command,Source=source.InstanceId,Ticket=ticket.TemplateId,Hash=ticket.ResourceHash}),
                 JsonSerializer.Serialize(new{Version=2,Quests=plan.Completed,Gold=plan.Gold,Titles=plan.Titles,Items=plan.FunctionalItems,Grow=nextCharacter.Gameplay.Progression.GrowType}));
-            var planned=LocalConsumableUse.Plan(account,before,source,nextCharacter,grants:grants,wallet:new(Gold:plan.Gold),receipt:receipt);
+            var planned=LocalConsumableUse.Plan(account,before,source,nextCharacter,grants:grants,wallet:new(Gold:plan.Gold),receipt:receipt,
+                debitTime:DateTimeOffset.FromUnixTimeMilliseconds(now));
             var acceptReplay=LocalQuestAcceptReplay.For(account,context.Snapshot.Get<LocalQuestAcceptReplay>());
             foreach(ushort id in plan.Completed)acceptReplay=acceptReplay.Forget(id);
             return await LocalConsumableUse.PrepareAsync(store,account,before,nextCharacter,planned,null,

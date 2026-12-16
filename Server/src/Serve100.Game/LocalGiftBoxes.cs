@@ -59,6 +59,7 @@ public sealed record LocalGiftBoxDefinition(LocalItemTemplate Template,int Selec
     public byte MaximumLevel { get; init; }=byte.MaxValue;
     public bool OneShotEquipmentBox { get; init; }
     public bool Client110Verified { get; init; }
+    public bool ArcherOnly { get; init; }
     public LocalGiftBoxUsagePolicy? Usage { get; init; }
     public LocalClient110OptionLevelRule? OptionLevelRule { get; init; }
     public ushort RequestOpcode=>OneShotEquipmentBox?(ushort)507:RandomUse || SelectionCount>=0?(ushort)160:(ushort)510;
@@ -89,6 +90,7 @@ public static partial class LocalGiftBoxRules
         if(openCount>1 && (!definition.RandomUse || definition.Usage is not null))
             throw Reject(LocalGiftFailure.RequestType,"This gift does not support batch use");
         CheckSource(source,character,now.ToUnixTimeSeconds(),definition.MaximumLevel,definition.UsableFrom,allowArcher:definition.Template.ArcherPermitted);
+        if(definition.ArcherOnly && character.Job!=16) throw Reject(LocalGiftFailure.Job,"Gift box requires an archer");
         LocalItemTradeRules.ValidateState(source);
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,definition.Template) || !LocalItemRules.OrdinaryCore(source)
             || !LocalItemQuickSlots.OpenInventory(source,before))

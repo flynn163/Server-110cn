@@ -185,7 +185,8 @@ internal sealed partial class MySqlStateStore
                     COALESCE((SELECT block0 FROM local_account_quick_chat q WHERE q.account=local_entry_accounts.account),X''),
                     COALESCE((SELECT block1 FROM local_account_quick_chat q WHERE q.account=local_entry_accounts.account),X''),
                     (SELECT state_json FROM local_account_adventure v WHERE v.account=local_entry_accounts.account),
-                    COALESCE((SELECT game_options FROM local_account_client110_options o WHERE o.account=local_entry_accounts.account),X'')
+                    COALESCE((SELECT game_options FROM local_account_client110_options o WHERE o.account=local_entry_accounts.account),X''),
+                    (SELECT profiles FROM local_account_client110_keys k WHERE k.account=local_entry_accounts.account)
                 FROM local_entry_accounts WHERE account=@account;
                 SELECT id,storage_slot,name,job,level,created,revision,stats_json,resource_hash,town,area,x,y,direction,state,wire_tail,
                     return_town,return_area,return_x,return_y,return_direction,c.gameplay_json,
@@ -258,6 +259,10 @@ internal sealed partial class MySqlStateStore
         byte characterSlotExpansion = checked((byte)reader.GetInt64(18));
         var adventure=reader.IsDBNull(21)?LocalAdventureState.Empty:ReadAdventureState(reader.GetFieldValue<byte[]>(21));
         var client110Options = ReadLocalBlob(reader, 22);
+        var keyProfiles=reader.IsDBNull(23) ? Client110KeyProfiles.Empty
+            : JsonSerializer.Deserialize<Client110KeyProfiles>(reader.GetFieldValue<byte[]>(23))
+                ??throw new InvalidDataException("Missing 110 character hotkey profiles");
+        keyProfiles.Validate();
         var quickChat=new LocalQuickChatState(ReadLocalBlob(reader,19),ReadLocalBlob(reader,20));
         LocalQuickChatRules.Validate(quickChat);
         // Keep the same transaction and ordered result sets, but send the
@@ -304,6 +309,7 @@ internal sealed partial class MySqlStateStore
             AdventureEconomy = _adventureEconomy,
             MarriageBonuses = _marriageBonuses,
             Hotkeys = hotkeys,
+            KeyProfiles110 = keyProfiles,
             Premium = premium,
             AccountCargoGold = cargoGold,
             Mileage=mileage,

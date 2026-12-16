@@ -28,7 +28,7 @@ public static class Client110HostM6Tests
             yield return ("110CN C160 actual PVF Mist Batteries and Autumn tokens refresh list 45 on open, stack and replay",
                 () => CommonGiftProjection(pvf, profile, mysql: false));
             if (full)
-                yield return ("110CN C160 MySQL Mist Batteries and Autumn tokens refresh list 45 on open, stack and replay",
+                yield return ("110CN C160 MySQL Mist Batteries, Autumn tokens and GaeBolg cores refresh lists 45/44 on open, stack, batch and replay",
                     () => CommonGiftProjection(pvf, profile, mysql: true));
         }
         yield return ("110CN Host M6 entry C120 projects N53/N413/N68/N66/N1755/N889/N938, 188B special containers, Battle Pass N1850/419B N1851/25B N1852 (no N2090) and C63 appends N53",
@@ -777,15 +777,18 @@ public static class Client110HostM6Tests
             using var provider = new PvfResourceProvider(pvf, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
             var catalog = new LocalCommerceCatalog(provider);
             var items = new LocalPvfItemTemplates(provider);
-            (uint Box, uint Reward, uint Count)[] sources =
-                [(490714231, 490714282, 2), (490713666, 490713644, 200), (490713543, 490713643, 5)];
+            (uint Box, uint Reward, uint Count, byte Location)[] sources =
+                [(490714231, 490714282, 2, 45), (490713666, 490713644, 200, 45), (490713543, 490713643, 5, 45)];
+            // Account materials in slots 24..63 require MySQL format 15. Legacy SQLite only stores Fate in list 44.
+            if (mysql)
+                sources = [.. sources, (10341839, 10341836, 1, 44), (10341837, 10341836, 1, 44)];
             catalog.PrepareGiftBoxes(sources.Select(x => x.Box), items);
             var owner = new GiftOwner();
             await using var session = new GameSession(16, owner);
             await using var fixture = mysql ? await QuestCinematicTests.Fixture.CreateMySql(session.Id)
                 : await QuestCinematicTests.Fixture.Create("110-common-gifts", session.Id);
             owner.Commerce = new LocalCommerceExecutor(fixture.AssetsStore, catalog, items, new FoundationExecutor());
-            var grants = sources.Select(x => LocalGiftBoxRules.Grant(catalog.FindGiftBox(x.Box)!.Template, 2, DateTimeOffset.UtcNow));
+            var grants = sources.Select(x => LocalGiftBoxRules.Grant(catalog.FindGiftBox(x.Box)!.Template, x.Location == 44 ? 3u : 2u, DateTimeOffset.UtcNow));
             var seeded = LocalAssetMutations.PlanChange(fixture.Account, fixture.Assets, [], grants.ToImmutableArray(), new());
             using (var write = await fixture.AssetsStore.PrepareGameplayChangeAsync(fixture.Account, fixture.Assets,
                        fixture.Account.Selected!, seeded, default))
@@ -802,30 +805,49 @@ public static class Client110HostM6Tests
             var handler = Client110MallGiftModule.Routes([], catalog).Single(x => x.Key.Opcode == 160).Value;
             ushort sequence = 10;
             foreach (var source in sources)
-            for (uint opened = 1; opened <= 2; opened++)
+            for (uint attempt = 1; attempt <= 2; attempt++)
             {
                 var before = session.Snapshot.Get<LocalAssetsSnapshot>()!;
-                var slot = before.Items.First(row => row.Template.TemplateId == source.Box).Slot;
-                var body = new PacketWriter(6).U16(slot).U32(1).Bytes();
+                var box = before.Items.Single(row => row.Template.TemplateId == source.Box);
+                var priorCount = before.Items.SingleOrDefault(row => row.Template.TemplateId == source.Reward)?.Count ?? 0;
+                uint quantity = source.Location == 44 ? attempt : 1u;
+                var body = quantity == 1
+                    ? new PacketWriter(6).U16(box.Slot).U32(1).Bytes()
+                    : new PacketWriter(8).U16(box.Slot).U32(quantity).U8(0).U8(0).Bytes();
                 var packet = new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 160, sequence++, false, body, body);
                 foreach (bool replay in new[] { false, true })
                 {
                     sent.Clear();
                     var result = await handler.HandleAsync(packet, context, default);
-                    Check.Equal(replay ? "Client110GiftBoxReplayed" : "Client110GiftBoxPackageOpened", result.Outcome);
+                    Check.True(result.Outcome == (replay ? "Client110GiftBoxReplayed" : "Client110GiftBoxPackageOpened"),
+                        $"C160 box {source.Box} x{quantity}, replay={replay}: {result.Outcome} {result.Detail}");
                     var after = session.Snapshot.Get<LocalAssetsSnapshot>()!;
-                    var rows = after.Items.Where(x => x.Location == LocalItemRules.CommonInventoryLocation).OrderBy(x => x.Slot).ToArray();
-                    Check.Equal(opened * source.Count, rows.Single(x => x.Template.TemplateId == source.Reward).Count);
-                    Check.Equal(2L - opened, after.Items.Where(x => x.Template.TemplateId == source.Box).Sum(row => (long)row.Count));
+                    var rows = after.Items.Where(x => x.Location == source.Location).OrderBy(x => x.Slot).ToArray();
+                    Check.Equal(priorCount + quantity * source.Count, rows.Single(x => x.Template.TemplateId == source.Reward).Count);
+                    Check.Equal((long)box.Count - quantity, after.Items.Where(x => x.Template.TemplateId == source.Box).Sum(row => (long)row.Count));
                     Check.True(!after.Items.Any(x => x.Location == 0 && x.Template.TemplateId == source.Reward));
                     var ack = sent.FindIndex(p => p.Class == 1 && p.Opcode == 160);
-                    var common = sent.Where(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 45).ToArray();
-                    Check.True(common.Length == 1, $"C160 box {source.Box} committed {source.Reward} but sent {common.Length} common inventory notices");
+                    var common = sent.Where(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] is 44 or 45).ToArray();
+                    Check.True(common.Length == 1, $"C160 box {source.Box} committed {source.Reward} but sent {common.Length} account inventory notices");
                     Check.True(ack >= 0 && sent.IndexOf(common[0]) > ack);
-                    Check.Bytes(Client110MallGiftPackets.PublicCargo188(rows.Select(LocalAssetsModule.ItemView).ToArray()), common[0].Body);
+                    Check.Equal(source.Location, common[0].Body[0]);
+                    if (source.Location == 44)
+                    {
+                        Check.Equal(3 + 188, common[0].Body.Length);
+                        Check.Equal(source.Reward, BinaryPrimitives.ReadUInt32LittleEndian(common[0].Body.AsSpan(5)));
+                        Check.Equal(priorCount + quantity * source.Count, BinaryPrimitives.ReadUInt32LittleEndian(common[0].Body.AsSpan(9)));
+                    }
+                    else
+                        Check.Bytes(Client110MallGiftPackets.PublicCargo188(rows.Select(LocalAssetsModule.ItemView).ToArray()), common[0].Body);
                     var outcome = session.Snapshot.Get<LocalCommerceReplay>()!.Result;
-                    Check.Equal(source.Count, outcome.Grants.Single(g => g.Location == 45 && g.TemplateId == source.Reward).Granted);
+                    Check.Equal(quantity * source.Count, outcome.Grants.Single(g => g.Location == source.Location && g.TemplateId == source.Reward).Granted);
                 }
+            }
+            if (mysql)
+            {
+                var persisted = await fixture.AssetsStore.ReadAssetsAsync(session.Snapshot.Get<LocalAccountSnapshot>()!, default);
+                Check.Equal(6u, persisted.Items.Single(row => row.Location == 44 && row.Template.TemplateId == 10341836).Count);
+                Check.True(!persisted.Items.Any(row => row.Template.TemplateId is 10341839 or 10341837));
             }
         }
         finally { LocalFixedExpirationPolicy.DisableFixedExpirations = previous; }

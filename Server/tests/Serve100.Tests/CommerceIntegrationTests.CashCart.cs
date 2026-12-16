@@ -87,7 +87,7 @@ internal static partial class CommerceIntegrationTests
         byte[] malformed=CommerceTests.CashCartBody(99,100);malformed[21]=1;
         await Send(socket,64,malformed,sequence);Check.Bytes(CashCartFailure(99,20),(await Expected(socket,1,64,sequence)).Body);
         await CashCartBarrier(socket,++sequence);Check.Equal(facts,CashCartFacts(path));
-        Sql(path,"CREATE TRIGGER reject_second_cart_tcp BEFORE INSERT ON local_item_assets FOR EACH ROW BEGIN IF NEW.location=0 AND NEW.slot=4 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='cart TCP second insert rollback'; END IF; END");
+        Sql(path,"CREATE TRIGGER reject_second_cart_tcp BEFORE INSERT ON local_item_assets FOR EACH ROW BEGIN IF NEW.location=0 AND NEW.slot=66 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='cart TCP second insert rollback'; END IF; END");
         await Send(socket,64,CommerceTests.CashCartBody(99,99),++sequence);
         Check.Bytes(CashCartFailure(99,20),(await Expected(socket,1,64,sequence)).Body);
         await CashCartBarrier(socket,++sequence);Check.Equal(facts,CashCartFacts(path));
@@ -118,7 +118,7 @@ internal static partial class CommerceIntegrationTests
             Check.Equal(0,boundary.Preparations);Check.Equal(facts,CashCartFacts(path));
         }
         // The first row has already been inserted, and wallet/profile updated, before row two aborts.
-        Sql(path,"CREATE TRIGGER reject_second_cart_row BEFORE INSERT ON local_item_assets FOR EACH ROW BEGIN IF NEW.location=0 AND NEW.slot=4 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='cart second insert rollback'; END IF; END");
+        Sql(path,"CREATE TRIGGER reject_second_cart_row BEFORE INSERT ON local_item_assets FOR EACH ROW BEGIN IF NEW.location=0 AND NEW.slot=66 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='cart second insert rollback'; END IF; END");
         var failed=await Run(owner,new LocalCashBuyCommand(551,[99,99]));
         Check.Equal(LocalCommerceStatus.PersistenceFailure,failed.Result);Check.Equal("AssetsPrepare",failed.Reason);
         Check.Equal(1,boundary.Preparations);Check.Equal(facts,CashCartFacts(path));

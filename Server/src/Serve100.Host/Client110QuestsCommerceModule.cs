@@ -149,7 +149,8 @@ public static class Client110QuestsCommerceModule
     internal static Dictionary<ushort, IFrameHandler> BuildCommandHandlers(
         ILocalQuestCatalog quests,
         bool unlockSpecialChannelQuests = false,
-        ILocalExpertJobCatalog? expertJobs = null)
+        ILocalExpertJobCatalog? expertJobs = null,
+        Client110DaphneShelf? daphne = null)
     {
         var questHandler = new QuestHandler(quests, unlockSpecialChannelQuests, expertJobs);
         var pastQuestsHandler = new PastQuestsHandler(quests, unlockSpecialChannelQuests);
@@ -164,7 +165,7 @@ public static class Client110QuestsCommerceModule
             [1422] = pastQuestsHandler,
             [1449] = pastQuestsHandler,
             [Client110QuestPackets.QuestSkipByButtonOpcode] = new QuestSkipByButtonHandler(quests, unlockSpecialChannelQuests),
-            [Client110CommercePackets.BuyOpcode] = new NpcBuyHandler(),
+            [Client110CommercePackets.BuyOpcode] = new NpcBuyHandler(daphne),
             [Client110CommercePackets.MaterialBuyOpcode] = new NpcMaterialBuy742Handler(),
             [22] = new NpcSellHandler(),
             [Client110CommercePackets.RepurchaseOpcode] = new RepurchaseHandler(),
@@ -989,7 +990,7 @@ public static class Client110QuestsCommerceModule
         }
     }
 
-    private sealed class NpcBuyHandler : IFrameHandler
+    private sealed class NpcBuyHandler(Client110DaphneShelf? daphne) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -1006,7 +1007,21 @@ public static class Client110QuestsCommerceModule
                 return new("Client110CommerceRejected", ex.Message);
             }
 
-            return await ExecuteNpcBuyAsync(context, packet, buy, Client110CommercePackets.BuyOpcode, token);
+            if (buy.Shop != 0)
+                return await ExecuteNpcBuyAsync(context, packet, buy, Client110CommercePackets.BuyOpcode, token);
+
+            // Only the native Daphne request is allowed to use shop zero in ReadBuy110.
+            long? week = daphne?.CurrentWeek(context);
+            if (week is null)
+            {
+                await SendAckAsync(context, packet.Opcode, packet.Sequence, LocalCommercePackets.Rejected(0), token);
+                if (daphne is not null)
+                    await daphne.RefreshAsync(context, packet.Sequence, null, token);
+                return new("Client110CommerceRejected", "Daphne weekly shelf needs refresh");
+            }
+            var result = await ExecuteNpcBuyAsync(context, packet, buy, packet.Opcode, token, week);
+            await daphne!.RefreshAsync(context, packet.Sequence, week, token);
+            return result;
         }
     }
 
@@ -1045,11 +1060,12 @@ public static class Client110QuestsCommerceModule
         WirePacket packet,
         LocalNpcBuyRequest buy,
         ushort requestOpcode,
-        CancellationToken token)
+        CancellationToken token,
+        long? displayedWeek = null)
     {
         var beforeAssets = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
         var result = await context.Session.SubmitAsync(
-            new LocalNpcBuyCommand(packet.Sequence, buy.TemplateId, buy.Count, buy.Npc, buy.Shop), token);
+            new LocalNpcBuyCommand(packet.Sequence, buy.TemplateId, buy.Count, buy.Npc, buy.Shop) { DisplayedWeek = displayedWeek }, token);
         var outcome = result.Outcome as LocalCommerceOutcome
             ?? throw new ProtocolException("Commerce owner omitted its result");
 

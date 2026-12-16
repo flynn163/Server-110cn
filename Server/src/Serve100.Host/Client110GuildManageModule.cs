@@ -833,7 +833,7 @@ public static class Client110GuildManageModule
         }
     }
 
-    private static List<(RouteContext Peer, byte Grade)> CollectOnlineGuildPeers(
+    internal static List<(RouteContext Peer, byte Grade)> CollectOnlineGuildPeers(
         RouteContext context,
         uint guildId,
         bool includeSelf)

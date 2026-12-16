@@ -137,7 +137,23 @@ public static class Client110PreferencePackets
         return body;
     }
 
-    // Native C198 (0x428a746..0x428a78b): U32(len) + Raw(len) + U8(isPerChar) + U8(layout) = 6 + len.
+    public const ushort CharacterHotkeyNoticeOpcode = 2302;
+
+    public static byte[] RestoreHotkeys(byte layout, ReadOnlySpan<byte> data)
+    {
+        var body=LocalHotkeyPackets.Restore(data);
+        body[0]=layout;
+        return body;
+    }
+
+    // N2302 最后一字节 0 表示不覆盖 N173 的账号快捷聊天。
+    public static byte[] RestoreCharacterHotkeys(ReadOnlySpan<byte> data)
+    {
+        if(data.Length>HotkeyMaxDataLength)throw new ProtocolException("Invalid character hotkey block");
+        return data.IsEmpty ? [0,0] : new PacketWriter(data.Length+6).U8(1).Block(data).U8(0).Bytes();
+    }
+
+    // Native C198 (0x428a746..0x428a78b): U32(len) + Raw(len) + U8(account-wide) + U8(layout).
     public static Client110HotkeySave ReadHotkeySave(ReadOnlySpan<byte> body)
     {
         if (body.Length < 7 || body.Length > 6 + HotkeyMaxDataLength)
@@ -145,11 +161,11 @@ public static class Client110PreferencePackets
         uint length = BinaryPrimitives.ReadUInt32LittleEndian(body);
         if (length == 0 || length > HotkeyMaxDataLength || length != (uint)(body.Length - 6))
             throw new ProtocolException("Invalid 110CN hotkey snapshot length prefix");
-        byte isPerChar = body[4 + (int)length];
+        byte accountWide = body[4 + (int)length];
         byte layout = body[5 + (int)length];
-        if (isPerChar > 1)
+        if (accountWide > 1)
             throw new ProtocolException("Invalid 110CN hotkey scope flag");
-        return new Client110HotkeySave(body.Slice(4, (int)length).ToArray(), isPerChar == 1, layout);
+        return new Client110HotkeySave(body.Slice(4, (int)length).ToArray(), accountWide == 0, layout);
     }
 
     // Native C368 (0x428a944 / 0x428a991): U8(block 0|1) + U32(300) + Raw(300) + U8(isPerChar 0|1) = 306B.

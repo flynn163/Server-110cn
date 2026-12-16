@@ -419,17 +419,17 @@ internal static partial class CommerceIntegrationTests
             await Expected(socket,1,64,930);await Expected(socket,0,53,930);AssertMileageSnapshot((await Expected(socket,0,413,930)).Body);await Expected(socket,0,13,930);
             var before=await fixture.Store.ReadAssetsAsync(fixture.Account,default);Check.Equal(GiftBoxId,before.Items.Single().Template.TemplateId);
             Check.Equal((ushort)0,before.BagExpansion);string facts=CashCartFacts(path);
-            await Send(socket,510,Convert.FromHexString("030000"),931);
+            await Send(socket,510,Convert.FromHexString("410000"),931);
             await GiftRefused(socket,510,931,"开启方式与礼盒不符，请重新打开礼盒。");
             await CashCartBarrier(socket,932);Check.Equal(facts,CashCartFacts(path));
-            await Send(socket,160,Convert.FromHexString("030001000000020362AE0A00140000000000"),933);
+            await Send(socket,160,Convert.FromHexString("410001000000020362AE0A00140000000000"),933);
             Check.Bytes([0,0,0],(await Expected(socket,1,160,933)).Body);
             Check.Bytes(LocalServerNoticePackets.Announcement("请选择该礼盒提供的奖励。"),(await Expected(socket,0,488,933)).Body);
             await CashCartBarrier(socket,934);Check.Equal(facts,CashCartFacts(path));
             // The existing owner helper prepares the full inventory without another NPC wire matrix.
             var full=await Run(fixture.Sessions.Last(),new LocalNpcBuyCommand(935,10,185,1,2));Check.Equal(LocalCommerceStatus.Bought,full.Result);
             Check.Equal(38,full.Assets!.Items.Length);facts=CashCartFacts(path);
-            byte[] open=Convert.FromHexString("030001000000020362AE0A0063AE0A000000");
+            byte[] open=Convert.FromHexString("410001000000020362AE0A0063AE0A000000");
             await Send(socket,160,open,936);Check.Bytes([0,4,0],(await Expected(socket,1,160,936)).Body);
             await CashCartBarrier(socket,937);Check.Equal(facts,CashCartFacts(path));
             Check.Equal(before.Items[0].InstanceId,(await fixture.Store.ReadAssetsAsync(fixture.Account,default)).Items.Single(row=>row.Template.TemplateId==GiftBoxId).InstanceId);
@@ -438,7 +438,7 @@ internal static partial class CommerceIntegrationTests
             byte[] ack=(await Expected(socket,1,160,939)).Body;
             // 回包现在按礼包定义本次实际抽到的奖励投影：契约/帐号共同库存合并行不会漏项，
             // 因此同一模板的合并发放聚合成一条(7)而不是旧反推的两条(5+2)。
-            Check.Bytes(Convert.FromHexString("010061AE0A0003000100000000000000020062AE0A0007000000000563AE0A00090000000000"),ack);
+            Check.Bytes(Convert.FromHexString("010061AE0A0041000100000000000000020062AE0A0007000000000563AE0A00090000000000"),ack);
             byte[] bag=(await Expected(socket,0,13,939)).Body;AssertBag(bag,9085,180);Check.Equal((ushort)41,BinaryPrimitives.ReadUInt16LittleEndian(bag.AsSpan(3)));
             await CashCartBarrier(socket,940);committed=await fixture.Store.ReadAssetsAsync(fixture.Account,default);
             Check.Equal(7L,committed.Items.Where(row=>row.Template.TemplateId==GiftStackId).Sum(row=>(long)row.Count));

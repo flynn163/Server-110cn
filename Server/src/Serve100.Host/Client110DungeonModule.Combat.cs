@@ -200,6 +200,16 @@ public static partial class Client110DungeonModule
             or LocalDungeonCombatRules.GaeBolgF4DungeonId
             or Client110AdvancedClearCards.MeisterPhase1DungeonId;
 
+    private static bool ClearedQuestElevator(LocalDungeonState run, ushort actor)
+    {
+        if (run.Definition?.Id != 53 || run.Scene is not { MapId: 76384 } room)
+            return false;
+        int index = actor - LocalDungeonNavigation.SceneActorBase(run);
+        return (uint)index < (uint)room.Monsters.Length
+            && room.Monsters[index] is { Code: 56716, SpecialPassiveObjectIndex: 0 }
+            && run.DeadActors.Contains(actor) && LocalDungeonCombatRules.RoomCleared(run, room);
+    }
+
     // Projection only. C39 and the later C117 have different route contexts,
     // but share one ordered session. Never carry a send across a reconnect.
     private sealed record CombatClearNotice(Guid RunId, long Epoch, ushort Character, uint? Dungeon);
@@ -249,6 +259,8 @@ public static partial class Client110DungeonModule
         if (outcome.Result == LocalDungeonCombatStatus.Accepted)
         {
             var character = outcome.Account.Selected!;
+            if (ClearedQuestElevator(outcome.Run, outcome.Actor))
+                notices.Add((Client110DungeonPackets.VillageElevatorNoticeOpcode, Client110DungeonPackets.VillageElevatorN254(1)));
             if (!suppressWatcherNotice && outcome.Run.Definition?.Watcher is not null)
                 notices.Add((LocalWatcherPackets.SyncGaugeOpcode110, LocalWatcherPackets.SyncGauge([new(character.Id, LocalWatcherGaugeRules.Read(character.Gameplay))])));
             bool sendGrowth = !suppressGrowthNotice && (outcome.LeveledUp || outcome.ExperienceAward > 0);
@@ -308,6 +320,12 @@ public static partial class Client110DungeonModule
                 CombatClearNotices.AddOrUpdate(context.Session, new(outcome.Run.RunId, outcome.Run.Epoch,
                     outcome.Run.CharacterId, outcome.Run.Definition?.Id));
         }
+
+        if (outcome.Run.Definition?.Id == 53 && outcome.Run.Scene is { MapId: 16408 or 76384 } elevator)
+            await context.RecordResultAsync("Client110VillageElevatorCombat", JsonSerializer.Serialize(new
+            {
+                elevator.MapId, outcome.Actor, outcome.Result, outcome.Run.VillageElevator
+            }));
 
         if (outcome.Result == LocalDungeonCombatStatus.Accepted
             && !widePassive
@@ -934,8 +952,9 @@ public static partial class Client110DungeonModule
                     command = new LocalPlayerDeathCommand(x, y, related);
                     break;
                 case 41:
-                    bool allowExpiredWindow = context.Session.Snapshot.Get<LocalDungeonState>() is { Definition.Id: var reviveDgnId }
-                        && reviveDgnId is >= Client110BakalRaidModule.FirstDungeonId and <= Client110BakalRaidModule.LastDungeonId;
+                    bool allowExpiredWindow = context.Session.Snapshot.Get<LocalDungeonState>() is { Definition.Id: var reviveDgnId } reviveRun
+                        && (reviveDgnId is >= Client110BakalRaidModule.FirstDungeonId and <= Client110BakalRaidModule.LastDungeonId
+                            || reviveDgnId == 100003219 && reviveRun.RunId == context.PreBakalLivePeerRevivalRun);
                     command = new LocalCoinRevivalCommand(LocalRevivalPackets.ReadRevive(packet.Body))
                     {
                         AllowExpiredWindow = allowExpiredWindow

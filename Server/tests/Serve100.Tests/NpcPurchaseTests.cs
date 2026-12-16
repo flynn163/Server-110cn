@@ -46,6 +46,7 @@ internal static partial class NpcPurchaseTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("NPC checkout fills matching bag and empty bag before quick stacks without moving player items",PurchasePlacement);
         yield return("110CN GaeBolg 125 energy core exchanges preserve both super-core box costs quotas and opening rewards",GaeBolgExchangeRules);
         yield return("110CN GaeBolg direct rewards and entry publish the same inventory44 core quantity",GaeBolgInventory44Projection);
         yield return("Raid shop converters native slots reply widths and strict resource group",OzmaConverterWire);
@@ -54,6 +55,51 @@ internal static partial class NpcPurchaseTests
         yield return("110CN valor trace exchanges and merit shop come from the native trader resource",ValorTraceShop);
         yield return("110CN valor trace merchants in mutually exclusive by-event raid phases stay reachable",ValorTraceByEventPhaseVariants);
         yield return("NPC shop EOF completed tabs retain exact boundaries eligibility and expired-product refusal",ShopEof);
+    }
+    private static Task PurchasePlacement()
+    {
+        var buyer=CashOwlPurchaseTests.Character;
+        var account=new LocalAccountSnapshot("local",Guid.NewGuid(),1,LocalEntryPhase.TownReady,[buyer],buyer);
+        var catalog=Catalog();
+        var rule=Offer(catalog,buyer).Purchase!;
+        var proof=new LocalNpcPurchaseProof(new(10,10,2,1,2),Now,0);
+        LocalItemAsset Stack(LocalItemTemplate template,uint count,ushort slot)
+        {
+            var grant=LocalGiftBoxRules.Grant(template,count,Now);
+            return new(Guid.NewGuid(),template,count,template.AccountCommonInventory?(byte)45:(byte)0,slot,grant.Attributes,grant.Raw119,[]);
+        }
+        var quick=Stack(rule.Product,4,3);
+        var bag=Stack(rule.Product,4,66);
+        var payment=rule.Payments.Single(p=>!p.Template.AccountCommonInventory).Template;
+        var common=rule.Payments.Single(p=>p.Template.AccountCommonInventory).Template;
+        var before=new LocalAssetsSnapshot(account.OwnerGuid,1,buyer.Id,0,[])
+        {
+            Gold=500,BagExpansion=0,Items=[quick,bag,Stack(payment,5,121),Stack(payment,1,122),Stack(common,6,0)]
+        };
+        LocalAssetsSnapshot Buy(LocalAssetsSnapshot snapshot)
+        {
+            var plan=LocalNpcPurchaseRules.Plan(account,snapshot,proof,catalog);
+            LocalNpcPurchaseRules.Validate(account,snapshot,buyer,plan.Assets,proof,catalog);
+            return plan.Assets;
+        }
+        var after=Buy(before);
+        Check.True(LocalItemRules.Same(quick,after.Items.Single(item=>item.Slot==3)));
+        Check.True(LocalItemRules.Same(bag with {Count=5},after.Items.Single(item=>item.Slot==66)));
+        Check.Equal(1u,after.Items.Single(item=>item.Slot==65).Count);
+        Check.Equal(490L,after.Gold);Check.Equal(2u,after.Items.Single(item=>item.Location==45).Count);
+        Check.True(!after.Items.Any(item=>item.Template==payment));
+        var tampered=after with {Items=after.Items.Select(item=>item.Slot==65?item with {Slot=4}:item).ToImmutableArray()};
+        Check.Throws<InvalidDataException>(()=>LocalNpcPurchaseRules.Validate(account,before,buyer,tampered,proof,catalog));
+
+        var full=before with {Items=before.Items.Where(item=>item.Slot!=66)
+            .Concat(Enumerable.Range(65,32).Select(slot=>Stack(rule.Product,5,(ushort)slot))).ToImmutableArray()};
+        var fallback=Buy(full);
+        Check.True(LocalItemRules.Same(quick with {Count=5},fallback.Items.Single(item=>item.Slot==3)));
+        Check.Equal(1u,fallback.Items.Single(item=>item.Slot==4).Count);
+        var packed=full with {Items=full.Items.AddRange(Enumerable.Range(4,5).Select(slot=>Stack(rule.Product,5,(ushort)slot)))};
+        Check.Throws<InvalidDataException>(()=>Buy(packed));
+        Check.Equal(500L,packed.Gold);Check.Equal(4u,packed.Items.Single(item=>item.Slot==3).Count);
+        return Task.CompletedTask;
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {

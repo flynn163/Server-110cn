@@ -75,6 +75,7 @@ public sealed partial record LocalAccountSnapshot(string Account, Guid OwnerGuid
     public ImmutableArray<byte> GameOptions { get; init; } = [];
     public ImmutableArray<byte> Client110GameOptions { get; init; } = [];
     public ImmutableArray<byte> Hotkeys { get; init; } = [];
+    public Client110KeyProfiles KeyProfiles110 { get; init; } = Client110KeyProfiles.Empty;
     public LocalQuickChatState QuickChat {get;init;}=LocalQuickChatState.Empty;
     public static LocalAccountSnapshot Empty(Guid owner,string account=LocalAccount)
     {
@@ -144,7 +145,34 @@ public sealed record LocalHeartbeatCommand : SessionCommand
 {
     public ushort? FatigueCharacter { get; init; }
 }
-public sealed record LocalSaveHotkeysCommand(ImmutableArray<byte> Keys) : SessionCommand;
+public sealed record LocalSaveHotkeysCommand(ImmutableArray<byte> Keys) : SessionCommand
+{
+    public bool PerCharacter { get; init; }
+    public byte? Layout110 { get; init; }
+}
+public sealed record Client110KeyBinding(byte Layout, ImmutableArray<byte> Keys);
+public sealed record Client110KeyProfiles(byte Layout, ImmutableDictionary<ushort,Client110KeyBinding> Characters)
+{
+    public static Client110KeyProfiles Empty {get;}=new(0,ImmutableDictionary<ushort,Client110KeyBinding>.Empty);
+    public bool Same(Client110KeyProfiles other)=>ReferenceEquals(this,other) || (Layout==other.Layout
+        && Characters.Count==other.Characters.Count && Characters.All(pair=>other.Characters.TryGetValue(pair.Key,out var binding)
+            && binding.Layout==pair.Value.Layout && binding.Keys.AsSpan().SequenceEqual(pair.Value.Keys.AsSpan())));
+    public void Validate()
+    {
+        if(Characters is null || Characters.Count>256 || Characters.Any(p=>p.Key==0 || p.Value is null
+            || p.Value.Keys.IsDefaultOrEmpty || p.Value.Keys.Length>=1400))
+            throw new InvalidDataException("Invalid 110 character hotkey profile");
+    }
+    public static LocalAccountSnapshot Apply(LocalAccountSnapshot current, LocalSaveHotkeysCommand command)
+    {
+        if(command.Layout110 is not byte layout)return current with {Hotkeys=command.Keys};
+        if(!command.PerCharacter)return current with {Hotkeys=command.Keys,KeyProfiles110=Empty with {Layout=layout}};
+        ushort id=current.Selected?.Id??throw new InvalidDataException("Character hotkeys require a selected character");
+        var profiles=current.KeyProfiles110;
+        var overrides=profiles.Characters.SetItem(id,new(layout,command.Keys));
+        return current with {KeyProfiles110=profiles with {Characters=overrides}};
+    }
+}
 public sealed record LocalSaveGameOptionsCommand(ImmutableArray<byte> Options,int ExpectedLength=372) : SessionCommand;
 public sealed record LocalSaveClient110GameOptionsCommand(ImmutableArray<byte> Options,int ExpectedLength=506) : SessionCommand;
 public sealed record LocalDuelChannelInfoCommand : SessionCommand;
@@ -378,8 +406,11 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     return Result(LocalEntryStatus.AccountInfo);
                 case LocalSaveHotkeysCommand hotkeys:
                     if(hotkeys.Keys.IsDefaultOrEmpty || hotkeys.Keys.Length>=1400)return Result(LocalEntryStatus.Invalid);
-                    if(current.Hotkeys.AsSpan().SequenceEqual(hotkeys.Keys.AsSpan()))return Result(LocalEntryStatus.OptionsSaved);
-                    return Prepared(await store.PrepareSaveAsync(before,current with {Hotkeys=hotkeys.Keys},false,token),before,LocalEntryStatus.OptionsSaved);
+                    if(hotkeys.PerCharacter && (hotkeys.Layout110 is null || current.Selected is null))return Result(LocalEntryStatus.InvalidPhase);
+                    var updatedKeys=Client110KeyProfiles.Apply(current,hotkeys);
+                    if(current.Hotkeys.AsSpan().SequenceEqual(updatedKeys.Hotkeys.AsSpan()) && current.KeyProfiles110.Same(updatedKeys.KeyProfiles110))
+                        return Result(LocalEntryStatus.OptionsSaved);
+                    return Prepared(await store.PrepareSaveAsync(before,updatedKeys,false,token),before,LocalEntryStatus.OptionsSaved);
                 case LocalSaveGameOptionsCommand options:
                     if(options.Options.IsDefault || options.Options.Length!=options.ExpectedLength)return Result(LocalEntryStatus.Invalid);
                     if(current.GameOptions.AsSpan().SequenceEqual(options.Options.AsSpan()))return Result(LocalEntryStatus.OptionsSaved);

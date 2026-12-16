@@ -10,7 +10,7 @@
     <AssemblyName>DNF110CloudLauncher</AssemblyName>
     <ApplicationIcon>../UI/Assets/launcher.ico</ApplicationIcon>
     <CETCompat>false</CETCompat>
-    <Version>1.2.1</Version>
+    <Version>1.2.2</Version>
     <Product>DNF110 云服登录器</Product>
     <Description>DNF110 原生直连云服登录器</Description>
     <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**;artifacts/**</DefaultItemExcludes>

@@ -706,7 +706,8 @@ public static class Client110EquipmentCraftTests
         Check.Equal(catalog.InitialAmpVal, wornAfter.Attributes.AmplificationValue);
         Check.Equal(catalog.InitialAmpVal, bookPlan.Result.AmplificationValue);
         byte[] ack205 = Client110FestivalItemsPackets.AmplifyBookAccepted110(
-            2, 65, 1, 14, 2, 10, extraValue: 0, amplifyValue: wornAfter.Attributes.AmplificationValue);
+            2, 65, 1, 14, 2, 10, extraValue: 3, amplifyValue: wornAfter.Attributes.AmplificationValue);
+        Check.Bytes(new byte[] { 3, 0, 0, 0, 14, 0 }, ack205.AsSpan(8, 6).ToArray());
         Check.Equal(catalog.InitialAmpVal, BinaryPrimitives.ReadUInt16LittleEndian(ack205.AsSpan(15, 2)));
         // 存量历史红字装备（AmplificationType=3 但 AmplificationValue=0）经 LocalAssetsModule 投影自动补正非零值
         var legacyZeroAmp = LocalEquipmentCraftRules.WithAttributes(wornCoat, wornCoat.Attributes with { Reinforcement = 12, AmplificationType = 3, AmplificationValue = 0 });

@@ -529,7 +529,7 @@ public static partial class Client110FestivalItemsModule
             var target = LocalItemRules.All(assets).SingleOrDefault(row => row.Location == targetList && row.Slot == command.Slot);
             byte[] ack = Client110FestivalItemsPackets.AmplifyBookAccepted110(
                 req.Action, craftResult.MaterialSlot, craftResult.MaterialRemaining,
-                req.TargetSlot, target?.Attributes.AmplificationType ?? 0, craftResult.NewLevel, extraValue: 0,
+                req.TargetSlot, target?.Attributes.AmplificationType ?? 0, craftResult.NewLevel, extraValue: command.List,
                 amplifyValue: target?.Attributes.VisibleAmplificationValue ?? craftResult.AmplificationValue);
 
             await SendCraftAckAndDelta188Async(context, Client110FestivalItemsPackets.AmplifyBookOpcode, packet.Sequence, command, outcome, ack, token);

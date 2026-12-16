@@ -1,0 +1,42 @@
+{
+  "domain": "equipment_growth",
+  "packets": [
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 205,
+      "name_cn": "黄金增幅书处理结果",
+      "notes": "成功体 17B 或 18B。偏移 8 的 U32 是目标容器，客户端与偏移 12 的 U16 槽位一起查找装备。背包传 0，穿戴传 3。错发 0 可能取到同号背包物品或在界面更新前退出。",
+      "client_rvas": [
+        "0x3f898b0",
+        "0x45ed090"
+      ],
+      "wire_layout": "U8(1)+U8(action)+U16(bookSlot)+U32(remaining)+U32(targetList)+U16(targetSlot)+U8(amplifyType)+U16(value)+[action==2:U8(level)]",
+      "verified_source": "110CN 47.0.16.0，SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b，基址 0x140000000。PE 异常目录与原始指令，pefile 2024.8.26、Capstone 5.0.7 x64。已比对两个函数在当前运行版与基线上的字节，未实机观察动画。"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x3f898b0",
+      "name": "AmplifyBookAccepted110",
+      "class_or_module": "EquipmentCraft",
+      "summary_cn": "成功体 17B 或 18B。偏移 8 的 U32 是目标容器，客户端与偏移 12 的 U16 槽位一起查找装备。背包传 0，穿戴传 3。错发 0 可能取到同号背包物品或在界面更新前退出。",
+      "key_offsets": "0x3f89bc3 e8688da901 取第二个 U32。0x3f89c48 0fb7542444 取槽号，0x3f89c4d 8b4c244c 取容器，0x3f89c51 e83a346600 调用查找。0x3f89c79 0f8424020000 类型转换失败时跳过结果处理。",
+      "related_opcodes": [
+        "ACK205"
+      ],
+      "verified_source": "110CN 47.0.16.0，SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b，基址 0x140000000。PE 异常目录与原始指令，pefile 2024.8.26、Capstone 5.0.7 x64。已比对两个函数在当前运行版与基线上的字节，未实机观察动画。"
+    },
+    {
+      "rva": "0x45ed090",
+      "name": "ResolveItemByListAndSlot",
+      "class_or_module": "Inventory",
+      "summary_cn": "按容器和槽位读取对象。ECX 为 3 时读取角色穿戴栏，0 时读取普通物品栏。",
+      "key_offsets": "0x45ed09c 83f903，0x45ed09f 0f845f010000 转到 0x45ed204，槽号需小于 0x26。0x45ed0b2 85c9，0x45ed0b4 0f842a010000 转到 0x45ed1e4。",
+      "related_opcodes": [
+        "ACK205"
+      ],
+      "verified_source": "110CN 47.0.16.0，SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b，基址 0x140000000。PE 异常目录与原始指令，pefile 2024.8.26、Capstone 5.0.7 x64。已比对两个函数在当前运行版与基线上的字节，未实机观察动画。"
+    }
+  ]
+}

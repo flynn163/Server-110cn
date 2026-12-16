@@ -202,6 +202,21 @@ public static class Client110HostPartyTests
                 byte[] n9BridgeDefault = Client110PartyPackets.Members110(detail, members, leaderSlot: 0);
                 byte[] n9BridgeRoles = Client110PartyPackets.Members110(detail, members, leaderSlot: 0, roles8);
 
+                if (count == 2 && titleStyle == 0)
+                {
+                    var legion = detail with { ChannelIndex = 81 };
+                    LocalPartyMemberView[] sparse = [members[1] with { Slot = 3 }, members[0]];
+                    Client110LegionPartyRow first = new(0, 0, 188, 2, false, true, false, false);
+                    Client110LegionPartyRow last = new(3, 20, 156, 6, true, false, true, true);
+                    byte[] update = Client110PartyPackets.MembersUpdate110(legion, sparse, 3, [first, last]);
+                    byte[] tail = [23,2,0,0,0,4, 0,0,188,0,2,0,0,0,1,0,0,0,0,0, 20,0,156,0,6,0,1,0,0,0,1,0,1,0];
+                    Check.True(update.AsSpan().EndsWith(tail));
+                    Check.Equal(29 + 14 * 2 + tail.Length - 1, update.Length);
+                    Check.Throws<ProtocolException>(() => Client110PartyPackets.MembersUpdate110(legion,sparse,3,[last,first]));
+                    Check.Throws<ProtocolException>(() => Client110PartyPackets.Members110(legion,sparse,3,legion:[first]));
+                    Check.Throws<ProtocolException>(() => Client110PartyPackets.Members110(detail,sparse,3,legion:[first,last]));
+                }
+
                 // Exact delta: +13B header (+8B slotRoles after raw230, +5B U8+U32 after raw78) + 1B per member (after raw90).
                 Check.Equal(n9Legacy.Length + 13 + count, n9BridgeDefault.Length);
                 Check.Equal(n9Legacy.Length + 13 + count, n9BridgeRoles.Length);

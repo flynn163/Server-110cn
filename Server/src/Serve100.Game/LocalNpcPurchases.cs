@@ -13,6 +13,10 @@ public sealed record LocalNpcPurchaseDefinition(LocalItemTemplate Product,Immuta
     public ImmutableArray<LocalNpcPurchaseLimit> AdditionalLimits {get;init;}=[];
     public uint RefundProduct {get;init;}
     public uint AccountLimitProduct {get;init;}
+    // A sealed account box can be bought for a different character. Never widen
+    // the actual inventory template: the opening path still checks [usable job].
+    public bool AccountGiftBox {get;init;}
+    public long? ShelfWeek {get;init;}
 }
 public abstract record LocalNpcTradeProof(DateTimeOffset PurchasedAt);
 public sealed record LocalNpcPurchaseProof(LocalNpcBuyCommand Request,DateTimeOffset PurchasedAt,uint QualitySeed)
@@ -53,9 +57,16 @@ public static class LocalNpcPurchaseRules
         var product=rule.Product;
         uint count=offer.Equipment&&request.Count==0?1:request.Count;
         var limits=Limits(rule);
+        // Check the displayed, quoted and charged weeks together, including commands queued over reset.
+        if(rule.ShelfWeek is {} week && (request.DisplayedWeek!=week
+            ||rule.Limit is not {Period:LocalCashPurchasePeriod.Weekly,WeeklyReset:{} reset}
+            ||LocalCashPurchaseLimits.WeekStart(proof.PurchasedAt,reset)!=week))
+            throw new InvalidDataException("Weekly NPC shelf needs refresh");
         if(product.TemplateId!=request.Template||offer.TemplateId!=request.Template
             ||count is <1 or >ushort.MaxValue||offer.Equipment!=(product.Kind!=LocalItemKind.Stackable)
-            ||offer.Equipment&&count!=1||!LocalItemRules.PermitsJob(product,buyer.Job)
+            ||offer.Equipment&&count!=1
+            ||!LocalItemRules.PermitsJob(product,buyer.Job)
+                &&!(rule.AccountGiftBox&&!offer.Equipment&&product.PvfGiftItem&&rule.Limit is {Account:true})
             ||buyer.Level<Math.Max(product.MinimumLevel,rule.MinimumLevel)
             ||proof.QualitySeed!=(product.Kind==LocalItemKind.Stackable?0:proof.QualitySeed)
             ||product.Kind!=LocalItemKind.Stackable&&proof.QualitySeed is 0 or >=999999999
@@ -96,7 +107,7 @@ public static class LocalNpcPurchaseRules
             if(left!=0)throw new InvalidDataException("Insufficient eligible NPC purchase material: "+payment.Template.TemplateId);
         }
         var grant=LocalGiftBoxRules.Grant(product,count,proof.PurchasedAt,proof.QualitySeed);
-        var next=LocalAssetMutations.PlanChange(account,before,debits.ToImmutable(),[grant],new(Gold:-gold));
+        var next=LocalAssetMutations.PlanPurchase(account,before,debits.ToImmutable(),[grant],new(Gold:-gold));
         foreach(var quota in limits)
         {
             uint quotaProduct = QuotaProduct(rule,quota);

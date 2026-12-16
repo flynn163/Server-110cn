@@ -23,7 +23,9 @@ internal sealed record JarStack(ushort Slot, uint Template, uint Count, string P
 }
 
 internal sealed record JarReward(uint Template, string Name, long Count, bool Activated);
-internal sealed record SalvageItem(ushort Slot, uint Template, string Name, int Rarity, byte Level);
+internal sealed record SalvageItem(ushort Slot, uint Template, string Name, int Rarity, byte Level, string? Note=null);
+internal sealed record ProtectedGear(ushort Slot, string Name, string Reason);
 internal sealed record JarReply(string State, string Message, string? Character = null, JarStack[]? Stacks = null,
     Guid Operation = default, int Debited = 0, uint Remaining = 0, JarReward[]? Rewards = null,
-    SalvageItem[]? Equipment = null, string? Preview = null);
+    SalvageItem[]? Equipment = null, string? Preview = null,
+    SalvageItem[]? AdditionalEquipment = null, ProtectedGear[]? Protected = null);

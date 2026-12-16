@@ -146,12 +146,7 @@ public static class LocalExpertJobOperations
                     var operation=LocalExpertJobDisassemblyOperations.Plan(before,nextState,checked((short)slot),catalog,commerce,random,now);
                     direct.Add(operation.Debit);
                     if(operation.Debit.Expected is {} sourceItem)
-                    {
                         profile=LocalCustomOptionCollectionRules.CollectFromCustomEquipment(profile,sourceItem,growth110);
-                        if(LocalMistGearRules.IsPureMistGear(sourceItem)
-                            && (templates.Get(LocalMistGearRules.MistGearPartTemplateId) ?? growth110?.PrepareStackableTemplate(LocalMistGearRules.MistGearPartTemplateId)) is {Kind:LocalItemKind.Stackable})
-                            Add(products,LocalMistGearRules.MistGearPartTemplateId,1u);
-                    }
                     foreach(var product in operation.Products)Add(products,product.ItemId,product.Count);
                     nextState=nextState with {Durability=checked((ushort)(nextState.Durability-operation.DurabilityLoss))};
                     gained=checked(gained+operation.Experience);successes++;

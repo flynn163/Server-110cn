@@ -103,6 +103,8 @@ public static partial class Client110DungeonModule
                     {
                         Layer = move.Layer,
                         Sequence = packet.Sequence,
+                        VillageLandingSentAt = context.Session.Snapshot.Get<LocalDungeonState>() is { Scene.MapId: 16408 } village
+                            ? Client110VillageElevator.LandingSentAt(context.Session, village.RunId) : null,
                         ExtraRoomMonsters = context.Client110RoomMonsters
                     };
                     break;
@@ -116,6 +118,11 @@ public static partial class Client110DungeonModule
             var effect = await context.Session.SubmitAsync(command, token);
             var outcome = effect.Outcome as LocalDungeonOutcome
                 ?? throw new ProtocolException("Unexpected 110CN dungeon flow owner result");
+            if (command is LocalDungeonMoveCommand moveRequest && outcome.Run.Definition?.Id == 53)
+                await context.RecordResultAsync("Client110VillageMove", JsonSerializer.Serialize(new
+                {
+                    moveRequest.X, moveRequest.Y, moveRequest.Layer, outcome.Result, outcome.Reason, Map = outcome.Run.Scene?.MapId
+                }));
             return await ProjectDungeonFlowAsync(packet, outcome, context, quests, token, enterRequest, moveRoomExtension);
         }
     }
@@ -298,6 +305,9 @@ public static partial class Client110DungeonModule
                             .ToArray();
                         await SendNoticeAsync(context, 38, packet.Sequence,
                             Client110DungeonPackets.DropsN38(dead, roomDrops, selected.Id), token);
+                        if (ClearedQuestElevator(outcome.Run, dead))
+                            await SendNoticeAsync(context, Client110DungeonPackets.VillageElevatorNoticeOpcode, packet.Sequence,
+                                Client110DungeonPackets.VillageElevatorN254(1), token);
                     }
                     foreach (var dead in outcome.Run.DeadPassiveObjects.Where(row => row.X == scene.X && row.Y == scene.Y).OrderBy(row => row.Code))
                     {

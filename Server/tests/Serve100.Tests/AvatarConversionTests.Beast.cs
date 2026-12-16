@@ -89,11 +89,12 @@ internal static partial class CommerceIntegrationTests
             using var socket=await f.Open();await Enter(socket);byte[] request=Convert.FromHexString("D9953F1D01000000210000001E00000000");
             Sql(path,"CREATE TRIGGER reject_beast_purchase BEFORE INSERT ON local_item_assets FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='synthetic grant rollback'");
             await Send(socket,21,request,40);Check.Equal((byte)0,(await Expected(socket,1,21,40)).Body[0]);
+            Check.Bytes(LocalServerNoticePackets.Announcement("购买未完成，请稍后重试。"),(await Expected(socket,0,488,40)).Body);
             Check.Equal(50000L,(await f.Store.ReadAssetsAsync(f.Account,default)).Gold);Sql(path,"DROP TRIGGER reject_beast_purchase");
             await Send(socket,21,request,41);var ack=(await Expected(socket,1,21,41)).Body;Check.Equal((byte)1,ack[0]);Check.Equal(40000u,BinaryPrimitives.ReadUInt32LittleEndian(ack.AsSpan(1)));
             Check.Equal(AvatarConversionTests.BeastTicket,BinaryPrimitives.ReadUInt32LittleEndian(ack.AsSpan(19)));await Expected(socket,0,13,41);
             var saved=await f.Store.ReadAssetsAsync(f.Account,default);var item=saved.Items.Single(x=>x.Template.TemplateId==AvatarConversionTests.BeastTicket);uid=item.InstanceId;
-            Check.Equal(1u,item.Count);Check.Equal((ushort)3,item.Slot);long revision=saved.Revision;
+            Check.Equal(1u,item.Count);Check.Equal((ushort)65,item.Slot);Check.Equal(item.Slot,BinaryPrimitives.ReadUInt16LittleEndian(ack.AsSpan(17)));long revision=saved.Revision;
             await Send(socket,21,request,41);Check.Equal((byte)1,(await Expected(socket,1,21,41)).Body[0]);await Expected(socket,0,13,41);
             Check.Equal(revision,(await f.Store.ReadAssetsAsync(f.Account,default)).Revision);
         }

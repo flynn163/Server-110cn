@@ -17,10 +17,59 @@ internal static class MySqlSchemaLifecycleTests
         yield return ("MySQL schema preparation rejects an unowned schema and a changed protected table", RefuseUnknown);
         yield return ("MySQL inventory audit upgrades format 8 explicitly and rejects a missing marked table", UpgradeInventoryAudit);
         yield return ("MySQL account material inventory upgrades format 14 and resumes each constraint", UpgradeAccountMaterials);
+        yield return ("MySQL 110CN hotkey format 15 upgrade preserves account keys and requires maintenance", UpgradeCharacterHotkeys);
         yield return ("MySQL writer lock and generation prevent an old writer from committing after losing ownership", WriterFence);
         yield return (DdlPrefixesCase, ResumeEveryDdlPrefix);
         yield return ("MySQL closed incomplete and unsupported lifecycle facts cannot acquire a writer", RefuseInvalidLifecycle);
         yield return ("MySQL killed dedicated holder fences an in-flight transaction before serialized takeover", KilledHolderTakeover);
+    }
+
+    private static async Task UpgradeCharacterHotkeys()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var token = deadline.Token;
+        var modules = CloudAccountSchema.Manifest.Split(',');
+        await using var fixture = await MySqlTestDatabase.CreateAsync(token);
+        var initial = await MySqlSchemaMigrations.PrepareAsync(fixture.Factory, modules, token);
+        await using var db = await fixture.Factory.OpenAsync(token);
+        await Execute(db, """
+            INSERT INTO local_entry_accounts(account,phase,cera,game_options,hotkeys) VALUES('cloud:17',5,987,X'',X'1BFF');
+            DROP TABLE local_account_client110_keys;
+            UPDATE s9a1_storage_state SET phase='Active',write_admission_opened=1,format_version=15;
+            """, token);
+        await Check.ThrowsAsync<InvalidDataException>(() =>
+            MySqlSchemaMigrations.PrepareAsync(fixture.Factory, modules, token, initial.DatabaseId));
+        // Exercise an older installation with SQL line endings opposite to this build.
+        using var query = new MySqlCommand("""
+            SELECT ACTION_STATEMENT FROM information_schema.TRIGGERS
+            WHERE TRIGGER_SCHEMA=DATABASE() AND TRIGGER_NAME='next_mail_identity_insert'
+            """, db);
+        string original = (string)(await query.ExecuteScalarAsync(token))!;
+        string other = original.Contains("\r\n", StringComparison.Ordinal)
+            ? original.Replace("\r\n", "\n", StringComparison.Ordinal)
+            : original.Replace("\n", "\r\n", StringComparison.Ordinal);
+        Check.True(other != original);
+        Task ReplaceGuard(string body) => Execute(db, $"""
+            DROP TRIGGER next_mail_identity_insert;
+            CREATE TRIGGER next_mail_identity_insert AFTER INSERT ON local_character_mail_rows FOR EACH ROW {body}
+            """, token);
+        await ReplaceGuard(other);
+        Check.Equal(other, (string)(await query.ExecuteScalarAsync(token))!);
+        var upgraded = await MySqlSchemaMigrations.PrepareAsync(fixture.Factory, modules, token, initial.DatabaseId, activeCloudOnly: true);
+        await MySqlSchemaMigrations.ValidateBusinessTablesAsync(db, upgraded.Modules, token);
+        using var check = new MySqlCommand("""
+            SELECT CONCAT(format_version, '/', (SELECT HEX(hotkeys) FROM local_entry_accounts WHERE account='cloud:17'),
+                '/', (SELECT COUNT(*) FROM local_account_client110_keys)) FROM s9a1_storage_state
+            """, db);
+        Check.Equal("16/1BFF/0", Convert.ToString(await check.ExecuteScalarAsync(token)));
+        await ReplaceGuard(other.Replace("4294967295", "4294967294", StringComparison.Ordinal));
+        await Check.ThrowsAsync<InvalidDataException>(() =>
+            MySqlSchemaMigrations.ValidateBusinessTablesAsync(db, upgraded.Modules, token));
+        await ReplaceGuard(original);
+        // A marked schema may already have overrides. Never repair a missing table by erasing them.
+        await Execute(db, "DROP TABLE local_account_client110_keys", token);
+        await Check.ThrowsAsync<InvalidDataException>(() =>
+            MySqlSchemaMigrations.PrepareAsync(fixture.Factory, modules, token, initial.DatabaseId, activeCloudOnly: true));
     }
 
     private static async Task UpgradeAccountMaterials()
@@ -46,7 +95,7 @@ internal static class MySqlSchemaLifecycleTests
             var upgraded=await MySqlSchemaMigrations.PrepareAsync(fixture.Factory,modules,token,initial.DatabaseId,activeCloudOnly:true);
             await MySqlSchemaMigrations.ValidateBusinessTablesAsync(db,upgraded.Modules,token);
             using var version=new MySqlCommand("SELECT format_version FROM s9a1_storage_state",db);
-            Check.Equal(15,Convert.ToInt32(await version.ExecuteScalarAsync(token)));
+            Check.Equal(MySqlSchemaMigrations.FormatVersion,Convert.ToInt32(await version.ExecuteScalarAsync(token)));
         }
         await Execute(db,"INSERT INTO local_asset_position_registry VALUES('cloud:17',44,63)",token);
         await Check.ThrowsAsync<MySqlException>(()=>Execute(db,"INSERT INTO local_asset_position_registry VALUES('cloud:17',44,64)",token));

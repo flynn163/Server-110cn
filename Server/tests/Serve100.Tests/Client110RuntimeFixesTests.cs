@@ -4601,7 +4601,7 @@ public static class Client110RuntimeFixesTests
 
         var activeRun = session.Snapshot.Get<LocalDungeonState>()!;
         byte expectedGrade = Client110DungeonModule.ArbitratorHellGrade(activeRun.Seed);
-        Check.True(expectedGrade is 3 or 6, $"Arbitrator hell grade must be 3 (SR) or 6 (SSR), got {expectedGrade}");
+        Check.True(expectedGrade is 0 or 3 or 6, $"Arbitrator hell grade must be 0 (R), 3 (SR) or 6 (SSR), got {expectedGrade}");
 
         var n28 = sent.Single(p => p.Class == 0 && p.Opcode == 28);
         Check.Equal((byte)1, n28.Body[10]); // hellX = BossX = 1
@@ -7530,9 +7530,19 @@ public static class Client110RuntimeFixesTests
             uint contractEnd = BinaryPrimitives.ReadUInt32LittleEndian(n1819AfterContract.Body.AsSpan(4 * 16 + 12, 4));
             Check.True(contractEnd > (uint)fixedNow.ToUnixTimeSeconds(), "N1819 必须写入契约 NPC 的 contractEndTime");
 
+            Check.Equal((byte)2,Client110GuildRules.ComputeGuildClassAndLevel(1,305249).Level);
+            Check.Equal((byte)3,Client110GuildRules.ComputeGuildClassAndLevel(1,305250).Level);
+            sentMember.Clear();
+            sentSolo.Clear();
+            await hallHandler.HandleAsync(MakeC1762(11,3,0u,3001u),ctxMaster,CancellationToken.None);
+            Check.Equal(1080,sentMember.Single(p=>p.Class==0 && p.Opcode==1821).Body.Length);
+            Check.True(sentSolo.Count==0);
+            sentMember.Clear();
+
             // Action 3 (npcId == 0!): 购买训练官 Buff 5001
             sentMaster.Clear();
             await hallHandler.HandleAsync(MakeC1762(12, 3, 0u, 5001u), ctxMaster, CancellationToken.None);
+            Check.True(sentMember.Count==0);
             var n1822Bought = sentMaster.Single(p => p.Class == 0 && p.Opcode == 1822);
             Check.Equal((byte)2, n1822Bought.Body[0]);
             Check.True(sentMaster.All(p => !(p.Class == 0 && p.Opcode == 1714)), "购买训练官 Buff 严禁误发 N1714 周贡献换算弹窗");

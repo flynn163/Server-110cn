@@ -60,7 +60,25 @@ internal static class CashCouponPurchaseTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("CERA cart fills the consumed coupon bag slot before empty quick slots",CheckoutBagSlot);
         yield return("Cash coupon independent19B34B grammar complete source qualification and per-row debit aggregation",RulesAndProtocol);
+    }
+    private static Task CheckoutBagSlot()
+    {
+        var buyer=CashOwlPurchaseTests.Character;
+        var account=new LocalAccountSnapshot("local",Guid.NewGuid(),1,LocalEntryPhase.TownReady,[buyer],buyer){Cera=18};
+        var now=DateTimeOffset.UtcNow;
+        var before=new LocalAssetsSnapshot(account.OwnerGuid,1,buyer.Id,0,[])
+        {
+            Cera=18,Items=[Asset(Template(Coupon),1,65,now),Asset(Template(Filler),1,3,now)]
+        };
+        var plan=LocalCashCartRules.Plan(account,before,[Line(),Line(Original,0,0)],now,new Catalog(),new CouponItems(),null);
+        Check.Equal(0L,plan.Assets.Cera);
+        Check.True(LocalItemRules.Same(before.Items[1],plan.Assets.Items.Single(item=>item.Slot==3)));
+        Check.True(plan.Assets.Items.Where(item=>item.Template.TemplateId==Reward).Select(item=>item.Slot)
+            .Order().SequenceEqual(new ushort[]{65,66}));
+        Check.True(!plan.Assets.Items.Any(item=>item.Template.TemplateId==Coupon));
+        return Task.CompletedTask;
     }
     private static LocalItemAsset Asset(LocalItemTemplate template,uint count,ushort slot,DateTimeOffset created)
     {

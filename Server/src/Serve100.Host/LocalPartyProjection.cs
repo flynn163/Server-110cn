@@ -123,7 +123,7 @@ public sealed partial class LocalPartyModule
         return list;
     }
 
-    private static byte[] MemberUpdateBody110(LocalPartyRoster roster,int channel)
+    private byte[] MemberUpdateBody110(LocalPartyRoster roster,int channel)
     {
         var preferences=roster.Settings;
         var leader=roster.Members.Single(member=>member.Identity.Session.Id==roster.Leader);
@@ -133,7 +133,29 @@ public sealed partial class LocalPartyModule
             new(preferences.KindRaw,0,preferences.Capacity,preferences.DetailRaw6,preferences.DetailRaw8,0,0,0,0,0,0,0,preferences.OptionsRaw,0,0),
             new(0,0,0,0,0,0,0),new(0,leader.Slot,0,0,0,0,0,0,0)) {TitleBytes=preferences.TitleBytes.ToArray()};
         var members=roster.Members.Select(member=>new LocalPartyMemberView(member.Slot,member.Identity.Character,new(0,0,0,0,0,0,0))).ToArray();
-        return Client110PartyPackets.MembersUpdate110(detail,members,leader.Slot);
+        return Client110PartyPackets.MembersUpdate110(detail,members,leader.Slot,LegionRows110(roster,channel));
+    }
+
+    private Client110LegionPartyRow[]? LegionRows110(LocalPartyRoster roster,int channel)
+    {
+        if(channel is not (81 or 84 or 91) || world.ReadLegionProgress is not {} read)return null;
+        var rows=new Client110LegionPartyRow[roster.Members.Length];
+        int index=0;
+        foreach(var member in roster.Members.OrderBy(m=>m.Slot))
+        {
+            var identity=member.Identity;
+            var snapshot=identity.Session.Snapshot;
+            if(identity.RaidChannel!=channel||snapshot.Get<LocalAccountSnapshot>()?.Selected is not {} character
+                ||character.Id!=identity.Character||snapshot.Get<LocalAssetsSnapshot>() is not {} assets
+                ||assets.CharacterId!=identity.Character||assets.Owner!=identity.Owner||assets.Epoch!=identity.Epoch)
+                return null;
+            var progress=character.Gameplay.Progression;
+            ushort used=(ushort)Math.Max(0,progress.FatigueLimit-progress.Fatigue);
+            var (entries,mask)=read(identity,channel);
+            rows[index++]=new(member.Slot,used,progress.FatigueLimit,entries,
+                (mask&1)!=0,(mask&2)!=0,(mask&4)!=0,channel==81&&(mask&8)!=0);
+        }
+        return rows;
     }
 
     private static bool HasAnyOnlineMemberInActiveDungeon(LocalPartyRoster roster,RouteContext source)
@@ -185,7 +207,8 @@ public sealed partial class LocalPartyModule
             }
         }
         if(endpoints is {} initialized)frames.Add(initialized.Frame);
-        frames.Add(Frame(9,RosterBody(roster,receiver.Channel,recipient.Client110Bridge)));
+        frames.Add(Frame(9,RosterBody(roster,receiver.Channel,recipient.Client110Bridge,
+            recipient.Client110Bridge?LegionRows110(roster,receiver.Channel):null)));
         if(endpoints is {} refreshed)frames.Add(refreshed.Frame);
         if(recipient.Client110Bridge)
         {
@@ -205,7 +228,7 @@ public sealed partial class LocalPartyModule
         else recipient.TrySendBatch(frames,Current);
     }
 
-    private static byte[] RosterBody(LocalPartyRoster roster,int channel,bool client110Bridge=false)
+    private static byte[] RosterBody(LocalPartyRoster roster,int channel,bool client110Bridge=false,Client110LegionPartyRow[]? legion=null)
     {
         var preferences=roster.Settings;
         var leader=roster.Members.Single(member=>member.Identity.Session.Id==roster.Leader);
@@ -216,9 +239,9 @@ public sealed partial class LocalPartyModule
             new(0,0,0,0,0,0,0),new(0,leader.Slot,0,0,0,0,0,0,0)) {TitleBytes=preferences.TitleBytes.ToArray()};
         var members=roster.Members.Select(member=>new LocalPartyMemberView(member.Slot,member.Identity.Character,new(0,0,0,0,0,0,0))).ToArray();
         if(!client110Bridge)return LocalPartyPackets.Members(detail,members,leader.Slot);
-        return members.Length==1&&members[0].Slot==0&&leader.Slot==0
+        return legion is null&&members.Length==1&&members[0].Slot==0&&leader.Slot==0
             ?Client110PartyPackets.Self110(detail)
-            :Client110PartyPackets.Members110(detail,members,leader.Slot);
+            :Client110PartyPackets.Members110(detail,members,leader.Slot,legion:legion);
     }
 
     private void Invite(LocalPartyInvitation invitation,RouteContext source)

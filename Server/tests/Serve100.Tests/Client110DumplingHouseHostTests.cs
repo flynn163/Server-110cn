@@ -17,6 +17,7 @@ internal static class Client110DumplingHouseHostTests
         yield return ("110CN restaurant renders valid catalog levels for new and saved stations and preserves stock", NativeStationLevels);
         yield return ("110CN restaurant phase-only transitions without actual native scene frames never preload", BootstrapScope);
         yield return ("110CN original restaurant arrival N1899, guest, pickup, serving, replay and safe reward reject", HostCycle);
+        yield return ("110CN restaurant native C680/0 Hongbao is visit gated, clears N1899 and preserves C680/1 missions", FeverCycle);
     }
 
     private static async Task NativeBootstrapOrder()
@@ -422,6 +423,61 @@ internal static class Client110DumplingHouseHostTests
             await context.Session.SubmitAsync(new Seed(account with { Phase = LocalEntryPhase.TownReady }), token);
             return new("LocalEntryTownEntered");
         }
+    }
+
+    private static async Task FeverCycle()
+    {
+        const long now = 1800000000;
+        await using var session = new GameSession(32, new Executor());
+        var character = Character() with { Town = 127, Area = 0 };
+        var account = new LocalAccountSnapshot("cloud:4163", session.Id, 1, LocalEntryPhase.TownReady, [character], character);
+        await session.SubmitAsync(new Seed(account));
+        var store = new Store(new Client110DumplingHouseState
+        {
+            FeverProgress = 29, PubLevel = 2, GuestCount = 2,
+            Tables = [new([1, 2, 3], now), new([4, 6], now)]
+        });
+        var inner = new KeyValuePair<RouteKey, IFrameHandler>(
+            new(TransportKind.Game, PacketDirection.ClientToServer, 1, 680), new Passthrough());
+        int missions = 0;
+        var routes = Client110DumplingHouseModule.Routes([inner], store, () => true,
+            Client110DumplingHouseModule.BuildNativeInfo, () => DateTimeOffset.FromUnixTimeSeconds(now),
+            (_, _, _) => { missions++; return ValueTask.FromResult(new RouteResult("Mission")); })
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        var sent = new List<WirePacket>();
+        var context = Context(session, sent);
+
+        await SendEntry(routes, context, 680, 4163, 0);
+        Check.Equal(7, sent.Single().Body.Length);
+        Check.Equal(0, store.UpdateCalls);
+        sent.Clear();
+        await SendEntry(routes, context, 681, 4163, 0, (int)now);
+        Check.Equal(29, BinaryPrimitives.ReadInt32LittleEndian(sent[1].Body.AsSpan(0x17d)));
+        sent.Clear();
+        await SendEntry(routes, context, 680, 4163, 0, 1);
+        Check.Equal(7, sent.Single().Body.Length);
+        Check.Equal(1, store.UpdateCalls);
+        sent.Clear();
+        await SendEntry(routes, context, 680, 4163, 0);
+        Check.Equal(2, sent.Count);
+        Check.Equal((ushort)680, sent[0].Opcode);
+        Check.Equal((byte)1, sent[0].Body[0]);
+        Check.Equal(45, sent[0].Body.Length);
+        Check.Equal((ushort)1899, sent[1].Opcode);
+        Check.Equal(389, sent[1].Body.Length);
+        Check.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(sent[1].Body.AsSpan(0x17d)));
+        Check.Equal(75, BinaryPrimitives.ReadInt32LittleEndian(sent[1].Body.AsSpan(0x181)));
+        Check.Equal((byte)0, sent[1].Body[0x46]);
+        Check.Equal((byte)0, sent[1].Body[0x4a]);
+        Check.Equal(5, store.Value.ServingCount);
+        sent.Clear();
+        await SendEntry(routes, context, 680, 4163, 0, 0, 0);
+        Check.Equal(45, sent[0].Body.Length);
+        Check.Equal(5, store.Value.ServingCount);
+        Check.Equal(0, missions);
+        await SendEntry(routes, context, 680, 4163, 1, 0);
+        Check.Equal(1, missions);
+        Check.Equal(5, store.Value.ServingCount);
     }
 
     private static async Task HostCycle()

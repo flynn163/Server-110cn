@@ -602,9 +602,19 @@ public static class LocalAssetMutations
     }
     public static LocalGameplayProfile PlanSpecialGrant(LocalGameplayProfile before,params LocalSpecialAssetGrant[] grants)
         =>LocalSpecialAssetsRules.PlanGrant(before,grants.ToImmutableArray());
+    private enum Placement { Ordinary, CanonicalBag, Purchase }
+    internal static LocalAssetsSnapshot PlanPurchase(LocalAccountSnapshot account,LocalAssetsSnapshot before,
+        ImmutableArray<LocalAssetDebit> debits,ImmutableArray<LocalAssetGrant> grants,LocalWalletChange wallet,
+        LocalCharacter? nextCharacter=null)
+        =>PlanChangeCore(account,before,debits,grants,wallet,null,nextCharacter,Placement.Purchase,null,null);
     public static LocalAssetsSnapshot PlanChange(LocalAccountSnapshot account,LocalAssetsSnapshot before,
         ImmutableArray<LocalAssetDebit> debits,ImmutableArray<LocalAssetGrant> grants,LocalWalletChange wallet,
         LocalRewardReceipt? receipt=null,LocalCharacter? nextCharacter=null,bool preferQuickSlots=true,DateTimeOffset? debitTime=null,ImmutableHashSet<uint>? expertJobBeads=null)
+        =>PlanChangeCore(account,before,debits,grants,wallet,receipt,nextCharacter,
+            preferQuickSlots?Placement.Ordinary:Placement.CanonicalBag,debitTime,expertJobBeads);
+    private static LocalAssetsSnapshot PlanChangeCore(LocalAccountSnapshot account,LocalAssetsSnapshot before,
+        ImmutableArray<LocalAssetDebit> debits,ImmutableArray<LocalAssetGrant> grants,LocalWalletChange wallet,
+        LocalRewardReceipt? receipt,LocalCharacter? nextCharacter,Placement placement,DateTimeOffset? debitTime,ImmutableHashSet<uint>? expertJobBeads)
     {
         if(!before.Current(account))throw new LocalEntryLeaseException();
         if(receipt is not null && before.Receipts.TryGetValue(receipt.Key,out var prior))
@@ -648,7 +658,7 @@ public static class LocalAssetMutations
                     throw new InvalidDataException("Identity-preserving grant must transfer an exact committed reserved asset");
             }
             LocalItemRules.Validate(sample,before,pending:true);uint left=grant.Count;
-            if(!preferQuickSlots&&grant.Template.Kind==LocalItemKind.Stackable
+            if(placement==Placement.CanonicalBag&&grant.Template.Kind==LocalItemKind.Stackable
                 &&!grant.Template.AccountCommonInventory&&!shared&&LocalItemQuickSlots.Eligible(grant.Template))
             {
                 // A ground pickup uses the canonical ordinary bag range. If
@@ -669,35 +679,47 @@ public static class LocalAssetMutations
                     }
                 }
             }
-            if(grant.Template.Kind==LocalItemKind.Stackable && grant.PreserveIdentity==Guid.Empty)
-                foreach(var row in items.Where(x=>x.Location==destination
-                    && (grant.Template.AccountCommonInventory ? x.Slot<LocalItemRules.CommonInventorySlotCount
-                        : shared ? LocalSharedMaterialRules.IsShared(x) : x.Slot<=LocalItemRules.BagLastSlot(x,before))
-                    && LocalItemRules.CanReceiveStack(x,sample) && x.Count<capacity).OrderBy(x=>x.Slot).ToArray())
-                {uint take=Math.Min(left,capacity-row.Count);items[items.IndexOf(row)]=row with {Count=checked(row.Count+take)};left-=take;if(left==0)break;}
-            while(left>0)
+            // Purchases finish ordinary bag merges and new stacks before touching
+            // quick positions. Never move an existing quick stack on checkout.
+            bool bagFirst=placement==Placement.Purchase&&destination==0&&!shared
+                &&grant.Template.Kind==LocalItemKind.Stackable&&LocalItemQuickSlots.Eligible(grant.Template);
+            for(int pass=0;pass<(bagFirst?2:1)&&left>0;pass++)
             {
-                // Ground pickups use the native first available bag slot.  Quick-slot
-                // placement is a client convenience for ordinary grants and must not
-                // change the slot carried by the native pickup result packet.  Medal
-                // templates also use a synthetic template first slot, so always use
-                // their actual medal range here.
-                bool useQuickSlots=preferQuickSlots&&!grant.Template.AccountMaterialInventory&&!LocalMedalInventory.Owns(grant.Template);
-                int slot=shared?(items.Any(x=>x.Location==destination&&x.Slot==sharedSlot)?-1:sharedSlot):
-                    (grant.Template.AccountCommonInventory||!useQuickSlots?Enumerable.Range(first,last-first+1):LocalItemQuickSlots.AcquisitionSlots(grant.Template,before))
-                    .FirstOrDefault(n=>items.All(x=>x.Location!=destination || x.Slot!=n),-1);
-                if(slot<0)
+                bool quickOnly=pass==1;
+                if(grant.Template.Kind==LocalItemKind.Stackable && grant.PreserveIdentity==Guid.Empty)
+                    foreach(var row in items.Where(x=>x.Location==destination
+                        && (!bagFirst||LocalItemQuickSlots.Slot(x.Slot)==quickOnly)
+                        && (grant.Template.AccountCommonInventory ? x.Slot<LocalItemRules.CommonInventorySlotCount
+                            : shared ? LocalSharedMaterialRules.IsShared(x) : x.Slot<=LocalItemRules.BagLastSlot(x,before))
+                        && LocalItemRules.CanReceiveStack(x,sample) && x.Count<capacity).OrderBy(x=>x.Slot).ToArray())
+                    {uint take=Math.Min(left,capacity-row.Count);items[items.IndexOf(row)]=row with {Count=checked(row.Count+take)};left-=take;if(left==0)break;}
+                if(left==0)break;
+                // Only consumables may open new quick stacks. Specialized inventories
+                // and ground pickups continue to use their own canonical ranges.
+                IEnumerable<int> slots;
+                if(shared)slots=[sharedSlot];
+                else if(quickOnly)slots=LocalItemQuickSlots.PreferOnGrant(grant.Template)?LocalItemQuickSlots.Positions:[];
+                else if(placement==Placement.Ordinary&&!grant.Template.AccountCommonInventory
+                    &&!grant.Template.AccountMaterialInventory&&!LocalMedalInventory.Owns(grant.Template))
+                    slots=LocalItemQuickSlots.AcquisitionSlots(grant.Template,before);
+                else slots=Enumerable.Range(first,last-first+1);
+                while(left>0)
                 {
-                    var failure=new InvalidDataException(DestinationFullReason);
-                    failure.Data[typeof(LocalAssetDestinationCapacity)]=shared
-                        ?new LocalAssetDestinationCapacity(destination,sharedSlot,sharedSlot)
-                        :new LocalAssetDestinationCapacity(destination,first,last);
-                    throw failure;
+                    int slot=slots.FirstOrDefault(n=>items.All(x=>x.Location!=destination||x.Slot!=n),-1);
+                    if(slot<0)break;
+                    uint take=Math.Min(left,capacity);
+                    if(grant.PreserveIdentity!=Guid.Empty && (left!=grant.Count || take!=grant.Count || items.Any(x=>x.InstanceId==grant.PreserveIdentity)))
+                        throw new InvalidDataException("Identity-preserving transfer must retain one complete instance");
+                    items.Add(sample with {Slot=checked((ushort)slot),Count=take});left-=take;
                 }
-                uint take=Math.Min(left,capacity);
-                if(grant.PreserveIdentity!=Guid.Empty && (left!=grant.Count || take!=grant.Count || items.Any(x=>x.InstanceId==grant.PreserveIdentity)))
-                    throw new InvalidDataException("Identity-preserving transfer must retain one complete instance");
-                items.Add(sample with {Slot=checked((ushort)slot),Count=take});left-=take;
+            }
+            if(left>0)
+            {
+                var failure=new InvalidDataException(DestinationFullReason);
+                failure.Data[typeof(LocalAssetDestinationCapacity)]=shared
+                    ?new LocalAssetDestinationCapacity(destination,sharedSlot,sharedSlot)
+                    :new LocalAssetDestinationCapacity(destination,first,last);
+                throw failure;
             }
         }
         return Complete(LocalItemRules.WithItems(before,items));

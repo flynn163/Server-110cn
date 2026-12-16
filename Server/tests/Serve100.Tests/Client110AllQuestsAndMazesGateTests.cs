@@ -680,7 +680,7 @@ public static class Client110AllQuestsAndMazesGateTests
         return Task.CompletedTask;
     }
 
-    private static Task ActualPvfAll3459QuestsAnd2076MazesFullReachabilityAndClearabilityGate()
+    private static async Task ActualPvfAll3459QuestsAnd2076MazesFullReachabilityAndClearabilityGate()
     {
         string pvfPath = StartupPvfPath, profilePath = StartupProfilePath;
         using var provider = new PvfResourceProvider(pvfPath, clientProfilePath: profilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
@@ -855,10 +855,13 @@ public static class Client110AllQuestsAndMazesGateTests
         Check.True(d15m3191.Rooms.Any(r => r.CinematicLayer is not null && r.ExtraCinematicLayers.Length >= 3),
             "D15/Q3191 must bind all 4 layered stages");
 
-        // 4) 疑惑之村 D53/Q3352 map 76384 屏幕外布景哥布林(code=1)不阻塞清房
-        var d53 = prepared.First(d => d.Id == 53 && d.QuestConnections.Contains((ushort)3352));
-        var r76384 = d53.Rooms.Single(r => r.MapId == 76384u);
-        Check.True(r76384.Monsters.All(m => !m.BlocksRoom), "D53/76384 off-screen scenery goblin must not block room");
+        // 4) 疑惑之村普通路线在入场时创建电梯，3352 在第二间房创建。
+        var archer = CreateTestCharacter(53, 16) with { Stats = new LocalCharacterTemplates(provider).Get(16)!.Stats };
+        var ordinary = dungeons.GetForCharacter(7, 53, archer, 0, [], 0, 3064164093);
+        Check.True(ordinary?.Start.MapId == 16408, "D53 ordinary entry must select the (2,5) elevator");
+        await CheckVillageElevator(archer, ordinary!, 16408, 16414);
+        var story = prepared.First(d => d.Id == 53 && d.QuestConnections.Contains((ushort)3352));
+        await CheckVillageElevator(archer, story, 76384, 76382);
 
         // 5) 断前置任务 episode 12443 与 side 2903：满足等级/职业及所有仍在 PVF 中的前置后，不再被已删除前置(12461/4872)阻断
         var lv110Char = CreateTestCharacter(110);
@@ -901,8 +904,151 @@ public static class Client110AllQuestsAndMazesGateTests
             "Town 97 must allow entry while epic 12412 is active even when 12422 is pre-cleared");
         Check.True(!strictTownRoutes.AllowsPosition(char12412, new LocalTownPoint(97, 0, 500, 300, 0)),
             "Strict 100-cap town gate must still enforce Town 97 [off quest] 12422");
+    }
 
-        return Task.CompletedTask;
+    private static async Task CheckVillageElevator(LocalCharacter ch, LocalDungeonDefinition definition, uint map, uint nextMap)
+    {
+        bool entry = map != 76384;
+        var room = entry ? definition.Start : definition.Rooms.Single(r => r.MapId == map);
+        Check.Equal(map, room.MapId);
+        Check.Equal(entry ? 1 : 2, room.Monsters.Length);
+        if (!entry) Check.True(room.Monsters[0] is { Code: 1, BlocksRoom: false }, "Scenery must not block the exit");
+        await using var session = new GameSession(8, new GateExecutor());
+        var account = new LocalAccountSnapshot("cloud:1", session.Id, 1, LocalEntryPhase.TownReady, [ch], ch, 1);
+        var run = new LocalDungeonState(session.Id, 1, ch.Id, LocalDungeonPhase.Loading, 7, [53], definition, 3064164093)
+            { Room = room, RunId = Guid.NewGuid() };
+        var sent = new List<WirePacket>();
+        var context = new RouteContext(session, (raw, _) =>
+        {
+            sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+        if (entry)
+            await Client110DungeonModule.SendEntryAsync(new(LocalDungeonStatus.EntryStarted, account, run), context, 1, true, default);
+        else
+            await Client110DungeonModule.SendRoomAsync(new(LocalDungeonStatus.RoomStarted, account, run), context, 1, default);
+        var notice = sent.Single(p => p.Class == 0 && p.Opcode == 29).Body;
+        Check.Equal(map, BinaryPrimitives.ReadUInt32LittleEndian(notice.AsSpan(32)));
+        Check.Equal((byte)room.Monsters.Length, notice[36]);
+        int cyclops = 37 + (room.Monsters.Length - 1) * Client110DungeonPackets.RoomSpawnEntryBytes;
+        Check.Equal((uint)(room.Monsters.Length - 1), BinaryPrimitives.ReadUInt32LittleEndian(notice.AsSpan(cyclops + 2)));
+        Check.Equal((byte)1, notice[cyclops + 15]);
+        Check.Equal((byte)0, notice[cyclops + 16]);
+        if (!entry)
+        {
+            Check.Equal((byte)0, notice[37 + 15]);
+            Check.Equal((byte)0xFF, notice[37 + 16]);
+        }
+        Check.True(sent.All(p => p.Opcode != 254), "Landing must wait for the Cyclops death report");
+        Check.Equal(56716u, BinaryPrimitives.ReadUInt32LittleEndian(notice.AsSpan(cyclops + 8)));
+        Check.Equal((byte)49, notice[cyclops + 12]);
+        Check.Equal(100u, BinaryPrimitives.ReadUInt32LittleEndian(notice.AsSpan(cyclops + 17)));
+        ushort actor = BinaryPrimitives.ReadUInt16LittleEndian(notice.AsSpan(cyclops + 6));
+        await using var fixture = await QuestCinematicTests.Fixture.Create($"village-{map}");
+        var player = fixture.Account.Selected!;
+        run = run with { Owner = fixture.Account.OwnerGuid, Epoch = fixture.Account.Epoch, CharacterId = player.Id, RewardLevel = player.Level };
+        CommandContext Context(LocalDungeonState state) => new(fixture.Account.OwnerGuid,
+            new(true, 0, null, ImmutableDictionary<Type, IModuleState>.Empty.Add(typeof(LocalAccountSnapshot), fixture.Account)
+                .Add(typeof(LocalAssetsSnapshot), fixture.Assets).Add(typeof(LocalDungeonState), state)));
+        var flow = new LocalDungeonExecutor(fixture.EntryStore, new OrdinaryDungeonGate(), new FakeDungeonCatalog(definition), new FoundationExecutor());
+        var load = new LocalDungeonLoadedCommand();
+        var ready = ((LocalDungeonOutcome)(await flow.ExecuteAsync(load, Context(run), default)).Outcome!).Run;
+        Check.Equal(entry, ready.VillageElevator is not null);
+        Check.True(!LocalDungeonCombatRules.RoomCleared(ready, room), "Elevator must wait for the Cyclops");
+        var combat = new LocalDungeonCombatExecutor(fixture.AssetsStore, new TestQuestCatalog(true), new FakeProgression(),
+            new FakeDungeonExperience(), new FoundationExecutor(), enabled: true);
+        var body = new byte[88];
+        BinaryPrimitives.WriteUInt32LittleEndian(body, actor);
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), player.Id);
+        body[30] = 1;
+        var report = new LocalDungeonDeathCommand(actor, player.Id, [.. body]);
+        var result = await combat.ExecuteAsync(report, Context(ready), default);
+        using var write = result.Prepared;
+        var kill = (LocalDungeonCombatOutcome)(write?.Success.Outcome ?? result.Outcome)!;
+        Check.True(kill.Result == LocalDungeonCombatStatus.Accepted, kill.Reason ?? "Cyclops report rejected");
+        var cleared = kill.Run;
+        Check.True(cleared.ClearedRooms.Contains((room.X, room.Y)), "Cyclops death must clear the elevator");
+        sent.Clear();
+        await Client110DungeonModule.ProjectCombatAsync(kill, null, context, 2, default);
+        var projection = new Client110VillageElevator(run.RunId);
+        var sentAt = report.ReceivedAt.AddMilliseconds(250);
+        await projection.ProjectAsync(context, cleared, sentAt, default);
+        var landing = sent.Single(p => p.Class == 0 && p.Opcode == 254);
+        Check.True(landing.Body.SequenceEqual(new byte[] { 0, 1 }));
+        Check.True(sent.FindIndex(p => p.Opcode == 38) == 0 && sent.IndexOf(landing) > 0);
+        var next = definition.Rooms.Single(r => r.MapId == nextMap);
+        sent.Clear();
+        await Client110DungeonModule.ProjectCombatAsync(kill with { Result = LocalDungeonCombatStatus.Replay }, null, context, 3, default);
+        Check.True(sent.All(p => p.Opcode != 254), "Repeated C39 must not restart the elevator");
+        if (!entry)
+        {
+            Check.Equal(nextMap, LocalDungeonNavigation.Destination(cleared, next.X, next.Y).MapId);
+            return;
+        }
+
+        var timer = ready.VillageElevator!;
+        Check.Equal(load.ReceivedAt.AddSeconds(60), timer.Deadline);
+        Check.Equal(report.ReceivedAt, cleared.VillageElevator!.ClearedAt!.Value);
+        Check.Equal(sentAt, Client110VillageElevator.LandingSentAt(session, run.RunId));
+        var rightOpen = sentAt.AddSeconds(6);
+        async Task<LocalDungeonStatus> Move(LocalDungeonState state, byte x, DateTimeOffset at)
+        {
+            var move = new LocalDungeonMoveCommand(x, room.Y)
+            {
+                ReceivedAt = at, VillageLandingSentAt = Client110VillageElevator.LandingSentAt(session, state.RunId)
+            };
+            var effect = await flow.ExecuteAsync(move, Context(state), default);
+            return ((LocalDungeonOutcome)effect.Outcome!).Result;
+        }
+        Check.Equal(LocalDungeonStatus.Rejected, await Move(cleared, next.X, rightOpen.AddTicks(-1)));
+        Check.Equal(LocalDungeonStatus.Rejected, await Move(cleared, 1, rightOpen));
+        Check.Equal(LocalDungeonStatus.RoomStarted, await Move(cleared, next.X, rightOpen));
+        Check.Equal(LocalDungeonStatus.Rejected, await Move(cleared with { RunId = Guid.NewGuid() }, next.X, rightOpen));
+        await projection.ProjectAsync(context, cleared, rightOpen.AddTicks(-1), default);
+        Check.True(sent.All(p => p.Opcode != 488 && p.Opcode != 12));
+        await projection.ProjectAsync(context, cleared, rightOpen, default);
+        await projection.ProjectAsync(context, cleared, timer.Deadline, default);
+        Check.True(sent.Single(p => p.Opcode == 488).Body.SequenceEqual(LocalServerNoticePackets.TimedMessage110("右侧出口已开启  →")));
+        Check.True(sent.Single(p => p.Opcode == 12).Body.SequenceEqual(Client110DungeonPackets.SystemMessageN12("右侧出口已开启  →")));
+        Check.Equal((byte)1, (timer with { ClearedAt = timer.Deadline.AddTicks(-1) }).LandingAt(timer.Deadline));
+        Check.Equal((byte)2, (timer with { ClearedAt = timer.Deadline }).LandingAt(timer.Deadline));
+
+        var timeout = new Client110VillageElevator(run.RunId);
+        sent.Clear();
+        await timeout.ProjectAsync(context, ready, load.ReceivedAt, default);
+        foreach (int seconds in new[] { 12, 20, 26 })
+        {
+            var betweenWaves = load.ReceivedAt.AddSeconds(seconds);
+            await timeout.ProjectAsync(context, ready, betweenWaves, default);
+            Check.Equal(LocalDungeonStatus.Rejected, await Move(ready, 1, betweenWaves));
+            Check.Equal(LocalDungeonStatus.Rejected, await Move(ready, 3, betweenWaves));
+        }
+        Check.True(sent.All(p => p.Opcode != 488 && p.Opcode != 254));
+        await timeout.ProjectAsync(context, ready, timer.Deadline.AddSeconds(-13), default);
+        await timeout.ProjectAsync(context, ready, timer.Deadline.AddTicks(-1), default);
+        Check.True(sent.Single(p => p.Opcode == 254).Body.SequenceEqual(new byte[] { 3, 0 }));
+        sent.Clear();
+        await timeout.ProjectAsync(context, ready, timer.Deadline, default);
+        await timeout.ProjectAsync(context, ready, timer.Deadline.AddSeconds(8), default);
+        await timeout.ProjectAsync(context, ready, timer.Deadline.AddSeconds(12), default);
+        Check.True(sent.Single(p => p.Opcode == 254).Body.SequenceEqual(new byte[] { 0, 2 }));
+        Check.True(sent.All(p => p.Opcode != 488), "Impact alone must not announce an open exit");
+        Check.True(sent.Single(p => p.Opcode == 12).Body.SequenceEqual(Client110DungeonPackets.SystemMessageN12("电梯坠落！落地并清除全部怪物后才能离开。")));
+        var impact = timer.Deadline.AddSeconds(8);
+        Check.Equal(LocalDungeonStatus.Rejected, await Move(ready, 1, impact.AddSeconds(4)));
+        var duringFall = cleared with { VillageElevator = timer with { ClearedAt = timer.Deadline.AddSeconds(2) } };
+        Check.Equal(LocalDungeonStatus.Rejected, await Move(duringFall, 1, impact.AddTicks(-1)));
+        Check.Equal(LocalDungeonStatus.RoomStarted, await Move(duringFall, 1, impact));
+        var lateKill = impact.AddSeconds(5);
+        var crashed = cleared with { VillageElevator = timer with { ClearedAt = lateKill } };
+        Check.Equal(LocalDungeonStatus.RoomStarted, await Move(crashed, 1, lateKill));
+        Check.Equal(LocalDungeonStatus.Rejected, await Move(crashed, 3, lateKill));
+        sent.Clear();
+        await timeout.ProjectAsync(context, crashed, lateKill, default);
+        await timeout.ProjectAsync(context, crashed, lateKill.AddSeconds(1), default);
+        Check.True(sent.All(p => p.Opcode != 254));
+        Check.True(sent.Single(p => p.Opcode == 488).Body.SequenceEqual(LocalServerNoticePackets.TimedMessage110("←  左侧出口已开启")));
+        Check.True(sent.Single(p => p.Opcode == 12).Body.SequenceEqual(Client110DungeonPackets.SystemMessageN12("←  左侧出口已开启")));
     }
 
     private static async Task QuestChainMultilayerImageCommAndReachRangeFixes()

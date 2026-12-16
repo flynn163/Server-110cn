@@ -163,10 +163,10 @@ internal static class MySqlReleaseInitialization
                 empty=empty.Where(table=>table!=MySqlSchemaDefinition.QuickChat.Name).ToArray();
         foreach(var table in MySqlSchemaDefinition.Format5Tables.Append(MySqlSchemaDefinition.MailboxRows)
             .Concat(MySqlSchemaDefinition.AuctionIndexTables).Append(MySqlSchemaDefinition.InventoryAudit)
-            .Append(MySqlSchemaDefinition.Client110Options))
+            .Append(MySqlSchemaDefinition.Client110Options).Append(MySqlSchemaDefinition.Client110Keys))
         {
             using var legacy=new MySqlCommand("SELECT format_version<@format AND NOT EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@name) FROM s9a1_storage_state WHERE singleton=1",db,transaction);
-            legacy.Parameters.AddWithValue("@format",table==MySqlSchemaDefinition.Client110Options?10:table==MySqlSchemaDefinition.InventoryAudit?9:MySqlSchemaDefinition.AuctionIndexTables.Contains(table)?7:table==MySqlSchemaDefinition.MailboxRows?6:5);
+            legacy.Parameters.AddWithValue("@format",table==MySqlSchemaDefinition.Client110Keys?16:table==MySqlSchemaDefinition.Client110Options?10:table==MySqlSchemaDefinition.InventoryAudit?9:MySqlSchemaDefinition.AuctionIndexTables.Contains(table)?7:table==MySqlSchemaDefinition.MailboxRows?6:5);
             legacy.Parameters.AddWithValue("@name",table.Name);
             if(Convert.ToInt64(await legacy.ExecuteScalarAsync(token))==1)empty=empty.Where(name=>name!=table.Name).ToArray();
         }

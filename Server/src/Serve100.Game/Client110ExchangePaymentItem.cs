@@ -103,13 +103,12 @@ public static class Client110ExchangePaymentItemRules
             remaining -= chunk;
         }
 
-        var nextAssets = LocalAssetMutations.PlanChange(
+        var nextAssets = LocalAssetMutations.PlanPurchase(
             account,
             before,
             debits.ToImmutable(),
             grants.ToImmutable(),
             new(),
-            null,
             character);
 
         return new Client110ExchangePaymentItemPlan(

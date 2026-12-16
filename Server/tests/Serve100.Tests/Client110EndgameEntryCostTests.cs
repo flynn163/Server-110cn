@@ -25,6 +25,10 @@ public static class Client110EndgameEntryCostTests
             ArbitratorAndStormWrathMaterialEntryCostFlow);
         yield return ("110CN special guide uses the PVF difficulty routes, fame and entry costs",
             SpecialGuidePvfDifficultyRoutes);
+        if (Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is { Length: > 0 } shopPvf &&
+            Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") is { Length: > 0 } shopProfile)
+            yield return ("110CN Lindsay weapon exchange consumes exactly 400 tokens with zero gold",
+                () => LindsayExchange(shopPvf, shopProfile));
         yield return ("110CN special guide publishes configured Storm Castle Adventure fame in the native N2407 row",
             StormCastleAdventureFamePacket);
         yield return ("110CN special guide publishes Storm Wrath weekly bindings and reward status in N2267",
@@ -41,10 +45,40 @@ public static class Client110EndgameEntryCostTests
             WisdomAndWatcherEventStoneAndExpiryPassPriority);
     }
 
+    private static Task LindsayExchange(string path, string profile)
+    {
+        using var pvf = new PvfResourceProvider(path, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
+        var catalog = new LocalCommerceCatalog(pvf);
+        catalog.Prepare();
+        const uint shop = 100000302, pole = 106010627;
+        var (account, empty) = CreateAccountAndAssets(Guid.NewGuid(), 2010, "Lindsay", 156, []);
+        var buyer = account.Selected! with { Town = 6, Area = 3, Job = 8 };
+        account = account with { Selected = buyer, Characters = [buyer] };
+        var offer = catalog.ResolveNpc(buyer, shop, shop, pole);
+        Check.Equal(0u, offer.UnitPrice);
+        var cost = offer.Purchase!.Payments.Single();
+        Check.Equal(10313056u, cost.Template.TemplateId);
+        Check.Equal(400u, cost.Count);
+        var now = NpcPurchaseTests.Now;
+        LocalAssetsSnapshot WithIdentity(LocalAssetsSnapshot snapshot) =>
+            LocalItemRules.WithItems(snapshot, [LocalItemRules.All(snapshot).Single() with { InstanceId = Guid.NewGuid() }]);
+        LocalAssetsSnapshot Wallet(uint count) => WithIdentity(LocalAssetMutations.PlanChange(account, empty with { Gold = 0 },
+            [], [LocalGiftBoxRules.Grant(cost.Template, count, now)], new()));
+        var proof = new LocalNpcPurchaseProof(new(1, pole, 0, shop, shop), now, 12345);
+        var shortWallet = Wallet(399);
+        Check.Throws<InvalidDataException>(() => LocalNpcPurchaseRules.Plan(account, shortWallet, proof, catalog));
+        var result = LocalNpcPurchaseRules.Plan(account, Wallet(400), proof, catalog).Assets;
+        Check.Equal(0L, result.Gold);
+        Check.Equal(pole, LocalItemRules.All(result).Single().Template.TemplateId);
+        var spent = WithIdentity(result);
+        Check.Throws<InvalidDataException>(() => LocalNpcPurchaseRules.Plan(account, spent, proof, catalog));
+        return Task.CompletedTask;
+    }
+
     private static Task SpecialGuidePvfDifficultyRoutes()
     {
-        const string pvfPath = @"C:\Games\110CN\110CN\Script.pvf";
-        const string profilePath = @"C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json";
+        string pvfPath = Environment.GetEnvironmentVariable("DNF110_PVF_PATH") ?? @"C:\Games\110CN\110CN\Script.pvf";
+        string profilePath = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") ?? @"C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json";
         if (!File.Exists(pvfPath) || !File.Exists(profilePath))
             return Task.CompletedTask;
 

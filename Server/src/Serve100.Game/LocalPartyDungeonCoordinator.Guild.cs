@@ -25,6 +25,7 @@ public sealed partial class LocalPartyDungeonCoordinator
         &&(a.Definition?.Id!=LocalWisdomRules.Dungeon||a.Definition.ResourceVariant==b.Definition!.ResourceVariant
             &&a.Definition.Difficulty==b.Definition.Difficulty&&a.Definition.WisdomReward?.Pool==b.Definition.WisdomReward?.Pool);
     private static bool SameGuildWorld(LocalDungeonState a,LocalDungeonState b)=>SameGuildSource(a,b)
+        &&a.VillageElevator==b.VillageElevator
         &&a.Phase==b.Phase&&a.Scene?.MapId==b.Scene?.MapId&&a.InCinematicLayer==b.InCinematicLayer
         &&a.Progress.SameFacts(b.Progress)&&a.InCinematicInterlude==b.InCinematicInterlude&&a.CinematicLayerIndex==b.CinematicLayerIndex
         &&a.Room?.X==b.Room?.X&&a.Room?.Y==b.Room?.Y&&a.Scene?.X==b.Scene?.X&&a.Scene?.Y==b.Scene?.Y

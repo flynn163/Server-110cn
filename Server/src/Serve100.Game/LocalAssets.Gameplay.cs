@@ -207,14 +207,16 @@ public static partial class LocalAssetsRules
         }
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         // Expiry forbids wearing an item, not removing it: expired worn gear must
-        // still be swapable/unequippable. Locks continue to freeze every move,
-        // except stacking an unlocked incoming stack into an existing locked target stack.
+        // still be swapable/unequippable. Owner-local 110 wear swaps retain the instance lock.
+        bool LockBlocks(LocalItemAsset row) => row.Attributes.Locked && !(request.Client110WearMove
+            && (request.SourceList, request.DestinationList) is (0,3) or (3,0)
+            && row.Template.Kind is LocalItemKind.Equipment or LocalItemKind.Weapon && row.Count == 1);
         bool Expired(LocalItemAsset item)=>LocalFixedExpirationPolicy.IsExpired(item,now);
         bool stackingIntoLockedTarget=request.Count>0&&source is not null&&!source.Attributes.Locked&&target is not null
             &&LocalItemRules.CanReceiveStack(target,source)&&target.Count<target.Template.StackLimit;
-        if(source is not null && (source.Attributes.Locked || Expired(source) && request.DestinationList==3))
+        if(source is not null && (LockBlocks(source) || Expired(source) && request.DestinationList==3))
             throw new InvalidDataException("Move source is locked or expired");
-        if(target is not null && (!stackingIntoLockedTarget && target.Attributes.Locked || Expired(target) && request.SourceList==3))
+        if(target is not null && (!stackingIntoLockedTarget && LockBlocks(target) || Expired(target) && request.SourceList==3))
             throw new InvalidDataException("Move source is locked or expired");
         void Position(LocalItemAsset row,byte list,ushort slot)
         {

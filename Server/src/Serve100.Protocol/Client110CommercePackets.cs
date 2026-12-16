@@ -137,9 +137,11 @@ public static class Client110CommercePackets
         uint count = reader.U32();
         uint shop = reader.U32();
         uint npc = reader.U32();
-        reader.U8();
+        byte kind = reader.U8();
         reader.End();
-        if (item is 0 or uint.MaxValue || count > ushort.MaxValue || shop == 0)
+        // 110CN 0x5396bd5: the Daphne weekly window always writes shop=0, npc=30, kind=6.
+        bool daphne = shop == 0 && npc == 30 && kind == 6 && count == 1;
+        if (item is 0 or uint.MaxValue || count > ushort.MaxValue || (shop == 0 && !daphne))
             throw new ProtocolException("110CN NPC buy identity/count/shop outside native range");
         return new LocalNpcBuyRequest(item, count, shop, npc);
     }

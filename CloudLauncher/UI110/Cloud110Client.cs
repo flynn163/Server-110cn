@@ -38,7 +38,12 @@ public sealed record Launch110Grant(
     public string? DpsTicket { get; init; }
 }
 
-internal sealed record DpsView(long ElapsedMs, bool Cleared, DpsRow[] Rows);
+internal sealed record DpsMember(ushort Id, string Name, byte Job);
+internal sealed record DpsView(long ElapsedMs, bool Cleared, DpsRow[] Rows,
+    DpsMember[]? Members = null, ushort[]? Alive = null, Guid RunId = default)
+{
+    public bool Live { get; init; }
+}
 internal sealed record DpsRow(string Name, decimal Damage, decimal Percent, decimal Dps, byte? Job = null);
 
 internal sealed record GatewayError(string Code, string Message);

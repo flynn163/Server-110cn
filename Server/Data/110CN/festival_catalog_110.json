@@ -124,6 +124,12 @@
       "enabled": true
     },
     {
+      "eventId": 2701,
+      "code": "daphne_weekly_emblems",
+      "name": "达芙妮的每周商店",
+      "enabled": true
+    },
+    {
       "eventId": 2677,
       "code": "labor_2023_guilty_gear",
       "name": "2023耕耘罪恶装备大乱斗活动",

@@ -75,7 +75,7 @@ public static class LocalSpecialMoveRules
         void Check(LocalSpecialAsset row,byte list,ushort slot)
         {
             bool removingAvatar=row.Avatar is not null && row.Location==3 && list==bag.List;
-            if(row.Attributes.Locked || !removingAvatar && row.Attributes.ExpiresAt is {} expiry && expiry<=now)
+            if(row.Attributes.Locked && !(request.Client110WearMove && kind==LocalSpecialItemKind.Avatar) || !removingAvatar && row.Attributes.ExpiresAt is {} expiry && expiry<=now)
                 throw new InvalidDataException("Special source is locked or expired");
             if(list==3&&slot==11&&row.Template.Kind==LocalSpecialItemKind.Avatar&&!profile.AuraSkinUnlocked)throw new InvalidDataException("Aura skin slot is not unlocked");
             if(list==3&&slot==33&&!profile.PetSkinUnlocked)throw new InvalidDataException("Pet skin slot is not unlocked");

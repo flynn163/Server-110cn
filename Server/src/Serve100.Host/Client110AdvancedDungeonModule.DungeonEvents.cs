@@ -123,8 +123,21 @@ public static partial class Client110AdvancedDungeonModule
                     var gbScope = runtime.ResolveMeisterScope(context, charId);
                     var gbState = gbScope.State;
                     bool handleGaeBolgMovieSkip;
+                    byte[]? replay = null;
                     lock (gbState.SyncRoot)
-                        handleGaeBolgMovieSkip = gbState.GaeBolgF4Cleared && gbState.GaeBolgState is 3 or 5;
+                    {
+                        handleGaeBolgMovieSkip = gbState.GaeBolgF4Cleared && gbState.GaeBolgState == 3
+                            && wasCleared && beforeDungeonId == GaeBolgStageDungeonIds[3];
+                        if (gbState.GaeBolgF4Cleared && gbState.GaeBolgState == 5
+                            && beforeRun is null or { Phase: LocalDungeonPhase.Idle })
+                            replay = BuildGaeBolgInfo(gbState, runtime.NowUnix(), (uint)Math.Clamp(gbScope.SenderSlot, 0, 3));
+                    }
+                    if (replay is not null)
+                    {
+                        await SendNoticeAsync(context, Client110AdvancedDungeonPackets.GaeBolgInfoNoticeOpcode,
+                            packet.Sequence, replay, token);
+                        return new("Client110GaeBolgMovieSkipped", "Waiting room replay");
+                    }
                     if (handleGaeBolgMovieSkip)
                     {
                         // 先广播 N1660(0B) 立即关闭 0x642 全屏胜利动画窗，再执行回等候区
@@ -409,6 +422,9 @@ public static partial class Client110AdvancedDungeonModule
                     {
                         // F4 通关回等候区 (Town 170 Area 2) 需保活 state=5 展示 0x22e 结算面板；
                         // 一旦玩家离开等候区 (C36 切至非 Area 2) 或重新选角进频道 (C4)，立即复位为 state=7 允许无限开下一轮。
+                        // 首次落地展示翻牌。成员都收到后，等候区内再移动也可结束旧轮次。
+                        shouldResetFinishedState |= packet.Opcode == 36 && currentArea == 2
+                            && gbScope.OnlineMembers.All(m => gbState.GaeBolgTownRewardPushedChars.Contains(m.CharId));
                         if (shouldResetFinishedState && gbState.GaeBolgF4Cleared && gbState.GaeBolgState == 5)
                         {
                             gbState.ResetGaeBolgLocked();
@@ -419,7 +435,7 @@ public static partial class Client110AdvancedDungeonModule
                         // DNF.exe 0xa9d1a0 -> 0xa94db0 -> 0xa8ac70(ui_0x22e, 4) 实证：
                         // 仅当城镇等候区 0x22e 创建后收到 N2362 才切换至 mode=4 翻牌奖励页；
                         // 落地 C35/C120/C143 时为每名成员补推一次 N2362，避免切城销毁副本 UI 后无翻牌。
-                        if (packet.Opcode is 35 or 120 or 143
+                        if (packet.Opcode is 35 or 36 or 120 or 143
                             && gbState.GaeBolgF4Cleared
                             && gbState.GaeBolgState == 5
                             && gbState.LastGaeBolgRewardNotice is { } cachedReward

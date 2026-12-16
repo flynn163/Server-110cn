@@ -165,6 +165,8 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
             });
         if(packet.Opcode==45&&source.Client110Bridge&&coordinator.ForSession(source.Session.Id) is {} moveCohort)
         {
+            if(moveCohort.Run.Scene?.MapId==16408&&command is LocalDungeonMoveCommand move)
+                command=move with {VillageLandingSentAt=Client110VillageElevator.LandingSentAt(source.Session,moveCohort.Run.RunId)};
             foreach(var member in moveCohort.Roster.Members)
             {
                 if(Find(source,member.Identity) is {Client110Bridge:true} peer)

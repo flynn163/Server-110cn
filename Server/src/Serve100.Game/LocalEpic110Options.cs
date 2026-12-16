@@ -95,4 +95,14 @@ public static class LocalMistGearRules
     /// <summary>是否为纯净的星辰百变装备（非 Group 19 融合态；允许 C1561 变换，分解按 etc/disjoint.etc [pure mist gear result] 返 1 个 10344903）。</summary>
     public static bool IsPureMistGear(LocalItemAsset item)
         => item.Attributes.Epic110Options is { IsMistGear: true } && !IsHazyMistGearFusion(item);
+
+    // [output index] and [pure mist gear result] describe the same refund.
+    // Normalize each source before summing a batch, without mutating a shared recipe.
+    internal static IReadOnlyDictionary<uint,uint> DisassemblyProducts(LocalItemAsset source,
+        IReadOnlyDictionary<uint,uint> recipe)
+    {
+        if (!IsPureMistGear(source) || recipe.GetValueOrDefault(MistGearPartTemplateId) == 1)
+            return recipe;
+        return new Dictionary<uint,uint>(recipe) { [MistGearPartTemplateId] = 1 };
+    }
 }

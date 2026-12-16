@@ -165,12 +165,12 @@ internal static partial class CommerceIntegrationTests
         using var socket=await fixture.Open();await Enter(socket);await Send(socket,64,CommerceTests.CashCartBody(900001,900001),1030);
         await Expected(socket,1,64,1030);await Expected(socket,1,64,1030);await Expected(socket,0,53,1030);AssertMileageSnapshot((await Expected(socket,0,413,1030)).Body);await Expected(socket,0,13,1030);
         var before=await fixture.Store.ReadAssetsAsync(fixture.Account,default);var original=before.Items.Single();Check.Equal(2u,original.Count);
-        byte[] expected=Convert.FromHexString("010061AE0A0003000100000000000000010061AE0A00030000000000");
-        await Send(socket,160,Convert.FromHexString("030001000000"),1031);Check.Bytes(expected,(await Expected(socket,1,160,1031)).Body);
+        byte[] expected=Convert.FromHexString("010061AE0A0041000100000000000000010061AE0A00030000000000");
+        await Send(socket,160,Convert.FromHexString("410001000000"),1031);Check.Bytes(expected,(await Expected(socket,1,160,1031)).Body);
         await Expected(socket,0,13,1031);await CashCartBarrier(socket,1032);
         var saved=await fixture.Store.ReadAssetsAsync(fixture.Account,default);Check.Equal(original.InstanceId,saved.Items.Single().InstanceId);Check.Equal(4u,saved.Items.Single().Count);
         Check.Equal(3u,fixture.Sessions.Last().Snapshot.Get<LocalCommerceReplay>()!.Result.Grants.Single().Granted);string facts=CashCartFacts(path);
-        await Send(socket,160,Convert.FromHexString("030001000000"),1031);Check.Bytes(expected,(await Expected(socket,1,160,1031)).Body);
+        await Send(socket,160,Convert.FromHexString("410001000000"),1031);Check.Bytes(expected,(await Expected(socket,1,160,1031)).Body);
         await Expected(socket,0,13,1031);await CashCartBarrier(socket,1033);Check.Equal(facts,CashCartFacts(path));
     }
 }

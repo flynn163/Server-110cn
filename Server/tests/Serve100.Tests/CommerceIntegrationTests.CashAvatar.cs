@@ -340,7 +340,7 @@ internal static partial class CommerceIntegrationTests
         string folder=Path.Combine(Program.Work,"cash-avatar-rollback");Directory.CreateDirectory(folder);await using var path=await CommerceTestDatabase.CreateAsync();await SeedCashAvatar(path,10000);
         await using var fixture=await Fixture.Create(folder,path,commerce:new CartCatalog(),avatars:new KnownAvatarCatalog());using var socket=await fixture.Open();await Enter(socket);
         var before=await fixture.Store.ReadAssetsAsync(fixture.Account,default);string facts=CashCartFacts(path);
-        Sql(path,"CREATE TRIGGER reject_avatar_mixed_second BEFORE INSERT ON local_item_assets FOR EACH ROW BEGIN IF NEW.location=0 AND NEW.slot=4 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='avatar mixed rollback'; END IF; END");
+        Sql(path,"CREATE TRIGGER reject_avatar_mixed_second BEFORE INSERT ON local_item_assets FOR EACH ROW BEGIN IF NEW.location=0 AND NEW.slot=66 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='avatar mixed rollback'; END IF; END");
         await Send(socket,64,CashAvatarMixedBody(),690);Check.Bytes(CashCartFailure(99,20),(await Expected(socket,1,64,690)).Body);
         await CashCartBarrier(socket,691);Check.Equal(facts,CashCartFacts(path));Check.Equal(0,fixture.Account.Selected!.Gameplay.SpecialAssets.Items.Length);
         Check.True(LocalItemRules.SameAssets(before,await fixture.Store.ReadAssetsAsync(fixture.Account,default)));

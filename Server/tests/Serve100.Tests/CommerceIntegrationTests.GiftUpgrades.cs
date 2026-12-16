@@ -56,7 +56,7 @@ internal static partial class CommerceIntegrationTests
         {
             await Enter(socket);await Send(socket,64,CommerceTests.CashCartBody(900001),930);
             await Expected(socket,1,64,930);await Expected(socket,0,53,930);AssertMileageSnapshot((await Expected(socket,0,413,930)).Body);await Expected(socket,0,13,930);
-            byte[] body=Convert.FromHexString("0300010000000000140000000000");
+            byte[] body=Convert.FromHexString("4100010000000000140000000000");
             string original=CashCartFacts(path);
             Sql(path,"CREATE TRIGGER fail_upgrade BEFORE INSERT ON local_weapon_assets FOR EACH ROW BEGIN IF NEW.template_id=20 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='upgrade rollback'; END IF; END");
             await Send(socket,160,body,931);await GiftRefused(socket,160,931,"礼盒开启结果保存失败，请稍后重试。");await CashCartBarrier(socket,932);

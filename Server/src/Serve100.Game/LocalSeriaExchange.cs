@@ -47,7 +47,7 @@ public static class LocalSeriaExchangeRules
             uint used=Math.Min(left,row.Count);debits.Add(new(row.InstanceId,used,row));left-=used;if(left==0)break;
         }
         if(left!=0)throw new InvalidDataException("Insufficient unexpired Seria account common coins");
-        return LocalAssetMutations.PlanChange(account,before,debits.ToImmutable(),[grant],new()) with
+        return LocalAssetMutations.PlanPurchase(account,before,debits.ToImmutable(),[grant],new()) with
             {CashPurchases=before.CashPurchases.SetItem(Counter,new(window.Start,checked(window.Used+1)))};
     }
     public static void Validate(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalCharacter character,

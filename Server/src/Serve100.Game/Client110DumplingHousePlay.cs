@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 
 namespace Serve100.Game;
 
@@ -20,6 +21,9 @@ public sealed partial record Client110DumplingHouseState
     public int TotalScore { get; init; }
     public int ServingCount { get; init; }
     public int VerySatisfiedCount { get; init; }
+    // Separate from lifetime/mission counts. The threshold is one pending Hongbao.
+    // Old saves start at zero and never convert historical mission counts into claims.
+    public int FeverProgress { get; init; }
     public int DirtyCount { get; init; }
     public long NextStockRechargeAt { get; init; }
     public ImmutableArray<long> CookwareReadyAt { get; init; } = [0, 0, 0];
@@ -57,6 +61,9 @@ public sealed record Client110DumplingHousePlayResult(Client110DumplingHouseStat
 /// </summary>
 public static class Client110DumplingHousePlay
 {
+    // VikingPub.evt, validated together with the native mission table on startup.
+    public const int VisibleFeverCount = 29, VisibleFeverProbability = 500_000, TotalProbability = 1_000_000;
+
     private static readonly int[] CookSeconds = [15, 14, 13, 12, 11, 10, 9, 8, 7, 6];
     private static readonly int[] GuestLimits = [1, 4, 7, 10, 13];
     private static readonly int[] PubCosts = [0, 50, 250, 750, 1500];
@@ -67,7 +74,7 @@ public static class Client110DumplingHousePlay
     ];
 
     public static Client110DumplingHousePlayResult Apply(Client110DumplingHouseState state,
-        int action, int argument, int extra, long now, string receipt)
+        int action, int argument, int extra, long now, string receipt, Func<int, int>? feverRoll = null)
     {
         state = state.NormalizeEquipment();
         if (state.NativeOperationReceipts.Contains(receipt)) return new(state, true, "Replay");
@@ -152,22 +159,34 @@ public static class Client110DumplingHousePlay
                 if (row.Orders.IsEmpty || next.HeldFood.IsEmpty)
                     return rejected with { Reason = "Serving requires a guest order and carried food" };
                 // The UI shows the bottom order first and carries a FIFO stack.
-                if (row.Orders[0] != next.HeldFood[0])
-                    return rejected with { Reason = "Carried food does not match the next guest order" };
-                long waiting = Math.Max(0, now - row.WaitingSince);
-                // [satisfaction grade] = grade / wait lower bound / score / coin.
-                // No backpack currency or item is synthesized from this table.
-                int grade = Math.Max(0, (waiting < 30 ? 3 : waiting < 45 ? 2 : 1) - (next.DirtyCount >= 30 ? 3 : next.DirtyCount >= 15 ? 1 : 0));
-                int score = new[] { 0, 5, 10, 15 }[grade];
-                int coin = new[] { 1, 2, 3, 5 }[grade];
+                if (next.HeldFood[0] is < 1 or > 7)
+                    return rejected with { Reason = "Raw ingredients cannot be served" };
+                bool matched = row.Orders[0] == next.HeldFood[0];
                 next = next with
                 {
                     Tables = tables.SetItem(argument, new(row.Orders.RemoveAt(0), row.Orders.Length == 1 ? 0 : row.WaitingSince)),
-                    HeldFood = next.HeldFood.RemoveAt(0),
-                    RestaurantCoins = checked(next.RestaurantCoins + coin),
-                    DirtyCount = checked(next.DirtyCount + 1)
+                    HeldFood = next.HeldFood.RemoveAt(0)
                 };
-                next = Client110DumplingHouseMissions.RecordServing(next, score, grade == 3, now);
+                if (!matched)
+                {
+                    next = next with { DirtyCount = checked(next.DirtyCount + 1) };
+                    break;
+                }
+                int grade = Satisfaction(row, now, next.DirtyCount);
+                next = CreditOrder(next, grade, now);
+                if (grade == 3 && next.FeverProgress < VisibleFeverCount)
+                {
+                    // After a miss, the next very satisfied guest can roll again.
+                    // Never roll on notices, failed dishes, retries or the mass settlement itself.
+                    int progress = next.FeverProgress + 1;
+                    if (progress == VisibleFeverCount)
+                    {
+                        int draw = feverRoll is null ? RandomNumberGenerator.GetInt32(TotalProbability) : feverRoll(TotalProbability);
+                        if (draw is < 0 or >= TotalProbability) throw new ArgumentOutOfRangeException(nameof(feverRoll));
+                        if (draw >= VisibleFeverProbability) progress--;
+                    }
+                    next = next with { FeverProgress = progress };
+                }
                 break;
             }
             case 5:
@@ -239,6 +258,55 @@ public static class Client110DumplingHousePlay
             default:
                 return rejected;
         }
+        return Commit(next, receipt);
+    }
+
+    // The client picks the highlighted guest. C680/0 has no guest number, food or quantity.
+    public static Client110DumplingHousePlayResult ClaimFever(Client110DumplingHouseState state, long now, string receipt)
+    {
+        if (state.NativeOperationReceipts.Contains(receipt)) return new(state, true, "Replay");
+        if (state.FeverProgress != VisibleFeverCount) return new(state, false, "No special guest available");
+        var next = Advance(state, now);
+        if (next.GuestCount < 1 || next.GuestCount > next.Tables.Length)
+            return new(state, false, "Invalid restaurant guest count");
+
+        // Evaluate every current order at the same instant and cleanliness. Later seats
+        // must not be penalized because earlier seats crossed a cleaning threshold.
+        var rows = next.Tables.ToBuilder();
+        int dirty = next.DirtyCount;
+        for (int i = 0; i < next.GuestCount; i++)
+        {
+            var row = rows[i];
+            if (row.Orders.IsEmpty) continue;
+            if (row.Orders.Length > 3 || row.Orders.Any(code => code is < 1 or > 7))
+                return new(state, false, "Invalid special guest order");
+            int grade = Satisfaction(row, now, dirty);
+            for (int j = 0; j < row.Orders.Length; j++) next = CreditOrder(next, grade, now);
+            rows[i] = Client110DumplingHouseTable.Empty;
+        }
+        if (next.ServingCount == state.ServingCount) return new(next, false, "No unexpired orders");
+        return Commit(next with { Tables = rows.ToImmutable(), FeverProgress = 0 }, receipt);
+    }
+
+    private static int Satisfaction(Client110DumplingHouseTable row, long now, int dirty)
+    {
+        long waiting = Math.Max(0, now - row.WaitingSince);
+        return Math.Max(0, (waiting < 30 ? 3 : waiting < 45 ? 2 : 1) - (dirty >= 30 ? 3 : dirty >= 15 ? 1 : 0));
+    }
+
+    private static Client110DumplingHouseState CreditOrder(Client110DumplingHouseState state, int grade, long now)
+    {
+        // [satisfaction grade] = grade / wait lower bound / score / coin.
+        int coins = grade == 3 ? 5 : grade + 1;
+        return Client110DumplingHouseMissions.RecordServing(state with
+        {
+            RestaurantCoins = checked(state.RestaurantCoins + coins),
+            DirtyCount = checked(state.DirtyCount + 1)
+        }, grade * 5, grade == 3, now);
+    }
+
+    private static Client110DumplingHousePlayResult Commit(Client110DumplingHouseState next, string receipt)
+    {
         var receipts = next.NativeOperationReceipts.Add(receipt);
         if (receipts.Length > 64) receipts = receipts.RemoveRange(0, receipts.Length - 64);
         return new(next with { NativeOperationReceipts = receipts }, true, "Committed");

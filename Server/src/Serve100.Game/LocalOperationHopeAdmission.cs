@@ -36,9 +36,20 @@ public static class LocalOperationHopeAdmission
 
     internal static bool OrdinaryPartyDefinition(LocalDungeonDefinition definition,int members)
         =>members>=2&&members<=LocalPartyDungeonEntryRules.MaximumMembers(definition)&&definition.MaximumPartyMembers>=members
-        // Grandine's ordinary mazes inherit the DGN's global [hell dungeon] flag.
-        // Quest mazes and special reward owners are still excluded below.
-        &&OrdinaryDungeonDefinition(definition,allowHellCapable:definition is {Id:104,ChallengeStage:0,IsTrainingRoom:false});
+        &&OrdinaryDungeonDefinition(definition,allowHellCapable:OrdinaryRouteWithHellFlag(definition));
+
+    // [hell dungeon] also marks whole DGN files that have ordinary routes.
+    // Only admit verified routes, never a new abyss mode based on its party size alone.
+    private static bool OrdinaryRouteWithHellFlag(LocalDungeonDefinition definition)
+        =>definition is {HellDungeon:true,ChallengeStage:0,IsTrainingRoom:false}
+        &&(definition.Id is
+            70 or 71 or 72 or >=74 and <=77                         // 时空之门
+            or 85 or 86 or 87 or 92 or 93 or >=101 and <=104         // 天界、西部线、电站
+            or >=190 and <=194 or >=310 and <=314                   // 寂静城、地轨中心
+            or 291100268 or 291100293 or 291100308 or 291100309 or 291100317 or 291100319 // 哈林
+            or >=100003295 and <=100003297                          // 风暴逆鳞（普通）三个难度
+            or >=100003306 and <=100003311                          // 神界普通地下城
+            ||LocalFarmingDungeonRules.OrdinaryIds.Contains(definition.Id));
 
     internal static bool OrdinaryDungeonDefinition(LocalDungeonDefinition definition,bool allowHellCapable=false)
         =>definition.UsesOrdinaryRewards

@@ -18,7 +18,11 @@ public sealed record LocalCashPackageOpenCommand(ushort Seq,ushort Slot) : Local
     public uint OpenCount { get; init; }=1;
     public ImmutableArray<LocalGiftBoxRequestChoices> Candidates { get; init; }=[];
 }
-public sealed record LocalNpcBuyCommand(ushort Seq,uint Template,uint Count,uint Npc,uint Shop) : LocalCommerceCommand(Seq);
+public sealed record LocalNpcBuyCommand(ushort Seq,uint Template,uint Count,uint Npc,uint Shop) : LocalCommerceCommand(Seq)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? DisplayedWeek {get; init;}
+}
 public sealed record LocalCashBuyCommand(ushort Seq,ImmutableArray<uint> Commodities) : LocalCommerceCommand(Seq)
 {
     public LocalCashBuyCommand(ushort seq,uint commodity) : this(seq,[commodity]) { }
@@ -163,7 +167,7 @@ public sealed record LocalCommerceOutcome(LocalCommerceStatus Result,LocalAccoun
 public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerceCatalog catalog,ILocalItemTemplates templates,ICommandExecutor inner,
     ILocalCashAvatarCatalog? avatars=null,Func<DateTimeOffset>? clock=null,
     ILocalOculusCatalog? oculus=null,TimeProvider? timeProvider=null,ILocalSkillCatalog? skills=null,ILocalMidsummer2021Catalog? midsummer=null,
-    ILocalClient110GrowthCatalog? growth110=null) : ICommandExecutor
+    ILocalClient110GrowthCatalog? growth110=null,ILocalExpertJobCatalog? salvageExpert=null) : ICommandExecutor
 {
     private readonly TimeProvider _time=timeProvider??TimeProvider.System;
     private static string GoldDebitReceiptKey(string deliveryKey) => $"gold-debit:{deliveryKey}";
@@ -293,7 +297,8 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     or LocalSellCommand {Npc:LocalDungeonMerchantSummons.Npc,Shop:LocalDungeonMerchantSummons.Shop}
                     or LocalNpcBuyCommand {Npc:LocalDungeonMerchantSummons.Npc,Shop:LocalDungeonMerchantSummons.Shop})
                 ?LocalDungeonMerchantSummons.CurrentRoom(account,run,recovery,(clock?.Invoke()??_time.GetUtcNow()).ToUnixTimeMilliseconds()):null;
-            long nowUnixSeconds=(clock?.Invoke()??_time.GetUtcNow()).ToUnixTimeSeconds();
+            var requestTime=clock?.Invoke()??_time.GetUtcNow();
+            long nowUnixSeconds=requestTime.ToUnixTimeSeconds();
             var owlCargoRoom=!town&&commerce is LocalAccountCargoGoldCommand or LocalAccountCargoUpgradeCommand
                 &&run is {Phase:not LocalDungeonPhase.Idle}
                 ?LocalDungeonOwlSummons.PreAuthorizedRoom(context.Snapshot,account,run,published,nowUnixSeconds):null;
@@ -592,11 +597,11 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                         npcGrant=LocalGiftBoxRules.Grant(product,count,clock?.Invoke()??DateTimeOffset.UtcNow);
                     }
                     else npcGrant=Grant(offer.TemplateId,count);
-                    next=LocalAssetMutations.PlanChange(account,before,PurchaseMaterials(before,offer,count,catalog.AllowsAccountCargoPurchaseMaterials),[npcGrant],new(Gold:-debit));
+                    next=LocalAssetMutations.PlanPurchase(account,before,PurchaseMaterials(before,offer,count,catalog.AllowsAccountCargoPurchaseMaterials),[npcGrant],new(Gold:-debit));
                     (next,contractGrant)=LocalContractActivation.ActivateNewInventoryContracts(before,next,clock?.Invoke()??DateTimeOffset.UtcNow);
                     status=LocalCommerceStatus.Bought;break;
                 case LocalCashBuyCommand cash:
-                    var purchaseTime=clock?.Invoke()??DateTimeOffset.UtcNow;
+                    var purchaseTime=requestTime;
                     var cashLines=cash.Lines;
                     var ordinaryLines=cashLines.Where(row=>row.Ordinary).ToImmutableArray();
                     var cashOffers=ordinaryLines.Select(row=>catalog.ResolveCash(character,row.Commodity,row.CouponTemplate)).ToImmutableArray();
@@ -763,14 +768,20 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                         disassemblySource=LocalDisassemblySource.From(row);
                         if(row.Attributes.DisjointRestricted)throw new InvalidDataException("Acquired equipment forbids disassembly");
                         if(row.Attributes.Amalgamation is not null)throw new InvalidDataException("Fused equipment must be separated before disassembly");
+                        bool machine=dis.Assistant is not null && row.Attributes.HasUnidentifiedAmplification;
                         if(slot is <9 or >64 || row.Count!=1 || row.Template.Kind==LocalItemKind.Stackable
-                            || !disassemblySource.SupportedUpgrade())
+                            || (!machine && !disassemblySource.SupportedUpgrade()))
                             throw new InvalidDataException("Disassembly equipment upgrade state is unsupported");
-                        if(!disassemblySource.MatchesCore())
+                        if(!machine && !disassemblySource.MatchesCore())
                             throw new InvalidDataException("Disassembly equipment upgrade core is inconsistent");
-                        consumes.Add(new(row.InstanceId,1,row));foreach(var reward in catalog.NpcDisassemblyRewards(row.Template.TemplateId))rewards[reward.Key]=checked(rewards.GetValueOrDefault(reward.Key)+reward.Value);
-                        if(LocalMistGearRules.IsPureMistGear(row) && growth110?.PrepareStackableTemplate(LocalMistGearRules.MistGearPartTemplateId) is {Kind:LocalItemKind.Stackable})
-                            rewards[LocalMistGearRules.MistGearPartTemplateId]=checked(rewards.GetValueOrDefault(LocalMistGearRules.MistGearPartTemplateId)+1u);
+                        var products=machine
+                            ?LocalExpertJobDisassemblyOperations.AssistantProducts(row,salvageExpert,catalog,Random.Shared,nowUnixSeconds)
+                            :catalog.NpcDisassemblyRewards(row.Template.TemplateId);
+                        products=LocalMistGearRules.DisassemblyProducts(row,products);
+                        if(products.ContainsKey(LocalMistGearRules.MistGearPartTemplateId))
+                            growth110?.PrepareStackableTemplate(LocalMistGearRules.MistGearPartTemplateId);
+                        consumes.Add(new(row.InstanceId,1,row));
+                        foreach(var reward in products)rewards[reward.Key]=checked(rewards.GetValueOrDefault(reward.Key)+reward.Value);
                         var collectedGameplay=LocalCustomOptionCollectionRules.CollectFromCustomEquipment(nextCharacter.Gameplay,row,growth110);
                         if(!ReferenceEquals(collectedGameplay,nextCharacter.Gameplay))
                             nextCharacter=nextCharacter with {Gameplay=collectedGameplay};

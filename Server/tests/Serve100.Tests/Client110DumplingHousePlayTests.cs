@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Serve100.Game;
+using Serve100.Infrastructure.Resources;
 
 namespace Serve100.Tests;
 
@@ -6,9 +8,12 @@ internal static class Client110DumplingHousePlayTests
 {
     internal static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN restaurant Hongbao progress validates native settings and only rolls on very satisfied dishes", FeverTrigger);
+        yield return ("110CN restaurant Hongbao settles all current orders without consuming held food or issuing a second bonus", FeverSettlement);
+        yield return ("110CN restaurant Hongbao settles thirteen full queues at a single cleanliness and updates missions once", FeverFullHouse);
         yield return ("110CN restaurant upgrade and old saves activate additional guests and retain paid hires", ExpandedRestaurant);
         yield return ("110CN original restaurant ordinary guest, pickup, ordered serving and receipt replay", OrdinaryServing);
-        yield return ("110CN restaurant rejects wrong food, full tables and expired guests without consuming dungeon dumplings", FailureIsolation);
+        yield return ("110CN restaurant consumes wrong food but rejects full tables and expired guests without consuming dungeon dumplings", FailureIsolation);
         yield return ("110CN restaurant zero-state cooks and serves, timed restock consumes 10 per serving, chef recipe produces 25 once", ZeroStateCooking);
         yield return ("110CN restaurant legacy zero equipment keeps saved stock and serves original cookware code", LegacyEquipment);
         yield return ("110CN restaurant replenishment keeps complete servings and respects every station capacity", ServingAllocation);
@@ -16,9 +21,125 @@ internal static class Client110DumplingHousePlayTests
         yield return ("110CN restaurant chef eleven then five consumes final ingredient exactly once", ChefReturn);
         yield return ("110CN restaurant native tray slots follow held food independently of ready cookware", NativeTrayProjection);
         yield return ("110CN restaurant all seven native station codes preserve orders tray and resource indexes", SevenStationCodes);
-        yield return ("110CN restaurant real queue three three four requires the bottom dish before later orders", RealQueueSequence);
+        yield return ("110CN restaurant real queue three three four consumes the bottom order even for a mismatched dish", RealQueueSequence);
 
     }
+    private static Task FeverTrigger()
+    {
+        const string native = "[visible fever time count]\n29 \n[visible fever time prob]\n500000 \n[total prob]\n1000000 \n[mission]";
+        Client110DumplingMissionResources.ValidateFeverRules(native);
+        Check.Throws<InvalidDataException>(() => Client110DumplingMissionResources.ValidateFeverRules(native.Replace("29", "30")));
+        Check.Throws<InvalidDataException>(() => Client110DumplingMissionResources.ValidateFeverRules(native + "\n[total prob]\n1"));
+        const long now = 1800000000;
+        var initial = JsonSerializer.Deserialize<Client110DumplingHouseState>("{\"VerySatisfiedCount\":100}")!;
+        Check.Equal(0, initial.FeverProgress);
+        initial = initial with { FeverProgress = 27, Tables = [new([1, 2, 3], now)], HeldFood = [1, 2, 3] };
+        int rolls = 0;
+        int Draw(int bound)
+        {
+            Check.Equal(1_000_000, bound);
+            return ++rolls == 1 ? 500_000 : 499_999;
+        }
+        Client110DumplingHouseState Serve(Client110DumplingHouseState state, string receipt, long delay = 0)
+        {
+            var result = Client110DumplingHousePlay.Apply(state, 4, 0, -1, now + delay, receipt, Draw);
+            Check.True(result.Accepted);
+            return result.State;
+        }
+        var step = Serve(initial, "first");
+        Check.Equal(28, step.FeverProgress);
+        var wrong = Serve(step with { HeldFood = [3] }, "mismatch");
+        Check.Equal(28, wrong.FeverProgress);
+        Check.Equal(step.VerySatisfiedCount, wrong.VerySatisfiedCount);
+        Check.Equal(step.DirtyCount + 1, wrong.DirtyCount);
+        Check.True(wrong.HeldFood.IsEmpty);
+        Check.Equal("3", string.Join(',', wrong.Tables[0].Orders));
+        Check.Equal(wrong, Serve(wrong, "mismatch"));
+        Check.Equal(28, Serve(step, "late", 30).FeverProgress);
+        Check.Equal(28, Serve(step with { DirtyCount = 15 }, "dirty").FeverProgress);
+        Check.Equal(0, rolls);
+        var miss = Serve(step, "miss");
+        Check.Equal(28, miss.FeverProgress);
+        Check.Equal(miss, Serve(miss, "miss"));
+        Check.Equal(1, rolls);
+        Check.True(!Client110DumplingHousePlay.ClaimFever(miss, now, "premature").Accepted);
+        var hit = Serve(miss, "hit");
+        Check.Equal(29, hit.FeverProgress);
+        Check.Equal(103, hit.VerySatisfiedCount);
+        Check.Equal(2, rolls);
+        var restored = JsonSerializer.Deserialize<Client110DumplingHouseState>(JsonSerializer.Serialize(hit))!;
+        var empty = Client110DumplingHousePlay.ClaimFever(restored, now, "empty");
+        Check.True(!empty.Accepted);
+        Check.Equal(29, empty.State.FeverProgress);
+        var held = Serve(restored with { HeldFood = [4], Tables = [new([4, 6], now)] }, "another");
+        Check.Equal(29, held.FeverProgress);
+        Check.Equal(2, rolls);
+        Check.True(Client110DumplingHousePlay.ClaimFever(held, now, "first-fever").Accepted);
+        return Task.CompletedTask;
+    }
+
+    private static Task FeverSettlement()
+    {
+        const long now = 1800000000;
+        var state = new Client110DumplingHouseState
+        {
+            PubLevel = 3, GuestCount = 4, FeverProgress = 29, DirtyCount = 14, RestaurantCoins = 6,
+            HeldFood = [5, 6, 7], FoodCounts = [20, 19, 8, 7], CookwareFood = [0, 1, 1],
+            Tables = [new([1, 2, 3], now - 29), new([4, 5], now - 30), new([6], now - 45), new([7], now - 60)]
+        };
+        var expired = Client110DumplingHousePlay.ClaimFever(state, now + 31, "expired");
+        Check.True(!expired.Accepted);
+        Check.Equal(29, expired.State.FeverProgress);
+        Check.Equal(6, expired.State.RestaurantCoins);
+        Check.Equal(0, expired.State.ServingCount);
+        var claim = Client110DumplingHousePlay.ClaimFever(state, now, "bonus");
+        Check.True(claim.Accepted);
+        var next = claim.State;
+        Check.True(next.Tables.All(row => row.Orders.IsEmpty && row.WaitingSince == 0));
+        Check.Equal(0, next.FeverProgress);
+        Check.Equal(6, next.ServingCount);
+        Check.Equal(3, next.VerySatisfiedCount);
+        Check.Equal(6, next.MissionDailyServing);
+        Check.Equal(3, next.MissionWeeklyVerySatisfied);
+        Check.Equal(70, next.TotalScore);
+        Check.Equal(70, next.DailyScore);
+        Check.Equal(29, next.RestaurantCoins);
+        Check.Equal(20, next.DirtyCount);
+        Check.Equal(state.HeldFood, next.HeldFood);
+        Check.Equal(state.FoodCounts, next.FoodCounts);
+        Check.Equal(state.CookwareFood, next.CookwareFood);
+        var later = Client110DumplingHousePlay.Apply(next, 2, 0x0300, 0, now + 1, "new-order").State;
+        var replay = Client110DumplingHousePlay.ClaimFever(later, now + 2, "bonus");
+        Check.True(replay.Accepted);
+        Check.Equal(later, replay.State);
+        var twice = Client110DumplingHousePlay.ClaimFever(later, now + 2, "second-request");
+        Check.True(!twice.Accepted);
+        Check.Equal(later, twice.State);
+        return Task.CompletedTask;
+    }
+
+    private static Task FeverFullHouse()
+    {
+        const long now = 1800000000;
+        var state = new Client110DumplingHouseState
+        {
+            PubLevel = 5, GuestCount = 13, FeverProgress = 29,
+            Tables = [.. Enumerable.Repeat(new Client110DumplingHouseTable([1, 2, 4], now), 13)]
+        };
+        var claim = Client110DumplingHousePlay.ClaimFever(state, now, "all");
+        Check.True(claim.Accepted);
+        var next = claim.State;
+        Check.Equal(39, next.ServingCount);
+        Check.Equal(39, next.VerySatisfiedCount);
+        Check.Equal(39, next.MissionDailyVerySatisfied);
+        Check.Equal(39, next.MissionWeeklyServing);
+        Check.Equal(585, next.DailyScore);
+        Check.Equal(195, next.RestaurantCoins);
+        Check.Equal(0, next.FeverProgress);
+        Check.True(next.MissionClaimed.IsEmpty);
+        return Task.CompletedTask;
+    }
+
     private static Task ExpandedRestaurant()
     {
         const long now = 1800000000;
@@ -75,9 +196,18 @@ internal static class Client110DumplingHousePlayTests
         var guest = Client110DumplingHousePlay.Apply(state, 2, 0x0100, 0, now, "guest");
         var pickup = Client110DumplingHousePlay.Apply(guest.State, 3, 5, -1, now, "pickup");
         var wrong = Client110DumplingHousePlay.Apply(pickup.State, 4, 0, -1, now, "wrong");
-        Check.Equal(false, wrong.Accepted);
-        Check.Equal((byte)5, wrong.State.HeldFood[0]);
-        Check.Equal((byte)1, wrong.State.Tables[0].Orders[0]);
+        Check.Equal(true, wrong.Accepted);
+        Check.Equal(true, wrong.State.HeldFood.IsEmpty);
+        Check.Equal(true, wrong.State.Tables[0].Orders.IsEmpty);
+        Check.Equal(pickup.State.RestaurantCoins, wrong.State.RestaurantCoins);
+        var three = pickup.State with { HeldFood = [5,2,3], Tables = pickup.State.Tables.SetItem(0,new([1,2,3],now)) };
+        var first = Client110DumplingHousePlay.Apply(three,4,0,-1,now,"fifo");
+        Check.Equal(true,first.Accepted);
+        Check.Equal(true, first.State.HeldFood.SequenceEqual(new byte[]{2,3}));
+        Check.Equal(true, first.State.Tables[0].Orders.SequenceEqual(new byte[]{2,3}));
+        var again = Client110DumplingHousePlay.Apply(first.State,4,0,-1,now,"fifo");
+        Check.Equal(2,again.State.Tables[0].Orders.Length);
+        Check.Equal(false, Client110DumplingHousePlay.Apply(three with { HeldFood=[8] },4,0,-1,now,"raw").Accepted);
         Check.Equal(0, wrong.State.Dumplings);
         var expired = Client110DumplingHousePlay.Apply(pickup.State, 4, 0, -1, now + 60, "expired");
         Check.Equal(false, expired.Accepted);
@@ -262,8 +392,9 @@ internal static class Client110DumplingHousePlayTests
         Check.Equal(10, returned.State.Dumplings);
         Check.Equal(served.State.RestaurantCoins, returned.State.RestaurantCoins);
         var wrong = Client110DumplingHousePlay.Apply(returned.State, 4, 0, -1, utc + 17, "remaining-wrong-dish");
-        Check.Equal(false, wrong.Accepted);
-        Check.Equal("2", string.Join(',', wrong.State.HeldFood));
+        Check.Equal(true, wrong.Accepted);
+        Check.Equal(true, wrong.State.HeldFood.IsEmpty);
+        Check.Equal("2",string.Join(',',wrong.State.Tables[0].Orders));
         var lastReturn = Client110DumplingHousePlay.Apply(returned.State, 5, -1, -1, utc + 17, "last-return");
         Check.Equal(true, lastReturn.Accepted);
         Check.Equal(true, lastReturn.State.HeldFood.IsEmpty);
@@ -386,22 +517,22 @@ internal static class Client110DumplingHousePlayTests
         Check.Equal("50,30,30,10", string.Join(',', wrong.State.FoodCounts));
         for (int n = 0; n < 2; n++)
         {
-            var refused = Client110DumplingHousePlay.Apply(wrong.State, 4, 0, -1, utc + 16 + n, "real-wrong-serve-" + n);
-            Check.Equal(false, refused.Accepted);
-            Check.Equal("3,3,4", string.Join(',', refused.State.Tables[0].Orders));
-            Check.Equal("7", string.Join(',', refused.State.HeldFood));
-            Check.Equal(0, refused.State.ServingCount);
-            Check.Equal(0, refused.State.RestaurantCoins);
-            Check.Equal(0, refused.State.TotalScore);
-            Check.Equal(120, refused.State.Dumplings);
+            var mismatched = Client110DumplingHousePlay.Apply(wrong.State, 4, 0, -1, utc + 16 + n, "real-wrong-serve-" + n);
+            Check.Equal(true, mismatched.Accepted);
+            Check.Equal("3,4", string.Join(',', mismatched.State.Tables[0].Orders));
+            Check.Equal(true, mismatched.State.HeldFood.IsEmpty);
+            Check.Equal(0, mismatched.State.ServingCount);
+            Check.Equal(0, mismatched.State.RestaurantCoins);
+            Check.Equal(0, mismatched.State.TotalScore);
+            Check.Equal(120, mismatched.State.Dumplings);
         }
         var returned = Client110DumplingHousePlay.Apply(wrong.State, 5, -1, -1, utc + 17, "real-return-seven");
         Check.Equal(true, returned.Accepted);
         Check.Equal(true, returned.State.HeldFood.IsEmpty);
         var later = Client110DumplingHousePlay.Apply(returned.State, 3, 4, 0, utc + 17, "real-later-order-four");
         var notFirst = Client110DumplingHousePlay.Apply(later.State, 4, 0, -1, utc + 18, "real-later-order-refused");
-        Check.Equal(false, notFirst.Accepted); // no matching/removing a later order
-        Check.Equal("3,3,4", string.Join(',', notFirst.State.Tables[0].Orders));
+        Check.Equal(true, notFirst.Accepted); // remove bottom, never skip to a matching later order
+        Check.Equal("3,4", string.Join(',', notFirst.State.Tables[0].Orders));
         state = Client110DumplingHousePlay.Apply(later.State, 5, -1, -1, utc + 18, "real-return-four").State;
         foreach (var (code, time) in new[] { (3,utc+18), (3,utc+33), (4,utc+34) })
         {

@@ -44,7 +44,7 @@ internal static partial class MySqlSchemaDefinition
     private static readonly Lazy<IReadOnlyList<MySqlTableDefinition>> RentalLocalEntry=new(BuildLocalEntry);
     private static IReadOnlyList<MySqlTableDefinition> BuildLocalEntry()
         =>RaidLocalEntry.Append(RentalBalance).Append(ReceiptArchive).Append(QuickChat).Concat(Format5Tables).Append(AssetIdentityLookup)
-            .Append(MailboxRows).Concat(AuctionIndexTables).Append(InventoryAudit).Append(Client110Options).ToArray();
+            .Append(MailboxRows).Concat(AuctionIndexTables).Append(InventoryAudit).Append(Client110Options).Append(Client110Keys).ToArray();
     internal static MySqlTableDefinition[] Format5Tables=>[Adventure,GuildApplications];
 
     private static readonly IReadOnlyList<MySqlTableDefinition> CloudAuthentication =

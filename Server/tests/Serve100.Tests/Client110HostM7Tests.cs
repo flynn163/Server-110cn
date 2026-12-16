@@ -1051,6 +1051,22 @@ public static class Client110HostM7Tests
         var ack205_18 = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 205);
         Check.Equal(Client110FestivalItemsPackets.AmplifyBookAcceptedRandomBytes, ack205_18.Body.Length);
         Check.Equal((byte)7, ack205_18.Body[17]); // random upgrade level
+        Check.Bytes(new byte[] { 0, 0, 0, 0, 9, 0 }, ack205_18.Body.AsSpan(8, 6).ToArray());
+
+        // A worn target is resolved by list and slot before any later inventory projection.
+        foreach (byte action in new byte[] { 0, 2 })
+        {
+            harness.ClearSent();
+            byte[] request = new PacketWriter(18).U32(3).U8(action).U16(19).U32(100301699u)
+                .U16(65).U32(2601001u).U8(2).Bytes();
+            var result = await harness.DispatchAsync(205, request, seq: (ushort)(140 + action));
+            Check.Equal("Client110AmplifyBookCrafted", result.Outcome);
+            var reply = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 205);
+            Check.True(harness.Sent.First().Opcode == 205);
+            Check.Equal(action == 2 ? 18 : 17, reply.Body.Length);
+            Check.Bytes(new byte[] { 3, 0, 0, 0, 19, 0, 2 }, reply.Body.AsSpan(8, 7).ToArray());
+            Check.True(harness.Sent.Any(p => p.Class == 0 && p.Opcode == 14));
+        }
 
         // 3) C81 (11B), C1733 (5B), C1826 (6B) with inserted dstList byte
         harness.ClearSent();

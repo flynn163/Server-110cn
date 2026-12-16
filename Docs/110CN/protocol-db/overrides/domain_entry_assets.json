@@ -1194,7 +1194,7 @@
       ],
       "server_status": "implemented",
       "server_handler": "LocalEntryModule.Handler.HandleAsync(op=198) + Client110PreferencePackets.ReadHotkeySave",
-      "wire_layout": "Slot 2(CustomByteKeyRc6, bs=16B): U32(len) + Raw(len) + U8(isPerChar) + U8(layout)",
+      "wire_layout": "Slot 2(CustomByteKeyRc6, bs=16B): U32(len) + Raw(len) + U8(scope) + U8(layout)",
       "notes": "重登/进城时通过 N440 (0x3fdcc60) 还原。",
       "verified_source": "Client110PreferencePackets.cs:19,21,108-121"
     },

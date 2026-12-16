@@ -54,6 +54,15 @@ internal static partial class MySqlSchemaMigrations
         ];
     }
 
+    // MailIdentityInsert uses a raw string. Older Windows builds persisted CRLF at its six SQL line breaks.
+    // Accept only a complete LF or CRLF rendering of our own definition, never normalize the stored SQL.
+    private static bool MatchesMailStatement(string expected, string actual)
+    {
+        if (expected == actual) return true;
+        string lf = expected.Replace("\r\n", "\n", StringComparison.Ordinal);
+        return actual == lf || actual == lf.Replace("\n", "\r\n", StringComparison.Ordinal);
+    }
+
     private static async Task EnsureMailIdentityGuardsAsync(MySqlConnection db,bool createMissing,CancellationToken token)
     {
         var present=new HashSet<string>(StringComparer.Ordinal);
@@ -65,7 +74,7 @@ internal static partial class MySqlSchemaMigrations
             {
                 var expected=MailIdentityGuards.SingleOrDefault(guard=>guard.Name==rows.GetString(0));
                 if(expected is null||expected.Table!=rows.GetString(1)||expected.Event!=rows.GetString(2)||
-                    rows.GetString(3)!="AFTER"||expected.Statement!=rows.GetString(4)||!present.Add(expected.Name))
+                    rows.GetString(3)!="AFTER"||!MatchesMailStatement(expected.Statement, rows.GetString(4))||!present.Add(expected.Name))
                     throw new InvalidDataException("Mailbox asset identity trigger definition differs");
             }
         }

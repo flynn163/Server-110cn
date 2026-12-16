@@ -162,6 +162,7 @@ internal sealed partial class MySqlStateStore : ILocalEntryStore
             (releaseOwner && (next.OwnerGuid != Guid.Empty || next.Phase != LocalEntryPhase.Exited || next.Selected is not null)))
             throw new ArgumentException("Invalid local ownership transition.");
         LocalQuickChatRules.Validate(next.QuickChat);
+        if(!ReferenceEquals(expected.KeyProfiles110,next.KeyProfiles110))next.KeyProfiles110.Validate();
         if (!SameSharedAccount(expected, next))
             throw new InvalidDataException("Entry and position saves cannot change shared account facts.");
         if (!releaseOwner && arrivals.IsDefaultOrEmpty && IsPureMotion(expected, next))
@@ -203,6 +204,7 @@ internal sealed partial class MySqlStateStore : ILocalEntryStore
             bool scenePositionOnly = positionOnly &&
                 current.GameOptions.AsSpan().SequenceEqual(next.GameOptions.AsSpan()) &&
                 current.Client110GameOptions.AsSpan().SequenceEqual(next.Client110GameOptions.AsSpan()) &&
+                current.KeyProfiles110.Same(next.KeyProfiles110) &&
                 current.Hotkeys.AsSpan().SequenceEqual(next.Hotkeys.AsSpan());
             // BeginLocalAccountWriteAsync already holds the account row lock,
             // and Fence checked the unchanged owner, phase and selected role.
@@ -232,6 +234,16 @@ internal sealed partial class MySqlStateStore : ILocalEntryStore
                     chat.Parameters.AddWithValue("@second",next.QuickChat.Second.ToArray());
                     await chat.ExecuteNonQueryAsync(token);
                 }
+                if(!current.KeyProfiles110.Same(next.KeyProfiles110))
+                {
+                    using var keys110=LocalCommand(write,"""
+                        INSERT INTO local_account_client110_keys(account,profiles) VALUES(@account,@profiles)
+                        ON DUPLICATE KEY UPDATE profiles=@profiles
+                        """);
+                    keys110.Parameters.AddWithValue("@account",expected.Account);
+                    keys110.Parameters.AddWithValue("@profiles",System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(next.KeyProfiles110));
+                    await keys110.ExecuteNonQueryAsync(token);
+                }
                 if(!current.Client110GameOptions.AsSpan().SequenceEqual(next.Client110GameOptions.AsSpan()))
                 {
                     using var options110=LocalCommand(write,"""
@@ -257,6 +269,7 @@ internal sealed partial class MySqlStateStore : ILocalEntryStore
                     GameOptions = scenePositionOnly ? current.GameOptions : next.GameOptions,
                     Client110GameOptions = scenePositionOnly ? current.Client110GameOptions : next.Client110GameOptions,
                     Hotkeys = scenePositionOnly ? current.Hotkeys : next.Hotkeys,
+                    KeyProfiles110 = scenePositionOnly ? current.KeyProfiles110 : next.KeyProfiles110,
                     QuickChat = scenePositionOnly ? current.QuickChat : next.QuickChat
                 };
                 if (scenePositionOnly)

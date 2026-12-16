@@ -117,6 +117,7 @@ internal static partial class CommerceIntegrationTests
                 using var socket=await fixture.Open();await Enter(socket,commonInventory:true);
                 await Send(socket,21,request,30);var ack=(await Expected(socket,1,21,30)).Body;
                 Check.Equal(171,ack.Length);Check.Equal((byte)1,ack[0]);Check.Equal(490u,BinaryPrimitives.ReadUInt32LittleEndian(ack.AsSpan(1)));
+                Check.Equal((ushort)65,BinaryPrimitives.ReadUInt16LittleEndian(ack.AsSpan(17)));
                 Check.Equal(10u,BinaryPrimitives.ReadUInt32LittleEndian(ack.AsSpan(19)));Check.Equal(2u,BinaryPrimitives.ReadUInt32LittleEndian(ack.AsSpan(23)));
                 if(limited)Check.Bytes(counts,(await Expected(socket,1,707,30)).Body);
                 Check.Equal((byte)45,(await Expected(socket,0,13,30)).Body[0]);Check.Equal((byte)0,(await Expected(socket,0,13,30)).Body[0]);

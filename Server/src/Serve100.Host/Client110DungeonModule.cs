@@ -149,6 +149,16 @@ public static partial class Client110DungeonModule
     internal static byte ArbitratorHellGrade(uint seed, bool arbitratorPity = false)
         => LocalArbitratorGaugeRules.HellGrade(seed, arbitratorPity);
 
+    private static LocalDungeonWireMonster[] RoomMonsters110(LocalDungeonRoom room)
+        => room.Monsters.Where(m => !m.WatcherIntruder)
+            .Select(m => new LocalDungeonWireMonster(m.Code, m.Level, m.Type)
+            {
+                AiScriptIndex = m.AiScriptIndex,
+                NativeSpawnIndex = m.NativeSpawnIndex,
+                SpecialPassiveObjectIndex = m.SpecialPassiveObjectIndex,
+                HellPhase = m.HellPhase
+            }).ToArray();
+
     private static LocalDungeonWireRun BuildEntryWireRun(LocalDungeonState run, LocalCharacter? selected = null)
     {
         var definition = run.Definition ?? throw new ProtocolException("110CN dungeon entry lacks a committed definition");
@@ -163,15 +173,7 @@ public static partial class Client110DungeonModule
             room.Y,
             room.MapId,
             run.Seed,
-            room.Monsters
-                .Where(m => !m.WatcherIntruder)
-                .Select(m => new LocalDungeonWireMonster(m.Code, m.Level, m.Type)
-                {
-                    AiScriptIndex = m.AiScriptIndex,
-                    NativeSpawnIndex = m.NativeSpawnIndex,
-                    HellPhase = m.HellPhase
-                })
-                .ToArray(),
+            RoomMonsters110(room),
             LocalDungeonNavigation.ActorBase(run),
             CreateRoom: true)
         {
@@ -200,15 +202,7 @@ public static partial class Client110DungeonModule
             next.Y,
             next.MapId,
             run.Seed,
-            next.Monsters
-                .Where(m => !m.WatcherIntruder)
-                .Select(m => new LocalDungeonWireMonster(m.Code, m.Level, m.Type)
-                {
-                    AiScriptIndex = m.AiScriptIndex,
-                    NativeSpawnIndex = m.NativeSpawnIndex,
-                    HellPhase = m.HellPhase
-                })
-                .ToArray(),
+            RoomMonsters110(next),
             LocalDungeonNavigation.SceneActorBase(run),
             createRoom)
         {

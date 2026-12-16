@@ -8,6 +8,72 @@ namespace Serve100.Tests;
 
 internal static partial class LocalPartyDungeonCoordinatorTests
 {
+    private static async Task StormWrathParty()
+    {
+        const uint stone=10327283;
+        for(byte difficulty=0;difficulty<=2;difficulty++)
+        {
+            uint id=100003295u+difficulty;
+            await using var f=await Fixture.Create(difficulty==2?4:2);
+            var towns=new Towns(difficulty==1?340:350);
+            f.Catalog.Definition=f.Catalog.Definition with
+            {
+                Id=id,MinimumLevel=110,HellDungeon=true,Difficulty=difficulty,SelectableDifficulties=[difficulty],
+                ResourceHash=new('A',64),EntryFatigueCost=6,RoomFatigueCost=0,DisableClearReward=true,
+                MaterialEntryCost=new(stone,30,"金绿柱石","风暴逆鳞（普通）",[],[10334795u]),
+                Client110FameByDifficulty=[0,25407,30998]
+            };
+            async Task Give(Player player,uint count)
+            {
+                var seed=f.Store.Accounts[player.Account.Account];
+                var item=new LocalItemAsset(Guid.NewGuid(),WisdomTemplate(stone),count,0,121,new(0,0),new byte[119].ToImmutableArray(),[]);
+                var assets=seed.Assets with {Items=[item]};
+                f.Store.Accounts[player.Account.Account]=seed with {Assets=assets};
+                await player.Publish(assets);
+            }
+            var last=f.Players[^1];
+            foreach(var player in f.Players)
+            {
+                await player.Change(c=>c with {Level=110},f.Store);
+                await Give(player,player==last?29u:31u);
+            }
+            uint fame=0;
+            var coordinator=new LocalPartyDungeonCoordinator(f.World,f.Store,f.Store,f.Store,towns,f.Catalog,
+                peerReady:_=>true,client110Fame:(_,c,_)=>c.Id==last.Identity.Character?fame:40000u,
+                guildEventPlannerFactory:(store,_)=>new LocalDungeonExecutor(f.Store,towns,f.Catalog,new FoundationExecutor(),store,clientDelegatedCombat:true));
+            var opened=await coordinator.ExecuteAsync(f.Leader,new LocalDungeonSelectCommand(0));
+            Check.True(opened.Accepted,opened.Reason??"Missing Storm Wrath selector");
+            Check.True(coordinator.For(f.Leader)!.Run.Permissions.Contains(id));
+            var enter=new LocalDungeonEnterCommand(id,true,0){Difficulty=difficulty};
+            if(difficulty>0)
+            {
+                var low=await coordinator.ExecuteAsync(f.Leader,enter);
+                Check.True(!low.Accepted);
+                Check.Equal(LocalDungeonRejection.Client110FameUnavailable,((LocalDungeonOutcome)low.Members.Single().Outcome).Rejection);
+                fame=30998;
+            }
+            var shortfall=await coordinator.ExecuteAsync(f.Leader,enter);
+            Check.True(!shortfall.Accepted);
+            Check.Equal(LocalDungeonRejection.WisdomTicketUnavailable,((LocalDungeonOutcome)shortfall.Members.Single().Outcome).Rejection);
+            Check.Equal(0,f.Store.Commits);
+            await Give(last,31);
+            var entry=await coordinator.ExecuteAsync(f.Leader,enter);
+            Check.True(entry.Accepted,entry.Reason??"Storm Wrath entry failed");
+            Check.Equal(1,f.Store.Commits);
+            foreach(var player in f.Players)
+            {
+                Check.Equal(1u,f.Store.Accounts[player.Account.Account].Assets.Items.Single().Count);
+                Check.Equal(150,player.Account.Selected!.Gameplay.Progression.Fatigue);
+                var loaded=await coordinator.ExecuteAsync(player.Identity,new LocalDungeonLoadedCommand());
+                Check.True(loaded.Accepted,loaded.Reason??"Storm Wrath loading failed");
+            }
+            var run=coordinator.For(f.Leader)!.Run;
+            Check.True(LocalOperationHopeAdmission.IsOrdinaryPartyRun(run));
+            Check.Equal(LocalDungeonPhase.Ready,run.Phase);
+            Check.Equal(difficulty,run.Definition!.Difficulty);
+        }
+    }
+
     private static async Task RejectCoordinateDrift()
     {
         await using var fixture=await Fixture.Create(2);
@@ -26,7 +92,7 @@ internal static partial class LocalPartyDungeonCoordinatorTests
     }
 
     private static async Task OrdinaryCombat(int members,bool departure=false,bool concurrent=false,ushort opcode=42,ushort last=0,bool raceReports=false,bool rollback=false,
-        LocalPartyWorld? world=null,int idOffset=0,Func<Task>? rendezvous=null,Action<double>? observe=null,bool grandine=false)
+        LocalPartyWorld? world=null,int idOffset=0,Func<Task>? rendezvous=null,Action<double>? observe=null,bool grandine=false,bool storm=false)
     {
         await using var f=await Fixture.Create(members,world:world,idOffset:idOffset);
         if(rendezvous is not null)await rendezvous();
@@ -40,9 +106,9 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         }
         var rooms=f.Catalog.Definition.Rooms.Select(r=>r with {Monsters=r.Monsters.Select(m=>m with {BlocksRoom=true}).ToImmutableArray()}).ToImmutableArray();
         if(grandine)rooms=rooms.SetItem(0,rooms[0] with {MapId=42002});
-        uint dungeon=grandine?104u:42u;
-        var towns=new Towns(grandine?19:1);
-        f.Catalog.Definition=f.Catalog.Definition with {Id=dungeon,HellDungeon=grandine,ResourceHash=new('A',64),Start=rooms[0],Rooms=rooms};
+        uint dungeon=storm?100003297u:grandine?104u:42u;
+        var towns=new Towns(storm?350:grandine?19:1);
+        f.Catalog.Definition=f.Catalog.Definition with {Id=dungeon,HellDungeon=grandine||storm,DisableClearReward=storm,ResourceHash=new('A',64),Start=rooms[0],Rooms=rooms};
         var quests=new LocalGuildPartyDungeonTests.Quests();
         ICommandExecutor Planner(ILocalAssetsStore assets,ILocalGuildDungeonStore guild)
         {
@@ -233,8 +299,25 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         }
         run=coordinator.For(captain)!.Run;
         ushort boss=LocalDungeonNavigation.ActorBase(run);
+        async Task EarlyScore(LocalPartyIdentity reporter,bool optional)
+        {
+            byte[] score=new byte[(optional?46:42)+7*members];
+            score[3]=(byte)members;score[10]=90;
+            int writes=f.Store.Commits;
+            var raw=PacketCodec.EncodeGame(PacketDirection.ClientToServer,1,46,84,score);
+            var packet=PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ClientToServer);
+            var source=peers.Single(p=>p.Session==reporter.Session) with {Client110Bridge=true};
+            var sent=packets.Values.Sum(batch=>batch.Count);
+            var reply=await handlers[46].HandleAsync(packet,source,default);
+            Check.Equal("LocalOrdinaryPartyEarlyScore",reply.Outcome);
+            Check.Equal(sent,packets.Values.Sum(batch=>batch.Count));
+            Check.Equal(writes,f.Store.Commits);
+            Check.True(active.All(p=>p.Session.Snapshot.Get<LocalDungeonSettlementState>() is not {ResultSent:true}));
+        }
+        if(storm)await EarlyScore(captain,true);
         await Call(follower,LocalGuildPartyDungeonTests.Death(boss,follower.Character));
         Check.True(active.All(p=>p.Session.Snapshot.Get<LocalDungeonState>()!.DungeonCleared));
+        if(storm)await EarlyScore(follower,false);
         byte[] confirmation=new byte[39];BinaryPrimitives.WriteUInt16LittleEndian(confirmation,follower.Character);
         BinaryPrimitives.WriteUInt16LittleEndian(confirmation.AsSpan(2),boss);
         await Call(follower,new LocalDungeonBossConfirmationCommand(boss,follower.Character,confirmation.ToImmutableArray()));
@@ -264,6 +347,16 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         commits=f.Store.Commits;
         await Call(captain,new LocalDungeonPlayResultCommand(5,resultBody.ToImmutableArray()));
         Check.Equal(commits,f.Store.Commits);
+        if(storm)
+        {
+            foreach(var player in active)
+            {
+                var snapshot=player.Session.Snapshot;
+                Check.True(snapshot.Get<LocalDungeonSettlementState>() is {ResultSent:true});
+                Check.True(snapshot.Get<LocalAssetsSnapshot>()!.Receipts.ContainsKey(LocalDungeonSettlementRules.ResultKey(snapshot.Get<LocalDungeonState>()!)));
+            }
+            return;
+        }
         foreach(var player in active)
         {
             byte slot=coordinator.For(player.Identity)!.Roster.Members.Single(m=>m.Identity==player.Identity).Slot;

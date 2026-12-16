@@ -28,6 +28,11 @@ public static partial class Client110LegionPreBakalTests
             PreBakalNamedMapsAndDynamicActorRanges);
         yield return ("110CN Pre-Bakal two sessions countdown entry first combat room leader and follower kills open the next door",
             PreBakalTwoPlayerFirstCombatRoom);
+        yield return ("110CN Legion party portrait reflects each slot's fatigue and weekly eligibility", LegionPartyPortrait);
+        yield return ("110CN Pre-Bakal ghost relay of Spirazzi death clears the dragon zone and revives the spectator",
+            () => PreBakalGhostDragon(true));
+        yield return ("110CN Pre-Bakal living peer allows late coin before Spirazzi and shared revive is charged once",
+            () => PreBakalGhostDragon(false));
         yield return ("110CN PacketCodec trims Legion/PreBakal C2S zero padding and skips 13B stack header",
             CodecTrimsLegionAndPreBakalC2SPadding);
         yield return ("110CN Legion/PreBakal S2C notice and ACK wire layouts match exact byte specifications",

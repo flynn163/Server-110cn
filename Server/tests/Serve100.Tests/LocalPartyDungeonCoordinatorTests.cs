@@ -46,6 +46,8 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         yield return ("Ordinary party combat shares deaths drops and settlement without special dungeon identity",()=>OrdinaryCombat(2));
         yield return ("Grandine gate 19 admits a pair and shares ordinary combat through settlement",()=>OrdinaryCombat(2,grandine:true));
         yield return ("Grandine four-player party shares the ordinary boss and retains separate card claims",()=>OrdinaryCombat(4,grandine:true));
+        yield return ("Party dungeon Storm Wrath normal variants preserve member fame costs and shared loading",StormWrathParty);
+        yield return ("Party dungeon Storm Wrath early peer score waits for boss confirmation without notice or duplicate settlement",()=>OrdinaryCombat(2,storm:true));
         yield return ("Ordinary party combat captain disconnect releases loading and survivor keeps card and loot rights",()=>OrdinaryCombat(2,departure:true));
         yield return ("Ordinary party combat C42 removes one fighter and three finish in their original slots",()=>OrdinaryCombat(4,departure:true));
         yield return ("Ordinary party combat simultaneous captain and member exits preserve remaining run",()=>OrdinaryCombat(4,departure:true,concurrent:true));
@@ -268,6 +270,10 @@ internal static partial class LocalPartyDungeonCoordinatorTests
     {
         foreach(var definition in new LocalDungeonDefinition[]{
             new(42,1,0,1,0,new(0,0,101,[])){HellDungeon=true},
+            new(100003305,1,0,1,0,new(0,0,101,[])){HellDungeon=true},
+            new(100003297,1,0,1,0,new(0,0,101,[])){HellDungeon=true,IsTrainingRoom=true},
+            new(100003306,1,0,1,0,new(0,0,101,[])){HellDungeon=true,QuestConnections=[123]},
+            new(100003295,1,0,1,0,new(0,0,101,[])){HellDungeon=true,MaximumPartyMembers=1},
             new(104,1,0,1,0,new(0,0,101,[])){HellDungeon=true,QuestConnections=[123]},
             new(104,1,0,1,0,new(0,0,101,[])){HellDungeon=true,MaximumPartyMembers=1}})
         {

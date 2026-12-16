@@ -6,6 +6,7 @@ internal static class LocalExpertJobDisassemblyOperationTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Expert disassembly freezes exact source machine products and only shared souls from commerce",()=>Run(Products));
+        yield return("Expert disassembly refunds exactly one MistGear part on personal and stall machines",()=>Run(MistGear));
         yield return("Expert disassembly rejects restricted locked expired modified sources and insufficient durability",()=>Run(Guards));
     }
     private static Task Run(Action work){work();return Task.CompletedTask;}
@@ -28,6 +29,11 @@ internal static class LocalExpertJobDisassemblyOperationTests
     private sealed class Commerce:ILocalCommerceCatalog
     {
         public bool Reject;
+        public uint? PartCount;
+        public LocalProfessionalDisassemblyQuote QuoteProfessionalDisassembly(uint template,Random? random=null)
+            => PartCount is {} count
+                ? new(true,new Dictionary<uint,uint>{{LocalMistGearRules.MistGearPartTemplateId,count},{3037,2}})
+                : new(false,DisassemblyRewards(template,random));
         public LocalNpcOffer ResolveNpc(LocalCharacter character,uint npc,uint shop,uint template)=>throw new NotSupportedException();
         public LocalCashOffer ResolveCash(LocalCharacter character,uint commodity)=>throw new NotSupportedException();
         public uint SalePrice(uint template)=>1000;
@@ -50,6 +56,19 @@ internal static class LocalExpertJobDisassemblyOperationTests
             Raw119=item.Raw119.SetItem(0x57,8).SetItem(19,4).SetItem(20,44).SetItem(21,1)};
         var dismantled=LocalExpertJobDisassemblyOperations.Plan(a with {Items=[enhanced]},s,9,expert,commerce,new Random(1),100);
         Check.Equal(enhanced,dismantled.Debit.Expected);Check.True(plan.Products.SequenceEqual(dismantled.Products));
+    }
+    private static void MistGear()
+    {
+        var(a,s,item)=Fixture();
+        var pure=item with {Attributes=item.Attributes with {Epic110Options=new(IsMistGear:true)}};
+        foreach(bool self in new[]{true,false})
+        foreach(uint? count in new uint?[]{null,1,2})
+        {
+            var plan=LocalExpertJobDisassemblyOperations.Plan(a with {Items=[pure]},s,9,new Expert(),
+                new Commerce{PartCount=count},new Random(1),100,self);
+            Check.Equal(1u,plan.Products.Single(p=>p.ItemId==LocalMistGearRules.MistGearPartTemplateId).Count);
+            Check.Equal(count.HasValue?2u:7u,plan.Products.Single(p=>p.ItemId==3037).Count);
+        }
     }
     private static void Guards()
     {

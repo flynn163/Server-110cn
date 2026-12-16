@@ -644,7 +644,9 @@ public sealed class LocalPvfGiftBoxCatalog
         var source=ParseSource(top,script.Section("stackable type"),resolve,template.MinimumLevel,isClient110,template.TemplateId);
         var pools=LocalPvfRandomGiftPools.Parse(script.Fields.Skip(begin+1).Take(end-begin-1).ToArray(),resolve,resolveSpecial,isClient110);
         ValidateLotteryPresentation(top,pools,isClient110);
-        return new(template,-1,[]){RandomUse=true,RandomPools=pools,Materials=source.Materials,UsableFrom=source.UsableFrom,Usage=source.Usage,MaximumLevel=source.MaximumLevel,
+        // The legacy ushort job mask cannot represent the archer (job 16).
+        bool archerOnly=isClient110 && template.TemplateId==490713901 && script.Section("usable job")=="`[archer]`";
+        return new(template,-1,[]){ArcherOnly=archerOnly,RandomUse=true,RandomPools=pools,Materials=source.Materials,UsableFrom=source.UsableFrom,Usage=source.Usage,MaximumLevel=source.MaximumLevel,
             SetEpicExchangeInstanceType=source.EpicExchange,SetDisjointInstanceType=source.DisjointRestricted,SetBanTransportStone=source.BanTransportStone,
             OptionLevelRule=source.OptionLevelRule,Client110Verified=isClient110};
     }

@@ -21,6 +21,7 @@ public static class Client110HostM2Tests
             InitializedEntryEmitsN2082AndSkillsBeforeN124);
         yield return ("110CN Host M2 C19 equip/unequip reasserts only affected 188B bag slots before worn restore and rejects invalid moves",
             MoveEquipmentC19Refreshes188BagWornAndRejectsInvalid);
+        yield return ("110CN Host M2 equipped lock follows weapon after C19", LockedWeaponSwap);
         yield return ("110CN Host M2 C19 0->3 Count=1 DestinationTemplate=0 swaps equipped weapon and keeps strict source validation",
             MoveEquipmentC19SwapsEquippedWhenDestinationTemplateZero);
         yield return ("110CN Host M2 C18 discard (action=1) and skill clear cube consume (action=2) emit protobuf ACK18 and 188B N13",
@@ -367,6 +368,31 @@ public static class Client110HostM2Tests
         Check.Equal((byte)3, h.Sent[2].Body[0]);
         Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(h.Sent[2].Body.AsSpan(5)));
         Check.Equal(run.RunId, h.Session.Snapshot.Get<LocalDungeonState>()!.RunId);
+    }
+
+    private static async Task LockedWeaponSwap()
+    {
+        await using var h = new HostHarness();
+        var worn = MakeWeaponAsset(WornWeaponTemplate, 3, 12, 55555);
+        worn = worn with { Attributes = worn.Attributes! with { Locked = true } };
+        var bag = MakeWeaponAsset(WeaponTemplate, 0, 9, 88888);
+        h.SeedCharacter(id: 1, name: "LockHero", job: 0, level: 10, growType: 0, initialized: true,
+            gold: 10000, coin: 2, weapons: [worn, bag]);
+        await h.EnterTownReadyAsync();
+        foreach (var (id, oldBag, oldSlot, newBag, newSlot) in new[]
+            { (WeaponTemplate.TemplateId, (byte)3, (ushort)12, (byte)0, (ushort)9),
+              (WornWeaponTemplate.TemplateId, (byte)0, (ushort)9, (byte)3, (ushort)12) })
+        {
+            h.Sent.Clear();
+            await h.DispatchAsync(19, MoveBody(0, 9, id, 1, 3, 12, 0, 0));
+            var rows = h.Session.Snapshot.Get<LocalAssetsSnapshot>()!.Weapons;
+            Check.Equal(newBag, rows.Single(w => w.Attributes!.Locked).Location);
+            Check.Equal(WornWeaponTemplate.TemplateId, rows.Single(w => w.Attributes!.Locked).Weapon.TemplateId);
+            var locks = h.Sent.Where(p => p.Class == 0 && p.Opcode is 251 or 252).ToArray();
+            Check.Equal(2, locks.Length);
+            Check.Bytes(Client110ItemLockPackets.ItemUnlockNotice(oldBag, oldSlot), locks[0].Body);
+            Check.Bytes(Client110ItemLockPackets.ItemLockListNotice([new(newBag, newSlot, 1, 0)]), locks[1].Body);
+        }
     }
 
     private static async Task MoveEquipmentC19SwapsEquippedWhenDestinationTemplateZero()

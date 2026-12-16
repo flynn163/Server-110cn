@@ -1009,12 +1009,23 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 for(int i=0;i<actors.Count;i++)
                     if(actors[i].Code==109015819u&&actors[i].BlocksRoom)
                         actors[i]=actors[i] with {BlocksRoom=false};
-            // 110CN 疑惑之村 (53 / Map 76384, 任务 3352 矿山下的村庄)：
-            // 唯一怪物为坐标 Y=-364 屏幕外的布景哥布林(code=1)，玩家不可达，不可阻塞清房。
-            if(isClient110&&id==53&&map==76384)
-                for(int i=0;i<actors.Count;i++)
-                    if(actors[i].Code==1u&&actors[i].BlocksRoom)
-                        actors[i]=actors[i] with {BlocksRoom=false};
+            // 疑惑之村的普通入口和任务 3352 第二间房共用电梯召唤器 1112。
+            if(isClient110&&id==53&&map is 16408 or 76384)
+            {
+                // 仅 76384 有屏幕外的布景哥布林，保留它的出生槽。
+                if(map==76384)
+                    for(int i=0;i<actors.Count;i++)
+                        if(actors[i].Code==1u)actors[i]=actors[i] with {BlocksRoom=false};
+                string summon=Block(mapText,"special passive object",optional:true);
+                if(!actors.Any(m=>m.Code==56716)&&knownMonster(56716)
+                    &&Match(summon,@"\A1112\s+200\s+197\s+0\s+1\s+`\[monster\]`\s+56716\s+49\s+5\s+5\s+-1\s*\z").Success
+                    &&Numbers(Block(mapText,"passive object",optional:true)) is [1111,_,_,_,1113,_,_,_,..])
+                {
+                    // 首个特殊对象 1112 在三波小怪死亡后释放这个 actor。
+                    actors.Add(new LocalDungeonMonster(56716,49,0){SpecialPassiveObjectIndex=0});
+                    hash.AppendData("SuspiciousVillageElevator/v2"u8);
+                }
+            }
             var companions=mainline?MainlineCompanions(mapText,basis,actors,knownAic,isClient110):SkyCompanions(id,maze,map,mapText,basis);
             if(raidPlacement is {} placedBoss&&group.Key.X==placedBoss.Raw.RawC&&group.Key.Y==placedBoss.Raw.RawD)
             {

@@ -109,7 +109,7 @@ public static partial class Client110AdvancedAndNoblesseTests
             }).ToArray();
             var pass = new DelegateHandler((_, _) => ValueTask.FromResult(new RouteResult("TestPass", null)));
             var routes = Client110AdvancedDungeonModule.Routes(
-                new ushort[] { 39, 42, 1645 }.Select(op => new KeyValuePair<RouteKey, IFrameHandler>(
+                new ushort[] { 36, 39, 42, 1645 }.Select(op => new KeyValuePair<RouteKey, IFrameHandler>(
                     new(TransportKind.Game, PacketDirection.ClientToServer, 1, op), pass)),
                 () => new DateTimeOffset(2026, 12, 2, 0, 0, 0, TimeSpan.Zero),
                 parties: world, partyDungeons: coordinator).ToDictionary();
@@ -136,6 +136,27 @@ public static partial class Client110AdvancedAndNoblesseTests
                     $"C{opcode} must project town, reward state and rewards in order for member {i}");
                 Check.True(!output[i].Any(frame => frame is { Class: 1, Opcode: 42 or 1645 }));
             }
+
+            // 另一名队员迟到的跳过影片请求不能再退一次图或重发奖励。
+            foreach (var frames in output) frames.Clear();
+            await DispatchAsync(0, 1645, [1]);
+            Check.True(output[0].Any(frame => frame is { Class: 0, Opcode: 2361 }
+                && BinaryPrimitives.ReadInt32LittleEndian(frame.Body.AsSpan(4)) == 5));
+            Check.True(!output.SelectMany(frames => frames).Any(frame => frame.Opcode is 24 or 2362));
+            // 不退出队伍、不切角色，二人落地各领一次翻牌投影，下一次移动即可回到待机。
+            for (int i = 0; i < sessions.Length; i++)
+            {
+                output[i].Clear();
+                await DispatchAsync(i, 36, [2]);
+                Check.Equal(1, output[i].Count(frame => frame is { Class: 0, Opcode: 2362 }));
+            }
+            output[0].Clear();
+            await DispatchAsync(0, 36, [2]);
+            Check.True(output[0].Any(frame => frame is { Class: 0, Opcode: 2361 }
+                && BinaryPrimitives.ReadInt32LittleEndian(frame.Body.AsSpan(4)) == 7));
+            Check.True(!output[0].Any(frame => frame.Opcode == 2362));
+            Check.Equal(2, world.For(leaderId)?.Members.Length ?? 0);
+
 
             ValueTask<RouteResult> DispatchAsync(int sender, ushort op, byte[] payload)
             {

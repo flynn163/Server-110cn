@@ -550,7 +550,17 @@ public static partial class Client110LegionPreBakalModule
         }
     }
 
-    private static async ValueTask MirrorMonsterDeathToPartyPeersAsync(
+    private static bool MatchesPreBakalDragon(LocalDungeonState? run, ushort? actor, uint? code)
+    {
+        if (run is not { Definition: { } definition, Room: { } room } || actor is null || code is null
+            || !LocalDungeonSettlementRules.IsPreBakalDragonRoom(definition, room)
+            || !PreBakalDragonMonsterCodes.Contains(code.Value))
+            return false;
+        int index = actor.Value - LocalDungeonNavigation.SceneActorBase(run);
+        return (uint)index < (uint)room.Monsters.Length && room.Monsters[index].Code == code.Value;
+    }
+
+    private static async ValueTask<LocalDungeonState?> MirrorMonsterDeathToPartyPeersAsync(
         LegionPartyScope scope,
         WirePacket packet,
         RouteContext senderContext,
@@ -561,7 +571,7 @@ public static partial class Client110LegionPreBakalModule
     {
         if (!scope.IsMultiMemberParty || dungeonId == 0
             || innerResult.Outcome is not ("LocalDungeonCombatAccepted" or "LocalDungeonCombatReplay"))
-            return;
+            return null;
 
         uint actorKey;
         ImmutableArray<byte> canonicalBody;
@@ -569,7 +579,7 @@ public static partial class Client110LegionPreBakalModule
         {
             var report = Client110DungeonPackets.ReadMonsterDeath(packet.Body);
             if (report.ActorKey == 0)
-                return;
+                return null;
             actorKey = report.ActorKey;
             if (!report.OpaqueTrailer.IsEmpty)
             {
@@ -582,12 +592,13 @@ public static partial class Client110LegionPreBakalModule
                 canonicalBody = extended.ToImmutableArray();
             }
         }
-        catch
+        catch (ProtocolException)
         {
-            return;
+            return null;
         }
 
         var currentRoom = afterRun?.Room;
+        LocalDungeonState? confirmedPeer = null;
         foreach (var member in scope.OnlineMembers)
         {
             var peer = member.Context;
@@ -597,6 +608,9 @@ public static partial class Client110LegionPreBakalModule
             if (peerRun is not { Definition.Id: var peerDungeonId } || peerDungeonId != dungeonId)
                 continue;
             if (peerRun.Phase == LocalDungeonPhase.Idle)
+                continue;
+            if (dungeonId == 100003219 && (peerRun.RunId != afterRun?.RunId
+                || peerRun.Room?.MapId != currentRoom?.MapId))
                 continue;
             if (currentRoom is not null && peerRun.Room is { } peerRoom
                 && (peerRoom.X != currentRoom.X || peerRoom.Y != currentRoom.Y))
@@ -618,9 +632,14 @@ public static partial class Client110LegionPreBakalModule
                     new LocalDungeonDeathCommand(actorKey, member.Character.Id, peerBody.ToImmutableArray()),
                     token);
                 if (effect.Outcome is LocalDungeonCombatOutcome peerCombat
-                    && peerCombat.Result is LocalDungeonCombatStatus.Accepted or LocalDungeonCombatStatus.Replay
-                    && peer.TrySendBatch is not null)
+                    && peerCombat.Result is LocalDungeonCombatStatus.Accepted or LocalDungeonCombatStatus.Replay)
                 {
+                    if (peerCombat.Actor == actorKey && peerCombat.Run.RunId == peerRun.RunId
+                        && peerCombat.Run.DeadActors.Contains(peerCombat.Actor)
+                        && peerCombat.Run.Room is { } confirmedRoom && currentRoom is not null
+                        && (confirmedRoom.X, confirmedRoom.Y, confirmedRoom.MapId) == (currentRoom.X, currentRoom.Y, currentRoom.MapId))
+                        confirmedPeer ??= peerCombat.Run;
+                    if (peer.TrySendBatch is null) continue;
                     var peerNotices = new List<byte[]>(2);
                     bool widePassive = peerCombat.Actor == 0 || LocalDungeonCombatRules.IsWidePassiveWire(peerCombat);
                     if (!widePassive && actorKey <= ushort.MaxValue)
@@ -646,5 +665,6 @@ public static partial class Client110LegionPreBakalModule
                 // 单名队员镜像失败绝不中断主战斗流程
             }
         }
+        return confirmedPeer;
     }
 }

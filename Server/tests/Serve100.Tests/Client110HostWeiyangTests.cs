@@ -1899,6 +1899,12 @@ public static class Client110HostWeiyangTests
         var proof = LocalDungeonCinematicDestroy.Prepare(acc, assets, run, layer, layerActor, thunderKillAtActor, questCatalog);
         Check.True(proof.Client110WeiyangKill, "110CN Thunder Cloud kill proof must record Client110WeiyangKill=true");
         Check.Equal((ushort)8720, proof.QuestId);
+        var serialized = LocalDungeonCombatRules.Input(acc, run, layer, layerActor, layer.Monsters[0],
+            thunderKillAtActor, "", 0, scriptTerminal: proof, unattributedDeath: true);
+        var committed = System.Text.Json.JsonSerializer.Deserialize<LocalDungeonDeathReceiptInput>(serialized)!;
+        Check.Equal(LocalDungeonCinematicDestroy.Version, committed.Version);
+        Check.True(LocalDungeonCombatRules.SupportedDeathSource(committed));
+        Check.True(!LocalDungeonCombatRules.SupportedDeathSource(committed with { Version = LocalDungeonCombatRules.UnattributedVersion }));
         var receiptInput = new LocalDungeonDeathReceiptInput(
             LocalDungeonCombatRules.Source, LocalDungeonCinematicDestroy.Version, "local", ownerGuid, 1,
             playerId, run.RunId, 400000186u, 0, 6, 1, 400000708u, [400000708u],

@@ -181,10 +181,10 @@ internal static partial class CommerceIntegrationTests
         await using var fixture=await Fixture.Create(folder,path,commerce:new GiftCatalog(definition),items:new GiftTemplates());
         using var socket=await fixture.Open();await Enter(socket);await Send(socket,64,CommerceTests.CashCartBody(900001),990);
         await Expected(socket,1,64,990);await Expected(socket,0,53,990);AssertMileageSnapshot((await Expected(socket,0,413,990)).Body);await Expected(socket,0,13,990);string before=CashCartFacts(path);
-        await Send(socket,160,Convert.FromHexString("030001000000000063AE0A000000"),991);
+        await Send(socket,160,Convert.FromHexString("410001000000000063AE0A000000"),991);
         await GiftRefused(socket,160,991,"开启方式与礼盒不符，请重新打开礼盒。");await CashCartBarrier(socket,992);Check.Equal(before,CashCartFacts(path));
-        await Send(socket,160,Convert.FromHexString("030001000000"),993);
-        Check.Bytes(Convert.FromHexString("010061AE0A0003000100000000000000010063AE0A00030000000005"),(await Expected(socket,1,160,993)).Body);
+        await Send(socket,160,Convert.FromHexString("410001000000"),993);
+        Check.Bytes(Convert.FromHexString("010061AE0A0041000100000000000000010063AE0A00030000000005"),(await Expected(socket,1,160,993)).Body);
         AssertBag((await Expected(socket,0,13,993)).Body,500,0);await CashCartBarrier(socket,994);
         var saved=await fixture.Store.ReadAssetsAsync(fixture.Account,default);Check.Equal(3u,saved.Items.Single().Count);
         Check.Equal(GiftMaterialId,saved.Items.Single().Template.TemplateId);Check.Equal((ushort)121,saved.Items.Single().Slot);Check.Equal(43L,saved.Cera);

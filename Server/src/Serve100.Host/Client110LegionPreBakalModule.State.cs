@@ -52,6 +52,31 @@ public static partial class Client110LegionPreBakalModule
         private readonly Dictionary<Guid, CharacterContentState> _partyStates = new();
         private readonly ConcurrentDictionary<Guid, SyncStamp> _channelSyncStamps = new();
 
+        public (ushort Entries, byte RewardMask) ReadPartyProgress(LocalPartyIdentity identity, int channel)
+        {
+            if (!_states.TryGetValue(new(identity.Account, identity.Character), out var state))
+                return default;
+            long week = CurrentWeekKey();
+            lock (state.SyncRoot)
+            {
+                // Reading a roster must not create a run or perform the weekly reset.
+                if (state.WeekKey != week) return default;
+                var (entries, rewards, status) = channel switch
+                {
+                    81 => (state.IspinsWeeklyEntryUsed, state.IspinsPhaseRewardUsed, state.IspinsState),
+                    84 => (state.CloisterWeeklyEntryUsed, state.CloisterPhaseRewardUsed, state.CloisterState),
+                    91 => (state.DuskyWeeklyEntryUsed, state.DuskyPhaseRewardUsed, state.DuskyState),
+                    _ => throw new ArgumentOutOfRangeException(nameof(channel))
+                };
+                if (!StrictGates && status is LegionContentStateIdle or LegionContentStateFinished)
+                    return (entries, 0);
+                byte mask = 0;
+                for (int i = 0; i < (channel == 81 ? 4 : 3); ++i)
+                    if (rewards[i] != 0) mask |= (byte)(1 << i);
+                return (entries, mask);
+            }
+        }
+
         public CharacterContentState GetOrCreateState(string account, ushort characterId)
         {
             var state = _states.GetOrAdd(new CharacterKey(account, characterId), _ => new CharacterContentState(Catalog, StrictGates));

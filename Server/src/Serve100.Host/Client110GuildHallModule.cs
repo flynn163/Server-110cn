@@ -113,7 +113,7 @@ public static class Client110GuildHallModule
             return;
 
         uint guildId = coreGuild?.Id ?? membership.Id;
-        if (guildId == 0)
+        if (guildId == 0 || guildId != membership.Id)
             return;
 
         byte grade = ResolveMemberGrade(coreGuild, actor.Id, membership.Grade);
@@ -355,6 +355,10 @@ public static class Client110GuildHallModule
 
             foreach (var (opcode, body) in outcome.Notices)
                 await context.SendAsync(NoticeFrame(opcode, body, packet.Sequence), token);
+
+            if (outcome.Accepted && outcome.Action==3 &&
+                Client110GuildRules.BenefitSpecs.TryGetValue(req.Arg0,out var benefit) && benefit.IsCommon)
+                await NotifyCommonBenefitsAsync(context,extStore,membership.Id,coreGuild,now,packet.Sequence);
 
             if (!string.IsNullOrWhiteSpace(outcome.NoticeText))
                 await SendAnnouncementAsync(context, packet.Sequence, outcome.NoticeText, token);
@@ -854,6 +858,29 @@ public static class Client110GuildHallModule
         }
 
         return Client110GuildHallPackets.NpcInfoAll(rows);
+    }
+
+    private static async ValueTask NotifyCommonBenefitsAsync(RouteContext source,Client110GuildStateStore store,
+        uint guildId,LocalGuildSnapshot? guild,DateTimeOffset now,ushort sequence)
+    {
+        var targets=Client110GuildManageModule.CollectOnlineGuildPeers(source,guildId,includeSelf:false)
+            .Select(pair=>pair.Peer).Where(peer=>peer.Client110Bridge)
+            .Select(peer=>(Peer:peer,Character:peer.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected))
+            .Where(pair=>pair.Character?.Gameplay.Guild?.Id==guildId).ToArray();
+        if(targets.Length==0)return;
+        // 一次读取已提交的公共福利，每名收件人只带上自己的个人福利。
+        var frames=store.Mutate(guildId,now,rec=>targets.Select(pair=>
+        {
+            var member=Client110GuildStateStore.EnsureMember(rec,pair.Character!.Id,pair.Character.Name,now);
+            return NoticeFrame(Client110GuildHallPackets.NpcBenefitAllNoticeOpcode,BuildBenefitInfoAll(rec,member),sequence);
+        }).ToArray(),guild,persist:false);
+        for(int i=0;i<targets.Length;i++)
+        {
+            var (peer,actor)=targets[i];
+            if(TryCaptureActorWithGuild(peer,out _,out var current,out var membership)
+                && current.Id==actor!.Id && membership.Id==guildId)
+                await LocalSocialDelivery.SendFramesAsync(peer,[frames[i]],CancellationToken.None);
+        }
     }
 
     private static byte[] BuildBenefitInfoAll(Client110GuildRecord rec, Client110GuildMemberExtState member)

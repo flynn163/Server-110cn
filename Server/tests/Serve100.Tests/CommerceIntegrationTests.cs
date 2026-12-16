@@ -39,6 +39,7 @@ internal static partial class CommerceIntegrationTests
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
         yield return("Salvage assistant owner preview guards rollback and single receipt",SalvageAssistant);
+        yield return("Salvage assistant exchange epics and unidentified gear use validated machine and atomic batch",SalvageSpecial);
         yield return("Epic book gift credits account fragments with source rollback replay and cold projection",EpicBookGiftStorage);
         yield return("Shared cube warehouse sale captured slot368 TCP partial batch rollback replay and cold restore",SharedCubeSaleTcp);
         yield return("Golden amplification books MySQL old singleton rows consolidate once and restore native template JSON",GoldenBooksMySql);
@@ -176,7 +177,7 @@ internal static partial class CommerceIntegrationTests
         Check.Equal(LocalCommerceStatus.CashBought,cash.Result);Check.Equal(43L,cash.Assets!.Cera);Check.Equal(460L,cash.Assets.Gold);
         Check.Equal(11L,LocalItemRules.All(cash.Assets).Sum(i=>(long)i.Count));
         var saved=await store.ReadAssetsAsync(Account(owner),default);Check.True(LocalItemRules.SameAssets(cash.Assets,saved));
-        var sold=await Run(owner,new LocalSellCommand(32,1,2,[new(0,3,2)]));Check.Equal(LocalCommerceStatus.Sold,sold.Result);Check.Equal(464L,sold.Assets!.Gold);
+        var sold=await Run(owner,new LocalSellCommand(32,1,2,[new(0,65,2)]));Check.Equal(LocalCommerceStatus.Sold,sold.Result);Check.Equal(464L,sold.Assets!.Gold);
         Check.Equal(9L,LocalItemRules.All(sold.Assets).Sum(i=>(long)i.Count));
         var insufficient=await Run(owner,new LocalNpcBuyCommand(33,10,65535,1,2));Check.Equal(LocalCommerceStatus.Rejected,insufficient.Result);
         Check.Equal(LocalCommerceStatus.Rejected,(await Run(owner,new LocalSellCommand(34,1,2,default))).Result);
@@ -314,6 +315,7 @@ internal static partial class CommerceIntegrationTests
             using var socket=await fixture.Open();await Enter(socket);
             byte[] request=Convert.FromHexString("0A00000008000000020000000100000000");Check.Equal(17,request.Length);await Send(socket,21,request,30);
             var ack=await Expected(socket,1,21,30);Check.Equal(171,ack.Body.Length);Check.Equal((byte)1,ack.Body[0]);Check.Equal(460u,BinaryPrimitives.ReadUInt32LittleEndian(ack.Body.AsSpan(1)));
+            Check.Equal((ushort)65,BinaryPrimitives.ReadUInt16LittleEndian(ack.Body.AsSpan(17)));
             Check.Equal(10u,BinaryPrimitives.ReadUInt32LittleEndian(ack.Body.AsSpan(19)));Check.Equal(5u,BinaryPrimitives.ReadUInt32LittleEndian(ack.Body.AsSpan(23)));
             Check.Equal((byte)0,ack.Body[170]);var extra=await Expected(socket,0,14,30);Check.Equal(3u,BinaryPrimitives.ReadUInt32LittleEndian(extra.Body.AsSpan(9)));
             var bag=await Expected(socket,0,13,30);AssertBag(bag.Body,460,8);long revision=fixture.Account.Selected!.Revision;

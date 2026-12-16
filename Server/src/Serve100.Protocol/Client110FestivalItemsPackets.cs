@@ -457,7 +457,8 @@ public static class Client110FestivalItemsPackets
     }
 
     // 110CN ACK 205 (0x3f898b0, 0x3f89ba5..0x3f89c01):
-    // U8(1) + U8(action) + U16(bookSlot) + U32(bookRemaining) + U32(extraValue) + U16(targetSlot) + U8(amplifyType) + U16(amplifyValue) + [action==2 ? U8(upgradeLevel)] = 17B / 18B.
+    // U8(1) + U8(action) + U16(bookSlot) + U32(bookRemaining) + U32(targetList) + U16(targetSlot) + U8(amplifyType) + U16(amplifyValue) + [action==2 ? U8(upgradeLevel)] = 17B / 18B.
+    // Keep the public parameter name. The client looks up (extraValue, targetSlot) at 0x3f89c51 before presenting the result.
     public static byte[] AmplifyBookAccepted110(
         byte action,
         short bookSlot,

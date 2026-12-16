@@ -9,6 +9,116 @@ namespace Serve100.Tests;
 
 public static partial class Client110LegionPreBakalTests
 {
+    private static async Task LegionPartyPortrait()
+    {
+        foreach (var (channel, town, partyType, selector) in new (int, ushort, byte, byte)[]
+        {
+            (81,146,16,23),
+            (84,160,18,28),
+            (91,178,20,36)
+        })
+        {
+            await using var f = await MultiPlayerLegionFixture.CreateAsync(2, channel, town, 2, new(), []);
+            var session = f.Sessions[1];
+            var assets = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+            var account = session.Snapshot.Get<LocalAccountSnapshot>()!;
+            var c = account.Selected!;
+            c = c with { Gameplay = c.Gameplay with { Progression = c.Gameplay.Progression with { Fatigue = 0, FatigueLimit = 188 } } };
+            var read = f.PartyWorld.ReadLegionProgress!;
+            f.PartyWorld.ReadLegionProgress = (member, actualChannel) =>
+            {
+                Check.Equal(channel,actualChannel);
+                Check.Equal(((ushort)0,(byte)0),read(member,actualChannel));
+                return member.Character == c.Id ? ((ushort)2,(byte)2) : default;
+            };
+            await session.SubmitAsync(new SeedStateCommand(assets, account with { Selected=c, Characters=[c] }));
+            ushort seq = 1;
+            for (int i=0;i<2;i++) await f.SendAsync(i,2,BuildUdpRegister((ushort)(8201+i)),seq++);
+            Check.Equal("LocalPartyCreated",(await f.SendAsync(0,12,BuildC12LegionParty(partyType),seq++)).Outcome);
+            Check.Equal("LocalPartyInvited",(await f.SendAsync(0,10,new PacketWriter().U16(c.Id).U8(0).U32(0).U16(0).U32(0).Bytes(),seq++)).Outcome);
+            Check.Equal("LocalPartyJoined",(await f.SendAsync(1,11,new PacketWriter().U16(f.Characters[0].Id).U8(0).U32(0).Bytes(),seq++)).Outcome);
+            byte[] expected = [selector,2,0,0,0,(byte)(channel==81?4:3), 0,0,156,0,0,0,0,0,0,0,0,0,
+                .. channel==81 ? new byte[2] : Array.Empty<byte>(), 188,0,188,0,2,0,0,0,1,0,0,0,
+                .. channel==81 ? new byte[2] : Array.Empty<byte>()];
+            for(int i=0;i<2;i++)
+            {
+                byte[] body = f.Sent[i].Last(p=>p.Class==0&&p.Opcode==9).Body;
+                Check.True(body.AsSpan().EndsWith(expected), $"Channel {channel}, receiver {i}, N9 tail {Convert.ToHexString(body.AsSpan(^expected.Length))}");
+            }
+        }
+    }
+
+    private static async Task PreBakalGhostDragon(bool ghostReports)
+    {
+        var start = new LocalDungeonRoom(0, 3, 100007870, [], 15);
+        var boss = new LocalDungeonRoom(2, 1, 100007900, [new(109014950, 140, 3)], 15);
+        var next = new LocalDungeonRoom(2, 2, 100007896, [], 15);
+        var definition = new LocalDungeonDefinition(100003219, 1, 0, 6, 6, start)
+        {
+            Rooms = [start, boss, next], ResourceHash = SampleHash, EntryFatigueCost = 0, RoomFatigueCost = 0,
+            DisableDrops = true, DisableExperience = true, DisableClearReward = true, UsesOrdinaryRewards = false,
+            UsesOrdinaryMonsterDrops = false, ExperienceMultiplier = 0
+        };
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var f = await MultiPlayerLegionFixture.CreateAsync(2, 83, 161, 2,
+            new() { [(339, 100003219)] = definition }, [], preBakalStartCountdownMs: 50,
+            onRouteResult: (_, outcome) => { if (outcome == "Client110PreBakalCountdownAutoEntered") entered.TrySetResult(); });
+        ushort seq = 1;
+        for (int i = 0; i < 2; i++) await f.SendAsync(i, 2, BuildUdpRegister((ushort)(8201 + i)), seq++);
+        Check.Equal("LocalPartyCreated", (await f.SendAsync(0, 12, BuildC12LegionParty(17), seq++)).Outcome);
+        Check.Equal("LocalPartyInvited", (await f.SendAsync(0, 10, new PacketWriter().U16(f.Characters[1].Id).U8(0).U32(0).U16(0).U32(0).Bytes(), seq++)).Outcome);
+        Check.Equal("LocalPartyJoined", (await f.SendAsync(1, 11, new PacketWriter().U16(f.Characters[0].Id).U8(0).U32(0).Bytes(), seq++)).Outcome);
+        await f.SendAsync(0, 2064, [], seq++);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        LocalDungeonState Run(int i) => f.Sessions[i].Snapshot.Get<LocalDungeonState>()!;
+        for (int i = 0; i < 2; i++)
+        {
+            await f.SendAsync(i, 37, new byte[8], seq++);
+            await f.Sessions[i].SubmitAsync(new SeedStateCommand(Run(i) with
+            {
+                Room = boss, InitializedRooms = Run(i).InitializedRooms.Add((boss.X, boss.Y))
+            }));
+        }
+        var death = new PacketWriter().U16(300).U16(200).U16(0).Bytes();
+        var coin = new PacketWriter().U16(f.Characters[1].Id).Bytes();
+        Check.Equal("LocalRevivalDead", (await f.SendAsync(1, 40, death, seq++)).Outcome);
+        var dead = Run(1);
+        await f.Sessions[1].SubmitAsync(new SeedStateCommand(dead with
+        {
+            Death = dead.Death! with { Started = System.Diagnostics.Stopwatch.GetTimestamp() - 19 * System.Diagnostics.Stopwatch.Frequency }
+        }));
+        f.ClearAll();
+        if (!ghostReports)
+        {
+            Check.Equal("LocalRevivalRevived", (await f.SendAsync(1, 41, coin, seq++)).Outcome);
+            Check.True(f.Sent[0].Any(p => p.Opcode == 2290 && p.Body[0xf2] == 1));
+            await f.SendAsync(1, 41, coin, seq++);
+            Check.Equal(4, (int)f.Store.AssetsFor(f.Characters[1].Id).Coin);
+            Check.Equal("LocalRevivalDead", (await f.SendAsync(1, 40, death, seq++)).Outcome);
+            f.ClearAll();
+        }
+        ushort actor = LocalDungeonNavigation.SceneActorBase(Run(0));
+        var body = new byte[Client110DungeonPackets.MonsterKillBaseBytes];
+        BinaryPrimitives.WriteUInt32LittleEndian(body, actor);
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), f.Characters[0].Id);
+        var result = await f.SendAsync(ghostReports ? 1 : 0, 39, body, seq++);
+        Check.True(result.Outcome == "LocalDungeonCombatAccepted", result.Outcome + " " + result.Detail);
+        for (int i = 0; i < 2; i++)
+        {
+            Check.True(Run(i).ClearedRooms.Contains((1, 0)), $"Dragon kill must clear the whole zone for both members, actor={actor}, live={Run(0).DeadActors.Contains(actor)}, ghost={Run(1).DeadActors.Contains(actor)}");
+            Check.True(Run(i).Death is null && !Run(i).DungeonCleared, "Only the first dragon died");
+            Check.True(f.Sent[i].Any(p => p.Opcode == 38 && BinaryPrimitives.ReadUInt16LittleEndian(p.Body) == actor));
+        }
+        Check.True(f.Sent[1].Any(p => p.Opcode == 32 && p.Body[2] == 1));
+        Check.Equal(ghostReports ? 5 : 4, (int)f.Store.AssetsFor(f.Characters[1].Id).Coin);
+        f.ClearAll();
+        Check.Equal("LocalDungeonCombatReplay", (await f.SendAsync(1, 39, body, seq++)).Outcome);
+        Check.True(f.Sent[1].All(p => p.Opcode != 32));
+        var move = new byte[118]; move[0] = 2; move[1] = 2;
+        await f.SendAsync(0, 45, move, seq++);
+        for (int i = 0; i < 2; i++) Check.Equal((byte)2, Run(i).Room!.Y);
+    }
+
     private static async Task PreBakalTwoPlayerFirstCombatRoom()
     {
         foreach(int killer in new[]{0,1})

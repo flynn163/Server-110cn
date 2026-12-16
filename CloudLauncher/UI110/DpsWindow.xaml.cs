@@ -88,22 +88,38 @@ public partial class DpsWindow : Window
         try
         {
             using var client = new Cloud110Client(settings.ServerUrl, settings.CertificateSha256);
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            using var live = await Task.Run(() => LiveDamage.Open(game), stop);
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+            DpsView? basis = null;
+            Guid previousRun = default;
+            long nextFetch = 0, start = 0;
             while (await timer.WaitForNextTickAsync(stop) && !game.HasExited)
             {
-                if (!InFront(game.Id)) { HideMeter(); continue; }
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
-                timeout.CancelAfter(TimeSpan.FromSeconds(3));
-                DpsView? view;
-                try { view = await client.ReadDpsAsync(ticket, timeout.Token); }
-                catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.Unauthorized) { break; }
-                catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException)
+                if (!InFront(game.Id)) { HideMeter(); nextFetch = 0; continue; }
+                long now = Environment.TickCount64;
+                if (now >= nextFetch)
                 {
-                    if (!stop.IsCancellationRequested) HideMeter();
-                    continue;
+                    nextFetch = now + 1000;
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(3));
+                    try { basis = await client.ReadDpsAsync(ticket, timeout.Token); }
+                    catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.Unauthorized) { break; }
+                    catch (Exception e) when (e is HttpRequestException or OperationCanceledException or JsonException)
+                    {
+                        basis = null;
+                    }
+                    if (basis is not null && previousRun != basis.RunId)
+                    {
+                        previousRun = basis.RunId;
+                        start = now - basis.ElapsedMs;
+                    }
                 }
                 if (stop.IsCancellationRequested || game.HasExited) break;
-                if (!InFront(game.Id) || view is not { Rows.Length: > 0 and <= 16 }) { HideMeter(); continue; }
+                if (basis is not { Rows.Length: <= 16 }) { HideMeter(); continue; }
+                var sample = live is null || basis.Cleared ? null : await Task.Run(() => live.Sample(basis), stop);
+                if (stop.IsCancellationRequested || game.HasExited) break;
+                var view = LiveDamage.Combine(basis, sample, Math.Max(250, Environment.TickCount64 - start));
+                if (!InFront(game.Id) || view.Rows.Length is 0 or > 16) { HideMeter(); continue; }
                 Present(view);
                 if (!IsVisible) Show();
                 Align();
@@ -121,11 +137,11 @@ public partial class DpsWindow : Window
 
     private void Present(DpsView view)
     {
-        if (last?.ElapsedMs == view.ElapsedMs && last.Cleared == view.Cleared && last.Rows.SequenceEqual(view.Rows)) return;
+        if (last?.ElapsedMs == view.ElapsedMs && last.Cleared == view.Cleared && last.Live == view.Live && last.Rows.SequenceEqual(view.Rows)) return;
         last = view;
         long seconds = Math.Max(0, view.ElapsedMs) / 1000;
         Elapsed.Text = $"{seconds / 60:00}:{seconds % 60:00}";
-        Status.Text = view.Cleared ? "已通关" : "按击杀更新";
+        Status.Text = view.Cleared ? "已通关" : view.Live ? "实时统计" : "按击杀更新";
         Ranking.ItemsSource = view.Rows.Select(DamageLine.From).ToArray();
     }
 
@@ -195,6 +211,7 @@ public partial class DpsWindow : Window
 
     internal static void VerifyPanel()
     {
+        LiveDamage.Verify();
         var legacy = JsonSerializer.Deserialize<DpsRow>("""{"Name":"测试","Damage":9000000000,"Percent":75,"Dps":4500000000}""")!;
         var panel = new DpsWindow();
         try

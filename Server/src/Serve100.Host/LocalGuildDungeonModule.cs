@@ -161,6 +161,17 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                 var pendingBeforeCard=packet.Opcode==71?context.Session.Snapshot.Get<LocalDungeonSettlementState>():null;
                 var command=Read(packet,LocalOperationHopeAdmission.CardMember(liveRun),context.Client110Bridge,pendingBeforeCard,liveRun,
                     packet.Opcode==72?context.Session.Snapshot.Get<LocalWeiyangCompassPreview>():null);
+                // 普通逆鳞的另一端可能在击杀方 C39、C117 之前就发出 C46。C46 无 ACK，
+                // 这份先到的评分不能决定通关。等击杀方确认后按原流程处理正式评分。
+                if(context.Client110Bridge&&ordinary&&command is LocalDungeonPlayResultCommand score
+                    &&liveRun is {Phase:LocalDungeonPhase.Ready,Definition:{Id:>=100003295 and <=100003297} storm,Room:{} bossRoom}
+                    &&bossRoom.X==storm.BossX&&bossRoom.Y==storm.BossY
+                    &&cohort.Run.RunId==liveRun.RunId&&cohort.Roster.Members.Length>=2
+                    &&score.CompleteBody.Length>=4&&score.CompleteBody[3]==cohort.Roster.Members.Length
+                    &&score.CompleteBody.Length-7*score.CompleteBody[3] is 42 or 46
+                    &&context.Session.Snapshot.Get<LocalAssetsSnapshot>() is {} currentAssets
+                    &&!currentAssets.Receipts.ContainsKey(LocalDungeonSettlementRules.EntryKey(liveRun)))
+                    return new("LocalOrdinaryPartyEarlyScore","Storm Wrath score arrived before the shared boss confirmation");
                 var pickupBefore=command is LocalDungeonPickupCommand?context.Session.Snapshot.Get<LocalAssetsSnapshot>():null;
                 // Capture each recipient before the shared command publishes its
                 // return. The sender's inventory is never a peer's baseline.

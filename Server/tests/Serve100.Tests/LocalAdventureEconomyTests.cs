@@ -18,7 +18,29 @@ internal static class LocalAdventureEconomyTests
         yield return ("Adventure real PVF shop costs, account EXP and capsule remainder match 100CN",Resources);
         yield return ("Adventure 110CN shop stores a proficiency capsule with the cap-level sentinel",ProficiencyCapsule);
         yield return ("Adventure four-stat rows preserve separate attributes and reject ambiguous levels",FourStatRows);
+        yield return ("Adventure shop prioritizes bag and revalidates the same purchased slots",PurchaseSlots);
         yield return ("Adventure shop rolls back then atomically spends monthly points and restores inventory after login",Purchase);
+    }
+    private static Task PurchaseSlots()
+    {
+        const uint item=CashCouponPurchaseTests.Reward;
+        var buyer=CashOwlPurchaseTests.Character;
+        var account=new LocalAccountSnapshot("local",Guid.NewGuid(),1,LocalEntryPhase.TownReady,[buyer],buyer)
+        {
+            Adventure=new() {Points0=5},
+            AdventureEconomy=new(40,ImmutableDictionary<int,ulong>.Empty,1,1,1,1,1,100,1,1,
+                ImmutableDictionary<byte,LocalAdventureShop>.Empty.Add(0,new(99999,false)),
+                ImmutableDictionary<(byte,uint),LocalAdventureOffer>.Empty.Add((0,item),new(0,item,1,2,4)))
+        };
+        var before=new LocalAssetsSnapshot(account.OwnerGuid,1,buyer.Id,0,[]);
+        var rules=new LocalAdventurePurchaseRules(new CashCouponPurchaseTests.CouponItems(),
+            new LocalGameplayRulesTests.ProgressionCatalog(),new LocalGameplayRulesTests.SkillsCatalog());
+        var plan=rules.Plan(account,before,new(false,0,item,2,17,17,true),NpcPurchaseTests.Now,out var error)!;
+        Check.Equal((ushort)0,error);
+        Check.Equal(1u,plan.State.Points0);
+        Check.True(plan.Assets.Items.Select(row=>row.Slot).Order().SequenceEqual(new ushort[]{65,66}));
+        rules.Validate(account,before,plan);
+        return Task.CompletedTask;
     }
 
     private static Task Resources()

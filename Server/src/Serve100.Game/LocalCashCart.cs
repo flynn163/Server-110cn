@@ -215,7 +215,7 @@ public static class LocalCashCartRules
             refreshPets=true;
         }
         nextCharacter=nextCharacter with {Gameplay=nextCharacter.Gameplay with {CharacterCashPurchases=characterPurchases}};
-        var next=LocalAssetMutations.PlanChange(account,before,couponDebits,cashGrants.ToImmutable(),new(Gold:-goldDebit,Coin:coinCredit,Cera:-cashDebit),nextCharacter:nextCharacter)
+        var next=LocalAssetMutations.PlanPurchase(account,before,couponDebits,cashGrants.ToImmutable(),new(Gold:-goldDebit,Coin:coinCredit,Cera:-cashDebit),nextCharacter:nextCharacter)
             with {CashPurchases=purchases,Premium=premiumState,Mileage=LocalMileageRules.Spend(mileage,checked((uint)mileageDebit))};
         LocalContractGrantProof? contractGrant=null;
         if(!cashOffers.Any(offer=>offer.NativeFreePointOnly))

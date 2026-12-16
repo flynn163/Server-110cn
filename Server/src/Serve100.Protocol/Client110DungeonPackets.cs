@@ -36,7 +36,8 @@ public static class Client110DungeonPackets
     public const int RoomExtensionBytes = 18;               // Native 0x12 room extension in N29 (+13..+30) and C45 (+100..+117)
     public const int RoomCachedBytes = 34;                  // Native N29 (0x3fbf740) CreateRoom == 0
     public const int RoomCreateBaseBytes = 41;              // Native N29 (0x3fbf740) CreateRoom == 1 with 0 spawns
-    public const int RoomSpawnEntryBytes = 22;              // Native N29 spawn row (explicit U8(0xFF) at +16)
+    public const int RoomSpawnEntryBytes = 22;              // Native N29 spawn row (+16 special object index, -1 if absent)
+    public const ushort VillageElevatorNoticeOpcode = 254;
     public const int GroundPickupRequestBytes = 20;         // Native C43 (0x4695c57)
     public const int ReviveRequestBytes = 2;                // Native C41 (U16 targetActor)
     public const int BossConfirmationRequestBytes = 39;     // Native C117 (.tvm0 0x0d429a34..0x0d429d02)
@@ -318,6 +319,8 @@ public static class Client110DungeonPackets
                     ? index >= 64 || monster.Code == 0 || monster.Level == 0 || monster.Type is not (0 or 3)
                     : monster.Type > 3)
                 || monster.NativeSpawnIndex is { } source && (source < 10000 || source >= 20000 || monster.Code == 0 || monster.Level == 0)
+                || monster.SpecialPassiveObjectIndex is { } slot && (slot > 127 || monster.HellPhase != 0
+                    || monster.NativeSpawnIndex is not null || monster.AiScriptIndex is not null || monster.Code == 0 || monster.Level == 0)
                 || monster.AiScriptIndex is not null && monster.NativeSpawnIndex is not null)
             {
                 throw new ProtocolException("Dungeon actor lacks a supported native category or AIC script index");
@@ -365,8 +368,9 @@ public static class Client110DungeonPackets
             byte category = m.HellPhase != 0
                 ? (byte)0
                 : m.AiScriptIndex is null ? m.Type : m.Type == 3 ? (byte)8 : (byte)5;
-            byte hellFlag = m.HellPhase != 0 ? (byte)1 : (byte)0;
-            uint team = m.HellPhase != 0 || m.NativeSpawnIndex is not null ? 100U : 0U;
+            // 0x46c2ac7..0x46c2b4f binds a deferred monster to its map object by signed index.
+            bool deferred = m.HellPhase != 0 || m.SpecialPassiveObjectIndex is not null;
+            uint team = deferred || m.NativeSpawnIndex is not null ? 100U : 0U;
 
             writer
                 .U16(m.HellPhase)                              // +0..+1
@@ -376,8 +380,8 @@ public static class Client110DungeonPackets
                 .U8(m.Level)                                   // +12
                 .U8(category)                                  // +13
                 .U8(0)                                         // +14 reserved
-                .U8(hellFlag)                                  // +15
-                .U8(0xFF)                                      // +16 explicit absent sentinel required by native 110CN
+                .U8(deferred ? (byte)1 : (byte)0)              // +15
+                .U8(m.SpecialPassiveObjectIndex ?? 0xFF)       // +16
                 .U32(team)                                     // +17..+20
                 .U8(0);                                        // +21 tail
         }
@@ -416,6 +420,13 @@ public static class Client110DungeonPackets
     // -------------------------------------------------------------------------
     // Room Movement, Combat, Player Death, Revival and Settlement C2S / ACK / NOTI
     // -------------------------------------------------------------------------
+
+    // 0x3fb6f70 reads effect stage, then the landing branch on controller 1113.
+    public static byte[] VillageElevatorN254(byte landing) => landing is 1 or 2
+        ? [0, landing] : throw new ProtocolException("Invalid village elevator landing");
+
+    // Stage 3 starts the alarm, then the native countdown three seconds later.
+    public static byte[] VillageElevatorWarningN254() => [3, 0];
 
     // Native C45 (0x39f1935..0x39f1dda): fixed 118 bytes (100B stats + 18B RoomExtension at +100..+117).
     public static Client110MoveRoomRequest ReadMoveRoom(ReadOnlySpan<byte> body)
@@ -631,7 +642,12 @@ public static class Client110DungeonPackets
         if (remaining > 32)
             throw new ProtocolException("Special reward message exceeds its supported count");
 
-        byte[] text = NoticeTextEncoding.GetBytes(name + "地下城奖励还剩" + remaining.ToString(CultureInfo.InvariantCulture) + "次。");
+        return SystemMessageN12(name + "地下城奖励还剩" + remaining.ToString(CultureInfo.InvariantCulture) + "次。");
+    }
+
+    public static byte[] SystemMessageN12(string message)
+    {
+        byte[] text = NoticeTextEncoding.GetBytes(message);
         return new PacketWriter(4 + 4 + text.Length + 8)
             .U8(0).U16(0).U8(0)
             .Block(text)

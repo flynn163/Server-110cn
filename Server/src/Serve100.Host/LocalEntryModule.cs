@@ -169,7 +169,18 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
         else if(!state.GameOptions.IsDefaultOrEmpty)
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalGameOptionPackets.NotificationOpcode,sequence,
                 LocalGameOptionPackets.Restore(state.GameOptions.AsSpan(),state.QuickChat.First.AsSpan(),state.QuickChat.Second.AsSpan())),token);
-        if(!state.Hotkeys.IsDefaultOrEmpty)
+        if(context.Client110Bridge)
+        {
+            var binding=state.Selected is {} selected ? state.KeyProfiles110.Characters.GetValueOrDefault(selected.Id) : null;
+            var keys=state.Hotkeys.IsDefaultOrEmpty && binding!=null ? binding.Keys : state.Hotkeys;
+            if(!keys.IsDefaultOrEmpty)
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110PreferencePackets.HotkeyNoticeOpcode,sequence,
+                    Client110PreferencePackets.RestoreHotkeys(binding?.Layout??state.KeyProfiles110.Layout,keys.AsSpan())),token);
+            if(state.Selected!=null && (binding!=null || !state.KeyProfiles110.Characters.IsEmpty))
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110PreferencePackets.CharacterHotkeyNoticeOpcode,sequence,
+                    Client110PreferencePackets.RestoreCharacterHotkeys(binding==null ? [] : binding.Keys.AsSpan())),token);
+        }
+        else if(!state.Hotkeys.IsDefaultOrEmpty)
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalHotkeyPackets.NotificationOpcode,sequence,
                 LocalHotkeyPackets.Restore(state.Hotkeys.AsSpan())),token);
     }
@@ -398,9 +409,13 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                 case 120: LocalEntryPackets.ReadEmptyRequest(packet.Body);command=new LocalTownSyncCommand();break;
                 case 63: LocalEntryPackets.ReadEmptyRequest(packet.Body);command=new LocalAccountInfoCommand();break;
                 case LocalHotkeyPackets.SaveOpcode:
-                    command=new LocalSaveHotkeysCommand(context.Client110Bridge
-                        ? [..Client110PreferencePackets.ReadHotkeySave(packet.Body).Data]
-                        : LocalHotkeyPackets.ReadSave(packet.Body));break;
+                    if(context.Client110Bridge)
+                    {
+                        var keys110=Client110PreferencePackets.ReadHotkeySave(packet.Body);
+                        command=new LocalSaveHotkeysCommand([..keys110.Data]){PerCharacter=keys110.PerCharacter,Layout110=keys110.Layout};
+                    }
+                    else command=new LocalSaveHotkeysCommand(LocalHotkeyPackets.ReadSave(packet.Body));
+                    break;
                 case LocalGameOptionPackets.SaveOpcode:
                     if(context.Client110Bridge)
                     {

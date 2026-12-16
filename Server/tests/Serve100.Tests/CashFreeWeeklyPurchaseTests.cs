@@ -132,7 +132,7 @@ internal static partial class CommerceIntegrationTests
             catalog.Forged=null;
             var account=Account(owner);var current=await store.ReadAssetsAsync(account,default);
             var proof=new LocalCashFreePurchaseProof([new(sku,0,255,255)],now);
-            var planned=LocalAssetMutations.PlanChange(account,current,[],[LocalGiftBoxRules.Grant(items.Get(CashFreeWeeklyPurchaseTests.Source)!,1,now)],new())
+            var planned=LocalAssetMutations.PlanChange(account,current,[],[LocalGiftBoxRules.Grant(items.Get(CashFreeWeeklyPurchaseTests.Source)!,1,now)],new(),preferQuickSlots:false)
                 with {CashPurchases=current.CashPurchases.SetItem(restriction,new(initial,1))};
             // No payment exception exists on the general gameplay write path.
             bool rejectedUnproved=false;
@@ -140,6 +140,7 @@ internal static partial class CommerceIntegrationTests
             catch(InvalidDataException){rejectedUnproved=true;}
             Check.True(rejectedUnproved);Check.Equal(original,MonthlyCashFacts(path));
             foreach(var forgedPlan in new[]{planned with {Gold=1},planned with {Cera=1},planned with {Items=[]},
+                planned with {Items=[planned.Items.Single() with {Slot=3}]},
                 planned with {CashPurchases=planned.CashPurchases.SetItem(restriction,new(initial,2))}})
             {
                 bool rejectedProof=false;

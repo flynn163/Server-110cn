@@ -497,6 +497,7 @@ public static partial class Client110AdvancedDungeonModule
         lock (gbState.SyncRoot)
         {
             // DNF.exe 0xa93790 / 0xa94e36 实证：state=5 + subState=1 在等候区保活 0x22e 最终结算奖励窗口，绝不提前发 state=7 秒关弹窗
+            gbState.Active = ActiveKind.None;
             gbState.GaeBolgState = 5;
             gbState.GaeBolgSubState = 1;
             cachedN2362 = gbState.LastGaeBolgRewardNotice;
@@ -613,6 +614,7 @@ public static partial class Client110AdvancedDungeonModule
                 byte[]? rewardN2362;
                 lock (gbState.SyncRoot)
                 {
+                    gbState.Active = ActiveKind.None;
                     gbState.GaeBolgState = 5;
                     gbState.GaeBolgSubState = 1;
                     gbState.GaeBolgTownRewardPushedChars.Clear();

@@ -39,7 +39,7 @@ internal static partial class CommerceIntegrationTests
         {
             await Enter(owner);var bought=await Run(owner,new LocalCashBuyCommand(800,saint?106034u:106036u));
             var before=bought.Assets!;var source=before.Items.Single();
-            var fill=before with {Items=before.Items.AddRange(Enumerable.Range(4,5).Concat(Enumerable.Range(65,32)).Select(slot=>new LocalItemAsset(Guid.NewGuid(),new Items().Get(10)!,5,0,(ushort)slot,new(0,0),new byte[119].ToImmutableArray(),[])))};
+            var fill=before with {Items=before.Items.AddRange(LocalItemQuickSlots.AcquisitionSlots(source.Template,before).Where(slot=>slot!=source.Slot).Select(slot=>new LocalItemAsset(Guid.NewGuid(),new Items().Get(10)!,5,0,(ushort)slot,new(0,0),new byte[119].ToImmutableArray(),[])))};
             Check.Throws<InvalidDataException>(()=>LocalCashPackageRules.Open(Account(owner),fill,source.Slot,catalog.ResolvePackage(source.Template.TemplateId),DateTimeOffset.UtcNow));
             Check.Throws<InvalidDataException>(()=>LocalCashPackageRules.Open(Account(owner),before with {Items=[source with {Attributes=source.Attributes with {Locked=true}}]},source.Slot,catalog.ResolvePackage(source.Template.TemplateId),DateTimeOffset.UtcNow));
             Check.Throws<InvalidDataException>(()=>LocalCashPackageRules.Open(Account(owner),before,source.Slot,catalog.ResolvePackage(source.Template.TemplateId),DateTimeOffset.FromUnixTimeSeconds(1918159200)));
@@ -78,7 +78,7 @@ internal static partial class CommerceIntegrationTests
         await using var reopened=new GameSession(8,new LocalCommerceExecutor(store,catalog,new Items(),new LocalEntryExecutor(store,new Characters())));
         await Enter(reopened);var restored=await store.ReadAssetsAsync(Account(reopened),default);
         foreach(var row in committed.Items)Check.True(LocalItemRules.Same(row,restored.Items.Single(r=>r.InstanceId==row.InstanceId)));
-        Check.Equal(LocalCommerceStatus.Rejected,(await Run(reopened,new LocalCashPackageOpenCommand(801,3))).Result);
+        Check.Equal(LocalCommerceStatus.Rejected,(await Run(reopened,new LocalCashPackageOpenCommand(801,65))).Result);
     }
     private static async Task PackageUseTcp(bool saint=false)
     {
@@ -90,15 +90,15 @@ internal static partial class CommerceIntegrationTests
             await Enter(socket);await Send(socket,64,CommerceTests.CashCartBody(saint?106034u:106036u),810);
             await Expected(socket,1,64,810);await Expected(socket,0,53,810);AssertMileageSnapshot((await Expected(socket,0,413,810)).Body);await Expected(socket,0,13,810);
             if(!saint)await Expected(socket,0,851,810);
-            await Send(socket,510,Convert.FromHexString("030000"),811);
-            Check.Bytes(Convert.FromHexString("010300"),(await Expected(socket,1,510,811)).Body);
+            await Send(socket,510,Convert.FromHexString("410000"),811);
+            Check.Bytes(Convert.FromHexString("014100"),(await Expected(socket,1,510,811)).Body);
             byte[] bag=(await Expected(socket,0,13,811)).Body;Check.Equal(saint?(ushort)12:(ushort)5,BinaryPrimitives.ReadUInt16LittleEndian(bag.AsSpan(3)));
             Check.Equal(saint?490709620u:490709750u,BinaryPrimitives.ReadUInt32LittleEndian(bag.AsSpan(5+2*153+2)));
             await CashCartBarrier(socket,812);
         }
         using var reconnected=await fixture.Open();await Enter(reconnected,cashLimits:!saint);
         var saved=await fixture.Store.ReadAssetsAsync(fixture.Account,default);Check.Equal(saint?10:3,saved.Items.Length);
-        await Send(reconnected,510,Convert.FromHexString("030000"),813);
+        await Send(reconnected,510,Convert.FromHexString("410000"),813);
         await GiftRefused(reconnected,510,813);await CashCartBarrier(reconnected,814);
     }
     private static async Task DisguisePurchase()

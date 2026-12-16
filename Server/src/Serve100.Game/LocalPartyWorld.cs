@@ -5,6 +5,8 @@ namespace Serve100.Game;
 /// <summary>One in-memory party owner; player accounts and characters remain in their original sessions.</summary>
 public sealed partial class LocalPartyWorld : IAsyncDisposable
 {
+    // The legion runtime owns the counters. Party projection only borrows a read-only view.
+    public Func<LocalPartyIdentity, int, (ushort Entries, byte RewardMask)>? ReadLegionProgress { get; set; }
     private readonly GameSession _owner;
     // Shared dungeon admission reserves this exact existing topology owner.
     internal GameSession Owner=>_owner;

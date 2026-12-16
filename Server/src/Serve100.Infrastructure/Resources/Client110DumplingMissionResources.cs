@@ -13,6 +13,7 @@ public static class Client110DumplingMissionResources
     {
         if(!resources.BudgetPolicy.IsClient110)throw new InvalidDataException("Restaurant missions require the 110 resource profile");
         string text=resources.ReadText(Path,1048576);
+        ValidateFeverRules(text);
         var rows=Parse(text);
         if(!rows.SequenceEqual(Client110DumplingHouseMissions.Original))
             throw new InvalidDataException("Restaurant mission table differs from the reviewed 27 original missions");
@@ -25,6 +26,21 @@ public static class Client110DumplingMissionResources
         }
         return new(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text))),rows,rewards.ToImmutable());
     }
+    public static void ValidateFeverRules(string text)
+    {
+        Require("visible fever time count", Client110DumplingHousePlay.VisibleFeverCount);
+        Require("visible fever time prob", Client110DumplingHousePlay.VisibleFeverProbability);
+        Require("total prob", Client110DumplingHousePlay.TotalProbability);
+
+        void Require(string key, int expected)
+        {
+            var rows = Regex.Matches(text, @"(?im)^\[" + Regex.Escape(key) + @"\]\s*(\d+)\s*(?=\[|$)",
+                RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            if (rows.Count != 1 || !int.TryParse(rows[0].Groups[1].Value, out int value) || value != expected)
+                throw new InvalidDataException("Unexpected restaurant setting: " + key);
+        }
+    }
+
     public static ImmutableArray<Client110DumplingMission> Parse(string text)
     {
         var matches=Regex.Matches(text,@"(?ims)^\[mission\]\s*(.*?)^\[/mission\]",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(2));

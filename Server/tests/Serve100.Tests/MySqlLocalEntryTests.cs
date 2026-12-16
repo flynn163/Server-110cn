@@ -215,12 +215,21 @@ internal static partial class MySqlLocalEntryTests
         var beforeMove = town.Selected ?? throw new InvalidDataException("Selected character is absent.");
         var moved = beforeMove with { X = 712, Y = 281, Revision = beforeMove.Revision + 1 };
         var keys = ImmutableArray.Create<byte>(1, 0, 255);
-        var saved = Commit(await store.PrepareSaveAsync(town, town with { Selected = moved, Hotkeys = keys }, false, default));
+        var personal=Client110KeyProfiles.Apply(town with { Selected=moved,Hotkeys=keys },
+            new LocalSaveHotkeysCommand([27,9,255]){Layout110=1,PerCharacter=true});
+        var saved = Commit(await store.PrepareSaveAsync(town, personal, false, default));
+        var updated=Client110KeyProfiles.Apply(saved,new LocalSaveHotkeysCommand([27,10]){Layout110=1});
+        Check.True(updated.KeyProfiles110.Characters.IsEmpty && updated.KeyProfiles110.Layout==1);
+        using(var rollback=await store.PrepareSaveAsync(saved,updated,false,default))
+            Check.True(rollback.Proposed.KeyProfiles110.Characters.IsEmpty);
         var cold = await store.ReadLocalEntryAsync(owner, list.Epoch, default);
         Check.Equal((ushort)712, cold.Selected!.X);
         Check.Equal((ushort)0, cold.Selected.Gameplay.SpecialAssets.AvatarExpansion);
         Check.Equal(saved.Selected!.Revision, cold.Selected.Revision);
         Check.True(keys.AsSpan().SequenceEqual(cold.Hotkeys.AsSpan()));
+        Check.True(cold.KeyProfiles110.Same(personal.KeyProfiles110));
+        Check.Bytes([27,9,255],cold.KeyProfiles110.Characters[moved.Id].Keys.ToArray());
+        Check.True(!cold.KeyProfiles110.Characters.ContainsKey(list.Characters[1].Id));
 
         var replacement = Commit(await store.PrepareLoginAsync(Guid.NewGuid(), default));
         Check.Equal(cold.Epoch + 1, replacement.Epoch);

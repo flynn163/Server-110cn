@@ -37,7 +37,7 @@ public static class LocalCashFreePurchaseRules
             if(window.Future||bought>offer.AccountLimit)throw new InvalidDataException("Free checkout exceeds its account period limit");
             purchases=purchases.SetItem(offer.AccountRestriction,new(window.Start,bought));
         }
-        var expected=LocalAssetMutations.PlanChange(account,before,[],grants.ToImmutable(),new(Gold:-gold)) with {CashPurchases=purchases};
+        var expected=LocalAssetMutations.PlanPurchase(account,before,[],grants.ToImmutable(),new(Gold:-gold)) with {CashPurchases=purchases};
         if(!free||LocalItemRules.SameCashPurchases(before,next)||!LocalItemRules.SameAssets(expected,next))
             throw new InvalidDataException("Free checkout must save exactly its grants wallet and account counters together");
     }

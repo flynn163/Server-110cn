@@ -18,7 +18,7 @@ internal sealed record MySqlStorageState(Guid DatabaseId, string Modules, MySqlS
 
 internal static partial class MySqlSchemaMigrations
 {
-    internal const int FormatVersion = 15;
+    internal const int FormatVersion = 16;
     private static readonly string[] ModuleOrder = ["foundation", "counter", "adjustment", "local-entry", CloudAccountSchema.Module];
     internal static readonly MySqlTableDefinition StateTable = new("s9a1_storage_state", """
         CREATE TABLE `s9a1_storage_state` (
@@ -126,7 +126,7 @@ internal static partial class MySqlSchemaMigrations
             present = await MySqlSchemaValidator.ReadTablesAsync(db, token);
             var preRaidDefinitions=definitions.Where(table=>table!=MySqlSchemaDefinition.RentalBalance
                 &&table!=MySqlSchemaDefinition.ReceiptArchive&&table!=MySqlSchemaDefinition.QuickChat&&table!=MySqlSchemaDefinition.AssetIdentityLookup&&table!=MySqlSchemaDefinition.MailboxRows
-                &&table!=MySqlSchemaDefinition.InventoryAudit&&table!=MySqlSchemaDefinition.Client110Options&&table!=MySqlSchemaDefinition.RaidCharacterIdentities&&!MySqlSchemaDefinition.AuctionIndexTables.Contains(table)&&!MySqlSchemaDefinition.Format5Tables.Contains(table)&&!MySqlSchemaDefinition.RaidTables.Any(raid=>raid.Name==table.Name)).ToArray();
+                &&table!=MySqlSchemaDefinition.InventoryAudit&&table!=MySqlSchemaDefinition.Client110Options&&table!=MySqlSchemaDefinition.Client110Keys&&table!=MySqlSchemaDefinition.RaidCharacterIdentities&&!MySqlSchemaDefinition.AuctionIndexTables.Contains(table)&&!MySqlSchemaDefinition.Format5Tables.Contains(table)&&!MySqlSchemaDefinition.RaidTables.Any(raid=>raid.Name==table.Name)).ToArray();
             await UpgradeReceiptDigestsAsync(db, present, preRaidDefinitions, state.Phase == MySqlStoragePhase.Preparing, token);
             await UpgradeReceiptGenerationsAsync(db, present, preRaidDefinitions, state.Phase == MySqlStoragePhase.Preparing, token);
             present = await MySqlSchemaValidator.ReadTablesAsync(db, token);
@@ -145,7 +145,7 @@ internal static partial class MySqlSchemaMigrations
             present = await MySqlSchemaValidator.ReadTablesAsync(db, token);
             var earlierDefinitions = present.ContainsKey(MySqlSchemaDefinition.RaidCharacterIdentities.Name)
                 ? definitions : MySqlSchemaDefinition.BeforeRaidCharacterIdentities(definitions);
-            var beforeClient110Options=earlierDefinitions.Where(table=>table!=MySqlSchemaDefinition.Client110Options).ToArray();
+            var beforeClient110Options=earlierDefinitions.Where(table=>table!=MySqlSchemaDefinition.Client110Options&&table!=MySqlSchemaDefinition.Client110Keys).ToArray();
             var beforeAudit=beforeClient110Options.Where(table=>table!=MySqlSchemaDefinition.InventoryAudit).ToArray();
             var beforeAuction=beforeAudit.Except(MySqlSchemaDefinition.AuctionIndexTables).ToArray();
             var identityDefinitions=beforeAuction.Where(t=>t!=MySqlSchemaDefinition.MailboxRows).ToArray();
@@ -165,6 +165,18 @@ internal static partial class MySqlSchemaMigrations
             await UpgradeClient110OptionsAsync(db,present,beforeClient110Options,state.Phase,activeCloudOnly,token);
             await UpgradeRaidCharacterIdentitiesAsync(db, present, marked, state.Phase == MySqlStoragePhase.Preparing, token);
             present = await MySqlSchemaValidator.ReadTablesAsync(db, token);
+            var keys=MySqlSchemaDefinition.Client110Keys;
+            if(state.Phase!=MySqlStoragePhase.Preparing && marked<16)
+            {
+                foreach(var definition in definitions.Where(d=>d!=keys))
+                    await MySqlSchemaValidator.ValidateTableAsync(db,definition,token);
+                if(!present.ContainsKey(keys.Name))
+                    await ExecuteAsync(db,keys.CreateSql,token);
+                await MySqlSchemaValidator.ValidateTableAsync(db,keys,token);
+                using var rows=new MySqlCommand("SELECT EXISTS(SELECT 1 FROM local_account_client110_keys)",db);
+                if(Convert.ToInt32(await rows.ExecuteScalarAsync(token))!=0)
+                    throw new InvalidDataException("The unfinished character hotkey migration contains data");
+            }
         }
 
         foreach (var table in definitions)
@@ -200,6 +212,7 @@ internal static partial class MySqlSchemaMigrations
             await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=13 WHERE singleton=1 AND format_version=12",token);
             await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=14 WHERE singleton=1 AND format_version=13",token);
             await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=15 WHERE singleton=1 AND format_version=14",token);
+            await ExecuteAsync(db,"UPDATE s9a1_storage_state SET format_version=16 WHERE singleton=1 AND format_version=15",token);
         }
         if (state.Phase != MySqlStoragePhase.Preparing)
             return state;

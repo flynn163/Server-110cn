@@ -269,6 +269,13 @@ public static partial class Client110MallGiftModule
                 CargoPacket110(assets, 2), token);
         }
 
+        // Account materials share list 44 with Fate and Arad items. Replays also need the full committed stack.
+        if (!outcome.Grants.IsDefaultOrEmpty && outcome.Grants.Any(g => g.Location == LocalAccountMaterialInventory.Location))
+        {
+            await SendNoticeAsync(context, Client110EntryPackets.CargoNoticeOpcode, seq,
+                LocalFateModule.CollectionPacket(assets, outcome.Account.Adventure.Arad, client110: true), token);
+        }
+
         if (outcome.RefreshCommonInventory
             || (!outcome.Grants.IsDefaultOrEmpty && outcome.Grants.Any(g => g.Location == LocalItemRules.CommonInventoryLocation)))
         {

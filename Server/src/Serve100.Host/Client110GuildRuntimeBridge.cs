@@ -43,6 +43,7 @@ internal static class Client110GuildRuntimeBridge
         // 3. P0 大厅 8 NPC / 弹窗 / 刷新包装（100 级透传 inner）
         WrapIfPresent(builder, Client110GuildHallPackets.HallActionOpcode, inner => Client110GuildHallModule.WrapHallAction(inner, extStore, guilds));
         WrapIfPresent(builder, Client110GuildHallPackets.HallPopupOpcode, inner => Client110GuildHallModule.WrapHallPopup(inner, extStore, guilds));
+        WrapIfPresent(builder, 36, inner => new EnterGuildHallHandler(inner,extStore,guilds));
         WrapIfPresent(builder, 339, inner => Client110GuildHallModule.WrapGuildInfoRefresh(inner, extStore, guilds));
 
         // 4. 公会仓库存/取历史记账钩子（C247=存入, C248=取出）
@@ -58,6 +59,22 @@ internal static class Client110GuildRuntimeBridge
         // 7. 退回选角(C7) / 退出游戏(C3) 向同公会成员广播 N64 下线
         WrapIfPresent(builder, 7, inner => new OfflineBroadcastWrapHandler(inner, extStore));
         WrapIfPresent(builder, 3, inner => new OfflineBroadcastWrapHandler(inner, extStore));
+    }
+
+    private sealed class EnterGuildHallHandler(IFrameHandler inner,Client110GuildStateStore store,ILocalGuildStore? guilds) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
+        {
+            var result=await inner.HandleAsync(packet,context,token);
+            if(context.Client110Bridge && result.Outcome=="LocalEntryTownAreaChanged" &&
+               context.Session.Snapshot.Get<LocalAccountSnapshot>() is
+                   { Phase:LocalEntryPhase.TownReady, Selected:{Town:8,Gameplay.Guild:not null} } account)
+            {
+                var guild=guilds==null?null:await guilds.ReadGuildAsync(account,token);
+                await Client110GuildHallModule.ProjectTownHallAsync(context,guild,store,packet.Sequence,token);
+            }
+            return result;
+        }
     }
 
     private static void WrapIfPresent(RouteTableBuilder builder, ushort opcode, Func<IFrameHandler, IFrameHandler> wrapper)

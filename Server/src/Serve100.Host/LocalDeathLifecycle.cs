@@ -57,6 +57,7 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
     private async Task Run(RouteContext context,CancellationToken token)
     {
         var projectionGate=LocalSessionProjectionGate.For(context.Session);
+        Client110VillageElevator? village=null;
         long fatigueDay=LocalProgressionRules.DayKey(_time.GetUtcNow());
         using var timer=new PeriodicTimer(TimeSpan.FromMilliseconds(250));
         try
@@ -84,6 +85,22 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
                 if(!context.Client110Bridge&&evildomChallenge is not null&&await evildomChallenge.TickAsync(context,token))continue;
                 if(raids is not null)await raids.TickAsync(context,token);
                 var snapshot=context.Session.Snapshot;
+                if(context.Client110Bridge&&snapshot.Get<LocalDungeonState>() is
+                    {Phase:LocalDungeonPhase.Ready,Scene.MapId:16408,VillageElevator:{} elevator} villageRun)
+                {
+                    if(village?.RunId!=villageRun.RunId)village=new(villageRun.RunId);
+                    if(village.Due(elevator,_time.GetUtcNow()))
+                    {
+                        await projectionGate.WaitAsync(token);
+                        try
+                        {
+                            snapshot=context.Session.Snapshot;
+                            if(snapshot.Get<LocalDungeonState>() is {} current)
+                                await village.ProjectAsync(context,current,_time.GetUtcNow(),token);
+                        }
+                        finally{projectionGate.Release();}
+                    }
+                }
                 var luckClock=snapshot.Get<LocalDungeonLuckClock>();
                 var account=snapshot.Get<LocalAccountSnapshot>();
                 if(guildDungeons is not null&&snapshot.Get<LocalDungeonState>() is {} guildRun&&(guildRun.GuildParty?.Matches(guildRun)==true||LocalOperationHopeAdmission.IsSharedCombatRun(guildRun)))

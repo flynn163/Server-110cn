@@ -258,43 +258,41 @@ public static class Client110DumplingHouseModule
                 return new("Client110DumplingHouseRejected", "Original restaurant is closed or caller is outside its owned town session");
             }
             bool open = Matches(visits, context.Session, account);
-            if (packet.Opcode == 680)
-            {
-                if (!open)
-                {
-                    await Ack(context, packet, false, token);
-                    return new("Client110DumplingHouseRejected", "Restaurant scene has not opened");
-                }
-                if (rewardHandler is not null)
-                {
-                    try
-                    {
-                        if (Client110DumplingHousePackets.ReadReward(packet.Body) == 1)
-                            return await rewardHandler(packet, context, token);
-                    }
-                    catch (ProtocolException) { }
-                }
-                // The 2024 PVF supplies mission rewards and omits the special guest payout.
-                await Ack(context, packet, false, token);
-                var state = await store.ReadAsync(account, token);
-                await Notice(context, packet.Sequence, snapshot(state, clock().ToUnixTimeSeconds()), token);
-                return new("Client110DumplingHouseRewardRejected", "Native reward transaction is not yet configured");
-            }
-            if (request.Action != 0 && !open)
+            bool fever = packet.Opcode == Client110DumplingHousePackets.RewardOpcode;
+            if ((fever || request.Action != 0) && !open)
             {
                 await Ack(context, packet, false, token);
                 return new("Client110DumplingHouseRejected", "Restaurant scene has not opened");
             }
+            if (fever)
+            {
+                int kind;
+                try { kind = Client110DumplingHousePackets.ReadReward(packet.Body); }
+                catch (ProtocolException ex)
+                {
+                    await Ack(context, packet, false, token);
+                    return new("Client110DumplingHouseRewardRejected", ex.Message);
+                }
+                if (kind == 1)
+                {
+                    if (rewardHandler is not null) return await rewardHandler(packet, context, token);
+                    await Ack(context, packet, false, token);
+                    return new("Client110DumplingHouseRewardRejected", "Restaurant mission rewards unavailable");
+                }
+            }
             long utc = clock().ToUnixTimeSeconds();
-            string receipt = context.Session.Id + ":" + packet.Sequence + ":" + Convert.ToHexString(packet.Body.AsSpan());
+            string receipt = context.Session.Id + ":" + packet.Sequence + ":" +
+                (fever ? "fever" : Convert.ToHexString(packet.Body.AsSpan()));
             Client110DumplingHousePlayResult? operation = null;
             var committed = await store.UpdateAsync(account, current =>
             {
-                operation = Client110DumplingHousePlay.Apply(current, request.Action, request.Argument0, request.Argument1, utc, receipt);
+                operation = fever
+                    ? Client110DumplingHousePlay.ClaimFever(current, utc, receipt)
+                    : Client110DumplingHousePlay.Apply(current, request.Action, request.Argument0, request.Argument1, utc, receipt);
                 return operation.State;
             }, token);
             if (operation is null) throw new ProtocolException("Restaurant store did not execute the atomic update");
-            if (operation.Accepted && request.Action == 0)
+            if (!fever && operation.Accepted && request.Action == 0)
             {
                 visits.AddOrUpdate(context.Session, new(account.Account, account.Epoch, account.Selected.Id));
                 preloads.AddOrUpdate(context.Session, new(account.Account, account.Epoch, account.Selected.Id));
@@ -303,7 +301,7 @@ public static class Client110DumplingHouseModule
             if (open || operation.Accepted)
                 await Notice(context, packet.Sequence, snapshot(committed, utc), token);
             await context.RecordResultAsync("Client110DumplingHouse" + (operation.Accepted ? "Committed" : "Rejected"),
-                JsonSerializer.Serialize(new { request.Action, request.Argument0, request.Argument1, operation.Reason,
+                JsonSerializer.Serialize(new { fever, committed.FeverProgress, request.Action, request.Argument0, request.Argument1, operation.Reason,
                     committed.Dumplings, committed.ServingCount, committed.TotalScore, NativeUI = "NOT_OBSERVED" }));
             return new("Client110DumplingHouse" + (operation.Accepted ? "Committed" : "Rejected"), operation.Reason);
         }
@@ -369,6 +367,8 @@ public static class Client110DumplingHouseModule
         }
         Client110DumplingHouseMissions.ProjectNativeInfo(body, state, utc);
         I32(0x175, checked((int)state.NextDumplingAt));
+        // 4ad96b4 compares the last counter to this one. 29 selects a guest, 0 ends the effect.
+        I32(0x17d, state.FeverProgress);
         I32(0x181, state.DailyScore);
         return body;
     }

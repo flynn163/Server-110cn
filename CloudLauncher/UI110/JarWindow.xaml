@@ -96,7 +96,7 @@
                 <TextBlock x:Name="BagCharacter" Foreground="{StaticResource GoldBrush}" FontSize="19" FontWeight="SemiBold"
                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
             </DockPanel>
-            <TextBlock Grid.Row="1" Text="仅列出可分解的背包装备。已穿戴、锁定、登记换装及打造过的装备受保护。"
+            <TextBlock Grid.Row="1" Text="仅处理背包装备。未净化装备按 4 级分解机结算，已打造和登记换装的装备受保护。"
                        Margin="0,8,0,8" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource MutedBrush}"/>
             <UniformGrid x:Name="Grades" Grid.Row="2" Columns="4" Margin="0,0,0,6"/>
             <Border Grid.Row="3" Background="#19172A" BorderBrush="#37334A" BorderThickness="1" Padding="12,6">

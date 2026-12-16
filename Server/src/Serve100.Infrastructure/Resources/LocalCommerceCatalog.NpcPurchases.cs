@@ -14,6 +14,7 @@ public sealed partial class LocalCommerceCatalog
     public ImmutableArray<LocalItemTemplate> NpcPurchaseTemplates=>_npc.Values.Concat(_raidOffers.Values).Concat(_dungeonNpc.Values).Concat(_valorTraceMedals.Values)
         .Where(offer=>offer.Purchase is not null)
         .SelectMany(offer=>offer.Purchase!.Payments.Select(payment=>payment.Template).Append(offer.Purchase.Product))
+        .Concat(Daphne?.Templates ?? [])
         .DistinctBy(template=>template.TemplateId).ToImmutableArray();
 
     public ImmutableArray<LocalNpcOffer> NpcPurchaseOffers(LocalCharacter character,uint npc)
@@ -140,6 +141,17 @@ public sealed partial class LocalCommerceCatalog
         if(priceText.Length==0&&script.Fields.Any(field=>field.Name=="price"))
             throw new InvalidDataException("NPC gold-cost definition is empty");
         uint price=priceText.Length==0?0:Number(priceText,"price");
+        // 110CN 林赛等材料兑换装备把抵扣写在 [add price]。保留材料校验，单纯金币商品另有定价入口。
+        if(_resources.BudgetPolicy.IsClient110&&equipment&&payments.Count!=0&&script.Fields.Any(field=>field.Name=="add price"))
+        {
+            if(!int.TryParse(script.Section("add price"),NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture,out int adjustment))
+                throw new InvalidDataException("NPC material equipment has an invalid price adjustment");
+            long total=(long)price+adjustment;
+            if(total is <0 or >uint.MaxValue)
+                throw new InvalidDataException("NPC material equipment price is outside the supported range");
+            price=(uint)total;
+        }
         var limits=ReadNpcPurchaseLimits(script);
         if(price==0&&payments.Count==0&&(!_resources.BudgetPolicy.IsClient110||limits.Length==0))
             throw new InvalidDataException("NPC product has no positive static gold or material cost");
