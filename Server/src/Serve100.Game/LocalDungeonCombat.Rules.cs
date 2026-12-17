@@ -152,6 +152,26 @@ public static partial class LocalDungeonCombatRules
         };
     }
 
+    // The base boss room of a 110CN story can contain blocking combat mobs and
+    // one non-blocking scripted boss. The visual room clear and the terminal
+    // boss death are independent facts; never treat an ordinary mob or NPC as
+    // the terminal. Other boss layouts and independent movie layers are unchanged.
+    public static ushort? MixedStoryTerminalActor(LocalDungeonState run,LocalDungeonRoom room)
+    {
+        if(run is not {Phase:LocalDungeonPhase.Ready,InCinematicLayer:false,InCinematicInterlude:false}
+            ||run.Room!=room||run.Definition is not {Client110RelaxedStory:true} def
+            ||room.X!=def.BossX||room.Y!=def.BossY
+            ||room.Monsters.IsDefaultOrEmpty||!room.Monsters.Any(m=>m.BlocksRoom))return null;
+        int index=-1;
+        for(int i=0;i<room.Monsters.Length;i++)
+        {
+            if(room.Monsters[i].Type!=3)continue;
+            if(index>=0||room.Monsters[i] is not {Dummy:true,BlocksRoom:false})return null;
+            index=i;
+        }
+        return index<0?null:checked((ushort)(LocalDungeonNavigation.ActorBase(run with {Room=room})+index));
+    }
+
     /// <summary>
     /// 战斗提交与战令防伪校验共用的副本通关判定，确保两侧绝不因规则漂移触发断线异常。
     /// </summary>
@@ -160,10 +180,20 @@ public static partial class LocalDungeonCombatRules
         LocalDungeonState next,
         LocalDungeonRoom room,
         bool roomCleared,
-        bool cinematic)
+        bool cinematic,
+        LocalCharacter? character=null,
+        ILocalQuestCatalog? quests=null)
     {
-        if(before.DungeonCleared||!roomCleared||before.Definition is not {} definition)
+        if(before.DungeonCleared||before.Definition is not {} definition)
             return false;
+        if(!roomCleared)
+        {
+            return !cinematic&&before.ClearedRooms.Contains((room.X,room.Y))
+                &&MixedStoryTerminalActor(before,room) is ushort terminal
+                &&!before.DeadActors.Contains(terminal)&&next.DeadActors.Contains(terminal)
+                &&RoomCleared(next,room)&&DungeonClearEvidence(next,room,cinematic:false)
+                &&(character is null||quests is null||!LocalQuestsRules.HasPendingMonsterKillInRoom(character,quests,next,room));
+        }
         bool preBakalAllDragonsCleared=definition.Id==100003219u
             &&next.ClearedRooms.Contains((2,1))
             &&next.ClearedRooms.Contains((5,3))
@@ -297,6 +327,20 @@ public static partial class LocalDungeonCombatRules
         }
         return victim;
     }
+    // Some movie layers load a Type0 copy of the base terminal (e.g. Scream
+    // Cavern). Only a completed return to this room and the committed base
+    // terminal death qualify; an independent battle layer with a Type3 never does.
+    private static bool ReturnedFromMixedStoryMovie(LocalDungeonState run,LocalDungeonRoom room,LocalDungeonRoom layer)
+    {
+        if(run.TransitionMode!=2||!run.InitializedLayers.Contains((room.X,room.Y))
+            ||!room.ExtraCinematicLayers.IsDefaultOrEmpty||room.CinematicInterlude is not null
+            ||layer.Monsters.Any(m=>m.Type==3)
+            ||MixedStoryTerminalActor(run,room) is not ushort terminal
+            ||!run.DeadActors.Contains(terminal))return false;
+        int index=terminal-LocalDungeonNavigation.ActorBase(run with {Room=room});
+        uint code=room.Monsters[index].Code;
+        return layer.Monsters.Any(m=>m.Code==code&&m.Type==0);
+    }
     public static bool DungeonClearEvidence(LocalDungeonState next,LocalDungeonRoom room,bool cinematic)
     {
         if(next.Definition?.EvildomClearCondition is {} objective)return objective.Satisfied(next);
@@ -315,7 +359,8 @@ public static partial class LocalDungeonCombatRules
         // (!next.InCinematicLayer)，底座清怪或过场 dummy 销毁绝不能提前判定通关进结算。
         if(!next.InCinematicLayer&&next.Definition is {Client110RelaxedStory:true}
             &&LocalWisdomStory.Layer(next.Definition,room)
-            &&room.CinematicLayer is {} combatLayer&&combatLayer.Monsters.Any(m=>m.BlocksRoom))
+            &&room.CinematicLayer is {} combatLayer&&combatLayer.Monsters.Any(m=>m.BlocksRoom)
+            &&!ReturnedFromMixedStoryMovie(next,room,combatLayer))
             return false;
         // 智慧剧情(12176, dungeon 100000197) 的基础房清空不算通关：只有剧情层里
         // Type3 终端(107002770)被击杀才写入 DungeonCleared（上游 PR#166 语义）。

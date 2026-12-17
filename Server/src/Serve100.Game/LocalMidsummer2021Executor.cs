@@ -32,6 +32,8 @@ public sealed class LocalMidsummer2021Executor(ILocalAssetsStore store,ILocalMid
             if(catalog is null||store is not ILocalMidsummer2021Store summerStore)
                 throw new InvalidDataException("Midsummer resource or atomic store is unavailable");
             assets=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(assets,account);
+            if(catalog.Get().IsClient110Stage2023 && LocalMidsummer2021Rules.TryReadStage2023Replay(assets,account,request,out int previous))
+                return new("LocalMidsummer2021",new LocalMidsummer2021Outcome(LocalMidsummer2021Status.Replay,account,assets,previous));
             if(context.Snapshot.Get<LocalMidsummer2021Replay>() is {} replay&&replay.Request==request
                 &&replay.Owner==account.OwnerGuid&&replay.Epoch==account.Epoch&&replay.Character==account.Selected!.Id
                 &&replay.Revision==assets.Revision&&replay.AccountRevision==assets.AccountRevision)

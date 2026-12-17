@@ -314,6 +314,9 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 ||!LocalAssetsRules.SameAccountFacts(expected with {Selected=nextCharacter},expected with {Selected=midsummer.Character}))
                 throw new InvalidDataException("Midsummer writer differs from its complete frozen plan");
         }
+        if(LocalMidsummer2021Rules.HasNewStage2023Receipt(before,next)
+            &&midsummer?.Catalog.Get().IsClient110Stage2023!=true)
+            throw new InvalidDataException("2023 summer stage receipt requires the matched transaction");
         if(next.Summer2021!=before.Summer2021&&midsummer is null)
             throw new InvalidDataException("Midsummer account state requires its exact draw or claim proof");
         if(next.Mileage!=before.Mileage&&mileageItem is null&&premium is null&&skillStyle is null)
@@ -692,7 +695,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 ?next
                 :LocalItemRules.WithItems(next,LocalItemRules.All(next).Select(x=>x.InstanceId==Guid.Empty?x with {InstanceId=Allocate()}:x));
             long revision=checked(before.Revision+1);
-            bool shared=!LocalEpicBookRules.Same(next,before)||next.RentalPoints!=before.RentalPoints||next.AccountCargoGold!=before.AccountCargoGold||next.UniqueAvatarGauge!=before.UniqueAvatarGauge||next.Cera!=before.Cera||next.Mileage!=before.Mileage||next.Summer2021!=before.Summer2021||!LocalBackgroundRules.Same(next.Backgrounds,before.Backgrounds)||next.Premium!=before.Premium||next.TreasureGauge!=before.TreasureGauge||next.AccountCargoCapacity!=before.AccountCargoCapacity||!LocalItemRules.SameSharedAssets(before,next)||!LocalItemRules.SameCashPurchases(before,next)||!LocalOculusGuideBindingRules.Same(before,next);
+            bool shared=LocalMidsummer2021Rules.HasNewStage2023Receipt(before,next)||!LocalEpicBookRules.Same(next,before)||next.RentalPoints!=before.RentalPoints||next.AccountCargoGold!=before.AccountCargoGold||next.UniqueAvatarGauge!=before.UniqueAvatarGauge||next.Cera!=before.Cera||next.Mileage!=before.Mileage||next.Summer2021!=before.Summer2021||!LocalBackgroundRules.Same(next.Backgrounds,before.Backgrounds)||next.Premium!=before.Premium||next.TreasureGauge!=before.TreasureGauge||next.AccountCargoCapacity!=before.AccountCargoCapacity||!LocalItemRules.SameSharedAssets(before,next)||!LocalItemRules.SameCashPurchases(before,next)||!LocalOculusGuideBindingRules.Same(before,next);
             materialized=materialized with {Revision=revision,LastMove=next.LastMove,
                 AccountRevision=shared?checked(before.AccountRevision+1):before.AccountRevision};
             var plannedReceipts=LocalReceiptChanges.NewReceipts(before,next);

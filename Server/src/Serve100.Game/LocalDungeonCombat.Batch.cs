@@ -510,7 +510,7 @@ public sealed partial class LocalDungeonCombatExecutor
         var deathResult = new LocalDungeonDeathReceiptResult(
             actor,
             actual,
-            clear,
+            clear || dungeonClear,
             dungeonClear,
             LocalDungeonCombatRules.RoomMaps(room),
             nextRun.ClearElapsedMilliseconds,

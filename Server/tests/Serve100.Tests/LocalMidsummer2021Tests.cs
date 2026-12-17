@@ -10,6 +10,14 @@ internal static partial class LocalMidsummer2021Tests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN dual festival summer replies cannot stand in for the weather panel", DualFestivalReplyIsolation);
+        string? pvf=Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        string? profile=Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        string? archiveHash=Environment.GetEnvironmentVariable("DNF110_TEST_DUAL_ARCHIVE_SHA256");
+        string? summerHash=Environment.GetEnvironmentVariable("DNF110_TEST_DUAL_SUMMER_SHA256");
+        if(!string.IsNullOrWhiteSpace(pvf)&&!string.IsNullOrWhiteSpace(profile)&&archiveHash is {Length:64}&&summerHash is {Length:64})
+            yield return("110CN dual festival original 16 and 20 slot catalogs from matched PVF",
+                ()=>DualFestivalMatchedPvf(pvf,profile,archiveHash,summerHash));
         yield return("Midsummer native collection requires a typed shared account state and exact protocol owner",Contracts);
         yield return("Midsummer C1910 preserves opaque prefix independence and ACK1910 N2090 exact independent vectors",Protocol);
         yield return("Midsummer draw freezes a nonreplacement slot and chance proof; full collection requires an explicit one-time claim",DrawAndClaim);

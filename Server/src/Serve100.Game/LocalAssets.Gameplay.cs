@@ -97,7 +97,7 @@ public static partial class LocalAssetsRules
             || next.Revision!=before.Revision && next.Revision!=checked(before.Revision+1))
             throw new InvalidDataException("Gameplay change does not retain the selected owner and revision");
         var selected=character with {Revision=checked(before.Revision+1),Weapon=next.Equipped,Worn=next.Worn};
-        return account with {Adventure=LocalStormWrathWeeklyRules.Apply(LocalAdventureEarnings.Apply(account,before,next),before,next),Selected=selected,Cera=next.Cera,Mileage=next.Mileage,Summer2021=next.Summer2021,Backgrounds=next.Backgrounds,AccountCargoGold=next.AccountCargoGold,Exchange=next.Exchange,Premium=next.Premium,
+        return account with {Adventure=LocalMidsummer2021Rules.ApplyStage2023(LocalStormWrathWeeklyRules.Apply(LocalAdventureEarnings.Apply(account,before,next),before,next),before,next),Selected=selected,Cera=next.Cera,Mileage=next.Mileage,Summer2021=next.Summer2021,Backgrounds=next.Backgrounds,AccountCargoGold=next.AccountCargoGold,Exchange=next.Exchange,Premium=next.Premium,
             AssetRevision=next.AccountRevision,Characters=account.Characters.Select(c=>c.Id==selected.Id?selected:c).ToImmutableArray()};
     }
     public static LocalAssetsSnapshot PlanGrant(LocalAccountSnapshot account,LocalAssetsSnapshot before,params LocalAssetGrant[] grants)

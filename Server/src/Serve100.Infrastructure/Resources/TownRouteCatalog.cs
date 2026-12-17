@@ -32,9 +32,10 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         public ImmutableArray<ushort> ActiveAny { get; init; }=[];
         public bool DeathValleyEpisode { get; init; }
         public byte? ForceLevelMin { get; init; }
+        public bool SaintLandStoryQualified { get; init; }
         public static readonly Permission Empty = new(0, [], [], [], false);
         public bool Unconditional => !Blocked && All.IsEmpty && Any.IsEmpty && Except.IsEmpty && Started.IsEmpty && ActiveAny.IsEmpty;
-        public string Signature => $"{Level}:{Blocked}:{ForceLevelMin}:{string.Join(',', All)}:{string.Join(',', Any)}:{string.Join(',', Except)}:{string.Join(',', Started)}:{string.Join(',', ActiveAny)}:{DeathValleyEpisode}";
+        public string Signature => $"{Level}:{Blocked}:{ForceLevelMin}:{string.Join(',', All)}:{string.Join(',', Any)}:{string.Join(',', Except)}:{string.Join(',', Started)}:{string.Join(',', ActiveAny)}:{DeathValleyEpisode}:{SaintLandStoryQualified}";
         public bool Allows(byte level, LocalCharacter? character, bool relaxedQuestGates = false)
         {
             if (Blocked) return false;
@@ -470,6 +471,12 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         byte? forceLevelMin = null;
         bool blocked = !PolicyBoundary(text, route, isClient110);
         if (blocked) issue("Qualification has an incomplete or unexpected token boundary and stays closed");
+        // Keep the compound account-level clause closed everywhere else. This
+        // exact road is interpreted only by the two verified 110CN map routes.
+        bool saintLand = route && !blocked && fields.Count == 3
+            && fields.TryGetValue("level acc level condition", out var levels) && levels.SequenceEqual(new[]{"101","101"})
+            && fields.TryGetValue("quest condition", out var opens) && opens.SequenceEqual(new[]{"12411"})
+            && fields.TryGetValue("close quest condition", out var closes) && closes.SequenceEqual(new[]{"12422"});
         var all = new List<ushort>(); var any = new List<ushort>(); var except = new List<ushort>();
         var started = new List<ushort>(); var activeAny = new List<ushort>();
         foreach (var (tag, values) in fields)
@@ -530,7 +537,8 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
             Started = started.ToImmutableArray(),
             ActiveAny = activeAny.Distinct().Order().ToImmutableArray(),
             DeathValleyEpisode = isClient110&&deathValleyEpisode&&!blocked,
-            ForceLevelMin = forceLevelMin
+            ForceLevelMin = forceLevelMin,
+            SaintLandStoryQualified = saintLand
         };
     }
 
@@ -807,6 +815,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         }
         if (!Position(snapshot, target, level, to.X, to.Y, character, relaxedQuestGates)) return null;
         if (relaxedQuestGates && BastetReturn(snapshot,source,from,to,character,previous)) return to;
+        if (relaxedQuestGates && SaintLandStoryRoad(snapshot,source,target,level,character)) return to;
         if (snapshot.DumplingHouse is {} venue && source == new AreaKey(127, 0) && target == Home && to.Direction == 5)
         {
             // back_bt can restore the inn arrival XY rather than the position saved at NPC interaction.
@@ -835,6 +844,22 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         bool wahrheitReturn = relaxedQuestGates && target == new AreaKey(139, 0) && level >= 110;
         return road || wahrheitReturn || AirshipRoomReturn(snapshot, source, to, character, relaxedQuestGates) || MenuTransport(snapshot,source,to,character,relaxedQuestGates) ? to : null;
     }
+    private static bool SaintLandStoryRoad(Snapshot snapshot, AreaKey source, AreaKey target, byte level, LocalCharacter? character)
+    {
+        if (source.Town != 80 || source.Area is not (0 or 3) || target != new AreaKey(97,0)
+            || level < 101 || character is null || character.Town != source.Town || character.Area != source.Area
+            || character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12411) == 0
+            || character.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12422) != 0
+               && !character.Gameplay.Quests.Active.ContainsKey(12412)
+            || !snapshot.Areas.TryGetValue(source,out var area)) return false;
+        string expected = source.Area == 0
+            ? "map/Cataclysm/Town/Destroyed_ChestTown/Destroyed_ChestTown_Main.map"
+            : "map/Cataclysm/Town/Destroyed_ChestTown/BlackPurgatory_WaitRoom.map";
+        return area.Phases.Prepend(area.Path).Contains(expected,StringComparer.OrdinalIgnoreCase)
+            && snapshot.Maps.TryGetValue(expected,out var map)
+            && map.Routes.TryGetValue(target,out var rule) && rule.SaintLandStoryQualified;
+    }
+
     private static bool Road(Snapshot snapshot, AreaKey source, AreaKey target, byte level, LocalCharacter? character, bool relaxedQuestGates = false)
     {
         if (!snapshot.Areas.TryGetValue(source, out var area) || !snapshot.Areas.ContainsKey(target)) return false;

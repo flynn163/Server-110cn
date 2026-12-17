@@ -167,8 +167,8 @@ public sealed record LocalBattlePassCombatProof(LocalDungeonState BeforeRun,Loca
             ||result.ClearElapsedMilliseconds!=NextRun.ClearElapsedMilliseconds)
             throw new InvalidDataException("Battle Pass combat input differs from its frozen player spawn");
         bool roomClear=LocalDungeonCombatRules.ClearsRoomAfterDeath(account.Selected!,Quests,BeforeRun,NextRun,Room,monster,removal:false);
-        bool dungeonClear=LocalDungeonCombatRules.IsDungeonClearedAfterRoomClear(BeforeRun,NextRun,Room,roomClear,cinematic:false);
-        if(result.RoomCleared!=roomClear||result.DungeonCleared!=dungeonClear||NextRun.DungeonCleared!=(BeforeRun.DungeonCleared||dungeonClear)
+        bool dungeonClear=LocalDungeonCombatRules.IsDungeonClearedAfterRoomClear(BeforeRun,NextRun,Room,roomClear,cinematic:false,account.Selected!,Quests);
+        if(result.RoomCleared!=(roomClear||dungeonClear)||result.DungeonCleared!=dungeonClear||NextRun.DungeonCleared!=(BeforeRun.DungeonCleared||dungeonClear)
             ||!NextRun.ClearedRooms.SetEquals(roomClear?BeforeRun.ClearedRooms.Add((Room.X,Room.Y)):BeforeRun.ClearedRooms))
             throw new InvalidDataException("Battle Pass combat clear fact differs from the accepted run transition");
         return(input,result);

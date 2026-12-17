@@ -709,7 +709,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         if(clear)nextCharacter=LocalDungeonCombatRules.AdvanceRoom(nextCharacter,assets,nextRun,room,quests);
         if(dungeonClear)nextCharacter=LocalQuestsRules.AdvanceDungeon(nextCharacter,assets,
             new($"dungeon-clear:{run.RunId:N}",checked((int)run.Definition.Id),LocalQuestDungeonEventKind.DungeonCleared,MapId:room.MapId,Difficulty:run.Definition.Difficulty),quests);
-        var deathResult=new LocalDungeonDeathReceiptResult(actor,actual,clear,dungeonClear,
+        var deathResult=new LocalDungeonDeathReceiptResult(actor,actual,clear||dungeonClear,dungeonClear,
             LocalDungeonCombatRules.RoomMaps(room),nextRun.ClearElapsedMilliseconds,nextRun.MonsterExperienceTotals)
             {AdventureCredit=report.GmAuthorized||removal?null:LocalAdventureExperienceCredit.For(account,character.Level,award),Drops=ground,DropRuleHash=dropHash,QuestDrop=questDrop.Receipt,MaterialPolicy=materialProof,OculusBossPolicy=bossDrop?.Proof,Luck=dropPlan.Luck,FirstHunt=firstHunt,WatcherGauge=watcherGauge,ApcIndependentPolicy=apcIndependent?LocalDungeonApcDropRules.Create(run,monster,dropHash,rewards):null,WeiyangStaticChest=dropPlan.WeiyangStaticChest};
         try

@@ -71,7 +71,7 @@ public sealed partial class LocalDungeonCombatExecutor
             if (room.MapId == 16408 && before.VillageElevator is { ClearedAt: null } elevator)
                 next = next with { VillageElevator = elevator with { ClearedAt = report.ReceivedAt } };
         }
-        bool complete = LocalDungeonCombatRules.IsDungeonClearedAfterRoomClear(before, next, room, cleared, cinematic);
+        bool complete = LocalDungeonCombatRules.IsDungeonClearedAfterRoomClear(before, next, room, cleared, cinematic, character, quests);
         if (!complete) return (next, cleared, false);
 
         next = next with { DungeonCleared = true, ClearElapsedMilliseconds = elapsed ?? Elapsed(before.StartedAtTimestamp) };

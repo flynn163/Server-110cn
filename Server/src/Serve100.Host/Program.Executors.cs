@@ -94,6 +94,8 @@ public static partial class Program
             services.GetRequiredService<ILocalCashAvatarCatalog>(),oculus:services.GetRequiredService<ILocalOculusCatalog>(),skills:services.GetRequiredService<ILocalSkillCatalog>(),
             midsummer:services.GetRequiredService<LocalMidsummer2021Catalog>(),growth110:growthCatalog,
             salvageExpert:services.GetRequiredService<ILocalExpertJobCatalog>());
+        if(planningAssets is null&&services.GetService<Client110SummerStageRelease>() is {} dualSummer)
+            executor=new Client110SummerStageRelease.Executor(assets,dualSummer.Summer,executor);
         executor=new LocalRuneGiftExecutor(assets,services.GetRequiredService<ILocalCommerceCatalog>(),executor);
         executor=new LocalWeiyangCompassBoxExecutor(assets,services.GetRequiredService<ILocalWeiyangCompassBoxCatalog>(),
             services.GetRequiredService<ILocalWeiyangDungeonCatalog>(),services.GetRequiredService<ILocalWeiyangAssetCatalog>(),executor);

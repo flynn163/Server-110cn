@@ -7,13 +7,38 @@ public sealed class LocalMidsummer2021Catalog(PvfResourceProvider provider):ILoc
 {
     public const string ResourcePath="live/event/chn/2021/0708_midsummer/eventmidsummer.evt";
     public const string Client110ResourcePath="live/else/chn/2024/0111_purchasepackage/eventpurchasepackage.evt";
+    public const string Stage2023ResourcePath="live/else/chn/2023/0112_purchasepackage/eventpurchasepackage.evt";
     private readonly CommerceResourceTexts _resources=new(provider);
     private LocalMidsummer2021Definition? _definition;
     public LocalMidsummer2021Definition Get()=>_definition??throw new InvalidDataException("Midsummer complete resources have not been prepared");
-    public void Prepare(LocalPvfItemTemplates? templates=null)
+    public void Prepare(LocalPvfItemTemplates? templates=null)=>PrepareCore(templates,false,null);
+
+    // Pins are supplied by the operator for its reviewed, matching resource pair.
+    // No deployment-specific asset or fingerprint is embedded in the project.
+    public static (LocalMidsummer2021Catalog Spring,LocalMidsummer2021Catalog Summer)
+        PrepareCoexistingPair(PvfResourceProvider provider,string expectedArchiveHash,string expectedSummerHash,
+            LocalPvfItemTemplates? templates=null)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        if(!provider.BudgetPolicy.IsClient110||!ValidHash(expectedArchiveHash)||!ValidHash(expectedSummerHash)
+            ||!string.Equals(provider.VerifiedSourceSha256,expectedArchiveHash,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Summer dual catalog requires a reviewed matching 110CN resource archive");
+        var spring=new LocalMidsummer2021Catalog(provider);
+        var summer=new LocalMidsummer2021Catalog(provider);
+        spring.PrepareCore(templates,false,null);
+        summer.PrepareCore(templates,true,expectedSummerHash);
+        if(!spring.Get().IsClient110Event2024||!summer.Get().IsClient110Stage2023)
+            throw new InvalidDataException("Both original festival catalogs are required");
+        return(spring,summer);
+    }
+
+    private static bool ValidHash(string? value)=>value is {Length:64} && value.All(Uri.IsHexDigit);
+
+    private void PrepareCore(LocalPvfItemTemplates? templates,bool stage2023,string? expectedSummerHash)
     {
         if(_definition is not null)return;
-        if(_resources.BudgetPolicy.IsClient110&&_resources.OptionalText(Client110ResourcePath) is {} text2024)
+        string client110Path=stage2023?Stage2023ResourcePath:Client110ResourcePath;
+        if(_resources.BudgetPolicy.IsClient110&&_resources.OptionalText(client110Path) is {} text2024)
         {
             LocalItemTemplate Template110(uint id)
             {
@@ -40,7 +65,7 @@ public sealed class LocalMidsummer2021Catalog(PvfResourceProvider provider):ILoc
                     };
                 }
             }
-            var def2024=ParseClient110Event2024(text2024,_resources.Hash(Client110ResourcePath),Template110);
+            var def2024=ParseClient110Event2024(text2024,_resources.Hash(client110Path),Template110,stage2023,expectedSummerHash);
             var allTemplates=def2024.Rewards.Select(row=>row.Template)
                 .Append(def2024.Ticket)
                 .Concat(def2024.CompleteRewards.Select(r=>r.Template))
@@ -49,6 +74,7 @@ public sealed class LocalMidsummer2021Catalog(PvfResourceProvider provider):ILoc
             _definition=def2024;
             return;
         }
+        if(stage2023)throw new InvalidDataException("2023 summer stage PVF data is missing");
         LocalItemTemplate Template(uint id)
         {
             string path=_resources.Resolve("stackable",id);
@@ -59,10 +85,15 @@ public sealed class LocalMidsummer2021Catalog(PvfResourceProvider provider):ILoc
         _definition=definition;
     }
 
-    public static LocalMidsummer2021Definition ParseClient110Event2024(string text,string hash,Func<uint,LocalItemTemplate> template)
+    public static LocalMidsummer2021Definition ParseClient110Event2024(string text,string hash,Func<uint,LocalItemTemplate> template,bool stage2023=false,string? expectedSummerHash=null)
     {
         if(text.Length>65536)throw new InvalidDataException("Client110 2024 festival lottery resource exceeds size bound");
+        if(stage2023&&(!ValidHash(expectedSummerHash)||!string.Equals(hash,expectedSummerHash,StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("2023 summer stage reward table fingerprint differs");
         var script=new GiftResourceScript(text);
+        if(stage2023&&(!GiftResourceScript.Integers(script.Section("game reset limit")).SequenceEqual(new uint[]{0})
+            ||!GiftResourceScript.Integers(script.Section("complete reward method")).SequenceEqual(new uint[]{0})))
+            throw new InvalidDataException("2023 summer stage reset or completion method differs");
         uint[] ticket=GiftResourceScript.Integers(script.Section("ticket index"));
         uint[] rewardTypes=GiftResourceScript.Integers(script.Section("reward type"));
         uint[] gainPoints=GiftResourceScript.Integers(script.Section("get chance point type"));
@@ -106,7 +137,7 @@ public sealed class LocalMidsummer2021Catalog(PvfResourceProvider provider):ILoc
         }
 
         var ticketTemplate=template(ticket[0]);
-        if(!ticketTemplate.AccountCommonInventory)
+        if(!stage2023&&!ticketTemplate.AccountCommonInventory)
             ticketTemplate=ticketTemplate with {AccountCommonInventory=true};
 
         uint ordW=categoryWeights.GetValueOrDefault((byte)0,0u);
@@ -115,7 +146,8 @@ public sealed class LocalMidsummer2021Catalog(PvfResourceProvider provider):ILoc
             hash,ticketTemplate,ticket[1],ordW,spW,0,checked((byte)chanceType[0]),checked((byte)chanceLimit[0]),
             entries.ToImmutable(),completes[0].Template,completes[0].Count)
         {
-            IsClient110Event2024=true,
+            IsClient110Event2024=!stage2023,
+            IsClient110Stage2023=stage2023,
             CategoryWeights=categoryWeights.ToImmutable(),
             ChancePointGains=chanceGains.ToImmutable(),
             CompleteRewards=completes.ToImmutable(),

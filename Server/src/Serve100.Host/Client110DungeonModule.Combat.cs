@@ -491,7 +491,9 @@ public static partial class Client110DungeonModule
         if (run is null || room is null || account?.Selected is not { } character
             || snapshot.Get<LocalDungeonPendingConfirmationState>()?.Current(account, run) == true
             || quests is not null && LocalQuestsRules.HasPendingRoomObjective(character, quests, run, room)
-            || LocalDungeonSettlementRules.ScriptedSettlementActor(run) is not { } target)
+            || LocalDungeonSettlementRules.ScriptedSettlementActor(run) is not { } target
+            || LocalDungeonCombatRules.MixedStoryTerminalActor(run,room)==target
+                && snapshot.Get<LocalAssetsSnapshot>()?.Receipts.ContainsKey(LocalDungeonSettlementRules.EntryKey(run))==true)
         {
             return;
         }

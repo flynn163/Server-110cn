@@ -18,6 +18,9 @@ internal static partial class LocalDungeonSettlementTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN mixed story late boss rules require cleared base room and new terminal death",MixedStoryLateBossRules);
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("S9A1_MYSQL_TEST_CONFIG")))
+            yield return("110CN mixed story late boss reaches one settlement and preserves normal rooms",MixedStoryLateBoss);
         yield return("Special-card receipt templates retain historical inventory flag shapes across login",SpecialCardInventoryFlagHistory);
         yield return("Memory Land all six named kill orders reserve the surviving boss and hide its original spawn without shifting actors",MemoryLandRouteRules);
         yield return ("Storm card gold multiplier covers normal hidden scope zero overflow policy source and unchanged items cost",StormCardGoldRules);

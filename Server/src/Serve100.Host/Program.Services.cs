@@ -107,6 +107,27 @@ public static partial class Program
         builder.Services.AddSingleton(_=>new PvfResourceProvider(pvf,effective.ClientProfilePath,
             Path.Combine(root,"runtime","cache"),pvfSha256,stableSource:true,budgetPolicy:effective.ResourceBudget,
             verifiedSourceMetadata:verifiedPvfMetadata));
+        string? dualStageMode=Environment.GetEnvironmentVariable(Client110SummerStageRelease.EnableVariable);
+        if(dualStageMode is not (null or "" or "0" or "1"))
+            throw new InvalidDataException("Invalid dual festival deployment switch");
+        if(dualStageMode=="1")
+        {
+            string? expectedPvf=Environment.GetEnvironmentVariable("DNF110_STAGE_EXPECTED_PVF_SHA256");
+            string? expectedSummer=Environment.GetEnvironmentVariable("DNF110_STAGE_EXPECTED_RESOURCE_SHA256");
+            if(!bridge110||!gameplay.LocalAccountEnabled
+                ||(cloudAdmission is null&&cloudDirectAdmission is null&&client110DirectKey is null)
+                ||expectedPvf is not {Length:64}||!expectedPvf.All(Uri.IsHexDigit)
+                ||expectedSummer is not {Length:64}||!expectedSummer.All(Uri.IsHexDigit)
+                ||!string.Equals(pvfSha256,expectedPvf,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Dual festival requires authenticated 110CN admission and matching reviewed resources");
+            builder.Services.AddSingleton(sp=>
+            {
+                var pair=LocalMidsummer2021Catalog.PrepareCoexistingPair(sp.GetRequiredService<PvfResourceProvider>(),
+                    expectedPvf,expectedSummer,sp.GetRequiredService<LocalPvfItemTemplates>());
+                return new Client110SummerStageRelease(pair.Summer);
+            });
+        }
+
         builder.Services.AddSingleton(_=>Client110SupplementalCatalog.LoadFromDirectory(
             Path.Combine(AppContext.BaseDirectory,"Data","110CN")));
         builder.Services.AddSingleton(sp=>new Client110GrowthCatalog(sp.GetService<PvfResourceProvider>(),sp.GetService<LocalPvfItemTemplates>()));

@@ -490,6 +490,7 @@ public static class Client110PacketCodec
             1927 or 1952 => 17,
             1931 => 9,
             1934 or 1935 => 21,
+            Client110SummerStageV1.IsolatedCommandOpcode => Client110SummerStageV1.RequestBytes,
             1946 => 6,
             1947 => 6,
             1978 => 36,

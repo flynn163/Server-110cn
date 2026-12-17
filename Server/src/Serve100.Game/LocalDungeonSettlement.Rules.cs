@@ -226,6 +226,11 @@ public static class LocalDungeonSettlementRules
             ||EffectiveSettlementRoom(run) is not {} room)return null;
         if(room.X!=definition.BossX||room.Y!=definition.BossY)return null;
         if(room.Monsters.All(m=>!m.BlocksRoom)&&ScriptedRoomUndamaged(run,room))return 0;
+        // A late, committed non-blocking story boss may not prompt native C117.
+        // Fold it into the normal settlement entry, not a parallel reward path.
+        if(LocalDungeonCombatRules.MixedStoryTerminalActor(run,room) is ushort mixedTerminal
+            &&run.ClearedRooms.Contains((room.X,room.Y))&&run.DeadActors.Contains(mixedTerminal))
+            return mixedTerminal;
         int first=LocalDungeonNavigation.ActorBase(run with {Room=room});
         if(LocalDungeonCinematicClear.Mapped(room)&&room.Monsters.All(m=>m.Type!=3)
             &&LocalDungeonCombatRules.RoomCleared(run,room))

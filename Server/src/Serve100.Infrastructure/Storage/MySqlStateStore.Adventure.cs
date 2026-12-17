@@ -23,6 +23,7 @@ internal sealed partial class MySqlStateStore:ILocalAdventureStore,ILocalAradDai
             state.Representatives==null||state.Representatives.Count>100||state.Representatives.Values.Any(id=>id==0))
             throw new InvalidDataException("Invalid saved adventure account");
         LocalAccountStoryRules.Validate(state);
+        if(state.SummerStage2023 is {} stage)LocalMidsummer2021Rules.ValidateState(stage);
         LocalStormWrathWeeklyRules.Validate(state.StormWrathWeek);
         return state;
     }

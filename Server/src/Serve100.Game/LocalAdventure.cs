@@ -11,11 +11,23 @@ public sealed partial record LocalAccountSnapshot
 public sealed partial record LocalAdventureState
 {
     public static LocalAdventureState Empty {get;}=new();
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public LocalMidsummer2021State? SummerStage2023 {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableDictionary<Guid,LocalStage2023Operation>? SummerStage2023Operations {get;init;}
     public string? Name {get;init;}
     public uint CreatedDate {get;init;}
     public ImmutableDictionary<ushort,ushort> Representatives {get;init;}=ImmutableDictionary<ushort,ushort>.Empty;
+    private bool SameSummerStageOperations(LocalAdventureState other)
+    {
+        var left=SummerStage2023Operations;
+        var right=other.SummerStage2023Operations;
+        return (left?.Count??0)==(right?.Count??0)
+            &&(left is null||left.All(pair=>right?.TryGetValue(pair.Key,out var entry)==true&&entry==pair.Value));
+    }
+
     public bool Same(LocalAdventureState other)=>ReferenceEquals(this,other)||
-        Name==other.Name && CreatedDate==other.CreatedDate && SelectedChallengeCategory==other.SelectedChallengeCategory && Arad.Same(other.Arad) && SameEconomy(other) && SameStories(other) && SameAccountFlag(other) &&
+        SummerStage2023==other.SummerStage2023 && SameSummerStageOperations(other) && Name==other.Name && CreatedDate==other.CreatedDate && SelectedChallengeCategory==other.SelectedChallengeCategory && Arad.Same(other.Arad) && SameEconomy(other) && SameStories(other) && SameAccountFlag(other) &&
         (StormWrathWeek is null?other.StormWrathWeek is null:StormWrathWeek.Same(other.StormWrathWeek)) &&
         Representatives.Count==other.Representatives.Count &&
         Representatives.All(pair=>other.Representatives.TryGetValue(pair.Key,out ushort id)&&id==pair.Value);
