@@ -1276,7 +1276,8 @@ public static partial class LocalQuestsRules
                 &&!LocalWeiyangStory.Layer(definition,room)
                 &&!LocalStormLaneStory.Layer(definition,room)&&!LocalSkyTowerOpeningStory.Layer(definition,room)&&!LocalSkyTowerFinaleStory.Layer(definition,room)
                 &&LocalDungeonNavigation.SkyTowerCombatLayer(definition,room) is null)
-            ||!room.ExtraCinematicLayers.IsDefaultOrEmpty&&room.ExtraCinematicLayers.Any(extra=>extra.MapId==mapId);
+            ||!room.ExtraCinematicLayers.IsDefaultOrEmpty&&room.ExtraCinematicLayers.Any(extra=>extra.MapId==mapId)
+                &&!LocalDungeonCinematicClear.EndingOwnedByBattleLayer(definition,room,mapId);
     private static IEnumerable<LocalDungeonRoom> ClearMapObjectiveRooms(LocalDungeonDefinition definition)
         =>LocalDungeonCinematicClear.EvidenceRooms(definition).SelectMany(room=>
             LocalDungeonNavigation.SkyTowerCombatLayer(definition,room) is {} layer?new[]{room,layer}:new[]{room});

@@ -32,7 +32,11 @@ public static class LocalCommunicatorRules
     public const uint ItemId=10312154,Action=239,Client110Action=236;
     private const string Result="communicator-use:v1";
     private sealed record Fact(ushort Character,ushort Quest,string QuestHash,string ItemHash,string SceneHash,
-        Guid Instance,ushort Slot,LocalTownPoint Origin,LocalTownPoint Destination,long UsedAt);
+        Guid Instance,ushort Slot,LocalTownPoint Origin,LocalTownPoint Destination,long UsedAt)
+    {
+        [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+        public bool TransportOnly {get;init;}
+    }
     private static string Key(LocalQuestDefinition q)=>$"communicator:{q.Id}:{q.Hash}";
     public static bool Client110UseOnly(LocalQuestDefinition q)
         =>q.Client110Verified&&q.Id==QuestId&&q.ObjectiveType=="use item"&&q.Data.SequenceEqual([1,(int)ItemId,1]);
@@ -67,7 +71,8 @@ public static class LocalCommunicatorRules
             ValidateActive(q,active);if(active.Remaining[0]!=0)throw new InvalidDataException("Communicator has not been used");
         }
         else if(c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)==0)throw new InvalidDataException("Communicator quest has no committed claim");
-        _=Receipt(c,assets,q);
+        if(Receipt(c,assets,q).TransportOnly)
+            throw new InvalidDataException("Communicator transport-only use does not prove quest progress");
         if(claimed&&!HasPreviousClaim(c,assets,q))RequireClaim(c,assets,q);
     }
     private static Fact Receipt(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q)
@@ -103,6 +108,27 @@ public static class LocalCommunicatorRules
                     &&!claim.Rewards.IsDefault&&claim.Rewards.IsEmpty;
         }
         catch(JsonException){return false;}
+    }
+
+    // Existing skip and chapter flows can clear an epic quest without awarding or
+    // recording its normal claim. Backfill only genuine item use, never a claim.
+    private static bool HasReceiptlessClear(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q)
+        =>Client110UseOnly(q)&&Supported(q)&&c.Id==assets.CharacterId&&c.Revision==assets.Revision
+        &&c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)==1
+        &&c.Gameplay.Quests.Cleared.GetValueOrDefault(Prerequisite(q))==1
+        // Require durable evidence that the save already progressed beyond Q12122.
+        &&c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)12123)==1
+        &&!c.Gameplay.Quests.Active.ContainsKey(q.Id)&&!assets.Receipts.ContainsKey($"quest:{q.Id}");
+
+    internal static void RequireTransportUsed(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q,LocalCommunicatorCommand request)
+    {
+        if(Receipt(c,assets,q).TransportOnly)
+        {
+            if(request.Action!=Client110Action||!HasReceiptlessClear(c,assets,q))
+                throw new InvalidDataException("Communicator transport-only receipt does not match its saved quest state");
+            return;
+        }
+        RequireUsed(c,assets,q,c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)!=0);
     }
 
     private static void RequireClaim(LocalCharacter c,LocalAssetsSnapshot assets,LocalQuestDefinition q)
@@ -168,7 +194,11 @@ public static class LocalCommunicatorRules
         bool claimed=c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)!=0;
         var active=c.Gameplay.Quests.Active.GetValueOrDefault(q.Id);
         bool previousClaim=claimed&&HasPreviousClaim(c,before,q);
-        if(claimed&&(!previousClaim||before.Receipts.ContainsKey(Key(q))))RequireUsed(c,before,q,true);
+        bool hasUse=before.Receipts.ContainsKey(Key(q));
+        bool firstTransportOnly=claimed&&!hasUse&&request.Action==Client110Action&&c.Gameplay.CommunicatorUsedAt==0
+            &&HasReceiptlessClear(c,before,q)
+            &&!before.Receipts.Keys.Any(key=>key.StartsWith($"communicator:{QuestId}:",StringComparison.Ordinal));
+        if(claimed&&(hasUse||!previousClaim&&!firstTransportOnly))RequireTransportUsed(c,before,q,request);
         if(!claimed)
         {
             if(active is null)throw new InvalidDataException("Communicator quest is neither active nor completed");
@@ -182,12 +212,18 @@ public static class LocalCommunicatorRules
             ||item.InstanceId==Guid.Empty||item.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000||item.Attributes.Locked)
             throw new InvalidDataException("Communicator slot does not contain its frozen usable item");
         LocalRewardReceipt? receipt=null;
-        if(before.Receipts.ContainsKey(Key(q)))_=Receipt(c,before,q);
+        if(hasUse)
+        {
+            if(!claimed&&Receipt(c,before,q).TransportOnly)
+                throw new InvalidDataException("Communicator transport-only receipt does not prove quest progress");
+        }
         else
         {
-            if(claimed&&!previousClaim||active?.Remaining[0]==0)throw new InvalidDataException("Communicator used objective has no receipt");
+            if(claimed&&!previousClaim&&!firstTransportOnly||active?.Remaining[0]==0)
+                throw new InvalidDataException("Communicator used objective has no receipt");
             receipt=new(Key(q),JsonSerializer.Serialize(new Fact(c.Id,q.Id,q.Hash,q.CommunicatorTarget.ItemHash,q.CommunicatorTarget.SceneHash,
-                item.InstanceId,item.Slot,LocalTownRules.Point(c),q.CommunicatorTarget.Arrival,now)),Result);
+                item.InstanceId,item.Slot,LocalTownRules.Point(c),q.CommunicatorTarget.Arrival,now)
+                {TransportOnly=firstTransportOnly}),Result);
         }
         var profile=c.Gameplay with {CommunicatorUsedAt=now};
         if(!claimed)profile=profile with {Quests=profile.Quests with {Active=profile.Quests.Active.SetItem(q.Id,
@@ -232,7 +268,7 @@ public sealed class LocalCommunicatorExecutor(ILocalAssetsStore store,ILocalQues
                 &&replay is not null&&replay.Owner==account.OwnerGuid&&replay.Epoch==account.Epoch
                 &&replay.Character==c.Id&&replay.Recovery==pending.RunId&&replay.Request==request)
             {
-                LocalCommunicatorRules.RequireUsed(c,assets,q,c.Gameplay.Quests.Cleared.GetValueOrDefault(q.Id)!=0);
+                LocalCommunicatorRules.RequireTransportUsed(c,assets,q,request);
                 var item=LocalItemRules.All(assets).SingleOrDefault(x=>x.Location==request.List&&x.Slot==request.Slot);
                 if(item is null||item.InstanceId!=replay.Instance||item.Template.TemplateId!=LocalCommunicatorRules.ItemId||item.Template.ResourceHash!=q.CommunicatorTarget!.ItemHash)
                     throw new InvalidDataException("Repeated communicator slot differs from the original item");

@@ -19,6 +19,15 @@ public static class LocalDungeonCinematicClear
     public static LocalDungeonRoom SettlementRoom(LocalDungeonState run)
         =>run.Room is {} room&&Mapped(room)?room:LocalDungeonStoryLayers.Room(run);
 
+    // The verified 110CN Chaos Gate ending is reached from an independent
+    // fight layer. Its final map is credited by that layer's boss receipt,
+    // never by the base room's scripted move or empty movie.
+    internal static bool EndingOwnedByBattleLayer(LocalDungeonDefinition definition,LocalDungeonRoom room,uint map)
+        =>map==100002319&&definition is {Id:100000623,MazeIndex:0,Client110RelaxedStory:true}
+            &&definition.QuestConnections.SetEquals([12391])
+            &&room is {MapId:100002318,X:3,Y:4,CinematicLayer:{MapId:100008494} battle}
+            &&battle.MapAliases.Contains(map);
+
     // CombatRooms must still expose every actor. Quest clear evidence instead
     // has one canonical owner: never demand a second death from movie scenery.
     public static IEnumerable<LocalDungeonRoom> EvidenceRooms(LocalDungeonDefinition definition)

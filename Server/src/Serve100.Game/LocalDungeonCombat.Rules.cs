@@ -374,7 +374,8 @@ public static partial class LocalDungeonCombatRules
             character=LocalQuestsRules.AdvanceDungeon(character,assets,
                 new(RoomKey(run,room)+":"+layer.MapId,checked((int)run.Definition!.Id),LocalQuestDungeonEventKind.RoomCleared,MapId:layer.MapId,Difficulty:run.Definition.Difficulty),quests);
         if(!room.ExtraCinematicLayers.IsDefaultOrEmpty)
-            foreach(var extraLayer in room.ExtraCinematicLayers)
+            foreach(var extraLayer in room.ExtraCinematicLayers.Where(extra=>
+                !LocalDungeonCinematicClear.EndingOwnedByBattleLayer(run.Definition!,room,extra.MapId)))
                 character=LocalQuestsRules.AdvanceDungeon(character,assets,
                     new(RoomKey(run,room)+":"+extraLayer.MapId,checked((int)run.Definition!.Id),LocalQuestDungeonEventKind.RoomCleared,MapId:extraLayer.MapId,Difficulty:run.Definition.Difficulty),quests);
         return character;

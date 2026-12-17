@@ -177,10 +177,53 @@ internal sealed partial class LocalDungeonCinematicBindings
     private static string EndingShape(LocalDungeonRoom room)=>Hash(JsonSerializer.Serialize(new
         {room.Gates,room.Monsters,room.Companions,room.MapAliases,room.PassiveObjectCodes,room.NpcTemplates}));
 
+    // 110CN moved Chaos Gate's boss to the first layer of the last cell.
+    // Its ACT advances to the final movie when 109012412 dies, not when the
+    // two other scripted actors produce death reports. Those actors still spawn.
+    private static LocalDungeonDefinition BindClient110ChaosGateEnding(LocalDungeonDefinition definition,Func<string,bool,string> read)
+    {
+        var room=definition.Rooms.SingleOrDefault(r=>r is {MapId:100002318,X:3,Y:4});
+        if(room?.CinematicLayer is not {MapId:100008494,X:3,Y:4} battle
+            ||room.ExtraCinematicLayers.Length!=1
+            ||room.ExtraCinematicLayers[0] is not {MapId:100002319,X:3,Y:4,Monsters.Length:0} ending
+            ||EndingShape(room)!="EE55A632B2B29F7A8956BEBB58B139EF23DCA1089DDC6331430A3930BFB2C04C"
+            ||EndingShape(battle)!="2C765FAEDFB56DFB7D941BB255F15272F0F1491D805E4D4A36318CE6E1F11BA4"
+            ||EndingShape(ending)!="D86BA0915E0FB5639E225310D7C8C55A6918EE3130C8D2BD3AAEB261AE5412B6"
+            ||battle.Monsters[4] is not {Code:109012412,Type:3,Dummy:false,BlocksRoom:true})
+            return definition;
+        EndingSource[] sources=
+        [
+            new("Dungeon/Scenario/Black_Purgatory_Quest/Normal/ChaosGate.dgn","2CA0D328BA17D405A6E5B121F0726877699900014CD36BCDD0A7B247B8407AFD"),
+            new("Map/Scenario/BlackPurgatory_Quest/Normal/ChaosGate/100002318.map","7245D4A047D5DF8062A01CE4D51D0DCA3A561F15C8C262639832629DA57A2803",true),
+            new("Map/Scenario/BlackPurgatory_Quest/Normal/ChaosGate/Action/Q12391_100002318.act","8611D4998AD6668A15FA9F1D97366F970CB8351F709347DD83F6269DC3FC45ED"),
+            new("Map/Scenario/BlackPurgatory_Quest/Normal/ChaosGate/100008494.map","98C9B96F85AAE77B80BA0142F172AD25551E8A7684741A3BC99A5CF9940CDE79",true),
+            new("Map/Scenario/BlackPurgatory_Quest/Normal/ChaosGate/Action/Q12391_100008494.act","2CDC80C7A340D11A36F32374B3F2E0F0AB22A13AEB9E7BB010FCC87EAA621766"),
+            new("Map/Scenario/BlackPurgatory_Quest/Normal/ChaosGate/100002319.map","FD4F9AB6D320D6C0A9C89976C652F3EDDB00EFD8C38717CFF113F484844CD2D8",true),
+            new("Map/Scenario/BlackPurgatory_Quest/Normal/ChaosGate/Action/Q12391_100002319.act","8E4B492C2438FA9303A54E48BBDE1F9B33A5B84BBB9FCC372E08F5E9145B97BC"),
+        ];
+        foreach(var source in sources)
+        {
+            try { if(Hash(read(source.Path,source.Map))!=source.Hash)return definition; }
+            catch(FileNotFoundException){return definition;}
+        }
+        // The real boss receipt owns the ending's clear-map objective. Merely
+        // loading the empty ending still cannot substitute for that receipt.
+        var actors=battle.Monsters.SetItem(3,battle.Monsters[3] with {BlocksRoom=false})
+            .SetItem(5,battle.Monsters[5] with {BlocksRoom=false});
+        var updated=room with {CinematicLayer=battle with {Monsters=actors,MapAliases=battle.MapAliases.Add(ending.MapId)}};
+        var rooms=definition.Rooms.Select(r=>r==room?updated:r).ToImmutableArray();
+        string proof=Hash(string.Join('\n',sources.Select(source=>source.Path+":"+source.Hash)));
+        return definition with {Rooms=rooms,Start=rooms.Single(r=>r.X==definition.Start.X&&r.Y==definition.Start.Y),
+            ResourceHash=Hash(definition.ResourceHash+"\nchaos-gate-12391:"+proof)};
+    }
+
     internal static LocalDungeonDefinition BindEndingSource(LocalDungeonDefinition definition,Func<string,bool,string> read)
     {
         bool Matches(EndingSpec s)=>s.Dungeon==definition.Id&&s.Maze==definition.MazeIndex
             &&definition.QuestConnections.SetEquals([s.Quest]);
+        if(definition is {Client110RelaxedStory:true,Id:100000623,MazeIndex:0,BossX:3,BossY:4}
+            &&definition.QuestConnections.SetEquals([12391]))
+            return BindClient110ChaosGateEnding(definition,read);
         var spec=definition.Client110RelaxedStory&&Matches(Client110SirocoEnding)
             ?Client110SirocoEnding:Endings.SingleOrDefault(Matches);
         if(spec is null||definition.BossX!=spec.BossX||definition.BossY!=spec.BossY)return definition;

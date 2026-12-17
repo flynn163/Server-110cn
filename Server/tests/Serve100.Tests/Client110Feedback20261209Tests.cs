@@ -15,7 +15,38 @@ internal static class Client110Feedback20261209Tests
         yield return ("110CN R10 Solidaris BlueNote 100003401 3-layer Boss sequence clears only in 100009841 and advances Q21234", SolidarisBirdieThreeLayerBoss);
         yield return ("110CN R6 activity 2514 and R14 TownNpcPlacements EOF [NPC] stay isolated from 100-cap", Activity2514AndEofNpcPlacementIsolation);
         yield return ("110CN R13 Extended Personal Cargo 2 (0x31) 15-stage cash upgrade, slot validation and FormatVersion 14 schema", ExtendedCargoTwoUpgradeAndSchema);
+        string? pvf = Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        string? profile = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if (!string.IsNullOrWhiteSpace(pvf) && !string.IsNullOrWhiteSpace(profile))
+            yield return ("110CN Bastet native C36 returns from Interdimensional Ruins", () => BastetNativeReturn(pvf, profile));
         yield return ("110CN real Script.pvf probe for all 2026-12-09 feedback fixes (R6/R7/R10/R12/R13/R14)", RealPvfAllFeedbackFixesProbe);
+    }
+
+
+    private static Task BastetNativeReturn(string pvf, string profile)
+    {
+        using var provider = new PvfResourceProvider(pvf, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
+        var routes = new LocalTownRoutes(provider) { RelaxedClient110QuestGates = true };
+        routes.Prepare();
+        var gate = routes.RoomEntryPoint;
+        var entry = new LocalTownPoint(38, 1, 560, 260, 5);
+        var ruins = new LocalTownPoint(107, 0, 916, 224, 5);
+        const uint bastet = 400001081;
+        var home = new LocalCharacter(1, 0, "Hero", 0, 110, 0, 1,
+            new(ImmutableDictionary<string, long>.Empty), 38, 1, entry.X, entry.Y, 5, 0, "");
+        var actor = home with { Town = ruins.Town, Area = ruins.Area, X = ruins.X, Y = ruins.Y };
+        var previous = new LocalSceneTransition(home.Id, entry, ruins, false) { TargetNpcId = bastet };
+
+        Check.True(routes.AllowsNpcWarp(home, entry, ruins, bastet), "Existing entry must continue to work.");
+        // The normal 110CN C36 carries no destination NPC for the return.
+        Check.Equal(gate, routes.ResolveTransition(actor, ruins, gate));
+        Check.Equal(entry, routes.ResolveTransition(actor, ruins, entry, previous));
+        Check.True(routes.ResolveTransition(actor, ruins, entry, previous with { CharacterId = 2 }) is null);
+        Check.True(routes.ResolveTransition(actor, ruins, entry, previous with { TargetNpcId = 400001082 }) is null);
+        Check.True(routes.ResolveTransition(actor, ruins, entry) is null);
+        Check.True(routes.ResolveTransition(actor, ruins, gate with { X = ushort.MaxValue }) is null);
+        Check.True(routes.ResolveTransition(actor, ruins, gate with { Direction = 8 }) is null);
+        return Task.CompletedTask;
     }
 
     private static Task SolidarisBirdieThreeLayerBoss()

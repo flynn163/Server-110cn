@@ -63,6 +63,10 @@ public static class LocalDungeonScriptTerminal
         &&character is >0 and <ushort.MaxValue&&(quest==3213||report.CompleteBody.Length==74&&report.CompleteBody[30]==0)
         &&report.CompleteBody[68+14*report.CompleteBody[30]]==(quest is 12301 or 3148?7:0);
 
+    // In the verified 110CN variant of Q12301 the scripted dummy is level 96.
+    // Preserve the legacy level-100 policy for any other resource.
+    private static bool TerminalLevelMatches(ushort quest,byte legacy,byte actual,string resourceHash)
+        =>actual==legacy||quest==12301&&actual==96&&resourceHash=="D843038D2B7C4A219BFE3AFDA7FAB90271FCC77C21EEF0A7F9529DD2008D42E2";
     private static bool SpawnMatches(ushort quest,LocalDungeonMonster monster)=>quest==3213
         ?monster is {Type:3,Dummy:false,BlocksRoom:true,AiScriptIndex:0}
         :monster is {Type:3,Dummy:true,BlocksRoom:true,AiScriptIndex:null};
@@ -99,7 +103,7 @@ public static class LocalDungeonScriptTerminal
             ||account.Selected is not {Gameplay.Initialized:true} character||character.Gameplay.Progression.Hp==0
             ||!definition.QuestConnections.Contains(binding.Quest)||binding.Quest is not (3148 or 3213 or 12176)&&definition.UsesOrdinaryRewards
             ||definition.ResourceHash.Length!=64||!definition.ResourceHash.All(Uri.IsHexDigit)
-            ||monster.Code!=binding.Code||monster.Level!=binding.Level||!SpawnMatches(binding.Quest,monster)
+            ||monster.Code!=binding.Code||!TerminalLevelMatches(binding.Quest,binding.Level,monster.Level,definition.ResourceHash)||!SpawnMatches(binding.Quest,monster)
             ||actor!=LocalDungeonNavigation.ActorBase(run with {Room=room})||room.Monsters.IsEmpty||room.Monsters[0]!=monster
             ||report.ActorKey!=actor||!ReportMatches(report,binding.Quest,character.Id))
             throw new InvalidDataException("Script terminal requires the current loaded actor and its exact native report");
@@ -167,7 +171,7 @@ public static class LocalDungeonScriptTerminal
         if(body.Length<6)throw new InvalidDataException("Script terminal receipt has no complete identity");
         var report=new LocalDungeonDeathCommand(input.Actor,BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan()[4..]),body);
         if(input.Source!=LocalDungeonCombatRules.Source||input.Version!=SourceVersion(proof)||input.Class!=1||input.Opcode!=39
-            ||input.Code!=binding.Code||input.Level!=binding.Level||!SpawnMatches(binding.Quest,
+            ||input.Code!=binding.Code||!TerminalLevelMatches(binding.Quest,binding.Level,input.Level,input.ResourceHash)||!SpawnMatches(binding.Quest,
                 new(input.Code,input.Level,input.Type,input.BlocksRoom){Dummy=input.Dummy,AiScriptIndex=input.AiScriptIndex})
             ||input.CleanupBossActor!=0||input.CompanionActor!=0||input.ExperienceAward!=0||result.ExperienceAward!=0
             ||!result.Drops.IsEmpty||result.DropRuleHash.Length!=0||result.QuestDrop is not null||!ReportMatches(report,binding.Quest,input.Character)||proof.QuestId!=binding.Quest

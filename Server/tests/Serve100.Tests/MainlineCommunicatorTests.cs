@@ -22,11 +22,16 @@ internal static class MainlineCommunicatorTests
     {
         yield return("110CN actual communicator Q12122 binds the use-only objective to item10312154 and Q13595", Actual110Resources);
         yield return("Mainline communicator native507 bounded nineteen-byte request and success failure consumers",Wire);
+        yield return("110CN communicator receiptless clear permits only transport while keeping quests and inventory intact",ReceiptlessClear);
+        yield return("110CN C507 on a receiptless clear commits transport once and denies claims in local storage",
+            ()=>ReceiptlessClearTransaction(mysql:false));
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
         yield return("110CN communicator action236 commits use and opens claim without a second NPC objective", UseOnlyTransaction);
         yield return("110CN communicator retains historical client-action claim and allows the first genuine use", Previous110Claim);
+        yield return("110CN C507 on a receiptless clear commits transport once and denies claims in MySQL",
+            ()=>ReceiptlessClearTransaction(mysql:true));
         yield return("Mainline communicator use and meeting survive transaction rollback real recovery barrier and new owner",Transaction);
         yield return("Mainline communicator completion preserves unlimited repeat transport and persisted cooldown",RepeatAfterClaim);
         yield return("Mainline communicator owner rejects forged progress stale routes receipts and unrelated replay",Rejections);
@@ -103,6 +108,133 @@ internal static class MainlineCommunicatorTests
         Check.Equal(revision,fixture.F.Assets.Revision);
         Check.Equal((byte)1,fixture.F.Account.Selected!.Gameplay.Quests.Cleared[Id]);
     }
+    private static Task ReceiptlessClear()
+    {
+        // Use actual resources when configured, but exercise this regression even without PVF files.
+        var q=Load110Definition()??Synthetic110Definition();
+        var c=new LocalCharacter(1,0,"Communicator",0,104,1,7,new(ImmutableDictionary<string,long>.Empty),
+            39,0,2000,240,5,0,new('A',64));
+        c=c with {Gameplay=c.Gameplay with {Initialized=true,Quests=c.Gameplay.Quests with
+            {Cleared=c.Gameplay.Quests.Cleared.Add(13595,1).Add(Id,1).Add(12123,1)}}};
+        var a=new LocalAccountSnapshot(LocalAccountSnapshot.LocalAccount,Guid.NewGuid(),1,LocalEntryPhase.TownReady,[c],c);
+        var empty=new LocalAssetsSnapshot(a.OwnerGuid,a.Epoch,c.Id,c.Revision,[]);
+        var itemTemplate=new LocalItemTemplate(10312154,LocalItemKind.Stackable,65,120,ushort.MaxValue,1,0,93,
+            ushort.MaxValue,q.CommunicatorTarget!.ItemHash);
+        var assets=LocalAssetsRules.PlanGrant(a,empty,new LocalAssetGrant(itemTemplate,1,new(0,0)));
+        var item=assets.Items.Single() with {Slot=112,InstanceId=Guid.NewGuid()};
+        assets=assets with {Items=[item]};
+        var request=new LocalCommunicatorCommand(item.Slot,0,0,236,0,0);
+        var towns=new Towns();
+        long now=10000;
+        LocalCommunicatorPlan Use(LocalCharacter? selected=null,LocalAssetsSnapshot? snapshot=null,LocalCommunicatorCommand? incoming=null)
+            =>LocalCommunicatorRules.Plan(a with {Selected=selected??c},snapshot??assets,q,incoming??request,now,towns);
+        var plan=Use();
+        LocalCommunicatorRules.ValidatePlan(a,assets,plan);
+        Check.Equal(q.CommunicatorTarget.Arrival,LocalTownRules.Point(plan.Character));
+        Check.Equal(c.Gameplay.Quests,plan.Character.Gameplay.Quests);
+        Check.Equal(c.Gameplay.Progression,plan.Character.Gameplay.Progression);
+        Check.True(LocalItemRules.Same(item,plan.Assets.Items.Single()));
+        var receipt=plan.Assets.Receipts.Values.Single();
+        Check.True(receipt.Grants.IsEmpty&&!plan.Assets.Receipts.ContainsKey("quest:12122"));
+        Check.Equal(true,JsonNode.Parse(receipt.Input)!["TransportOnly"]!.GetValue<bool>());
+
+        var ordinary=plan.Assets with {Receipts=plan.Assets.Receipts.SetItem(receipt.Key,receipt with {Revision=c.Revision})};
+        var used=LocalCommunicatorRules.RestoreOrigin(plan.Character,c);
+        Check.Throws<InvalidDataException>(()=>LocalCommunicatorRules.RequireUsed(used,ordinary,q,claimed:true));
+        Check.Throws<InvalidDataException>(()=>LocalCommunicatorRules.RequireCompleted(used,ordinary,q,towns));
+        Check.Throws<InvalidDataException>(()=>Use(used,ordinary)); // Three-second cooldown.
+        now+=3000;
+        Check.Equal(receipt.Input,Use(used,ordinary).Assets.Receipts[receipt.Key].Input);
+        Check.Throws<InvalidDataException>(()=>Use(used,ordinary,request with {Action=239}));
+        Check.Throws<InvalidDataException>(()=>Use(incoming:request with {Action=239}));
+        Check.Throws<InvalidDataException>(()=>Use(incoming:request with {Slot=(ushort)(item.Slot+1)}));
+        Check.Throws<InvalidDataException>(()=>Use(c with {Gameplay=c.Gameplay with {CommunicatorUsedAt=1}}));
+        var bogus=new LocalRewardReceipt("quest:12122","{}","{}",c.Revision);
+        Check.Throws<InvalidDataException>(()=>Use(snapshot:assets with {Receipts=assets.Receipts.Add(bogus.Key,bogus)}));
+        var oldUse=receipt with {Key="communicator:12122:"+new string('D',64),Revision=c.Revision};
+        Check.Throws<InvalidDataException>(()=>Use(snapshot:assets with {Receipts=assets.Receipts.Add(oldUse.Key,oldUse)}));
+        var active=new LocalActiveQuest(q.Hash,[1],ImmutableHashSet<string>.Empty);
+        Check.Throws<InvalidDataException>(()=>Use(c with {Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with
+            {Active=c.Gameplay.Quests.Active.Add(Id,active)}}}));
+        Check.Throws<InvalidDataException>(()=>Use(c with {Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with
+            {Cleared=c.Gameplay.Quests.Cleared.Remove(13595)}}}));
+        Check.Throws<InvalidDataException>(()=>Use(c with {Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with
+            {Cleared=c.Gameplay.Quests.Cleared.Remove(12123)}}}));
+        Check.Throws<InvalidDataException>(()=>Use(snapshot:assets with {Items=[item with {Template=item.Template with {ResourceHash=new('D',64)}}]}));
+        towns.Room=true;
+        Check.Throws<InvalidDataException>(()=>Use());
+        return Task.CompletedTask;
+    }
+
+    private static LocalQuestDefinition Synthetic110Definition()
+    {
+        var old=Definition();
+        return old with {MinimumLevel=93,Client110Verified=true,ObjectiveType="use item",Required=[[13595]],
+            Data=[1,10312154,1],NpcRangeTarget=null,CommunicatorTarget=old.CommunicatorTarget! with {PreviousObjectiveHash=new('C',64)}};
+    }
+
+    private static async Task ReceiptlessClearTransaction(bool mysql)
+    {
+        var quest=Load110Definition()??Synthetic110Definition();
+        var bootstrap=new Bootstrap();
+        await using var owner=new GameSession(8,bootstrap);
+        await using var f=await Fixture.Create(owner.Id,quest,mysql:mysql);
+        var skipped=LocalPastQuestsRules.CompleteActiveQuests(f.F.Account.Selected!);
+        await f.F.Save(skipped with {Gameplay=skipped.Gameplay with {Quests=skipped.Gameplay.Quests with
+            {Cleared=skipped.Gameplay.Quests.Cleared.Add(12123,1)}}});
+        Check.Equal((byte)1,f.F.Account.Selected!.Gameplay.Quests.Cleared[Id]);
+        var flags=f.F.Account.Selected.Gameplay.Quests;
+        var item=f.F.Assets.Items.Single();
+        await f.QuestCommand(new LocalQuestCompleteCommand(Id),LocalGameplayStatus.Rejected);
+        bootstrap.f=f;
+        await owner.SubmitAsync(new ObserveFrameCommand("CommunicatorBootstrap"),default);
+        var frames=new List<WirePacket>();
+        var context=new RouteContext(owner,(bytes,_)=>
+        {
+            frames.Add(PacketCodec.Decode(bytes,TransportKind.Game,PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        },(_,_)=>ValueTask.CompletedTask);
+        var handler=Client110FestivalItemsModule.Routes([]).Single(route=>route.Key.Opcode==507).Value;
+        var dto=new LocalQuestTicketDto(item.Slot,0,0,236,0,0);
+        WirePacket WireRequest(ushort slot)
+        {
+            var body=new PacketWriter(19).U16(slot).U8(0).U32(0).U32(236).U32(0).U32(0).Bytes();
+            return PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer,1,507,77,body),
+                TransportKind.Game,PacketDirection.ClientToServer);
+        }
+        var before=await f.F.ReadFactsAsync();
+        ushort wrongSlot=(ushort)(dto.Slot+1);
+        var denied=await handler.HandleAsync(WireRequest(wrongSlot),context,default);
+        Check.Equal("Client110CommunicatorRejected",denied.Outcome);
+        Check.Bytes(LocalQuestTicketPackets.Rejected(dto with {Slot=wrongSlot}),frames.Single().Body);
+        Check.Equal(before,await f.F.ReadFactsAsync());
+
+        frames.Clear();
+        var result=await handler.HandleAsync(WireRequest(dto.Slot),context,default);
+        Check.Equal("Client110CommunicatorUsed",result.Outcome);
+        Check.True(frames.Select(p=>(p.Class,p.Opcode)).SequenceEqual(new (byte,ushort)[]{(1,507),(0,23),(0,24)}));
+        Check.Bytes(LocalQuestTicketPackets.Accepted(dto),frames[0].Body);
+        f.F.Account=owner.Snapshot.Get<LocalAccountSnapshot>()!;
+        f.F.Assets=await f.F.AssetsStore.ReadAssetsAsync(f.F.Account,default);
+        var saved=await f.F.EntryStore.ReadLocalEntryAsync(owner.Id,f.F.Account.Epoch,default);
+        Check.Equal(quest.CommunicatorTarget!.Arrival,LocalTownRules.Point(saved.Selected!));
+        Check.True(flags.Cleared.OrderBy(x=>x.Key).SequenceEqual(saved.Selected!.Gameplay.Quests.Cleared.OrderBy(x=>x.Key)));
+        Check.True(saved.Selected.Gameplay.Quests.Active.IsEmpty);
+        Check.True(LocalItemRules.Same(item,f.F.Assets.Items.Single()));
+        Check.True(!f.F.Assets.Receipts.ContainsKey("quest:12122"));
+        Check.True(f.F.Assets.Receipts.Values.Single().Grants.IsEmpty);
+
+        var first=await f.F.ReadFactsAsync();
+        frames.Clear();
+        var replay=await handler.HandleAsync(WireRequest(dto.Slot),context,default);
+        Check.Equal("Client110CommunicatorReplay",replay.Outcome);
+        Check.Bytes(LocalQuestTicketPackets.Accepted(dto),frames[0].Body);
+        Check.Equal(first,await f.F.ReadFactsAsync());
+        await f.QuestCommand(new LocalQuestCompleteCommand(Id),LocalGameplayStatus.Rejected);
+        await f.QuestCommand(Echo,LocalGameplayStatus.Rejected);
+        Check.Equal(first,await f.F.ReadFactsAsync());
+    }
+
     private static async Task Previous110Claim()
     {
         if(Load110Definition() is not { } quest)return;
@@ -207,12 +339,13 @@ internal static class MainlineCommunicatorTests
             Check.Equal(LocalTownRules.Point(F.Account.Selected!),position);
             return (await F.ReadFactsAsync(),position);
         }
-        public static async Task<Fixture> Create(Guid? owner=null,LocalQuestDefinition? definition=null,string? itemHash=null)
+        public static async Task<Fixture> Create(Guid? owner=null,LocalQuestDefinition? definition=null,string? itemHash=null,bool mysql=true)
         {
             var x=new Fixture {Quest=definition??Definition()};
             bool useOnly=LocalCommunicatorRules.Client110UseOnly(x.Quest);
             ushort prerequisite=useOnly?(ushort)13595:(ushort)12121;
-            x.F=await QuestCinematicTests.Fixture.CreateMySql(owner:owner);
+            x.F=mysql?await QuestCinematicTests.Fixture.CreateMySql(owner:owner)
+                :await QuestCinematicTests.Fixture.Create("communicator",owner);
             try
             {
                 var c=x.F.Account.Selected!;
