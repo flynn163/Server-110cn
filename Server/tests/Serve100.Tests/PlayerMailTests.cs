@@ -24,6 +24,7 @@ internal static class PlayerMailTests
         yield return("Player mail escrow stack merge target UID residual UID complete receipt and rollback",Merging);
         yield return("Mail committed payload delivery receipts and claimed read deleted states cannot be reversed",MailboxHistory);
         yield return("Expired mail discard commits exact UID and survives cold MySQL read",ExpiredDiscardCommit);
+        yield return("110CN B9 trade MySQL rejects an obsolete discard plan after lifetime suppression",SuppressedMailDiscardCommit);
         yield return("Player mail bounded immediate retransmission independent send and unknown COMMIT recovery",Executor);
     }
     public static IEnumerable<(string,Func<Task>)> FullCases()
@@ -305,6 +306,39 @@ internal static class PlayerMailTests
         var batchCold=await OpenStore(batchLease,batch.Policy).ReadLocalEntryAsync(batchAccount.OwnerGuid,batchAccount.Epoch,default);
         Check.Equal(2,batchCold.Selected!.Gameplay.Mailbox.ClaimTransfers.Count);
     }
+    private static async Task SuppressedMailDiscardCommit()
+    {
+        await using var database=await MySqlTestDatabase.CreateAsync();
+        await using var lease=await MySqlLocalEntryTests.Activate(database);
+        var f=await New(lease);
+        bool oldAll=LocalFixedExpirationPolicy.DisableAllItemExpirations,oldFixed=LocalFixedExpirationPolicy.DisableFixedExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=LocalFixedExpirationPolicy.DisableFixedExpirations=false;
+            var grant=LocalGiftBoxRules.Grant(Stack with {TemplateId=130,PvfGiftItem=true,ResourceExpiration=100},1,DateTimeOffset.FromUnixTimeSeconds(50));
+            var delivery=LocalMailboxRules.Deliver(f.Account.Selected!.Id,f.Account.Selected.Gameplay.Mailbox,
+                "suppressed-discard",new("System","title","body",0,[grant]),50);
+            LocalAccountSnapshot account;LocalAssetsSnapshot assets;
+            using(var write=await f.Store.PrepareGameplayChangeAsync(f.Account,f.Assets,
+                f.Account.Selected with {Gameplay=f.Account.Selected.Gameplay with {Mailbox=delivery.Next}},f.Assets,default))
+            {write.Commit();account=write.ProposedAccount;assets=write.ProposedAssets;}
+            var buyer=account.Selected!;
+            var source=buyer.Gameplay.Mailbox.Mails.Single().Attachments.Single();
+            var discarded=LocalMailboxRules.ChangeVisible(buyer.Gameplay.Mailbox,[delivery.MailId],0);
+            LocalFixedExpirationPolicy.DisableFixedExpirations=true;
+            await Check.ThrowsAsync<InvalidDataException>(async()=>{
+                using var write=await f.Store.PrepareGameplayChangeAsync(account,assets,
+                    buyer with {Gameplay=buyer.Gameplay with {Mailbox=discarded}},assets,default);
+            });
+            var cold=await OpenStore(lease,f.Policy).ReadLocalEntryAsync(account.OwnerGuid,account.Epoch,default);
+            var retained=cold.Selected!.Gameplay.Mailbox;
+            Check.True(retained.ExpiredDiscards.IsEmpty&&!retained.Mails.Single().Deleted);
+            Check.Equal(source.Asset.InstanceId,retained.Mails.Single().Attachments.Single().Asset.InstanceId);
+            Check.Equal(1,LocalMailboxRules.Claim(retained,[source.ClaimId]).Grants.Length);
+        }
+        finally{LocalFixedExpirationPolicy.DisableFixedExpirations=oldFixed;LocalFixedExpirationPolicy.DisableAllItemExpirations=oldAll;}
+    }
+
     private static async Task ExpiredDiscardCommit()
     {
         await using var database=await MySqlTestDatabase.CreateAsync();

@@ -22,6 +22,11 @@ internal static class Client110LostLandQuestTests
         yield return ("110CN Lost Land box rolls a full-weight special item and misses the empty remainder", LostLandBoxRoll);
         yield return ("110CN Lost Land small monsters roll the crystal of their area", LostLandAreaCrystal);
         yield return ("110CN Lost Land material shop opens in a cleared room before the dungeon is finished", LostLandMaterialShopRoom);
+        yield return ("110CN Lost Land shop C21 rejects town and unrelated cleared rooms before debiting", () => LostLandShopScene(false));
+        yield return ("110CN Lost Land shop C22 rejects town and unrelated cleared rooms before selling", () => LostLandShopScene(true));
+        yield return ("110CN Lost Land shop purchase proof requires its own placed dungeon merchant", LostLandShopProof);
+        yield return ("110CN Lost Land shop C21 refuses an explicit conflicting NPC before asset access", () => LostLandWrongMerchant(false));
+        yield return ("110CN Lost Land shop C22 refuses an explicit conflicting NPC before asset access", () => LostLandWrongMerchant(true));
         yield return ("110CN Lost Land riding potions transform only inside an allowed forest room", LostLandRidingPotion);
         if (File.Exists(PvfPath) && File.Exists(ProfilePath))
             yield return ("110CN actual quest 13610 reaches Medeia through the native Lost Land doors", FollowNativeDoors);
@@ -138,6 +143,93 @@ internal static class Client110LostLandQuestTests
         Check.True(LocalDungeonCommerceRules.PlacedShopRoom(account, otherDungeon, null, 1054) is null);
         var rebound = LocalDungeonCommerceRules.BindLostLandShop(new LocalNpcBuyCommand(1, 10092741, 1, 0, 1006));
         Check.True(rebound is LocalNpcBuyCommand { Npc: 1054, Shop: 1006, Template: 10092741 });
+        return Task.CompletedTask;
+    }
+
+    private static LocalCommerceCatalog LostLandCatalog() => CommerceTests.FixtureCatalog(
+        budgetPolicy:ResourceBudgetPolicy.Client110, change:(texts,indices) =>
+        {
+            foreach (var (shop,npc) in new[] { (1005,1051), (1006,1054), (1007,1052) })
+            {
+                string path=$"itemshop/{shop}.shp";
+                ((Dictionary<long,string>)indices["itemshop"])[shop]=path;
+                texts[path]=texts["itemshop/local.shp"].Replace("[NPC]\n1",$"[NPC]\n{npc}");
+            }
+            ((Dictionary<long,string>)indices["stackable"])[11]="stackable/payment.stk";
+            texts["stackable/payment.stk"]="[stackable type]\n`[material]` 0\n[attach type]\n`[account]`\n[minimum level]\n1\n[usable job]\n`[all]`\n[/usable job]\n[stack limit]\n1000\n";
+            texts["stackable/local.stk"]=texts["stackable/local.stk"].Replace("[price]\n5\n","")
+                +"[/usable job]\n[need material]\n11 10\n[/need material]\n";
+        });
+
+    private sealed class NoShopAccess : ILocalAssetsStore, ILocalItemTemplates
+    {
+        public LocalItemTemplate? Get(uint id) => throw new InvalidOperationException("Invalid shop reached inventory templates");
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected, CancellationToken token)
+            => throw new InvalidOperationException("Invalid shop reached asset storage");
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected,
+            LocalAssetsSnapshot before, LocalAssetsSnapshot next, CancellationToken token)
+            => throw new InvalidOperationException("Invalid shop reached an asset write");
+    }
+
+    private static async Task LostLandShopScene(bool sale)
+    {
+        var store=new NoShopAccess();
+        var executor=new LocalCommerceExecutor(store,LostLandCatalog(),store,new FoundationExecutor());
+        var (account,_,run)=RidingScene(38039,10,dungeon:6);
+        var room=run.Room! with { NpcTemplates=ImmutableHashSet.Create(1051u,1054u,1052u) };
+        var foreign=run with { Room=room,Definition=run.Definition! with { Start=room },
+            DungeonCleared=true,ClearedRooms=run.InitializedRooms };
+        Check.True(LocalDungeonCommerceRules.CurrentRoom(account,foreign) is not null);
+        var town=ImmutableDictionary<Type,IModuleState>.Empty.Add(typeof(LocalAccountSnapshot),account);
+        foreach(var states in new[]{town,town.Add(typeof(LocalDungeonState),foreign)})
+        foreach(uint shop in new uint[]{1005,1006,1007})
+        foreach(uint npc in new[]{0u,LocalDungeonCommerceRules.LostLandShopNpc(shop)})
+        {
+            LocalCommerceCommand input=sale ? new LocalSellCommand(1,npc,shop,[new(0,65,1)]) : new LocalNpcBuyCommand(1,10,1,npc,shop);
+            var effect=await executor.ExecuteAsync(input,new CommandContext(account.OwnerGuid,new(true,0,null,states)),default);
+            Check.True(effect.Prepared is null && effect.Outcome is LocalCommerceOutcome {Result:LocalCommerceStatus.Rejected});
+        }
+    }
+
+    private static async Task LostLandWrongMerchant(bool sale)
+    {
+        var store = new NoShopAccess();
+        var executor = new LocalCommerceExecutor(store, LostLandCatalog(), store, new FoundationExecutor());
+        var (account, _, run) = RidingScene(38039, 10);
+        foreach (uint shop in new uint[] { 1005, 1006, 1007 })
+        {
+            uint merchant = LocalDungeonCommerceRules.LostLandShopNpc(shop);
+            uint wrong = LocalDungeonCommerceRules.LostLandShopNpc(shop == 1007 ? 1005u : shop + 1);
+            var room = run.Room! with { NpcTemplates = ImmutableHashSet.Create(merchant, wrong) };
+            var placed = run with { Room = room, Definition = run.Definition! with { Start = room } };
+            Check.True(LocalDungeonCommerceRules.PlacedShopRoom(account, placed, null, merchant) is not null);
+            var states = ImmutableDictionary<Type, IModuleState>.Empty
+                .Add(typeof(LocalAccountSnapshot), account).Add(typeof(LocalDungeonState), placed);
+            LocalCommerceCommand command = sale
+                ? new LocalSellCommand(1, wrong, shop, [new(0, 65, 1)])
+                : new LocalNpcBuyCommand(1, 10, 1, wrong, shop);
+            var result = await executor.ExecuteAsync(command, new CommandContext(account.OwnerGuid, new(true, 0, null, states)), default);
+            Check.True(result.Prepared is null && result.Outcome is LocalCommerceOutcome { Result: LocalCommerceStatus.Rejected });
+        }
+    }
+
+    private static Task LostLandShopProof()
+    {
+        var catalog=LostLandCatalog();
+        var (account,_,run)=RidingScene(38039,10);
+        var room=run.Room! with { NpcTemplates=ImmutableHashSet.Create(1054u) };
+        run=run with { Room=room,Definition=run.Definition! with { Start=room } };
+        var proof=new LocalNpcPurchaseProof(new(1,10,1,1054,1006),NpcPurchaseTests.Now,0);
+        var offer=LocalNpcPurchaseRules.Resolve(account,proof with { Dungeon=run },catalog);
+        Check.Equal(new LocalNpcMaterialCost(11,10),offer.Materials.Single());
+        var sale=(LocalSellCommand)LocalDungeonCommerceRules.BindLostLandShop(new LocalSellCommand(2,0,1006,[new(0,65,1)]));
+        Check.Equal(1054u,sale.Npc);
+        catalog.RequireDungeonShop(account.Selected!,run.Definition!,room,sale.Npc,sale.Shop);
+        var foreign=run with { Definition=run.Definition! with { Id=6 },DungeonCleared=true,ClearedRooms=run.InitializedRooms };
+        Check.Throws<InvalidDataException>(() => LocalNpcPurchaseRules.Resolve(account,proof with { Dungeon=foreign },catalog));
+        Check.Throws<InvalidDataException>(() => LocalNpcPurchaseRules.Resolve(account,proof,catalog));
+        Check.Throws<InvalidDataException>(() => catalog.RequireSale(account.Selected!,1054,1006));
+        Check.Throws<InvalidDataException>(() => catalog.ResolveNpc(account.Selected!,0,1006,10));
         return Task.CompletedTask;
     }
 

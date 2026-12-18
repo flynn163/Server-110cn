@@ -53,11 +53,12 @@ internal static class Client110AccountFlagModule
     public static byte[] BuildCollection110(
         LocalAccountSnapshot account,
         LocalAdventureDirectory directory,
-        bool ack = false)
+        bool ack = false,
+        ReadOnlySpan<byte> trailingData = default)
     {
         ushort actor = account.Selected?.Id ?? 0;
         var (members, groups) = LocalAdventureModule.CollectMembersAndGroups(account, directory);
-        return LocalAdventurePackets.ProfileCollection110(actor, LocalAdventureRules.CandidateGroup, members, groups, ack: ack);
+        return LocalAdventurePackets.ProfileCollection110(actor, LocalAdventureRules.CandidateGroup, members, groups, ack: ack, trailingData: trailingData);
     }
 
     public static async ValueTask SynchronizeTown110Async(

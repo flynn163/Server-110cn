@@ -32,13 +32,15 @@ public static class LocalCharacterInfoModule
     public static ValueTask<RouteResult> HandleAsync(RouteContext context,ushort target,CancellationToken token)
         =>ProjectAsync(context,target,null,0,token);
 
-    internal static async ValueTask<RouteResult> ProjectAsync(RouteContext context,ushort target,LocalAdventureDirectory? directory,ushort seq,CancellationToken token)
+    internal static async ValueTask<RouteResult> ProjectAsync(RouteContext context,ushort target,LocalAdventureDirectory? directory,ushort seq,CancellationToken token,uint adventureProfileMode=0)
     {
         async ValueTask<RouteResult> Unavailable(string message)
         {
             if(directory==null)return await Reject(context,target,message,token);
-            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,LocalAdventurePackets.ProfileRequest,seq,
-                context.Client110Bridge?LocalAdventurePackets.ProfileEmpty110(target):[0]),token);
+            byte[] rejectBody=context.Client110Bridge
+                ? (adventureProfileMode==2 ? LocalAdventurePackets.Rejected(3) : LocalAdventurePackets.ProfileEmpty110(target))
+                : [0];
+            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,LocalAdventurePackets.ProfileRequest,seq,rejectBody),token);
             return new("LocalAdventureProfile","Unavailable");
         }
         string operation=directory==null?"LocalCharacterInfo":"LocalAdventureProfile";
@@ -66,17 +68,30 @@ public static class LocalCharacterInfoModule
         byte[][] frames;
         if(directory!=null&&context.Client110Bridge)
         {
-            byte[]? otherAchievementBody=await Client110AchievementModule.TryBuildOtherNoticeAsync(subject.Context,token);
-            var list=new List<byte[]>(3)
+            if(adventureProfileMode==2)
             {
-                PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalAdventurePackets.ProfileNotice,seq,
-                    Client110AccountFlagModule.BuildCollection110(subject.Account,directory,ack:false))
-            };
-            if(otherAchievementBody is not null)
-                list.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110AchievementPackets.OtherNoticeOpcode,seq,otherAchievementBody));
-            list.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,LocalAdventurePackets.ProfileRequest,seq,
-                Client110AccountFlagModule.BuildProfile110(subject.Account,ack:true,mode:1,publicView:true)));
-            frames=list.ToArray();
+                byte[] otherAchievementBody=await Client110AchievementModule.TryBuildOtherNoticeAsync(subject.Context,token)
+                    ?? Client110AchievementPackets.OtherNotice([],[]);
+                frames=
+                [
+                    PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,LocalAdventurePackets.ProfileRequest,seq,
+                        Client110AccountFlagModule.BuildCollection110(subject.Account,directory,ack:true,trailingData:otherAchievementBody))
+                ];
+            }
+            else
+            {
+                byte[]? otherAchievementBody=await Client110AchievementModule.TryBuildOtherNoticeAsync(subject.Context,token);
+                var list=new List<byte[]>(3)
+                {
+                    PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalAdventurePackets.ProfileNotice,seq,
+                        Client110AccountFlagModule.BuildCollection110(subject.Account,directory,ack:false))
+                };
+                if(otherAchievementBody is not null)
+                    list.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110AchievementPackets.OtherNoticeOpcode,seq,otherAchievementBody));
+                list.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,LocalAdventurePackets.ProfileRequest,seq,
+                    Client110AccountFlagModule.BuildProfile110(subject.Account,ack:true,mode:1,publicView:true)));
+                frames=list.ToArray();
+            }
         }
         else
         {

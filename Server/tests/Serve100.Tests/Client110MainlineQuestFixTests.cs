@@ -22,6 +22,7 @@ public static class Client110MainlineQuestFixTests
         yield return ("110CN Non-blocking cinematic layer advances clear-map quest on base clear while blocking combat layer stays gated", NonBlockingCinematicLayerAdvancesClearMapQuest);
         yield return ("110CN Seon boss base dummy must not prematurely settle when layered combat boss exists", SeonCombatLayerBlocksPrematureBaseSettlement);
         yield return ("110CN Quest skip button C1726 codec, SkipEpicChapter & C1758 op9 tutorial report", QuestSkipButtonC1726AndReturnOp9);
+        yield return ("110CN Past quests skip auto-grants missing chain quest items (e.g. Q3180 -> 10165054 -> Q21029)", PastQuestsSkipMissingChainQuestItems);
     }
 
     private sealed class StubQuestCatalog(bool tolerateCrossVersion, params LocalQuestDefinition[] definitions) : ILocalQuestCatalog
@@ -928,6 +929,73 @@ public static class Client110MainlineQuestFixTests
         Check.True(!skipped.Gameplay.Quests.Active.ContainsKey(21173));
 
         Check.Equal(9, (int)Client110ReturnOperation.ReportTutorial);
+        return Task.CompletedTask;
+    }
+
+    private sealed class SyntheticPastQuestCatalog(LocalQuestDefinition[] regular) : ILocalQuestCatalog
+    {
+        public LocalQuestDefinition? Get(ushort id) => regular.FirstOrDefault(q => q.Id == id);
+        public ImmutableArray<LocalQuestDefinition> All => [.. regular];
+        public uint ExperienceReward(LocalQuestDefinition quest, byte level) => 0;
+    }
+
+    private static Task PastQuestsSkipMissingChainQuestItems()
+    {
+        string h = new('F', 64);
+        var crystalPolluted = new LocalItemTemplate(10165043, LocalItemKind.Stackable, 177, 232, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, h);
+        var crystalPurified = new LocalItemTemplate(10165054, LocalItemKind.Stackable, 177, 232, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, h);
+        var ordinaryMaterial = new LocalItemTemplate(10000001, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, h);
+        LocalItemTemplate? Lookup(uint id) => id switch
+        {
+            10165043 => crystalPolluted,
+            10165054 => crystalPurified,
+            10000001 => ordinaryMaterial,
+            _ => null
+        };
+
+        // 模拟：合作(3176, Lv18)给 10165043 + 普通材料 10000001 -> 水晶净化(3180, Lv19)消耗 10165043 给 10165054 -> 莎兰的建议(21029, Lv22)消耗 10165054 + 普通材料 10000001
+        var qCoop = new LocalQuestDefinition(3176, LocalQuestKind.ClearMap, -1, [57943], h, 18, 255, -1, -1, -1, "epic", 0, [], [], [], [], [], [],
+            [], [new(10165043, 1), new(10000001, 2)], null);
+        var qPurify = new LocalQuestDefinition(3180, LocalQuestKind.SeekAndMeetNpc, -1, [10165043, 1, 5], h, 19, 255, -1, -1, -1, "epic", 0, [[3176]], [], [], [], [], [],
+            [new(10165043, 1)], [new(10165054, 1)], null);
+        var qSharan = new LocalQuestDefinition(21029, LocalQuestKind.SeekAndMeetNpc, -1, [10165054, 1, 12], h, 22, 255, -1, -1, -1, "epic", 0, [[3180]], [], [], [], [], [],
+            [new(10165054, 1), new(10000001, 2)], [], null);
+        var catalog = new SyntheticPastQuestCatalog([qCoop, qPurify, qSharan]);
+        var pastDefs = ImmutableArray.Create(
+            new LocalPastQuestDefinition(3176, 18, -1, -1, -1, true, 0, [], [], [], [], [], [], h),
+            new LocalPastQuestDefinition(3180, 19, -1, -1, -1, true, 0, [], [[3176]], [], [], [], [], h),
+            new LocalPastQuestDefinition(21029, 22, -1, -1, -1, true, 0, [], [[3180]], [], [], [], [], h));
+
+        var owner = Guid.NewGuid();
+        var ch22 = new LocalCharacter(1, 0, "TestLv22", 0, 22, 0, 0, new(ImmutableDictionary<string, long>.Empty), 38, 0, 100, 100, 0, 0, h, 0)
+        {
+            Gameplay = LocalGameplayProfile.Empty with { Initialized = true }
+        };
+        var emptyAssets = new LocalAssetsSnapshot(owner, 1, 1, 1, []);
+
+        // 1. 22级跳过：3176 和 3180 被跳过，21029 未跳过 -> 仅补发 1 个 10165054（不补发 10165043，也不补发非任务栏材料 10000001）
+        var after22 = LocalPastQuestsRules.Complete(ch22, pastDefs, default);
+        Check.Equal((byte)1, after22.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)3176));
+        Check.Equal((byte)1, after22.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)3180));
+        Check.Equal((byte)0, after22.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)21029));
+        var grants22 = LocalPastQuestsRules.PlanSkippedChainQuestItemGrants(ch22, after22, emptyAssets, catalog, Lookup);
+        Check.Equal(1, grants22.Length);
+        Check.Equal(10165054u, grants22[0].Template.TemplateId);
+        Check.Equal(1u, grants22[0].Count);
+
+        // 2. 背包已持有 1 个 10165054 时跳过 -> 不重复补发
+        var heldItem = new LocalItemAsset(Guid.NewGuid(), crystalPurified, 1, 0, 177, new(0, 0), [], []);
+        var assetsWithPurified = emptyAssets with { Items = [heldItem] };
+        var grantsAlreadyHeld = LocalPastQuestsRules.PlanSkippedChainQuestItemGrants(ch22, after22, assetsWithPurified, catalog, Lookup);
+        Check.True(grantsAlreadyHeld.IsEmpty);
+
+        // 3. 23级跳过：21029 也被一并跳过 -> 净产出为 0，不补发任何道具
+        var ch23 = ch22 with { Level = 23 };
+        var after23 = LocalPastQuestsRules.Complete(ch23, pastDefs, default);
+        Check.Equal((byte)1, after23.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)21029));
+        var grants23 = LocalPastQuestsRules.PlanSkippedChainQuestItemGrants(ch23, after23, emptyAssets, catalog, Lookup);
+        Check.True(grants23.IsEmpty);
+
         return Task.CompletedTask;
     }
 }

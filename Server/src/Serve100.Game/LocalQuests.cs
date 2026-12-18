@@ -336,7 +336,7 @@ public static partial class LocalQuestsRules
         if(q.Kind==LocalQuestKind.UseItemAndMeetNpc)return active.Remaining[0]|(active.NpcMet||LocalCommunicatorRules.Client110UseOnly(q)?0u:1u<<9);
         if(q.Kind is LocalQuestKind.Seeking or LocalQuestKind.SeekAndMeetNpc)
         {
-            var held=Held(assets);uint mask=0;var requirements=Requirements(q.Materials);
+            var held=Held(assets,q);uint mask=0;var requirements=Requirements(q.Materials);
             if(q.Kind==LocalQuestKind.SeekAndMeetNpc)
             {ulong missing=0;foreach(var r in requirements)missing+=r.Value-Math.Min(r.Value,held.GetValueOrDefault(r.Key));return (uint)Math.Min(511UL,missing)|(active.NpcMet?0u:1u<<9);}
             for(int i=0;i<q.Materials.Length;i++)if(held.GetValueOrDefault(q.Materials[i].Template)<requirements[q.Materials[i].Template])mask|=1u<<i;
@@ -493,7 +493,8 @@ public static partial class LocalQuestsRules
         }
         else if(q.Kind==LocalQuestKind.SeekAndMeetNpc&&trigger is 0 or 0x10 or 0x20)
         {
-            if(Requirements(q.Materials).Any(r=>Held(assets).GetValueOrDefault(r.Key)<r.Value))throw new InvalidDataException("NPC hand-in materials are missing");
+            var held=Held(assets,q);
+            if(Requirements(q.Materials).Any(r=>held.GetValueOrDefault(r.Key)<r.Value))throw new InvalidDataException("NPC hand-in materials are missing");
             if(active.NpcMet)return c;
             active=active with {NpcMet=true};
         }
@@ -1485,11 +1486,13 @@ public static partial class LocalQuestsRules
     }
     public static ImmutableArray<LocalAssetDebit> Materials(LocalAssetsSnapshot assets,LocalQuestDefinition q)
     {
+        if(q.Materials.IsEmpty)return [];
+        var candidates=HandInRows(assets,q);
         var debits=ImmutableArray.CreateBuilder<LocalAssetDebit>();
         foreach(var requirement in Requirements(q.Materials))
         {
             ulong left=requirement.Value;
-            foreach(var row in LocalItemRules.All(assets).Where(r=>r.Location==0&&r.Template.TemplateId==requirement.Key).OrderBy(r=>r.Slot))
+            foreach(var row in candidates.Where(r=>r.Template.TemplateId==requirement.Key).OrderBy(r=>r.Slot))
             {uint take=(uint)Math.Min(left,row.Count);if(take>0)debits.Add(new(row.InstanceId,take,row));left-=take;if(left==0)break;}
             if(left!=0)throw new InvalidDataException("Quest materials are missing");
         }
@@ -1535,7 +1538,16 @@ public static partial class LocalQuestsRules
         return c with {Gameplay=profile};
     }
     private static LocalCharacter Set(LocalCharacter c,ushort id,LocalActiveQuest active)=>c with {Gameplay=c.Gameplay with {Quests=c.Gameplay.Quests with {Active=c.Gameplay.Quests.Active.SetItem(id,active)}}};
-    private static ImmutableDictionary<uint,ulong> Held(LocalAssetsSnapshot assets)=>LocalItemRules.All(assets).Where(r=>r.Location==0).GroupBy(r=>r.Template.TemplateId).ToImmutableDictionary(g=>g.Key,g=>g.Aggregate(0UL,(n,r)=>checked(n+r.Count)));
+    // Progress, NPC dialogue and the eventual hand-in must agree on spendable stacks.
+    // Drop caps still count physical ownership, so locking an item cannot create a second drop.
+    private static IEnumerable<LocalItemAsset> HandInRows(LocalAssetsSnapshot assets,LocalQuestDefinition q)
+    {
+        long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        return LocalItemRules.All(assets).Where(r=>r.Location==0
+            &&(!q.Client110Verified||!r.Attributes.Locked&&!LocalFixedExpirationPolicy.IsExpired(r,now)));
+    }
+    private static ImmutableDictionary<uint,ulong> Held(LocalAssetsSnapshot assets,LocalQuestDefinition q)
+        =>HandInRows(assets,q).GroupBy(r=>r.Template.TemplateId).ToImmutableDictionary(g=>g.Key,g=>g.Aggregate(0UL,(n,r)=>checked(n+r.Count)));
     private static ImmutableDictionary<uint,ulong> Requirements(ImmutableArray<LocalQuestItemRequirement> rows)=>rows.GroupBy(r=>r.Template).ToImmutableDictionary(g=>g.Key,g=>g.Aggregate(0UL,(n,r)=>checked(n+r.Count)));
     private static bool SupportedCinematic(LocalQuestDefinition q)=>(q.Subtype==-1||q.Client110Verified)&&q.Data.Length==1
         &&q.TownCinematicTarget is {} target&&q.Data[0]>0&&target.Movie==q.Data[0]&&q.DestinationDungeons.IsEmpty;
@@ -1566,9 +1578,9 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
-        if(command is LocalPastQuestsCommand past)return await LocalPastQuestsExecutor.ExecuteAsync(past,context,store,quests,token);
-        if(command is LocalQuestSkipByButtonCommand skipBtn)return await LocalPastQuestsExecutor.ExecuteSkipByButtonAsync(skipBtn,context,store,quests,token);
-        if(command is LocalGmQuestChapterCommand chapter)return await LocalPastQuestsExecutor.ExecuteChapterAsync(chapter,context,store,quests,token);
+        if(command is LocalPastQuestsCommand past)return await LocalPastQuestsExecutor.ExecuteAsync(past,context,store,quests,token,items);
+        if(command is LocalQuestSkipByButtonCommand skipBtn)return await LocalPastQuestsExecutor.ExecuteSkipByButtonAsync(skipBtn,context,store,quests,token,items);
+        if(command is LocalGmQuestChapterCommand chapter)return await LocalPastQuestsExecutor.ExecuteChapterAsync(chapter,context,store,quests,token,items);
         if(command is LocalImageCommunicationCommand imageComm)
         {
             var commAccount=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);

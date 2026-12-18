@@ -41,7 +41,7 @@ public sealed partial class LocalExpertJobCatalog
                 return new(parsed.ToArray(),errors);
             }
             var batch=_provider is not null&&pending.Count>1
-                ?_provider.Cached("expert-job-disassembly-v1",PvfResourceProvider.KeyHash(pending.Select(row=>row.Id)),ParsePending,replaceCategory:pending.Count>=4096)
+                ?_provider.Cached("expert-job-disassembly-v2",PvfResourceProvider.KeyHash(pending.Select(row=>row.Id)),ParsePending,replaceCategory:pending.Count>=4096)
                 :ParsePending();
             foreach(var item in batch.Items)equipment.Add(item.TemplateId,item);
             foreach(var (id,reason) in batch.Rejected)rejected.Add(id,reason);
@@ -68,8 +68,12 @@ public sealed partial class LocalExpertJobCatalog
         Require(Section(text,fields,"disjoint item").Length==0&&Section(text,fields,"independent disjoint").Length==0,"special disassembly output");
         uint rarity=Scalar(text,fields,"rarity"),minimum=Scalar(text,fields,"minimum level",false),grade=Scalar(text,fields,"grade",false);
         Require(rarity<=7&&minimum<=255&&grade<=255,"equipment disassembly grade");
+        bool bossDrop=false;
+        for(int i=0;i<fields.Length;i++)
+            if(fields[i].Name=="item category"&&text[fields[i].Body..fields[i].End].Trim()=="`boss drop`")
+            {bossDrop=true;break;}
         return new(id,(byte)rarity,(byte)Math.Max(1,grade==0?minimum:grade),Section(text,fields,"custom ability type")=="`warriors dungeon`")
-            {MinimumLevel=(byte)minimum,ResourceGrade=(byte)grade,BossDrop=Section(text,fields,"item category")=="`boss drop`"};
+            {MinimumLevel=(byte)minimum,ResourceGrade=(byte)grade,BossDrop=bossDrop};
     }
     public static LocalExpertJobDisassemblyRules ParseDisassembly(string text,string root="")
     {

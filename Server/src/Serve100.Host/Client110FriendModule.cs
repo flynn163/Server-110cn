@@ -76,8 +76,9 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
             return;
 
         var identity = LocalClient110FriendIdentity.From(ServerGroup, prior, subject);
-        bool Reconnected() => peers().Any(peer => peer.Session.Id != previousSession
-            && peer.Session.Snapshot is { Active: true } snapshot
+        // Returning to the roster does not close the TCP connection. A fresh selection
+        // on that same session supersedes its queued offline notice, too.
+        bool Reconnected() => peers().Any(peer => peer.Session.Snapshot is { Active: true } snapshot
             && snapshot.Get<LocalAccountSnapshot>() is { Phase: not LocalEntryPhase.Exited, Selected: { } actor } account
             && snapshot.Get<LocalChannelState>() is { SelectionGeneration: > 0 }
             && LocalEntryRules.Owns(account, peer.Session.Id) && identity.Matches(account, actor, ServerGroup));
@@ -89,7 +90,16 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
             Client110SocialPackets.CommunityStatusNoticeOpcode, 0, body);
         foreach (var peer in peers())
         {
-            if (peer.Session.Id == previousSession || !peer.Client110Bridge || !AcceptsDeparture())
+            if (peer.Session.Id == previousSession || !peer.Client110Bridge)
+                continue;
+            var initial = peer.Session.Snapshot;
+            if (!initial.Active || initial.Get<LocalAccountSnapshot>() is not { Selected: { } selected } owner
+                || !LocalEntryRules.Owns(owner, peer.Session.Id) || !Follows(owner, prior))
+                continue;
+            var recipient = LocalClient110FriendIdentity.From(ServerGroup, owner, selected);
+            long epoch = owner.Epoch;
+            long? generation = initial.Get<LocalChannelState>()?.SelectionGeneration;
+            if (!AcceptsDeparture())
                 continue;
             if (peer.TrySendProjection is { } enqueue)
                 enqueue([frame], AcceptsDeparture, static () => {});
@@ -98,8 +108,10 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
 
             bool AcceptsDeparture()
                 => peer.Session.Snapshot is { Active: true } snapshot
-                    && snapshot.Get<LocalAccountSnapshot>() is { } viewer
-                    && LocalEntryRules.Owns(viewer, peer.Session.Id) && Follows(viewer, prior)
+                    && snapshot.Get<LocalAccountSnapshot>() is { Phase: not LocalEntryPhase.Exited, Selected: { } current } viewer
+                    && LocalEntryRules.Owns(viewer, peer.Session.Id) && viewer.Epoch == epoch
+                    && snapshot.Get<LocalChannelState>()?.SelectionGeneration == generation
+                    && recipient.Matches(viewer, current, ServerGroup) && Follows(viewer, prior)
                     && !Reconnected();
         }
     }

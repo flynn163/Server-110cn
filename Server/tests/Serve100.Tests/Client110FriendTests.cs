@@ -13,6 +13,47 @@ internal static partial class Client110FriendTests
         yield return ("110CN C290 and C119 commit friends, preserve names across reconnect, and retire deleted identities", FriendLifecycleAsync);
         yield return ("110CN friend writes reject a full list and stale owner without success projection", CapacityAndLeaseAsync);
         yield return ("110CN committed character departure publishes after the canceled reply and preserves the route exception", DepartureAfterCanceledReplyAsync);
+        yield return ("110CN B10 social offline notice expires when the friend returns on the same connection", () => QueuedDepartureAsync(0));
+        yield return ("110CN B10 social offline notice stays with the viewer's original selection", () => QueuedDepartureAsync(1));
+        yield return ("110CN B10 social offline notice does not follow another character with the same friend", () => QueuedDepartureAsync(2));
+    }
+
+    private static async Task QueuedDepartureAsync(int change)
+    {
+        await using var subject = new GameSession(16, new SeedExecutor());
+        await using var viewer = new GameSession(16, new SeedExecutor());
+        var friend = Character(10, "Friend");
+        var prior = new LocalAccountSnapshot("cloud:201", subject.Id, 1, LocalEntryPhase.TownReady, [friend], friend);
+        var identity = LocalClient110FriendIdentity.From(1, prior, friend);
+        var follower = Character(53, "Follower");
+        follower = follower with { Gameplay = follower.Gameplay with { Client110Friends = [identity] } };
+        var other = Character(54, "Other") with { Gameplay = follower.Gameplay };
+        var account = new LocalAccountSnapshot("cloud:202", viewer.Id, 1, LocalEntryPhase.TownReady, [follower, other], follower);
+        var channel = new LocalChannelState(LocalChannelKind.Town, Ready: true) { SelectionGeneration = 1 };
+        var friendAssets = new LocalAssetsSnapshot(subject.Id, 1, friend.Id, friend.Revision, []);
+        await subject.SubmitAsync(new Seed(prior with { Phase = LocalEntryPhase.CharacterList, Selected = null }, friendAssets, channel));
+        async Task View(LocalCharacter current, long generation)
+        {
+            await viewer.SubmitAsync(new Seed(account with { Selected = current },
+                new LocalAssetsSnapshot(viewer.Id, 1, current.Id, current.Revision, []),
+                channel with { SelectionGeneration = generation }));
+        }
+        await View(follower, 1);
+        var queued = new List<Func<bool>>();
+        var recipient = Context(viewer, out _) with
+        {
+            TrySendProjection = (_, guard, _) => { queued.Add(guard); return true; }
+        };
+        var source = Context(subject, out _);
+        await Client110FriendModule.PublishDepartureAsync(prior, subject.Id, () => [source, recipient], default);
+        var guard = queued.Single();
+        await View(follower with { X = 400 }, 1);
+        Check.True(guard(), "Walking must not cancel a valid offline notice");
+        if (change == 0)
+            await subject.SubmitAsync(new Seed(prior, friendAssets, channel with { SelectionGeneration = 2 }));
+        else
+            await View(change == 1 ? follower : other, 2);
+        Check.True(!guard(), "A stale offline notice would overwrite the new online state");
     }
 
     private static async Task DepartureAfterCanceledReplyAsync()

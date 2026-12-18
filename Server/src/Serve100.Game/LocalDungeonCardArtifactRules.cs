@@ -28,7 +28,8 @@ public static class LocalDungeonCardArtifactRules
             if(source)throw new InvalidDataException("Paid artifact card lost its frozen source");
             return;
         }
-        if(!source||reward.Surprise||reward.Cost==0||reward.Gold!=0||reward.UnavailableReason is not null
+        if(!source||reward.Surprise||(!reward.BlackDiamondFree&&reward.Cost==0)||(reward.BlackDiamondFree&&reward.Cost!=0)
+            ||reward.Gold!=0||reward.UnavailableReason is not null
             ||reward.Items.IsDefault||!reward.Items.IsEmpty)
             throw new InvalidDataException("Paid artifact card requires one complete ordinary-source award and price");
         ValidateArtifact(artifact);

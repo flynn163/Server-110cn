@@ -36,7 +36,9 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         LocalDungeonDeathCommand report;
         if(command is LocalDungeonDrainCleanupCommand drain)
         {
-            if(drain.RunId!=run.RunId||run.Room is not {} current||!run.PendingBossCleanup.TryGetValue(drain.Actor,out var pending)
+            // Pending cleanup was bound to the effective combat map, not the base room.
+            var current=run.Room is null?null:LocalDungeonStoryLayers.Room(run);
+            if(drain.RunId!=run.RunId||current is null||!run.PendingBossCleanup.TryGetValue(drain.Actor,out var pending)
                 ||pending.X!=current.X||pending.Y!=current.Y||pending.MapId!=current.MapId||pending.CompleteBody.Length<6)
                 return Result(LocalDungeonCombatStatus.Rejected,drain.Actor,"Deferred cleanup no longer belongs to the current run and room");
             report=new(drain.Actor,BinaryPrimitives.ReadUInt16LittleEndian(pending.CompleteBody.AsSpan()[4..]),pending.CompleteBody);

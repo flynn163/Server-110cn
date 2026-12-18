@@ -535,6 +535,8 @@ public static class Client110PacketCodec
             Client110PreferencePackets.GrowthGuideUiInfoCommandOpcode => Client110PreferencePackets.GrowthGuideUiInfoBytes,
             Client110GrowthPackets.BakalWeaponEffectOpcode => Client110GrowthPackets.BakalWeaponEffectRequestBytes,
             Client110AttendanceEventPackets.EventCenterCommandOpcode => Client110AttendanceEventPackets.EventCenterRequestBytes,
+            Client110PartyPackets.ExpandingPartyUserInfoOpcode => Client110PartyPackets.ExpandingPartyUserInfoRequestBytes,
+            Client110PartyPackets.ExpandingPartyJoinOrInviteOpcode => Client110PartyPackets.ExpandingPartyJoinOrInviteRequestBytes,
             2154 => 33,
             2155 => 173,
             2158 => 36,

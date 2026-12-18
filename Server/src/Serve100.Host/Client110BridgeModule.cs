@@ -29,7 +29,7 @@ public static class Client110BridgeModule
         if (includeGuildMembersFallback)
             yield return Route(140, new StaticAckHandler("Client110GuildMembersUnavailable", Client110PreferencePackets.GuildAllMembersUnavailable()));
         // These clients wait for an ACK even when the corresponding feature is unavailable.
-        yield return Route(2147, new StaticAckHandler("Client110ExpandingPartyUserInfoUnavailable", [0, 0, 0], 56));
+        yield return Route(Client110PartyPackets.ExpandingPartyUserInfoOpcode, new ExpandingPartyUserInfoHandler());
         yield return Route(1984, new StaticAckHandler("Client110PartyPromotionUnavailable", [0, 0, 0], 0));
         yield return Route(375, new StaticAckHandler("Client110FairPvpScoreUnavailable", [0, 0, 0], 8));
         yield return Route(666, new StaticAckHandler("Client110RecentFriendsEmpty", Client110PreferencePackets.RecentFriendsEmpty()));
@@ -205,6 +205,83 @@ public static class Client110BridgeModule
             string missing = $"name={req.CharacterName}";
             await context.RecordResultAsync("Client110UserChannelNotFound", missing);
             return new("Client110UserChannelNotFound", missing);
+        }
+    }
+
+    internal static RouteContext? FindOnlinePeerByName(RouteContext context, string targetName, bool preferAdventureName)
+    {
+        if (string.IsNullOrWhiteSpace(targetName))
+            return null;
+        string trimmed = targetName.Trim();
+        RouteContext? secondarySameChannel = null;
+        RouteContext? secondaryOtherChannel = null;
+        RouteContext? primaryOtherChannel = null;
+        foreach (var peer in (context.OnlinePeers?.Invoke() ?? []).Append(context).DistinctBy(p => p.Session))
+        {
+            var snapshot = peer.Session.Snapshot;
+            if (!snapshot.Active || snapshot.Get<LocalAccountSnapshot>() is not { Selected: { Id: > 0 } selected } account)
+                continue;
+            bool charMatch = string.Equals(selected.Name, trimmed, StringComparison.OrdinalIgnoreCase);
+            bool advMatch = !string.IsNullOrEmpty(account.Adventure.Name)
+                && string.Equals(account.Adventure.Name, trimmed, StringComparison.OrdinalIgnoreCase);
+            bool primary = preferAdventureName ? advMatch : charMatch;
+            bool secondary = preferAdventureName ? charMatch : advMatch;
+            if (primary)
+            {
+                if (peer.ChannelId == context.ChannelId)
+                    return peer;
+                primaryOtherChannel ??= peer;
+            }
+            else if (secondary)
+            {
+                if (peer.ChannelId == context.ChannelId)
+                    secondarySameChannel ??= peer;
+                else
+                    secondaryOtherChannel ??= peer;
+            }
+        }
+        return primaryOtherChannel ?? secondarySameChannel ?? secondaryOtherChannel;
+    }
+
+    private sealed class ExpandingPartyUserInfoHandler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            var req = Client110PartyPackets.ReadExpandingPartyUserInfo110(packet.Body);
+            if (req.ActionType != Client110PartyPackets.ExpandingPartyUserInfoActionInspect
+                || string.IsNullOrWhiteSpace(req.TargetName))
+            {
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1,
+                    Client110PartyPackets.ExpandingPartyUserInfoOpcode, packet.Sequence,
+                    Client110PartyPackets.ExpandingPartyUserInfoRejectedAck110(0)), token);
+                await context.RecordResultAsync("Client110ExpandingPartyUserInfoRejected", $"action={req.ActionType}");
+                return new("Client110ExpandingPartyUserInfoRejected", $"action={req.ActionType}");
+            }
+
+            var targetPeer = FindOnlinePeerByName(context, req.TargetName, preferAdventureName: req.LookupMode == 1);
+            var targetSnapshot = targetPeer?.Session.Snapshot;
+            var targetSelected = targetSnapshot?.Get<LocalAccountSnapshot>()?.Selected;
+            if (targetPeer is null || targetSnapshot is null || !targetSnapshot.Active || targetSelected is not { Id: > 0 })
+            {
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1,
+                    Client110PartyPackets.ExpandingPartyUserInfoOpcode, packet.Sequence,
+                    Client110PartyPackets.ExpandingPartyUserInfoRejectedAck110(1)), token);
+                await context.RecordResultAsync("Client110ExpandingPartyUserInfoNotFound", $"name={req.TargetName}");
+                return new("Client110ExpandingPartyUserInfoNotFound", $"name={req.TargetName}");
+            }
+
+            var view = LocalEntryModule.View(targetSelected);
+            byte targetChannel = targetPeer.ChannelId is >= 0 and <= byte.MaxValue
+                ? (byte)targetPeer.ChannelId
+                : (byte)0;
+            byte[] mode0 = LocalActorProjection.Client110Mode0(context, targetSnapshot, view, targetChannel);
+            byte[] mode3 = LocalActorProjection.Client110Mode3(context, targetSnapshot, targetPeer.Session.Id, view, targetChannel);
+            byte[] ack = Client110PartyPackets.ExpandingPartyUserInfoInspectAck110(targetSelected.Id, mode0, mode3);
+            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1,
+                Client110PartyPackets.ExpandingPartyUserInfoOpcode, packet.Sequence, ack), token);
+            string detail = $"uid={targetSelected.Id}; name={targetSelected.Name}; ch={targetChannel}";
+            await context.RecordResultAsync("Client110ExpandingPartyUserInfoProjected", detail);
+            return new("Client110ExpandingPartyUserInfoProjected", detail);
         }
     }
 

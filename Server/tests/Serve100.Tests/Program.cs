@@ -243,6 +243,7 @@ internal static class Program
                 .Concat(Group(nameof(LocalMidsummer2021Tests),LocalMidsummer2021Tests.Cases()))
                 .Concat(Group(nameof(LocalDamageFontTests),LocalDamageFontTests.Cases()))
                 .Concat(Group(nameof(Client110SkinStorageTests),Client110SkinStorageTests.Cases()))
+                .Concat(suite=="full"?Group("Client110SkinStorageMySql",Client110SkinStorageTests.MySqlCases()):[])
                 .Concat(Group(nameof(Client110ExchangePaymentItemTests),Client110ExchangePaymentItemTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(LocalDamageFontTests),LocalDamageFontTests.MySqlCases()):[])
                 .Concat(suite=="full"&&evidenceSeen?Group(nameof(LocalDamageFontTests),LocalDamageFontTests.FullCases()):[])

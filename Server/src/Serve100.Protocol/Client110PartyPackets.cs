@@ -1,6 +1,9 @@
 using System.Buffers.Binary;
+using System.Text;
 
 namespace Serve100.Protocol;
+
+public readonly record struct Client110PartyFatigueRow(byte Slot, ushort FatigueUsed, ushort FatigueLimit);
 
 public readonly record struct Client110LegionPartyRow(byte Slot, ushort FatigueUsed, ushort FatigueLimit,
     ushort WeeklyEntriesUsed, bool FirstExhausted, bool SecondExhausted, bool ThirdExhausted, bool FourthExhausted);
@@ -46,6 +49,16 @@ public static class Client110PartyPackets
     public const uint ConnectPathLocalBit = 1;
     public const uint ConnectPathPublicBit = 2;
     public const uint ConnectPathRelayBit = 4;
+
+    public const ushort ExpandingPartyUserInfoOpcode = 2147;
+    public const int ExpandingPartyUserInfoHeaderBytes = 13;
+    public const int ExpandingPartyUserInfoNameBytes = 30;
+    public const int ExpandingPartyUserInfoRequestBytes = 52;
+    public const int ExpandingPartyUserInfoActionInspect = 0;
+
+    public const ushort ExpandingPartyJoinOrInviteOpcode = 2148;
+    public const int ExpandingPartyJoinOrInviteRequestBytes = 53;
+    public const int ExpandingPartyJoinOrInviteAckBytes = 7;
 
     private static readonly byte[] DefaultSlotRoleConfig = new byte[SlotRoleConfigBytes];
 
@@ -138,7 +151,8 @@ public static class Client110PartyPackets
         LocalOculusPartySelfView view,
         IReadOnlyList<LocalPartyMemberView> members,
         byte leaderSlot,
-        IReadOnlyList<Client110LegionPartyRow>? legion = null)
+        IReadOnlyList<Client110LegionPartyRow>? legion = null,
+        IReadOnlyList<Client110PartyFatigueRow>? fatigues = null)
     {
         int maximum = view is { SemiRaidType: 16, ChannelIndex: 87 } ? 6 : 4;
         if (view is null || view.SemiRaidType > 21 || members is null || members.Count < 1 || members.Count > maximum)
@@ -157,7 +171,7 @@ public static class Client110PartyPackets
 
         var header = view.HeaderRaw;
         var post = view.PostRaw;
-        var writer = new PacketWriter(29 + 14 * members.Count + LegionBudget(legion))
+        var writer = new PacketWriter(29 + 14 * members.Count + FatigueBudget(fatigues) + LegionBudget(legion))
             .U16(1).U16(view.HeaderWordRaw).U16(view.PartyIndex)
             .U8(view.ChannelGroup).U8(view.ChannelIndex).U8(header.Raw2).U8(2).U8(header.Raw4).U8(header.Raw5)
             .U8((byte)members.Count);
@@ -172,8 +186,8 @@ public static class Client110PartyPackets
         }
 
         writer.U8(0).U8(post.Raw5A).U8(leaderSlot).U8(post.ResetDungeonFlag).U8(post.Raw64)
-            .U8(post.Raw6D).U8(post.Raw6E).U8(post.Raw77).U8(view.SemiRaidType).U8(post.Raw239).U8(post.Raw78)
-            .U32(0);
+            .U8(post.Raw6D).U8(post.Raw6E).U8(post.Raw77).U8(view.SemiRaidType).U8(post.Raw239).U8(post.Raw78);
+        WriteFatigueTail(writer, members, fatigues);
         return WriteLegionTail(writer, view.ChannelIndex, members, legion);
     }
 
@@ -186,11 +200,11 @@ public static class Client110PartyPackets
             new(0, 0, 0, 0, 0, 0, 0), new(0, 0, 0, 0, 0, 0, 0, 0, 0)));
     }
 
-    public static byte[] Self110(LocalOculusPartySelfView view)
+    public static byte[] Self110(LocalOculusPartySelfView view, IReadOnlyList<Client110PartyFatigueRow>? fatigues = null)
     {
         if (view is null || view.SelfSlot != 0 || view.SemiRaidType > 21)
             throw new ProtocolException("Native 110CN N9 requires one known slot0 member and a supported party type");
-        return Write110(view, [new(view.SelfSlot, view.SelfUid, view.MemberRaw)], view.PostRaw.Raw50, default);
+        return Write110(view, [new(view.SelfSlot, view.SelfUid, view.MemberRaw)], view.PostRaw.Raw50, default, fatigues: fatigues);
     }
 
     public static byte[] Self110(LocalOculusPartySelfView view, ReadOnlySpan<byte> titleBytes)
@@ -205,7 +219,8 @@ public static class Client110PartyPackets
         IReadOnlyList<LocalPartyMemberView> members,
         byte leaderSlot,
         ReadOnlySpan<byte> slotRoles8 = default,
-        IReadOnlyList<Client110LegionPartyRow>? legion = null)
+        IReadOnlyList<Client110LegionPartyRow>? legion = null,
+        IReadOnlyList<Client110PartyFatigueRow>? fatigues = null)
     {
         int maximum = view is {SemiRaidType:16,ChannelIndex:87} ? 6 : 4;
         if (view is null || view.SemiRaidType > 21 || members is null || members.Count < 1 || members.Count > maximum)
@@ -221,7 +236,7 @@ public static class Client110PartyPackets
         }
         if (!slots.Contains(leaderSlot))
             throw new ProtocolException("Native 110CN N9 leader must occupy a member slot");
-        return Write110(view, members, leaderSlot, slotRoles8, legion);
+        return Write110(view, members, leaderSlot, slotRoles8, legion, fatigues);
     }
 
     private static byte[] Write110(
@@ -229,7 +244,8 @@ public static class Client110PartyPackets
         IReadOnlyList<LocalPartyMemberView> members,
         byte leaderSlot,
         ReadOnlySpan<byte> slotRoles8,
-        IReadOnlyList<Client110LegionPartyRow>? legion = null)
+        IReadOnlyList<Client110LegionPartyRow>? legion = null,
+        IReadOnlyList<Client110PartyFatigueRow>? fatigues = null)
     {
         if (view.TitleBytes.Length > 63 || (view.TitleStyleRaw != 0 && !view.TitleBytes.IsEmpty))
             throw new ProtocolException("Native 110CN N9 custom title requires fewer than 64 encoded bytes and preset0");
@@ -242,7 +258,7 @@ public static class Client110PartyPackets
         ReadOnlySpan<byte> roles = slotRoles8.IsEmpty ? DefaultSlotRoleConfig : slotRoles8;
 
         // 110CN N9 FullSync (0x3ff3900): +13B header (8B after raw230, 5B after raw78) + 1B per member (after raw90)
-        var writer = new PacketWriter(88 + view.TitleBytes.Length + 14 * (members.Count - 1) + LegionBudget(legion))
+        var writer = new PacketWriter(88 + view.TitleBytes.Length + 14 * (members.Count - 1) + FatigueBudget(fatigues) + LegionBudget(legion))
             .U16(1).U16(view.HeaderWordRaw).U16(view.PartyIndex)
             .U8(view.ChannelGroup).U8(view.ChannelIndex).U8(header.Raw2).U8(0).U8(header.Raw4).U8(header.Raw5)
             .U8(detail.Raw0).U8(view.TitleStyleRaw);
@@ -268,9 +284,28 @@ public static class Client110PartyPackets
         }
 
         writer.U8(0).U8(post.Raw5A).U8(leaderSlot).U8(post.ResetDungeonFlag).U8(post.Raw64)
-            .U8(post.Raw6D).U8(post.Raw6E).U8(post.Raw77).U8(view.SemiRaidType).U8(post.Raw239).U8(post.Raw78)
-            .U32(0);
+            .U8(post.Raw6D).U8(post.Raw6E).U8(post.Raw77).U8(view.SemiRaidType).U8(post.Raw239).U8(post.Raw78);
+        WriteFatigueTail(writer, members, fatigues);
         return WriteLegionTail(writer, view.ChannelIndex, members, legion);
+    }
+
+    private static int FatigueBudget(IReadOnlyList<Client110PartyFatigueRow>? rows) => rows is null ? 0 : rows.Count * 4;
+
+    // N9 0x3ff5192..0x3ff5261: writes U32(count) + count * (U16 fatigueUsed + U16 fatigueLimit)
+    // mapped in ascending slot order to CUser+0xd60/+0xd64 via 0x4a4cfe0(member, limit - used, limit).
+    private static void WriteFatigueTail(PacketWriter writer, IReadOnlyList<LocalPartyMemberView> members,
+        IReadOnlyList<Client110PartyFatigueRow>? rows)
+    {
+        if (rows is null)
+        {
+            writer.U32(0);
+            return;
+        }
+        if (rows.Count != members.Count || !rows.Select(row => row.Slot).SequenceEqual(members.Select(m => m.Slot).Order()))
+            throw new ProtocolException("Party fatigue rows must match occupied slots in ascending order");
+        writer.U32((uint)rows.Count);
+        foreach (var row in rows)
+            writer.U16(row.FatigueUsed).U16(row.FatigueLimit);
     }
 
     private static int LegionBudget(IReadOnlyList<Client110LegionPartyRow>? rows) => rows is null ? 0 : 5 + 14 * 4;
@@ -487,6 +522,104 @@ public static class Client110PartyPackets
             .U32(partyKey)
             .Bytes();
 
+    /// <summary>
+    /// Native 110CN C2147 ENUM_CMDPACKET_EXPANDING_PARTY_MATCHING_USER_INFO (DNF.exe 0x55f4d97..0x55f50df):
+    /// 52B logical body (13B embedded header + I32 actionType + I32 lookupMode + U8 serverGroup + 30B CP936 targetName).
+    /// Also accepts 56B 8-byte cipher padded tail for callers before codec trimming.
+    /// </summary>
+    public static Client110ExpandingPartyUserInfoRequest ReadExpandingPartyUserInfo110(ReadOnlySpan<byte> body)
+    {
+        if (body.Length is not (ExpandingPartyUserInfoRequestBytes or 56))
+            throw new ProtocolException($"110CN C2147 requires {ExpandingPartyUserInfoRequestBytes} bytes");
+        var reader = new PacketReader(body[..ExpandingPartyUserInfoRequestBytes]);
+        _ = reader.Raw(ExpandingPartyUserInfoHeaderBytes);
+        int actionType = reader.I32();
+        int lookupMode = reader.I32();
+        byte serverGroup = reader.U8();
+        string targetName = DecodeFixedName54936(reader.Raw(ExpandingPartyUserInfoNameBytes));
+        reader.End();
+        return new Client110ExpandingPartyUserInfoRequest(actionType, lookupMode, serverGroup, targetName);
+    }
+
+    /// <summary>
+    /// Native 110CN ACK2147 Inspect success (DNF.exe 0x3f805d0 -> 0x3f80c34 -> 0x4302850):
+    /// [U8(1), U32(0), U32(targetCharUid)] + Mode0[3..] + Mode3[3..].
+    /// </summary>
+    public static byte[] ExpandingPartyUserInfoInspectAck110(uint targetCharUid, ReadOnlySpan<byte> mode0Packet, ReadOnlySpan<byte> mode3Packet)
+    {
+        if (mode0Packet.Length <= 3 || mode0Packet[0] != 0 || mode3Packet.Length <= 3 || mode3Packet[0] != 3)
+            throw new ProtocolException("110CN ACK2147 inspect payload requires complete Mode0 and Mode3 actor frames");
+        ReadOnlySpan<byte> mode0Body = mode0Packet[3..];
+        ReadOnlySpan<byte> mode3Body = mode3Packet[3..];
+        return new PacketWriter(9 + mode0Body.Length + mode3Body.Length)
+            .U8(1)
+            .U32(0)
+            .U32(targetCharUid)
+            .Raw(mode0Body)
+            .Raw(mode3Body)
+            .Bytes();
+    }
+
+    /// <summary>
+    /// Native 110CN ACK2147 failure (DNF.exe 0x3f80570): 3 bytes [U8(0), U16(errorCode)].
+    /// </summary>
+    public static byte[] ExpandingPartyUserInfoRejectedAck110(ushort errorCode = 0)
+        => new PacketWriter(3).U8(0).U16(errorCode).Bytes();
+
+    /// <summary>
+    /// Native 110CN C2148 ENUM_CMDPACKET_EXPANDING_PARTY_MATCHING_JOIN_OR_INVITE (DNF.exe 0x55f50f0..0x55f5405):
+    /// 53B logical body (13B embedded header + I32 lookupMode + I32 reserved + U8 serverGroup + 30B CP936 targetName + U8 flag).
+    /// Also accepts 56B 8-byte cipher padded tail for callers before codec trimming.
+    /// </summary>
+    public static Client110ExpandingPartyJoinOrInviteRequest ReadExpandingPartyJoinOrInvite110(ReadOnlySpan<byte> body)
+    {
+        if (body.Length is not (ExpandingPartyJoinOrInviteRequestBytes or 56))
+            throw new ProtocolException($"110CN C2148 requires {ExpandingPartyJoinOrInviteRequestBytes} bytes");
+        var reader = new PacketReader(body[..ExpandingPartyJoinOrInviteRequestBytes]);
+        _ = reader.Raw(ExpandingPartyUserInfoHeaderBytes);
+        int lookupMode = reader.I32();
+        int reserved = reader.I32();
+        byte serverGroup = reader.U8();
+        string targetName = DecodeFixedName54936(reader.Raw(ExpandingPartyUserInfoNameBytes));
+        byte flag = reader.U8();
+        reader.End();
+        return new Client110ExpandingPartyJoinOrInviteRequest(lookupMode, reserved, serverGroup, targetName, flag);
+    }
+
+    /// <summary>
+    /// Native 110CN ACK2148 success (DNF.exe 0x3f80140): strictly 7 bytes [U8(1), U32(resultType: 0=invite/1=apply), U8(channelGroup), U8(channelNo)].
+    /// </summary>
+    public static byte[] ExpandingPartyJoinOrInviteAcceptedAck110(uint resultType, byte channelGroup, byte channelNo)
+        => new PacketWriter(ExpandingPartyJoinOrInviteAckBytes)
+            .U8(1)
+            .U32(resultType)
+            .U8(channelGroup)
+            .U8(channelNo)
+            .Bytes();
+
+    /// <summary>
+    /// Native 110CN ACK2148 failure (DNF.exe 0x3f80375..0x3f8039b): strictly 7 bytes [U8(0), U16(errorCode), U8(channelGroup), U8(channelNo), U16(partyId)].
+    /// </summary>
+    public static byte[] ExpandingPartyJoinOrInviteRejectedAck110(ushort errorCode, byte channelGroup = 0, byte channelNo = 0, ushort partyId = 0)
+        => new PacketWriter(ExpandingPartyJoinOrInviteAckBytes)
+            .U8(0)
+            .U16(errorCode)
+            .U8(channelGroup)
+            .U8(channelNo)
+            .U16(partyId)
+            .Bytes();
+
+    private static string DecodeFixedName54936(ReadOnlySpan<byte> raw)
+    {
+        int zeroIndex = raw.IndexOf((byte)0);
+        ReadOnlySpan<byte> trimmed = zeroIndex >= 0 ? raw[..zeroIndex] : raw;
+        if (trimmed.IsEmpty)
+            return string.Empty;
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var encoding = Encoding.GetEncoding(54936, EncoderFallback.ReplacementFallback, DecoderFallback.ReplacementFallback);
+        return encoding.GetString(trimmed).TrimEnd('\0');
+    }
+
     private static void RequireSentinel(uint sentinel)
     {
         if (sentinel != 0xFFFF_FFFFu)
@@ -497,3 +630,7 @@ public static class Client110PartyPackets
 public readonly record struct Client110PartyConnectReport(uint Kind, ushort Slot, uint PathBit);
 
 public readonly record struct Client110PartyConnectSlotDecision(byte DirectMask, byte FinishedFlag);
+
+public readonly record struct Client110ExpandingPartyUserInfoRequest(int ActionType, int LookupMode, byte ServerGroup, string TargetName);
+
+public readonly record struct Client110ExpandingPartyJoinOrInviteRequest(int LookupMode, int Reserved, byte ServerGroup, string TargetName, byte Flag);

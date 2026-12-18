@@ -7,6 +7,9 @@ namespace Serve100.Infrastructure.Storage;
 
 public sealed partial class SqliteStateStore : ILocalAssetsStore
 {
+    // Mirror MySQL's zero sentinel for NPC counters. Both schemas require a positive stored count.
+    private const uint EmptyNpcQuota=uint.MaxValue;
+
     public async Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected,CancellationToken token)
     {
         try
@@ -79,7 +82,11 @@ public sealed partial class SqliteStateStore : ILocalAssetsStore
         {
             history.Transaction=transaction;history.CommandText="SELECT restriction_id,period_start,count FROM local_cash_purchases WHERE account='local' ORDER BY period_start";
             using var historyReader=await history.ExecuteReaderAsync(token);
-            while(await historyReader.ReadAsync(token))cashPurchases[checked((uint)historyReader.GetInt64(0))]=new(historyReader.GetInt64(1),checked((uint)historyReader.GetInt64(2)));
+            while(await historyReader.ReadAsync(token))
+            {
+                uint key=checked((uint)historyReader.GetInt64(0)),stored=checked((uint)historyReader.GetInt64(2));
+                cashPurchases[key]=new(historyReader.GetInt64(1),LocalNpcPurchaseRules.IsCounter(key)&&stored==EmptyNpcQuota?0u:stored);
+            }
         }
         using var wallet=db.CreateCommand();wallet.Transaction=transaction;
         wallet.CommandText="SELECT gold,coin,personal_capacity_100,(SELECT cargo_capacity FROM local_entry_accounts WHERE account='local'),bag_expansion,(SELECT oculus_guide_bindings_json FROM local_entry_accounts WHERE account='local'),(SELECT treasure_gauge FROM local_entry_accounts WHERE account='local'),(SELECT unique_avatar_gauge FROM local_entry_accounts WHERE account='local') FROM local_entry_characters WHERE id=$id";
@@ -561,7 +568,8 @@ public sealed partial class SqliteStateStore : ILocalAssetsStore
             {
                 using var history=db.CreateCommand();history.Transaction=transaction;
                 history.CommandText="INSERT INTO local_cash_purchases(account,restriction_id,period_start,count) VALUES('local',$id,$period,$count) ON CONFLICT(account,restriction_id,period_start) DO UPDATE SET count=excluded.count";
-                history.Parameters.AddWithValue("$id",(long)purchase.Key);history.Parameters.AddWithValue("$period",purchase.Value.PeriodStart);history.Parameters.AddWithValue("$count",(long)purchase.Value.Count);
+                uint stored=purchase.Value.Count==0&&LocalNpcPurchaseRules.IsCounter(purchase.Key)?EmptyNpcQuota:purchase.Value.Count;
+                history.Parameters.AddWithValue("$id",(long)purchase.Key);history.Parameters.AddWithValue("$period",purchase.Value.PeriodStart);history.Parameters.AddWithValue("$count",(long)stored);
                 await history.ExecuteNonQueryAsync(token);
             }
             await SaveAssetRows(db,transaction,before,materialized,token);

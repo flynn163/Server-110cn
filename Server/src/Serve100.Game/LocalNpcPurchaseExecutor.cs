@@ -46,28 +46,31 @@ internal sealed class LocalNpcPurchaseExecutor(ILocalAssetsStore store,ILocalCom
                 {NpcPurchaseStage=LocalNpcPurchaseStage.Commit});
             // Prevent a prepared debit from consuming a source or granting an item after its expiry.
             var plannedRows=LocalItemRules.All(plan.Assets).Where(r=>r.InstanceId!=Guid.Empty).ToDictionary(r=>r.InstanceId);
+            var grantedIds=grants.Select(g=>g.InstanceId).ToHashSet();
             long? expiry=LocalItemRules.All(before).Where(r=>!plannedRows.TryGetValue(r.InstanceId,out var retained)||retained.Count<r.Count)
-                .Select(r=>r.Attributes.ExpiresAt)
-                .Append(LocalGiftBoxRules.Grant(rule.Product,offer.Equipment?1:request.Count,now,quality).Attributes.ExpiresAt)
+                .Concat(LocalItemRules.All(write.ProposedAssets).Where(r=>grantedIds.Contains(r.InstanceId)))
+                .Select(LocalFixedExpirationPolicy.EffectiveDeadline)
                 .Append(plan.QuotaDeadline)
                 .Where(t=>t is not null).Min();
-            return new("LocalCommerce",Prepared:new Prepared(write,success,failure,clock,now,
-                LocalNpcPurchaseRules.Limits(rule).Select(l=>(l.Period,l.WeeklyReset)).ToImmutableArray(),expiry));
+            return new("LocalCommerce",Prepared:new Prepared(write,success,failure,clock,plan.QuotaNotBefore,expiry));
         }
         catch{write.Dispose();throw;}
     }
 
-    internal async ValueTask<CommandEffect> SellValorTraceAsync(LocalAccountSnapshot account,LocalAssetsSnapshot before,
+    internal async ValueTask<CommandEffect?> TrySellValorTraceAsync(LocalAccountSnapshot account,LocalAssetsSnapshot before,
         LocalSellCommand sale,CommandContext context,CancellationToken token)
     {
         var now = clock?.Invoke() ?? DateTimeOffset.UtcNow;
         var proof = new LocalValorTraceGoldProof(sale,now,LocalChannelTownScene.CaptureTown(context,account));
         string input = JsonSerializer.Serialize(sale);
         string scene = $"valor-trace-gold:{account.OwnerGuid:N}:{account.Epoch}:{account.Selected!.Id}:{account.Selected.Town}:{account.Selected.Area}:{proof.TownScene?.TownIdentity}:{LocalCashPurchaseLimits.WeekStart(now,LocalValorTraceTrade.WeeklyResetDay)}";
-        if (context.Snapshot.Get<LocalCommerceReplay>() is { } previous && previous.Request == input && previous.Scene == scene
+        // A full-stack sale has already removed the source item when an immediate retry arrives.
+        if (context.Snapshot.Get<LocalCommerceReplay>() is { Result: { Result: LocalCommerceStatus.Sold, ValorTraceCounts: not null } } previous
+            && previous.Request == input && previous.Scene == scene
             && previous.Revision == before.Revision && previous.AccountRevision == before.AccountRevision)
             return new("LocalCommerce",previous.Result with {Result=LocalCommerceStatus.Replayed,Account=account,Assets=before,Replay=previous});
 
+        if (catalog.ValorTraceTrade?.IsGoldExchange(before,sale) != true) return null;
         var plan = LocalValorTraceTrade.PlanGold(account,before,proof,catalog);
         var write = await store.PrepareNpcPurchaseAsync(account,before,plan.Character,plan.Assets,proof,catalog,token);
         try
@@ -79,8 +82,7 @@ internal sealed class LocalNpcPurchaseExecutor(ILocalAssetsStore store,ILocalCom
             var success = new CommandEffect("LocalCommerce",result with {Replay=replay});
             var failure = new CommandEffect("LocalCommerce",new LocalCommerceOutcome(LocalCommerceStatus.PersistenceFailure,account,before,
                 Reason:"Valor trace gold exchange failed before durable commit"));
-            return new("LocalCommerce",Prepared:new Prepared(write,success,failure,clock,now,
-                [(LocalCashPurchasePeriod.Weekly,LocalValorTraceTrade.WeeklyResetDay)],plan.QuotaDeadline));
+            return new("LocalCommerce",Prepared:new Prepared(write,success,failure,clock,plan.QuotaNotBefore,plan.QuotaDeadline));
         }
         catch { write.Dispose(); throw; }
     }
@@ -100,17 +102,15 @@ internal sealed class LocalNpcPurchaseExecutor(ILocalAssetsStore store,ILocalCom
     }
 
     private sealed class Prepared(IPreparedLocalAssetsWrite write,CommandEffect success,CommandEffect failure,
-        Func<DateTimeOffset>? clock,DateTimeOffset plannedAt,
-        ImmutableArray<(LocalCashPurchasePeriod Period,DayOfWeek? WeeklyReset)> periods,long? expiry):IPreparedCommandEffect
+        Func<DateTimeOffset>? clock,long? notBefore,long? expiry):IPreparedCommandEffect
     {
         private int _disposed;
         public CommandEffect Success=>success;
         public CommandEffect? Commit()
         {
-            var now=clock?.Invoke()??DateTimeOffset.UtcNow;
-            if(periods.Any(p=>LocalCashPurchaseLimits.PeriodStart(p.Period,now,p.WeeklyReset)
-                !=LocalCashPurchaseLimits.PeriodStart(p.Period,plannedAt,p.WeeklyReset))
-                ||expiry is {} end&&now.ToUnixTimeSeconds()>=end){Dispose();return failure;}
+            // The plan already intersects all source and product periods, including legacy weeks.
+            long now=(clock?.Invoke()??DateTimeOffset.UtcNow).ToUnixTimeSeconds();
+            if(notBefore is {} start&&now<start||expiry is {} end&&now>=end){Dispose();return failure;}
             try{write.Commit();return null;}catch(LocalEntryPersistenceException){Dispose();return failure;}
         }
         public void Dispose(){if(Interlocked.Exchange(ref _disposed,1)==0)write.Dispose();}

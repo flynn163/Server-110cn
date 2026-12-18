@@ -47,7 +47,21 @@ internal static class TownNpcPlacements
         "map/Cataclysm/Town/Chantri_Revelation/Gate_Chantri.map",
         "CommonMap/Town/210527_OzmaRaid/ChestTown_OzmaRaid_seria.map",
         "map/GContents/190523_teaching_Fiendwar/Town/chn_Gate_xian.map");
-    internal static bool IsSeriaCommerceMap(string path)=>SeriaCommerceMaps.Contains(path);
+    private const string ForestGate="Contents/2023/UnknownForest/Town/UnknownForest_Seria.map";
+    private static readonly ImmutableHashSet<string> Client110ContentGates=ImmutableHashSet.Create(StringComparer.OrdinalIgnoreCase,
+        "Contents/2023/RoadOfDomination/Map/town/Road_of_Domination_Town/Gate_Room.map",
+        "Contents/2023/RoadOfDomination/Map/town/Road_of_Domination_Town/Gate_Room_Control.map",
+        "Contents/2022/NoblesseCode/Map/Town/SeriaGate/Gate.map",
+        "Contents/2022/StolenLandIspins/Map/Town/StolenLandIspins_0.map",
+        "Contents/2022/StolenLandIspins/Map/Town/StolenLandIspins_3.map",
+        "Contents/2022/BakalRaid/Map/Town/SeriaGate/Gate.map",
+        "Contents/2022/DimensionCloister/Town/DimensionCloister_0.map",
+        "Contents/2022/MachineRevolution/Town/MachineRevolution_Seria.map",
+        "Contents/2023/CodeNameGaeBolg/Town/BastionControlStation_Seria.map",
+        "Contents/2023/DuskyIsland/Town/WatcherVillage_0.map",
+        ForestGate);
+    internal static bool IsSeriaCommerceMap(string path,bool isClient110=false)=>
+        SeriaCommerceMaps.Contains(path)||isClient110&&Client110ContentGates.Contains(path);
     private const string SeriaImport="map/common/gate_seria.map";
     private const string SeriaResourceImport="map/common/(r)gate_seria.map";
     private const string SeriaFemaleImport="map/common/(f)gate_seria.map";
@@ -56,7 +70,11 @@ internal static class TownNpcPlacements
     internal sealed record CommercePlacement(ImmutableArray<Placement> Npcs,string ResourceHash);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);
     internal static ImmutableArray<Placement> Read(string text, bool isClient110 = false)
+        => Read(text, isClient110, out _);
+
+    internal static ImmutableArray<Placement> Read(string text, bool isClient110, out bool hasQuestVisibleRows)
     {
+        hasQuestVisibleRows = false;
         if (text.Length > 1024 * 1024) throw new InvalidDataException("Town NPC text exceeds its parser budget");
         var tokens = Regex.Matches(text, @"`[^`]*`|\[[^\]\r\n]+\]|[^\s]+", RegexOptions.CultureInvariant, Timeout)
             .Select(row => row.Value).ToArray();
@@ -81,23 +99,41 @@ internal static class TownNpcPlacements
                 }
                 if (enclosing.Count == 0 && !invalidScope)
                 {
-                    // Conditions or unknown extensions invalidate this block;
-                    // they are never stripped to turn a conditional NPC into an unconditional one.
+                    // 110CN Jelva and Meister maps append six-token conditional rows to
+                    // ordinary placements. Validate the entire suffix, never publish it.
                     var rows = ImmutableArray.CreateBuilder<Placement>();
-                    bool valid = (end - at - 1) % 5 == 0;
-                    for (int row = at + 1; valid && row < end; row += 5)
+                    HashSet<uint>? explicitIds = null;
+                    bool valid = true;
+                    for (int row = at + 1; row < end;)
                     {
-                        short x = 0, y = 0;
-                        valid = uint.TryParse(tokens[row], NumberStyles.None, CultureInfo.InvariantCulture, out uint id) && id != 0
-                            && tokens[row + 1] is "`[left]`" or "`[right]`"
-                            && short.TryParse(tokens[row + 2], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out x)
-                            && short.TryParse(tokens[row + 3], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out y)
-                            && int.TryParse(tokens[row + 4], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _);
+                        bool conditional = isClient110 && end < tokens.Length && row + 1 < end
+                            && tokens[row + 1] == "`[visible on dungeon if quest clear]`";
+                        int facing = row + (conditional ? 2 : 1);
+                        if (facing + 3 >= end
+                            || !uint.TryParse(tokens[row], NumberStyles.None, CultureInfo.InvariantCulture, out uint id) || id == 0
+                            || tokens[facing] is not ("`[left]`" or "`[right]`")
+                            || !short.TryParse(tokens[facing + 1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out short x)
+                            || !short.TryParse(tokens[facing + 2], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out short y)
+                            || !int.TryParse(tokens[facing + 3], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _))
+                        { valid = false; break; }
+                        row = facing + 4;
+                        if (conditional)
+                        {
+                            explicitIds ??= rows.Select(placement => placement.Id).ToHashSet();
+                            if (explicitIds.Contains(id)) { valid = false; break; }
+                            continue;
+                        }
+                        // An unmarked row after a condition has no verified scope.
+                        if (explicitIds is not null) { valid = false; break; }
                         // Off-screen actors must neither erase valid neighbours
                         // nor acquire eligibility at an unrepresentable position.
-                        if (valid && x >= 0 && y >= 0) rows.Add(new(id, (ushort)x, (ushort)y));
+                        if (x >= 0 && y >= 0) rows.Add(new(id, (ushort)x, (ushort)y));
                     }
-                    if (valid) result.AddRange(rows);
+                    if (valid)
+                    {
+                        hasQuestVisibleRows |= explicitIds is not null;
+                        result.AddRange(rows);
+                    }
                 }
                 at = end;
                 continue;
@@ -164,18 +200,32 @@ internal static class TownNpcPlacements
     {
         bool allowClient110Fallback=budgetPolicy is not null && budgetPolicy.MaxLevel>LocalProgressionRules.MaximumLevel;
         int scriptBudget=allowClient110Fallback ? Math.Max(1024*1024,budgetPolicy!.MaxScriptBytes) : 1024*1024;
-        if(!IsSeriaCommerceMap(path)||text.Length>scriptBudget)
+        if(!IsSeriaCommerceMap(path,allowClient110Fallback && budgetPolicy is { IsClient110: true })||text.Length>scriptBudget)
             throw new InvalidDataException("Seria commerce import source is outside its confirmed scope");
+        bool contentGate=Client110ContentGates.Contains(path);
+        bool directRegional=path.Equals(ForestGate,StringComparison.OrdinalIgnoreCase);
         var script=new GiftResourceScript(text);RequireUnconditional(script);
         var imports=script.Fields.Where(f=>f.Name.Equals("import script",StringComparison.OrdinalIgnoreCase)).ToArray();
-        if(imports.Length!=1||!imports[0].Value.Equals("`Common/Gate_Seria.map`",StringComparison.OrdinalIgnoreCase))
+        string expected=directRegional?"`Common/(R)Gate_Seria.map`":"`Common/Gate_Seria.map`";
+        if(imports.Length!=1||!imports[0].Value.Equals(expected,StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Seria commerce requires its single confirmed import");
+        if(contentGate)
+        {
+            int localCount=script.Fields.Count(f=>f.Name.Equals("NPC",StringComparison.OrdinalIgnoreCase));
+            if(localCount>1||directRegional&&localCount!=1
+                ||script.Fields.Count(f=>f.Name.Equals("/NPC",StringComparison.OrdinalIgnoreCase))!=localCount)
+                throw new InvalidDataException("Content gate has a missing or ambiguous NPC override");
+        }
         // Native 100-cap resolver evidence: literal first, then its (r) resource member.
         // A missing or changed resource on 100-cap never falls through to the different (f) scene.
         // Under 110CN policy (MaxLevel > 100), gate_seria.map was split into (r)/(f)/gate_seria_0 variants.
         string dependency=SeriaImport;
         (string Text,string Hash)? imported=null;
-        foreach(string candidate in SeriaImportCandidates(budgetPolicy))
+        // Contents gates only follow the town resolver's literal -> same-directory (r) rule.
+        // Unknown Forest names (R) directly and must never inherit a different variant.
+        IReadOnlyList<string> candidates=directRegional ? [SeriaResourceImport]
+            : contentGate ? [SeriaImport,SeriaResourceImport] : SeriaImportCandidates(budgetPolicy);
+        foreach(string candidate in candidates)
         {
             dependency=candidate;
             imported=readImport(candidate);
@@ -193,6 +243,9 @@ internal static class TownNpcPlacements
         if(importedScript.Fields.Any(f=>f.Name.Equals("import script",StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("Seria commerce import is cyclic or exceeds its one-dependency depth");
         var blocks=importedScript.Fields.Where(f=>f.Name.Equals("NPC",StringComparison.OrdinalIgnoreCase)).ToArray();
+        if(contentGate&&(blocks.Length!=1||blocks[0].Value.Length==0
+            ||importedScript.Fields.Count(f=>f.Name.Equals("/NPC",StringComparison.OrdinalIgnoreCase))!=1))
+            throw new InvalidDataException("Content gate dependency requires one complete NPC block");
         if(allowClient110Fallback)
         {
             var resolved=ImmutableArray.CreateBuilder<Placement>();

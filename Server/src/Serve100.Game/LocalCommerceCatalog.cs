@@ -45,6 +45,7 @@ public interface ILocalCommerceCatalog
     bool IsClient110EquipmentMaterials=>false;
     bool AllowsClient110EquipmentMaterial(uint template,uint material,uint count)=>false;
     bool AllowsAccountCargoPurchaseMaterials=>false;
+    bool IsDaphneQuota(uint product)=>false;
     uint ResolveShopOwnerNpc(uint shop)=>0;
     bool AllowsEquipmentOptionMaterial(ushort optionId,uint material,uint count)=>false;
     uint MileagePurchaseLimit=>0;

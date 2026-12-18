@@ -128,7 +128,23 @@ public static class LocalActorProjection
         =>recipient.Client110Bridge
             ?Client110EntryPackets.Mode1(Bind(recipient,WithActorDetails(subject,owner,character)))
             :LocalEntryPackets.Mode1(Bind(recipient,WithActorDetails(subject,owner,character)),full:true);
-    internal static byte[] Client110Mode0(RouteContext recipient,SessionSnapshot subject,LocalCharacterView character)
+    internal static byte[] Client110Mode0(RouteContext recipient,SessionSnapshot subject,LocalCharacterView character,byte? channelOverride=null)
+    {
+        var decorated=DecorateClient110Actor(recipient,subject,character,includeDetails:false,owner:Guid.Empty,channelOverride);
+        return Client110EntryPackets.Mode0(decorated);
+    }
+    internal static byte[] Client110Mode3(RouteContext recipient,SessionSnapshot subject,Guid owner,LocalCharacterView character,byte? channelOverride=null)
+    {
+        var decorated=DecorateClient110Actor(recipient,subject,character,includeDetails:true,owner:owner,channelOverride);
+        return Client110EntryPackets.Mode3(decorated);
+    }
+    private static LocalCharacterView DecorateClient110Actor(
+        RouteContext recipient,
+        SessionSnapshot subject,
+        LocalCharacterView character,
+        bool includeDetails,
+        Guid owner,
+        byte? channelOverride)
     {
         var account=subject.Get<LocalAccountSnapshot>();
         if(account?.Selected?.Id==character.Id)
@@ -150,13 +166,13 @@ public static class LocalActorProjection
                 WeaponSkinId=weaponSkin
             };
         }
-        byte channel=recipient.ChannelId is >=0 and <=byte.MaxValue?(byte)recipient.ChannelId:(byte)0;
-        var decorated=LocalUniqueAvatarActionModule.Decorate(recipient,subject,LocalDisguiseModule.Decorate(subject,character)) with
+        var baseView=includeDetails?WithActorDetails(subject,owner,character):character;
+        byte channel=channelOverride??(recipient.ChannelId is >=0 and <=byte.MaxValue?(byte)recipient.ChannelId:(byte)0);
+        return LocalUniqueAvatarActionModule.Decorate(recipient,subject,LocalDisguiseModule.Decorate(subject,baseView)) with
         {
             ServerGroup=(byte)Client110ChannelDirectoryPackets.DefaultServerGroup,
             Channel=channel
         };
-        return Client110EntryPackets.Mode0(decorated);
     }
     internal static byte[] Client110PeerMode1(RouteContext recipient,SessionSnapshot subject,Guid owner,LocalCharacterView character)
     {

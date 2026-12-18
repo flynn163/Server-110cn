@@ -115,7 +115,9 @@ public sealed record LocalEntryOutcome(LocalEntryStatus Status, LocalAccountSnap
             if(SharedRaidReturnRecovery is {} sharedRecovery)changes=changes.Add(sharedRecovery);
             if(LivePosition is {} livePos && !changes.Any(static state => state is LocalTownLivePosition))changes=changes.Add(livePos);
             if(ApplyState&&Status is LocalEntryStatus.LoggedIn or LocalEntryStatus.List or LocalEntryStatus.Selected
-                or LocalEntryStatus.Returned or LocalEntryStatus.Exited)changes=changes.Add(LocalDungeonLuckClock.Empty).Add(LocalInitialTownArrival.Empty);
+                or LocalEntryStatus.Returned or LocalEntryStatus.Exited)
+                changes=changes.Add(LocalDungeonLuckClock.Empty).Add(LocalInitialTownArrival.Empty)
+                    .Add(Client110SkinStorageSnapshot.Cleared);
             return Arrival is {} arrival?changes.Add(arrival):changes;
         }
     }

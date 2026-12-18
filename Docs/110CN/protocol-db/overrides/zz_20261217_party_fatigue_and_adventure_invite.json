@@ -1,0 +1,194 @@
+{
+  "domain": "party_p2p",
+  "packets": [
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 9,
+      "domain": "party_p2p",
+      "name_cn": "110CN 扩展组队全量同步 / 成员更新 / 离队移除 / 搜索分页列表（含全队疲劳值数组）",
+      "name_en": "PartyRosterNotice",
+      "logical_len": "12 (Remove) / 88+t+14*(n-1)+4*n (FullSync) / 变长 (SearchList)",
+      "expects_ack": 0,
+      "wire_layout": "FullSync(kind=0) 与 MembersUpdate(kind=2) 在 post.Raw78 之后、WriteLegionTail(U8 selector) 之前（0x3ff5192..0x3ff5261）读取通用全队疲劳值数组：U32(count) + count * [U16(fatigueUsed) + U16(fatigueLimit)]；按物理槽位 0..7 升序依次匹配 PartyMgr::GetMember(slot) (0x4a56300)，计算 remaining = fatigueLimit - fatigueUsed 后调用 0x4a4cfe0(member, remaining, fatigueLimit) 写入 CUser+0xd60（剩余疲劳）与 CUser+0xd64（疲劳上限）。SearchList 与无疲劳场景写 U32(0)。",
+      "server_status": "implemented",
+      "server_handler": "Client110PartyPackets.Self110 / Members110 / MembersUpdate110 / LocalPartyProjection.MemberFatigues110",
+      "client_rvas": [
+        "0x3ff3900",
+        "0x3ff5192",
+        "0x3ff51ac",
+        "0x3ff51d0",
+        "0x3ff5261",
+        "0x4a56300",
+        "0x4a4cfe0",
+        "0x4a4dcc0",
+        "0x4a4dcd0",
+        "0x4a5cea0"
+      ],
+      "notes": "2026-12-17 DNF.exe 反汇编实证：组队头像悬浮 Tooltip 显示的疲劳值直接读取 CUser+0xd60/+0xd64（由 N9 kind<=2||kind==6 在 0x3ff5192..0x3ff5261 写入）。此前服务端在 post.Raw78 后固定写 U32(0) 导致普通频道悬浮疲劳全为 0/0。进副本发 N36(0x3fd8f74) 后客户端通过 0x4a5cea0 广播 P2P 0xB6 实时更新队友 +0xd60。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x3ff5192..0x3ff5261 / 0x4a4cfe0; Client110PartyPackets.cs / LocalPartyProjection.cs"
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 2147,
+      "domain": "party_coop",
+      "name_cn": "冒险团/跨图查看角色信息请求",
+      "name_en": "ENUM_CMDPACKET_EXPANDING_PARTY_MATCHING_USER_INFO",
+      "crypto_slot": 5,
+      "block_size": 8,
+      "logical_len": "52",
+      "expects_ack": 1,
+      "wire_layout": "13B embedded header + I32(actionType: 0=角色信息) + I32(lookupMode: 0=角色名, 1=冒险团名) + U8(serverGroup) + Raw[30](CP936 NUL 结尾 targetName) = 52B (0x34)",
+      "server_status": "implemented",
+      "server_handler": "Client110BridgeModule.ExpandingPartyUserInfoHandler",
+      "client_rvas": [
+        "0x2d6a9b3",
+        "0x55f2e70",
+        "0x55f4d97",
+        "0x55f50df"
+      ],
+      "notes": "当冒险团好友或跨图玩家不在本端 UserMgr::FindUser(0x4a527b0) 本地缓存时，点击菜单中的「角色信息」会发送 C2147。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x55f4d97..0x55f50df; Client110PartyPackets.cs / Client110PacketCodec.cs"
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 2147,
+      "domain": "party_coop",
+      "name_cn": "冒险团/跨图查看角色信息应答",
+      "name_en": "ENUM_RESPACKET_EXPANDING_PARTY_MATCHING_USER_INFO",
+      "crypto_slot": 5,
+      "block_size": 8,
+      "logical_len": "变长(成功: 9 + Mode0[3..] + Mode3[3..]) / 3(失败)",
+      "expects_ack": 0,
+      "wire_layout": "成功(actionType==0): U8(1) + U32(0) + U32(targetCharUid) + Mode0[3..](sg+ch+raw196...) + Mode3[3..](sg+ch+mode3Header67...); 失败: U8(0) + U16(errorCode: 1=找不到角色, 0=静默)",
+      "server_status": "implemented",
+      "server_handler": "Client110BridgeModule.ExpandingPartyUserInfoHandler",
+      "client_rvas": [
+        "0x3f80570",
+        "0x3f805d0",
+        "0x3f80c34",
+        "0x4302850",
+        "0x536cca0"
+      ],
+      "notes": "0x3f805d0 -> 0x4302850 消费 Mode0[3..](0x43063e0) 与 Mode3[3..](0x4307ff0) 后打开 0x19b 角色信息面板。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x3f80570..0x3f80c34, 0x4302850; Client110PartyPackets.cs"
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 2148,
+      "domain": "party_coop",
+      "name_cn": "冒险团/跨图邀请或申请组队请求",
+      "name_en": "ENUM_CMDPACKET_EXPANDING_PARTY_MATCHING_JOIN_OR_INVITE",
+      "crypto_slot": 6,
+      "block_size": 8,
+      "logical_len": "53",
+      "expects_ack": 1,
+      "wire_layout": "13B embedded header + I32(lookupMode: 0=角色名, 1=冒险团名) + I32(reserved=0) + U8(serverGroup) + Raw[30](CP936 NUL 结尾 targetName) + U8(flag=0) = 53B (0x35)",
+      "server_status": "implemented",
+      "server_handler": "LocalPartyModule.HandleExpandingPartyJoinOrInvite110Async",
+      "client_rvas": [
+        "0x2d6a9b3",
+        "0x55f2e70",
+        "0x55f50f0",
+        "0x55f5405"
+      ],
+      "notes": "冒险团好友未进入当前本地 UserMgr 时点击简版菜单「邀请/参加组队」发送 C2148；服务端校验同频道后执行邀请或入队申请，并向目标下发 N2 Mode0 + 19B N7(kind=0)。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x55f50f0..0x55f5405; LocalPartyModule.cs"
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 2148,
+      "domain": "party_coop",
+      "name_cn": "冒险团/跨图邀请或申请组队应答",
+      "name_en": "ENUM_RESPACKET_EXPANDING_PARTY_MATCHING_JOIN_OR_INVITE",
+      "crypto_slot": 6,
+      "block_size": 8,
+      "logical_len": "严格 7",
+      "expects_ack": 0,
+      "wire_layout": "成功(7B): U8(1) + U32(resultType: 0=已发送组队邀请/0x1be, 1=已发送入队申请/0x1bd) + U8(channelGroup) + U8(channelNo); 失败(严格 7B): U8(0) + U16(errorCode) + U8(channelGroup) + U8(channelNo) + U16(partyId)",
+      "server_status": "implemented",
+      "server_handler": "Client110PartyPackets.ExpandingPartyJoinOrInviteAcceptedAck110 / ExpandingPartyJoinOrInviteRejectedAck110",
+      "client_rvas": [
+        "0x3f80140",
+        "0x3f80193",
+        "0x3f80375",
+        "0x3f8039b"
+      ],
+      "notes": "长度红线：0x3f80375..0x3f8039b 失败分支必定继续读取 U8(chGroup)+U8(chNo)+U16(partyId)，失败响应必须严格发送 7B（不可只发 3B）！",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x3f80140..0x3f8039b; Client110PartyPackets.cs"
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 71,
+      "domain": "dungeon_pve",
+      "name_cn": "地下城通关翻牌与组队八席卡面快照（含客户端 State4 盲翻缓冲限制实证）",
+      "name_en": "ENUM_RESPACKET_SELECT_REWARD_CARD",
+      "logical_len": "成功 33 + 8*paidRows B；失败 35 + 8*paidRows B",
+      "wire_layout": "头(成功 U8(1) / 失败 U8(0)+U16(err)) + 8 席固定循环(slot 0..7): U8(freeOwner: 已翻填 slot, 未翻填 0xFF) + U8(paidOwner: 已翻填 slot, 未翻填 0xFF) + U8(paidItemCount) + paidItemCount*(U32 itemId + U32 qty, 首项非金币装备须前置 (0,0) 金币占位) + U8(isSpecial 0/1)",
+      "server_status": "implemented",
+      "server_handler": "Client110DungeonPackets.PartyCardSnapshotAck71 / LocalGuildDungeonModule.BroadcastPartyCardSnapshot110",
+      "client_rvas": [
+        "0x3f50ee0",
+        "0x565bf50",
+        "0x565bd80",
+        "0x5657d00",
+        "0x5654000",
+        "0x5654620",
+        "0x5655a0b",
+        "0x45cb2e0",
+        "0x147650"
+      ],
+      "notes": "2026-12-17 DNF.exe 深度反汇编实证（修正此前关于 State4 实时播队友翻牌动画的误判）：ACK71 分发器 0x45cb2e0 确会消费 seq=0 广播，但在 110CN 国服原生逻辑中，SetFreeCardOwner(0x565bf50) 与 SetPaidCardOwner(0x565bd80) 无条件判断 GetMyPartySlot() == owner：仅自己立即写 +0x1190/+0x1260 并翻牌；凡队友(owner != mySlot)无条件将结果写入延迟缓冲 ResultUI+0x13b0/+0x13d0，不在 State 4(4 秒倒计时)期间翻牌或写入 +0x1190/+0x1260。AreAllCardsSelected(0x5654000) 统计 +0x1190/+0x1260 数量在多人时永远 <= 1 < cardMemberCount(+0x360)，且 0x5654620 对 partySize > 1 返回 0；直到 4 秒倒计时满切 State 5(0x5655a0b) 才调用 FlushOtherCards(0x5657d00) 把 +0x13b0/+0x13d0 一次性翻开亮出。另 N67(0x147650) 为空函数 ret 0。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x565bf50, 0x565bd80, 0x5657d00, 0x5654000, 0x5654620, 0x5655a0b, 0x147650"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x3ff5192",
+      "name": "N9_PartyFatigueArrayConsumer",
+      "class_or_module": "PartyManager",
+      "domain": "party_p2p",
+      "summary_cn": "N9 FullSync(0)/MembersUpdate(2)/kind==6 在 post.Raw78 后消费 U32 count + count*(U16 used + U16 limit)，按物理槽位升序匹配队员并调用 0x4a4cfe0(CUser*, limit-used, limit) 写入 +0xd60/+0xd64。",
+      "related_opcodes": ["N9"],
+      "key_offsets": "CUser+0xd60(remainingFatigue), CUser+0xd64(fatigueLimit)",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x3ff5192..0x3ff5261, 0x4a4cfe0"
+    },
+    {
+      "rva": "0x2d6a80f",
+      "name": "AdventureFriendListClickHandler",
+      "class_or_module": "AdventureUI",
+      "domain": "party_coop",
+      "summary_cn": "冒险团好友列表左键菜单入口：调用 UserMgr::FindUser(0x4a527b0)，命中走 C10(kind=15) 完整菜单（若跨 Area 被服务端拒则菜单不弹出）；未命中走 0x55f2450->0x55f2e70 简版菜单（角色信息发 C2147，邀请/参加组队发 C2148）。",
+      "related_opcodes": ["C10", "N7", "C2147", "C2148"],
+      "key_offsets": "",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x2d6a80f..0x2d6a9b3, 0x55f2450, 0x55f2e70"
+    },
+    {
+      "rva": "0x5657d00",
+      "name": "ResultUI::FlushOtherCards",
+      "class_or_module": "DungeonResultUI",
+      "domain": "dungeon_pve",
+      "summary_cn": "State 5 入口将延迟缓冲 ResultUI+0x13b0/+0x13d0 拷贝至 +0x1190/+0x1260 并按槽位展开亮出全队翻牌结果；State 4 期间 0x565bf50/0x565bd80 仅写入延迟缓冲不提前亮牌也不触发提前结束倒计时。",
+      "related_opcodes": ["ACK71", "N67"],
+      "key_offsets": "ResultUI+0x360(cardMemberCount), +0x1190(freeCards), +0x1260(paidCards), +0x13b0(deferredFree), +0x13d0(deferredPaid)",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x565bf50, 0x565bd80, 0x5657d00, 0x5654000, 0x5655a0b"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "adventure_friend_cross_map_party_and_inspect_20261217",
+      "domain": "party_coop",
+      "title": "110CN 冒险团好友跨地图组队/查角色信息及同频道跨 Area 菜单交互流程",
+      "sequence_summary": "1. 对方从未进入本端当前地图（UserMgr::FindUser 为 NULL）：客户端弹出简版菜单（邀请/参加组队 + 角色信息）。\n   - 点击「角色信息」：发 52B C2147(actionType=0, lookupMode, serverGroup, 30B targetName) -> 服务端查全服在线角色回 ACK2147(U8(1)+U32(0)+U32(uid)+Mode0[3..]+Mode3[3..])；不在线回 [0,1,0]。\n   - 点击「邀请/参加组队」：发 53B C2148(lookupMode, reserved, serverGroup, 30B targetName, flag) -> 服务端跨频道回 7B 失败 ACK2148 + N488 切频道提示；同频道执行 InviteAsync 并回 7B 成功 ACK2148(resultType=0邀请/1申请, group, ch) + 向目标推送 N2 Mode0 + 19B N7(kind=0)。\n2. 对方曾进过同频道本地图后切换 Area（FindUser 非空但已不同 Area）：客户端发 13B C10(kind=15) 请求右键菜单。服务端在 Client110Bridge && !bakalChannel 下放行同频道跨 Area，返回 ACK10 + 11B N7(kind=15)。",
+      "pitfalls": "1) ACK2148 失败必须严格 7B (U8(0)+U16(err)+U8(group)+U8(ch)+U16(partyId))；2) C2147/C2148 目标名是定长 30B NUL 结尾 CP936 字符串而非 4B length-prefixed block；3) 巴卡尔 ch82 与 100 级基线仍保留原 SharedArea 门禁以维持招募预览语义。",
+      "related_opcodes": ["C10", "N7", "C2147", "ACK2147", "C2148", "ACK2148"],
+      "related_rvas": ["0x2d6a80f", "0x55f4d97", "0x55f50f0", "0x3f80140", "0x3f80570", "0x4302850"],
+      "verified_source": "DNF.exe RVA 0x2d6a80f..0x2d6a9b3, 0x55f4d97..0x55f5405, 0x3f80140..0x3f80c34; LocalPartyModule.cs / Client110BridgeModule.cs / Client110PartyPackets.cs"
+    }
+  ]
+}

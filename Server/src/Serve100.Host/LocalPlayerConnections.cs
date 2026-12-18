@@ -96,6 +96,10 @@ public sealed partial class LocalPlayerConnections : ILocalRaidParticipants,IAsy
         }
     }
     public void Admit(LocalPlayerConnectionBinding binding)
+        =>AdmitCore(binding,allowClosedChannel:false);
+    internal bool TryAdmitOpened(LocalPlayerConnectionBinding binding)
+        =>AdmitCore(binding,allowClosedChannel:true);
+    private bool AdmitCore(LocalPlayerConnectionBinding binding,bool allowClosedChannel)
     {
         RequireOwner(binding);
         if(binding.Transport==TransportKind.Game&&binding.Session.Snapshot.Get<LocalAccountSnapshot>()!=null
@@ -104,20 +108,27 @@ public sealed partial class LocalPlayerConnections : ILocalRaidParticipants,IAsy
         lock(_gate)
         {
             ObjectDisposedException.ThrowIf(_stopping,this);
-            if(binding.Retired||!_sessions.TryGetValue(binding.Session.Id,out var row)||!ReferenceEquals(row.Binding,binding))
+            _sessions.TryGetValue(binding.Session.Id,out var row);
+            // TCP cancels the session before its socket token. Completed may already
+            // have retired this channel and removed its registration in that gap.
+            if(allowClosedChannel&&binding.Transport==TransportKind.Channel&&binding.Retired&&row==null
+                &&!binding.Session.Snapshot.Active&&binding.Session.Completion.IsCompletedSuccessfully)
+                return false;
+            if(binding.Retired||row==null||!ReferenceEquals(row.Binding,binding))
                 throw new InvalidOperationException("Connection binding has retired");
             if(binding.Admitted)throw new InvalidOperationException("Connection binding is already admitted");
             binding.Admitted=true;
         }
-        if(binding.Transport!=TransportKind.Game)return;
+        if(binding.Transport!=TransportKind.Game)return true;
         // A higher durable admission epoch permanently retires older bindings.
         var peers=Registrations().Select(row=>row.Binding).Where(peer=>peer!=null&&peer.Transport==TransportKind.Game)
             .Select(peer=>TryRead(peer!,true,out _,out var account,out _)?(Binding:peer!,Account:account):default)
             .Where(row=>row.Binding!=null&&row.Account.Account==binding.Principal).ToArray();
-        if(peers.Length==0)return;
+        if(peers.Length==0)return true;
         long epoch=peers.Max(row=>row.Account.Epoch);
         foreach(var stale in peers.Where(row=>row.Account.Epoch<epoch))BeginRetire(stale.Binding);
         if(IsRetired(binding))throw new InvalidOperationException("A newer account epoch has replaced this connection");
+        return true;
     }
     private bool IsRetired(LocalPlayerConnectionBinding binding){lock(_gate)return binding.Retired;}
     private static byte ChannelType(LocalChannelKind kind,ushort specialChannelId=0)=>kind switch

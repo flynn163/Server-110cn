@@ -8,6 +8,8 @@ internal static class MailboxManagementTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B9 trade mailbox protects a suppressed weekly attachment through delete and claim",()=>Run(()=>SuppressedDiscard(false)));
+        yield return("110CN B9 trade mailbox protects a suppressed fixed attachment without changing prior receipts",()=>Run(()=>SuppressedDiscard(true)));
         yield return("Mailbox oldest page keeps historical IDs saved overflow and complete unread facts",()=>Run(Page));
         yield return("Mailbox claim projection excludes text and claimed assets without rewriting identities",()=>Run(Claims));
         yield return("Mailbox save limit and visible actions preserve batch atomicity and historical saved letters",()=>Run(Management));
@@ -77,6 +79,38 @@ internal static class MailboxManagementTests
         var deleted=LocalMailboxRules.ChangeVisible(saved,[before.Mails[0].MailId],0);
         var replacement=LocalMailboxRules.ChangeVisible(deleted,[before.Mails[10].MailId],3);Check.Equal(10,replacement.Mails.Count(mail=>!mail.Deleted && mail.Saved));
         var unclaimed=State(Letter(1,gold:1));Check.Throws<InvalidDataException>(()=>LocalMailboxRules.ChangeVisible(unclaimed,[unclaimed.Mails[0].MailId],0));
+    }
+
+    private static void SuppressedDiscard(bool fixedOnly)
+    {
+        bool oldAll=LocalFixedExpirationPolicy.DisableAllItemExpirations,oldFixed=LocalFixedExpirationPolicy.DisableFixedExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=LocalFixedExpirationPolicy.DisableFixedExpirations=false;
+            const uint now=1793311200;
+            var template=new LocalItemTemplate(110,LocalItemKind.Stackable,121,176,ushort.MaxValue,10,0,1,ushort.MaxValue,new string('A',64))
+                {PvfGiftItem=true,ResourceExpiration=fixedOnly?now-1:null,WeeklyDeletionDay=fixedOnly?null:4};
+            var grant=LocalGiftBoxRules.Grant(template,1,DateTimeOffset.FromUnixTimeSeconds(now-8*86400));
+            var asset=new LocalItemAsset(Guid.NewGuid(),template,1,0,121,grant.Attributes,grant.Raw119,[]);
+            var letter=Letter(1) with {Attachments=[new LocalMailAttachment(2001,asset)]};
+            var other=Letter(2);
+            var before=State(letter,other);
+            var receipt=LocalMailboxRules.ChangeVisible(before,[letter.MailId],0,now);
+            Check.Equal(asset,receipt.ExpiredDiscards[2001].Source);
+            LocalFixedExpirationPolicy.DisableFixedExpirations=true;
+            if(!fixedOnly)
+            {
+                Check.Equal(asset,LocalMailboxRules.ChangeVisible(before,[letter.MailId],0,now).ExpiredDiscards[2001].Source);
+                LocalFixedExpirationPolicy.DisableAllItemExpirations=true;
+            }
+            LocalMailboxRules.Validate(receipt);
+            Check.True(!LocalFixedExpirationPolicy.IsExpired(asset,now));
+            Check.Equal(1,LocalMailboxRules.Claim(before,[2001],now).Grants.Length);
+            Check.Throws<InvalidDataException>(()=>LocalMailboxRules.ChangeVisible(before,[other.MailId,letter.MailId],0,now));
+            Check.True(before.ExpiredDiscards.IsEmpty&&before.Mails.All(mail=>!mail.Deleted));
+            Check.True(LocalMailboxRules.ChangeVisible(before,[other.MailId],0,now).Mails[1].Deleted);
+        }
+        finally{LocalFixedExpirationPolicy.DisableFixedExpirations=oldFixed;LocalFixedExpirationPolicy.DisableAllItemExpirations=oldAll;}
     }
 
     private static void ExpiredDiscard()

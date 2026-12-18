@@ -750,8 +750,8 @@ internal static class Client110ActiveEventsFixTests
         Check.Equal((ushort)65, sent[0].Opcode);
         Check.True(sent[0].Body.SequenceEqual(new byte[] { 0, 210, 0 }));
 
-        // Existing clients wait for failure ACKs even when these optional features are unavailable.
-        foreach (var (opcode, size) in new (ushort Opcode, int Size)[] { (2147, 56), (1984, 0), (375, 8) })
+        // Existing clients wait for failure ACKs even when these optional features are unavailable or payload is blank.
+        foreach (var (opcode, size) in new (ushort Opcode, int Size)[] { (2147, 52), (1984, 0), (375, 8) })
         {
             sent.Clear();
             byte[] request = new byte[size];
@@ -764,6 +764,38 @@ internal static class Client110ActiveEventsFixTests
             Check.Equal(opcode, ack.Opcode);
             Check.Equal((ushort)39, ack.Sequence);
             Check.Bytes([0, 0, 0], ack.Body);
+        }
+
+        // C2147 missing player returns [0, 1, 0]; online lookup by character or adventure name returns Mode0[3..]+Mode3[3..].
+        byte[] BuildC2147(int lookupMode, string targetName)
+        {
+            byte[] buf = new byte[Client110PartyPackets.ExpandingPartyUserInfoRequestBytes];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(buf.AsSpan(17, 4), lookupMode);
+            buf[21] = (byte)Client110ChannelDirectoryPackets.DefaultServerGroup;
+            System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+            System.Text.Encoding.GetEncoding(54936).GetBytes(targetName).CopyTo(buf, 22);
+            return buf;
+        }
+        var c2147Handler = routes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, 2147)];
+        sent.Clear();
+        var missingRes = await c2147Handler.HandleAsync(
+            new(TransportKind.Game, PacketDirection.ClientToServer, 1, 2147, 40, false, BuildC2147(0, "MissingHero"), []),
+            MakeCtx(), CancellationToken.None);
+        Check.Equal("Client110ExpandingPartyUserInfoNotFound", missingRes.Outcome);
+        Check.Bytes([0, 1, 0], sent.Single().Body);
+
+        foreach (var (lookupMode, queryName) in new[] { (0, "AuditHero"), (1, "AuditAdv") })
+        {
+            sent.Clear();
+            var foundRes = await c2147Handler.HandleAsync(
+                new(TransportKind.Game, PacketDirection.ClientToServer, 1, 2147, 41, false, BuildC2147(lookupMode, queryName), []),
+                MakeCtx(), CancellationToken.None);
+            Check.Equal("Client110ExpandingPartyUserInfoProjected", foundRes.Outcome);
+            var ack = sent.Single();
+            Check.Equal((byte)1, ack.Body[0]);
+            Check.Equal(0u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ack.Body.AsSpan(1, 4)));
+            Check.Equal(99u, System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ack.Body.AsSpan(5, 4)));
+            Check.True(ack.Body.Length > 9 + 196 + 67);
         }
 
         // C209 & C316 -> Observed, 0 reply frames

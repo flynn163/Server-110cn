@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
 using Serve100.Game;
+using Serve100.Host;
 using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
@@ -12,6 +13,7 @@ internal static class Client110AdventureFullTests
     {
         yield return ("110CN Arad Adventure C2S padding trim & 3-zone N1969 wire layout", AradAdventureWireAndPadding);
         yield return ("110CN N1331 mode=0/1/2 character collection, capsule charge/preview & ACK1469 layout", ProfileCollectionCapsuleAndAck1469);
+        yield return ("110CN C1395 mode=2 opens adventure collection UI 0x1b8 (self & other) while mode=0 keeps adventure team UI 0x1d7", AdventureProfileMode2CollectionRouting);
         yield return ("110CN N2177 other-achievements & N2178 category level-up wire layout", AchievementOtherAndLevelUpNotices);
         yield return ("110CN AdventureCollection C2138/ACK2138/N2433 wire layout & PVF parser", AdventureCollectionWireAndParser);
         yield return ("110CN adventure collection equip registration satisfies guide quest 21651", AdventureCollectionEquipQuestReady);
@@ -690,5 +692,242 @@ internal static class Client110AdventureFullTests
         Check.Equal(13, gabriel.Offers.Length);
         Check.Equal(10000, gabriel.Offers.Sum(o => o.Weight));
         return Task.CompletedTask;
+    }
+
+    private static async Task AdventureProfileMode2CollectionRouting()
+    {
+        // 1. 协议层解析：110CN 6B / 16B padded 保留 mode；100 级非零 mode 仍抛 ProtocolException
+        byte[] c1395Mode2 = new byte[6];
+        BinaryPrimitives.WriteUInt16LittleEndian(c1395Mode2.AsSpan(0, 2), 19);
+        BinaryPrimitives.WriteUInt32LittleEndian(c1395Mode2.AsSpan(2, 4), 2u);
+        var req6 = LocalAdventurePackets.ReadProfileRequest(c1395Mode2, isClient110: true);
+        Check.Equal((ushort)19, req6.Target);
+        Check.Equal(2u, req6.Mode);
+
+        byte[] c1395Mode2Padded = new byte[16];
+        c1395Mode2.CopyTo(c1395Mode2Padded, 0);
+        byte[] trimmed = Client110PacketCodec.TrimKnownC2SPadding(1, LocalAdventurePackets.ProfileRequest, c1395Mode2Padded);
+        Check.Equal(6, trimmed.Length);
+        var reqPadded = LocalAdventurePackets.ReadProfileRequest(c1395Mode2Padded, isClient110: true);
+        Check.Equal((ushort)19, reqPadded.Target);
+        Check.Equal(2u, reqPadded.Mode);
+
+        byte[] c1395Mode0Padded = new byte[16];
+        BinaryPrimitives.WriteUInt16LittleEndian(c1395Mode0Padded.AsSpan(0, 2), 19);
+        var req0 = LocalAdventurePackets.ReadProfileRequest(c1395Mode0Padded, isClient110: true);
+        Check.Equal((ushort)19, req0.Target);
+        Check.Equal(0u, req0.Mode);
+        Check.Throws<ProtocolException>(() => LocalAdventurePackets.ReadProfileRequest(c1395Mode2Padded, isClient110: false));
+
+        var directory = new LocalAdventureDirectory(
+            ImmutableDictionary<ushort, byte>.Empty.Add(0x0001, 1));
+        var stats = new LocalCharacterStats(new Dictionary<string, long>
+        {
+            ["hp_max"] = 1000, ["mp_max"] = 500, ["strength"] = 100, ["vitality"] = 80,
+            ["intelligence"] = 90, ["spirit"] = 70, ["fire_resistance"] = 0, ["water_resistance"] = 0,
+            ["dark_resistance"] = 0, ["light_resistance"] = 0, ["inventory_limit"] = 100,
+            ["hp_regen_speed"] = 10, ["mp_regen_speed"] = 10, ["move_speed"] = 1000,
+            ["attack_speed"] = 1000, ["cast_speed"] = 1000, ["hit_recovery"] = 500,
+            ["jump_power"] = 100, ["weight"] = 10000
+        }.ToImmutableDictionary());
+        var selfChar = new LocalCharacter(101, 0, "图鉴剑魂", 0, 110, 0, 1, stats, 38, 1, 450, 210, 5, 0, "");
+        var otherChar = new LocalCharacter(202, 0, "他人旅人", 0, 110, 0, 1, stats, 38, 1, 460, 210, 5, 0, "");
+
+        var selfAchievement = new Client110AchievementProjection(
+            120,
+            [new Client110AchievementEntry(1, 2, 120)],
+            [new Client110AchievementEntry(1001, 2, 1), new Client110AchievementEntry(1002, 1, 0)]);
+        var otherAchievement = new Client110AchievementProjection(
+            240,
+            [new Client110AchievementEntry(2, 3, 240)],
+            [new Client110AchievementEntry(2001, 3, 5)]);
+
+        var selfSession = new GameSession(16, new AdventureProfileTestExecutor(selfAchievement));
+        var otherSession = new GameSession(16, new AdventureProfileTestExecutor(otherAchievement));
+        var noAchSession = new GameSession(16, new AdventureProfileTestExecutor(null));
+
+        await using var _s1 = selfSession;
+        await using var _s2 = otherSession;
+        await using var _s3 = noAchSession;
+
+        LocalAccountSnapshot MakeAccount(string accountId, Guid owner, LocalCharacter ch, string advName) =>
+            new LocalAccountSnapshot(accountId, owner, 1, LocalEntryPhase.TownReady, [ch], ch)
+            {
+                Adventure = new LocalAdventureState
+                {
+                    Name = advName,
+                    CreatedDate = 20261201u,
+                    Level = 40,
+                    Representatives = ImmutableDictionary<ushort, ushort>.Empty.Add(0x0001, ch.Id)
+                }
+            };
+
+        await selfSession.SubmitAsync(new AdventureProfileSeedCommand(MakeAccount("cloud:101", selfSession.Id, selfChar, "自团"), new(LocalChannelKind.Town)));
+        await otherSession.SubmitAsync(new AdventureProfileSeedCommand(MakeAccount("cloud:102", otherSession.Id, otherChar, "他团"), new(LocalChannelKind.Town)));
+        await noAchSession.SubmitAsync(new AdventureProfileSeedCommand(MakeAccount("cloud:103", noAchSession.Id, selfChar, "无成就团"), new(LocalChannelKind.Town)));
+
+        var selfSent = new List<WirePacket>();
+        var otherSent = new List<WirePacket>();
+        var noAchSent = new List<WirePacket>();
+        RouteContext? selfCtx = null, otherCtx = null;
+        IReadOnlyList<RouteContext> Peers() => [selfCtx!, otherCtx!];
+
+        selfCtx = new RouteContext(selfSession, (raw, _) =>
+        {
+            selfSent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true,
+            OnlinePeers = Peers
+        };
+        otherCtx = new RouteContext(otherSession, (raw, _) =>
+        {
+            otherSent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true,
+            OnlinePeers = Peers
+        };
+        var noAchCtx = new RouteContext(noAchSession, (raw, _) =>
+        {
+            noAchSent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+
+        byte[] BuildC1395(ushort actor, uint mode)
+        {
+            var b = new byte[6];
+            BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(0, 2), actor);
+            BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(2, 4), mode);
+            return b;
+        }
+
+        void AssertCollectionAck(WirePacket ack, ushort expectedActor, int expectedCatId, int expectedAchCount, int expectedAchId)
+        {
+            Check.Equal((byte)1, ack.Class);
+            Check.Equal(LocalAdventurePackets.ProfileRequest, ack.Opcode);
+            var r = new PacketReader(ack.Body);
+            Check.Equal((byte)1, r.U8());
+            Check.Equal(2, r.I32());
+            Check.Equal(expectedActor, r.U16());
+            var collectionBlob = r.Block(LocalAdventurePackets.CollectionBlob110Bytes);
+            Check.Equal(LocalAdventurePackets.CollectionBlob110Bytes, collectionBlob.Length);
+            int catCount = r.I32();
+            if (expectedCatId > 0)
+            {
+                Check.Equal(1, catCount);
+                Check.Equal(expectedCatId, r.I32());
+                _ = r.I32();
+                _ = r.I32();
+            }
+            else
+            {
+                Check.Equal(0, catCount);
+            }
+            int achCount = r.I32();
+            Check.Equal(expectedAchCount, achCount);
+            if (expectedAchCount > 0)
+            {
+                Check.Equal(expectedAchId, r.I32());
+                _ = r.I32();
+                _ = r.I32();
+            }
+            Check.Equal(0u, r.U32());
+            Check.Equal((ushort)0, r.U16());
+            r.End();
+        }
+
+        // 2. 自己点击 Esc「冒险图鉴」(mode=2) -> 单帧 ACK1395(mode=2) + 0x157C + 成就尾 (触发 UI 0x1b8)
+        byte[] selfMode2Req = BuildC1395(selfChar.Id, 2u);
+        await LocalAdventureModule.HandleAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalAdventurePackets.ProfileRequest, 11, false, selfMode2Req, selfMode2Req),
+            selfCtx, directory, default);
+        Check.Equal(1, selfSent.Count);
+        AssertCollectionAck(selfSent[0], selfChar.Id, expectedCatId: 1, expectedAchCount: 1, expectedAchId: 1001);
+
+        // 3. 无成就执行器兜底时，mode=2 仍必带完整空 14B 成就尾，防止客户端 0x1245160 截断
+        await LocalAdventureModule.HandleAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalAdventurePackets.ProfileRequest, 12, false, selfMode2Req, selfMode2Req),
+            noAchCtx, directory, default);
+        Check.Equal(1, noAchSent.Count);
+        AssertCollectionAck(noAchSent[0], selfChar.Id, expectedCatId: 0, expectedAchCount: 0, expectedAchId: 0);
+
+        // 4. 自己点击「冒险团」(mode=0) -> 保持先推 N1331(mode=2)，再发 ACK1395(mode=1) 打开 UI 0x1d7
+        selfSent.Clear();
+        byte[] selfMode0Req = BuildC1395(selfChar.Id, 0u);
+        await LocalAdventureModule.HandleAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalAdventurePackets.ProfileRequest, 13, false, selfMode0Req, selfMode0Req),
+            selfCtx, directory, default);
+        Check.Equal(2, selfSent.Count);
+        Check.Equal((byte)0, selfSent[0].Class);
+        Check.Equal(LocalAdventurePackets.ProfileNotice, selfSent[0].Opcode);
+        Check.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(selfSent[0].Body));
+        Check.Equal((byte)1, selfSent[1].Class);
+        Check.Equal(LocalAdventurePackets.ProfileRequest, selfSent[1].Opcode);
+        Check.Equal((byte)1, selfSent[1].Body[0]);
+        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(selfSent[1].Body.AsSpan(1, 4)));
+
+        // 5. 查看他人冒险图鉴 (C1395(other, mode=2)) -> ACK1395(mode=2) 携带他人 0x157C + 成就尾
+        selfSent.Clear();
+        byte[] otherMode2Req = BuildC1395(otherChar.Id, 2u);
+        await LocalAdventureModule.HandleAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalAdventurePackets.ProfileRequest, 14, false, otherMode2Req, otherMode2Req),
+            selfCtx, directory, default);
+        Check.Equal(1, selfSent.Count);
+        AssertCollectionAck(selfSent[0], otherChar.Id, expectedCatId: 2, expectedAchCount: 1, expectedAchId: 2001);
+
+        // 6. 查看他人冒险团 (C1395(other, mode=0)) -> 保持 N1331(mode=2) + N2177 + ACK1395(mode=1)
+        selfSent.Clear();
+        byte[] otherMode0Req = BuildC1395(otherChar.Id, 0u);
+        await LocalAdventureModule.HandleAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalAdventurePackets.ProfileRequest, 15, false, otherMode0Req, otherMode0Req),
+            selfCtx, directory, default);
+        Check.Equal(3, selfSent.Count);
+        Check.Equal(LocalAdventurePackets.ProfileNotice, selfSent[0].Opcode);
+        Check.Equal(Client110AchievementPackets.OtherNoticeOpcode, selfSent[1].Opcode);
+        Check.Equal(LocalAdventurePackets.ProfileRequest, selfSent[2].Opcode);
+        Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(selfSent[2].Body.AsSpan(1, 4)));
+    }
+
+    private sealed record AdventureProfileSeedCommand(LocalAccountSnapshot Account, LocalChannelState Channel) : SessionCommand;
+    private sealed record AdventureProfileSeedOutcome(LocalAccountSnapshot Account, LocalChannelState Channel) : IModuleOutcome
+    {
+        public string Status => "Seeded";
+        public ImmutableArray<IModuleState> StateChanges => [Account, Channel];
+    }
+
+    private sealed class AdventureProfileTestStore : ILocalEntryStore, ILocalAdventureStore
+    {
+        public Task InitializeLocalEntryAsync(CancellationToken token) => Task.CompletedTask;
+        public Task<LocalAccountSnapshot> ReadLocalEntryAsync(Guid owner, long epoch, CancellationToken token) => throw new NotSupportedException();
+        public Task ValidateLocalOwnerAsync(LocalAccountSnapshot account, CancellationToken token) => Task.CompletedTask;
+        public ValueTask<IPreparedLocalEntryWrite> PrepareLoginAsync(Guid owner, CancellationToken token) => throw new NotSupportedException();
+        public ValueTask<IPreparedLocalEntryWrite> PrepareCreateAsync(LocalAccountSnapshot expected, string name, LocalCharacterTemplate template, uint created, CancellationToken token) => throw new NotSupportedException();
+        public ValueTask<IPreparedLocalEntryWrite> PrepareSaveAsync(LocalAccountSnapshot expected, LocalAccountSnapshot next, bool releaseOwner, CancellationToken token) => throw new NotSupportedException();
+        public Task ReleaseOwnerAsync(Guid owner, CancellationToken token) => Task.CompletedTask;
+        public ValueTask<IPreparedLocalEntryWrite> PrepareChallengeSelectionAsync(LocalAccountSnapshot account, ushort category, LocalAdventureDirectory directory, CancellationToken token) => throw new NotSupportedException();
+        public Task<bool> AdventureNameAvailableAsync(LocalAccountSnapshot account, string name, CancellationToken token) => Task.FromResult(true);
+        public ValueTask<IPreparedLocalEntryWrite> PrepareAdventureAsync(LocalAccountSnapshot account, LocalAdventureState next, LocalAdventureCandidate? candidate, LocalAdventureDirectory directory, CancellationToken token, ushort? removeProfession = null) => throw new NotSupportedException();
+    }
+
+    private sealed class AdventureProfileTestExecutor(Client110AchievementProjection? achievementProjection) : ICommandExecutor
+    {
+        private static readonly AdventureProfileTestStore Store = new();
+
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token) => command switch
+        {
+            AdventureProfileSeedCommand seed => ValueTask.FromResult(new CommandEffect("Seed", new AdventureProfileSeedOutcome(seed.Account, seed.Channel))),
+            LocalAdventureRequest adv => LocalAdventureRules.ExecuteAsync(Store, adv, context, token),
+            LocalCharacterInfoCommand => ValueTask.FromResult(new CommandEffect("LocalCharacterInfo",
+                new LocalEntryOutcome(LocalEntryStatus.CharacterInfo, context.Snapshot.Get<LocalAccountSnapshot>()!))),
+            Client110AchievementProjectCommand when achievementProjection is not null => ValueTask.FromResult(
+                new CommandEffect("Achievement", new Client110AchievementOutcome(achievementProjection))),
+            _ => ValueTask.FromResult(new CommandEffect("Unhandled"))
+        };
     }
 }

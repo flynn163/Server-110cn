@@ -32,17 +32,28 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
     {
         if(publishParty is not null)_partyPublisher??=publishParty;
         var identity=LocalPartyIdentity.CaptureSelection(source.Session,source.ChannelId);
-        var roster=coordinator.ForSession(source.Session.Id)?.Roster??(identity is null?null:world.For(identity));
+        var observed=coordinator.ForSession(source.Session.Id);
+        var roster=observed?.Roster??(identity is null?null:world.For(identity));
         var gate=roster is not null?LocalSessionProjectionGate.ForParty(roster.Generation):LocalSessionProjectionGate.For(source.Session);
         await gate.WaitAsync(token);
-        try{return await HandleCoreAsync(packet,source,token,publishParty);}
+        try{return await HandleCoreAsync(packet,source,token,publishParty,observed);}
         finally{gate.Release();}
     }
 
-    private async ValueTask<RouteResult?> HandleCoreAsync(WirePacket packet,RouteContext source,CancellationToken token,Action<LocalPartyChange,RouteContext>? publishParty)
+    private async ValueTask<RouteResult?> HandleCoreAsync(WirePacket packet,RouteContext source,CancellationToken token,
+        Action<LocalPartyChange,RouteContext>? publishParty,LocalPartyDungeonCohort? observed)
     {
         if(packet.Transport!=TransportKind.Game||packet.Class!=1)return null;
         bool active=coordinator.Contains(source.Session.Id);
+        // Neither C37 nor C191 carries a room identifier. Do not hand a departed
+        // cohort's request to the solo route or count an earlier packet in a new run.
+        bool roomRequest=source.Client110Bridge&&packet.Opcode is 37 or 191;
+        if(roomRequest&&active!=(observed is not null))
+        {
+            if(packet.Opcode==37)LocalDungeonPackets.ReadLoaded(packet.Body);
+            else LocalDungeonPackets.ReadSceneControl(packet.Body);
+            return new("LocalPartyDungeonRoomRequestSuperseded");
+        }
         if(active&&packet.Opcode is 7 or 3)
         {
             await CloseCoreAsync(source,CancellationToken.None,publishParty);
@@ -177,7 +188,9 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
             &&source.Session.Snapshot.Get<LocalDungeonState>() is
                 {Phase:LocalDungeonPhase.Ready or LocalDungeonPhase.Loading,DungeonCleared:false,RunId:var giveUpRun}
             &&giveUpRun!=Guid.Empty;
-        var result=await coordinator.ExecuteAsync(identity,command,token);
+        var result=roomRequest
+            ?await coordinator.ExecuteRoomRequestAsync(identity,command,observed!,token)
+            :await coordinator.ExecuteAsync(identity,command,token);
         // Every member's committed projection is queued independently. Failure
         // of the requester cannot suppress a healthy follower's entry/return.
         var failedMember=!result.Accepted&&command is LocalDungeonEnterCommand or LocalDungeonSelectCommand
@@ -264,6 +277,12 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
 
     internal bool HasActiveCohort(Guid partyGeneration)=>coordinator.HasCohort(partyGeneration);
 
+    internal bool CanOfferRejoin(LocalPartyRoster roster,Guid runId)
+        =>runId!=Guid.Empty&&coordinator.For(roster.Members[0].Identity) is {PendingGuildEvent:null} cohort
+            &&cohort.Roster.Generation==roster.Generation&&cohort.Run.RunId==runId
+            &&cohort.Run.Phase==LocalDungeonPhase.Ready&&!cohort.Run.DungeonCleared
+            &&LocalOperationHopeAdmission.IsOrdinaryPartyRun(cohort.Run);
+
     internal async ValueTask<(bool Accepted,string? Reason)> TryRejoinOrdinaryDungeonAsync(
         LocalPartyIdentity rejoining,
         ushort partyId,
@@ -289,12 +308,18 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
                 return (false,result.Reason);
 
             // 1) 先向重连者本人回 1B ACK1646([1]) 与完整名册/端点表
-            await source.SendAsync(Frame(1,Client110PartyPackets.RejoinPartyOpcode,sequence,Client110PartyPackets.RejoinPartyAccepted110()),token);
-            sendFullRosterToRejoiner(afterRoster,source,rejoining);
-
-            // 2) 向已在副本内的老队友发送增量加人序列（Mode0 + PeerMode1 + N11 + N9(kind=2) + N26 + N3 + N153）
-            if(result.PartyChange is {} changed)
-                publishPartyToActivePeers(changed,source);
+            try
+            {
+                await source.SendAsync(Frame(1,Client110PartyPackets.RejoinPartyOpcode,sequence,Client110PartyPackets.RejoinPartyAccepted110()),token);
+                sendFullRosterToRejoiner(afterRoster,source,rejoining);
+            }
+            finally
+            {
+                // 2) The membership is committed. The original party needs its incremental N9
+                // even if the returning player's reply fails.
+                if(result.PartyChange is {} changed)
+                    publishPartyToActivePeers(changed,source);
+            }
 
             // 3) 向重连者下发队友 PeerMode1 + N3 + N26 + 44B N27（将客户端从城镇 GameState=1 切换至副本 GameState=2），紧接 EntryResumed (N28 + N29 + N3)
             var rejoinFrames=new List<byte[]>();

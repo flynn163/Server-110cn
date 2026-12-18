@@ -136,6 +136,8 @@ public sealed record LocalDungeonFreeCardReceiptResult(uint Gold)
 {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public LocalDungeonCardLuckClaim? Luck {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public long? OverflowMailId {get;init;}
 }
 public sealed record LocalDungeonPaidCardReceiptInput(string Version,Guid Owner,long Epoch,ushort CharacterId,Guid RunId,
     string ResultKey,byte Member,string Body);

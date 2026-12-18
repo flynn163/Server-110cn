@@ -39,12 +39,15 @@ public static class LocalAradDailyRules
         =>account.Phase==LocalEntryPhase.Selected
             &&snapshot.Get<LocalChannelState>() is {Kind:LocalChannelKind.SpecialLobby,Ready:true};
 
-    public static bool CanUseAradInLobby(LocalAccountSnapshot account,SessionSnapshot snapshot)
+    public static bool CanUseAradInDungeonBackground(LocalAccountSnapshot account,SessionSnapshot snapshot)
         =>(account.Phase==LocalEntryPhase.TownReady||IsSpecialLobbyReady(account,snapshot))
             &&account.Selected is not null
-            &&!(snapshot.Get<LocalTownRecovery>() is {SelectorOnly:false} recovery&&recovery.Current(account))
+            &&!(snapshot.Get<LocalTownRecovery>() is {SelectorOnly:false} recovery&&recovery.Current(account));
+
+    public static bool CanUseAradInLobby(LocalAccountSnapshot account,SessionSnapshot snapshot)
+        =>CanUseAradInDungeonBackground(account,snapshot)
             &&!(snapshot.Get<LocalDungeonState>() is {} run
-                &&run.Owner==account.OwnerGuid&&run.Epoch==account.Epoch&&run.CharacterId==account.Selected.Id
+                &&run.Owner==account.OwnerGuid&&run.Epoch==account.Epoch&&run.CharacterId==account.Selected!.Id
                 &&run.Phase!=LocalDungeonPhase.Idle);
 
     public static LocalAradDailyPlan? Plan(LocalAccountSnapshot account,LocalAradDailyCommand command)

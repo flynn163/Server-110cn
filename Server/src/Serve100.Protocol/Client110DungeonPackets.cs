@@ -785,7 +785,8 @@ public static class Client110DungeonPackets
         IReadOnlyList<LocalDungeonNamedExperienceView>? namedExperience = null,
         byte member = 0,
         IReadOnlyList<LocalDungeonCardRewardView>? kind1Items = null,
-        uint blackDiamondExperience = 0)
+        uint blackDiamondExperience = 0,
+        bool blackDiamondCard = false)
         => BuildSettlementN35(
             includeFreeCard: true,
             normal,
@@ -801,7 +802,8 @@ public static class Client110DungeonPackets
             member,
             kind1Items,
             blackDiamondExperience,
-            partySeats);
+            partySeats,
+            blackDiamondCard);
 
     public static byte[] CardLayoutMultiSeat110(ReadOnlySpan<(byte Slot, ushort RemainingFatigue)> seats)
     {
@@ -899,7 +901,8 @@ public static class Client110DungeonPackets
         IReadOnlyList<LocalDungeonNamedExperienceView>? namedExperience = null,
         byte member = 0,
         IReadOnlyList<LocalDungeonCardRewardView>? kind1Items = null,
-        uint blackDiamondExperience = 0)
+        uint blackDiamondExperience = 0,
+        bool blackDiamondCard = false)
         => BuildSettlementN35(
             includeFreeCard: true,
             normal,
@@ -914,7 +917,9 @@ public static class Client110DungeonPackets
             namedExperience,
             member,
             kind1Items,
-            blackDiamondExperience);
+            blackDiamondExperience,
+            partySeats: null,
+            blackDiamondCard);
 
     private static byte[] BuildSettlementN35(
         bool includeFreeCard,
@@ -931,7 +936,8 @@ public static class Client110DungeonPackets
         byte member = 0,
         IReadOnlyList<LocalDungeonCardRewardView>? kind1Items = null,
         uint blackDiamondExperience = 0,
-        IReadOnlyList<Client110PartyFreeCardSeat>? partySeats = null)
+        IReadOnlyList<Client110PartyFreeCardSeat>? partySeats = null,
+        bool blackDiamondCard = false)
     {
         freeItems ??= [];
         namedExperience ??= [];
@@ -1078,9 +1084,11 @@ public static class Client110DungeonPackets
         writer.Raw(new byte[8]); // Kind 2 (8 empty members)
 
         // Section 6 (34B): trailing scalars (26B) + 8 member flags (8B)
+        // Native 0x3fb0e2f -> 0x3fb0f30 sets ResultUI+0x153c (0x5661a70) from the first U8 when the
+        // dungeon does not declare [disable black diamond card reward] (CDungeon+0x6e0).
         writer
             .U32(0).U32(0)
-            .U8(1).U8(0)
+            .U8(blackDiamondCard ? (byte)1 : (byte)0).U8(0)
             .U32(monsterTotal)
             .U32(0).U32(0).U32(0)
             .Raw(new byte[8]);

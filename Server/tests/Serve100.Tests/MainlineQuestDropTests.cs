@@ -23,7 +23,64 @@ internal static class MainlineQuestDropTests
         :$"[enemy reward item]\n{Code} {kind} 14 -1 {Item} {count} {rate} {cap}\n[/enemy reward item]\n");
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B13 quest difficulty 5 replays the planned collection grants and validates their source",()=>HighDifficultyReplay(5,false));
+        yield return("110CN B13 quest difficulty 9 replays a capped collection roll without new grants",()=>HighDifficultyReplay(9,true));
+        yield return("110CN B13 quest legacy collection replay retains its difficulty and source limits",LegacyReplay);
         yield return("Mainline quest drops parse complete bounded source rows and retain source kinds for all supported mainline collections",Grammar);
+    }
+    private sealed class Client110Catalog(LocalQuestDefinition quest):ILocalQuestCatalog
+    {
+        public bool TolerateCrossVersionActive=>true;
+        public LocalQuestDefinition? Get(ushort id)=>id==quest.Id?quest:null;
+        public ImmutableArray<LocalQuestDefinition> All=>[quest];
+        public uint ExperienceReward(LocalQuestDefinition definition,byte level)=>0;
+    }
+    private static async Task HighDifficultyReplay(byte difficulty,bool capped)
+    {
+        const string key="quest-drop-replay";
+        var quest=LocalQuestCatalog.Parse(3229,Text().Replace("14 -1",$"14 {difficulty}"),retainUnsupportedEligibility:true,isClient110:true);
+        Check.True(quest.Client110Verified);
+        var catalog=new Client110Catalog(quest);
+        await using var f=await QuestCinematicTests.Fixture.Create("drop-replay",catalog:catalog);
+        await f.Apply(new LocalQuestAcceptCommand(quest.Id),LocalGameplayStatus.Accepted);
+        var room=new LocalDungeonRoom(0,0,100,[new(Code,1,3)]);
+        var definition=new LocalDungeonDefinition(14,1,1,0,0,room){Difficulty=difficulty};
+        var run=new LocalDungeonState(f.Account.OwnerGuid,f.Account.Epoch,f.Account.Selected!.Id,LocalDungeonPhase.Ready,20,[14U],definition)
+            {RunId=Guid.NewGuid(),Room=room};
+        var assets=capped?f.Assets with {Items=[new(Guid.NewGuid(),Template(),2,0,177,new(0,0),new byte[119].ToImmutableArray(),[])]}:f.Assets;
+        LocalQuestDropPlan Plan(ILocalQuestCatalog source)=>LocalQuestDrops.Plan(f.Account,assets,run,key,Code,1,source,_=>Template());
+        Check.Throws<InvalidDataException>(()=>Plan(new LocalGameplayRulesTests.QuestCatalog(quest)));
+        Check.True(Plan(new Client110Catalog(quest with {Client110Verified=false})).Receipt is null);
+        var plan=Plan(catalog);
+        var drops=plan.Receipt!;
+        Check.Equal(capped?0u:2u,drops.Rolls.Single().Granted);
+        var receipt=new LocalRewardReceipt(key,"","")
+            {Grants=plan.Grants.Select(g=>new LocalAssetGrantResult(Guid.NewGuid(),g.Template.TemplateId,0,177,g.Count)).ToImmutableArray()};
+        void Replay(LocalDungeonDefinition dungeon,uint code=Code)
+            =>LocalQuestDrops.ValidateReceipt(drops,receipt,run with {Definition=dungeon},key,code,1);
+        Replay(definition);
+        Check.Throws<InvalidDataException>(()=>Replay(definition with {Difficulty=(byte)(difficulty-1)}));
+        Check.Throws<InvalidDataException>(()=>Replay(definition with {Difficulty=10}));
+        Check.Throws<InvalidDataException>(()=>Replay(definition with {DisableDrops=true}));
+        Check.Throws<InvalidDataException>(()=>Replay(definition,Code+1));
+    }
+    private static Task LegacyReplay()
+    {
+        var rule=new LocalQuestDropRule(Code,1,14,-1,Item,2,100,2);
+        var roll=new LocalQuestDropRoll(3229,new('A',64),0,rule,0,2,2,2);
+        var receipt=new LocalRewardReceipt("legacy","",""){Grants=[new(Guid.NewGuid(),Item,0,177,2)]};
+        void Replay(byte difficulty,int required)
+        {
+            var run=LocalDungeonState.Empty with {Definition=new(14,1,1,0,0,new(0,0,100,[])){Difficulty=difficulty}};
+            var drops=new LocalQuestDropReceipt(LocalQuestDrops.LegacyVersion,[roll with {Rule=rule with {Difficulty=required}}]);
+            LocalQuestDrops.ValidateReceipt(drops,receipt,run,receipt.Key,Code,1);
+        }
+        Replay(0,0);
+        Replay(4,-1);
+        Check.Throws<InvalidDataException>(()=>Replay(4,0));
+        Check.Throws<InvalidDataException>(()=>Replay(5,-1));
+        Check.Throws<InvalidDataException>(()=>Replay(9,-1));
+        return Task.CompletedTask;
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {

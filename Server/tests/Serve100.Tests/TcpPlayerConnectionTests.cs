@@ -24,7 +24,8 @@ internal static class TcpPlayerConnectionTests
         yield return("players TCP throwing prewrite projection guard fails its real receipt and joins the connection",()=>ThrowingGuard(2));
         yield return("players TCP close completes in-flight and unconsumed frame receipts",CloseReceipts);
         yield return("players TCP diagnostic send failure completes receipt and joins directory",DiagnosticFailure);
-        yield return("players TCP send failure completes receipt awaited inside dispatch before joining dispatch",InternalReceiptCleanup);
+        yield return("players TCP send failure completes receipt awaited inside dispatch before joining dispatch",()=>InternalReceiptCleanup(false));
+        yield return("players TCP send failure cancels dispatch receipt already dequeued in same batch",()=>InternalReceiptCleanup(true));
         yield return("players TCP unread socket actually blocks receipt while healthy owner progresses",SlowSocket);
     }
     private sealed record Publish(LocalAccountSnapshot Account,LocalChannelState Channel):SessionCommand;
@@ -217,20 +218,30 @@ internal static class TcpPlayerConnectionTests
         }
         public void Dispose()=>CleanupRelease.Dispose();
     }
-    private static async Task InternalReceiptCleanup()
+    private static async Task InternalReceiptCleanup(bool sameBatch)
     {
         using var route=new AwaitedReceiptRoute();var h=await Harness.New(route);
         Socket? socket=null;Task? first=null,stop=null;
         try
         {
             socket=await h.Connect("cloud:1");var player=await h.Player(101);
-            h.Sink.HoldOpcode=1011;h.Sink.FailSentOpcode=1011;
+            h.Sink.HoldOpcode=sameBatch?(ushort)1010:(ushort)1011;h.Sink.FailSentOpcode=1011;
+            // Hold the preceding write so that both 1011 and 1012 leave the
+            // channel together. A queue drain alone cannot reach 1012 then.
+            Task? preceding=null;
+            if(sameBatch)
+            {
+                preceding=h.Directory.SendCompletedAsync(player.Identity,Frame(1010),default).AsTask();
+                await h.Sink.Sending.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            }
             first=h.Directory.SendCompletedAsync(player.Identity,Frame(1011),default).AsTask();
             await h.Sink.Sending.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            await Until(()=>h.Sink.Count("SendEnqueued",1011)==1);
             await Write(socket,PacketCodec.EncodeGame(PacketDirection.ClientToServer,1,1900,0,[]));
             await route.Waiting.Task.WaitAsync(TimeSpan.FromSeconds(3));
             await Until(()=>h.Sink.Count("SendEnqueued",1012)==1);True(!route.Receipt!.IsCompleted);
             h.Sink.Release.TrySetResult();
+            if(preceding!=null)await preceding.WaitAsync(TimeSpan.FromSeconds(3));
             // The failed receipt is a stable fact. ClosingConnections is a
             // transient count and may already be zero after a healthy cleanup.
             try
@@ -241,17 +252,16 @@ internal static class TcpPlayerConnectionTests
             try{await ExpectedDiagnosticStop(stop,TimeSpan.FromSeconds(2));}
             catch(TimeoutException error)
             {throw new InvalidOperationException("Shutdown waits for DispatchJoin before completing the queued receipt awaited by that dispatch",error);}
-            True(route.Receipt.IsCompleted);Equal(0,h.Sink.Count("Sent",1012));
+            True(route.Receipt.IsCanceled);Equal(0,h.Sink.Count("Sent",1012));
             Equal(0,h.Server.ActiveConnections);Equal(0,h.Directory.RegisteredSessions().Count);
         }
         finally
         {
-            // Also executed on RED: release only the route's test wait, allowing
-            // the unchanged server to reach its drain and finish the real receipt.
+            // Release only the test wait, even when a lost receipt is unreachable.
             route.CleanupRelease.Cancel();h.Sink.Release.TrySetResult();socket?.Dispose();
             await ExpectedDiagnosticStop(stop??h.Server.StopAsync(),TimeSpan.FromSeconds(3));
             if(first!=null)await Failed(first.WaitAsync(TimeSpan.FromSeconds(3)));
-            if(route.Receipt!=null)await Failed(route.Receipt.WaitAsync(TimeSpan.FromSeconds(3)));
+            if(route.Receipt is {IsCompleted:true})await Failed(route.Receipt);
             try{await h.DisposeAsync();}catch(IOException error)when(error.Message=="Synthetic Sent diagnostic failure"){}
         }
     }

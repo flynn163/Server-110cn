@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 
 namespace Serve100.Game;
 
@@ -244,12 +245,125 @@ public static class LocalPastQuestsRules
         return removed.Count==0?character:character with {Gameplay=character.Gameplay with {Quests=character.Gameplay.Quests with
             {Cleared=flags.ToImmutable(),Active=character.Gameplay.Quests.Active.RemoveRange(removed)}}};
     }
+
+    /// <summary>
+    /// 跳过主线时（完成过去任务 / 跳过按钮 / GM 章节定位），若本次新跳过的任务本应发放
+    /// 无时限任务栏道具（slot 177..232），且后续尚未完成的同分支主线任务仍需要该道具作为
+    /// 交付材料，则按“净产出与后续需求的较小值减去当前持有量”补发差额，防止任务链卡死
+    /// （例如跳过 18 级「水晶净化」漏发 10165054 净化结晶导致 21 级「莎兰的建议」无法提交）。
+    /// </summary>
+    public static ImmutableArray<LocalAssetGrant> PlanSkippedChainQuestItemGrants(
+        LocalCharacter beforeCharacter,
+        LocalCharacter afterCharacter,
+        LocalAssetsSnapshot beforeAssets,
+        ILocalQuestCatalog quests,
+        Func<uint,LocalItemTemplate?>? items)
+    {
+        if(items is null)return [];
+        var beforeCleared=beforeCharacter.Gameplay.Quests.Cleared;
+        var afterCleared=afterCharacter.Gameplay.Quests.Cleared;
+        var newlySkipped=new List<ushort>();
+        foreach(var pair in afterCleared)
+            if(pair.Value!=0&&beforeCleared.GetValueOrDefault(pair.Key)==0)
+                newlySkipped.Add(pair.Key);
+        if(newlySkipped.Count==0)return [];
+
+        byte packed=afterCharacter.Gameplay.Progression.GrowType;
+        int grow=packed&15;
+        int awakening=packed>>4;
+        bool MatchesRewardRow(LocalQuestRewardRow r)=>r.Job==-1||r.Job==afterCharacter.Job&&(r.Grow==-1||r.Grow==grow);
+
+        var produced=new Dictionary<uint,ulong>();
+        var consumed=new Dictionary<uint,ulong>();
+        foreach(ushort id in newlySkipped)
+        {
+            if(quests.Get(id) is not {} q)continue;
+            var fixedRewards=q.RewardRows.IsEmpty
+                ?q.Rewards
+                :q.RewardRows.Where(MatchesRewardRow).Select(r=>r.Item).ToImmutableArray();
+            foreach(var reward in fixedRewards)
+                produced[reward.Template]=checked(produced.GetValueOrDefault(reward.Template)+reward.Count);
+            foreach(var material in q.Materials)
+                consumed[material.Template]=checked(consumed.GetValueOrDefault(material.Template)+material.Count);
+        }
+
+        var candidates=new Dictionary<uint,(LocalItemTemplate Template,ulong NetProduced)>();
+        foreach(var pair in produced)
+        {
+            ulong spent=consumed.GetValueOrDefault(pair.Key);
+            if(pair.Value<=spent)continue;
+            var template=items(pair.Key);
+            if(template is null||template.TemplateId!=pair.Key||template.Kind!=LocalItemKind.Stackable
+                ||template.FirstBagSlot!=177||template.LastBagSlot!=232
+                ||template.ResourceExpiration is not null||!LocalItemRules.ValidTemplate(template))
+                continue;
+            candidates[pair.Key]=(template,pair.Value-spent);
+        }
+        if(candidates.Count==0)return [];
+
+        bool BranchMatches(LocalQuestDefinition q)=>(q.Job<0||q.Job==afterCharacter.Job)
+            &&(q.Grow<0||q.Grow==grow)
+            &&(q.GrowNumber<0||q.GrowNumber==awakening)
+            &&(q.Targets.IsEmpty||q.Targets.Any(t=>t.Matches(afterCharacter)))
+            &&!q.NonTargets.Any(t=>t.Matches(afterCharacter));
+
+        var neededByRemaining=new Dictionary<uint,ulong>();
+        foreach(var q in quests.All)
+        {
+            if(q.Grade is not ("epic" or "sub")||q.Materials.IsEmpty)continue;
+            if(afterCleared.GetValueOrDefault(q.Id)!=0||!BranchMatches(q))continue;
+            foreach(var material in q.Materials)
+            {
+                if(candidates.ContainsKey(material.Template))
+                    neededByRemaining[material.Template]=checked(neededByRemaining.GetValueOrDefault(material.Template)+material.Count);
+            }
+        }
+        if(neededByRemaining.Count==0)return [];
+
+        var held=new Dictionary<uint,ulong>();
+        foreach(var item in LocalItemRules.All(beforeAssets))
+        {
+            if(item.Location==0&&candidates.ContainsKey(item.Template.TemplateId))
+                held[item.Template.TemplateId]=checked(held.GetValueOrDefault(item.Template.TemplateId)+item.Count);
+        }
+
+        var grants=ImmutableArray.CreateBuilder<LocalAssetGrant>();
+        foreach(uint templateId in candidates.Keys.Order())
+        {
+            var (template,netProduced)=candidates[templateId];
+            ulong needed=neededByRemaining.GetValueOrDefault(templateId);
+            ulong target=Math.Min(netProduced,needed);
+            ulong existing=held.GetValueOrDefault(templateId);
+            if(target<=existing)continue;
+            uint missing=checked((uint)Math.Min(target-existing,template.StackLimit));
+            if(missing>0)grants.Add(new(template,missing,new(0,0)));
+        }
+        return grants.ToImmutable();
+    }
 }
 
 internal static class LocalPastQuestsExecutor
 {
+    private static LocalAssetsSnapshot PlanAssetsWithChainQuestItems(
+        string source,
+        LocalAccountSnapshot account,
+        LocalAssetsSnapshot before,
+        LocalCharacter beforeCharacter,
+        LocalCharacter afterCharacter,
+        ILocalQuestCatalog quests,
+        Func<uint,LocalItemTemplate?>? items)
+    {
+        var grants=LocalPastQuestsRules.PlanSkippedChainQuestItemGrants(beforeCharacter,afterCharacter,before,quests,items);
+        if(grants.IsEmpty)return before;
+        string key=$"past-quest-items:{source}:{account.OwnerGuid:N}:{account.Epoch}:{afterCharacter.Id}:{before.Revision+1}";
+        var summary=grants.Select(g=>new {g.Template.TemplateId,g.Count}).ToArray();
+        string input=JsonSerializer.Serialize(new {Source=source,Character=afterCharacter.Id,Items=summary});
+        string result=JsonSerializer.Serialize(new {Granted=summary});
+        return LocalAssetMutations.PlanChange(account,before,[],grants,new(),new(key,input,result),afterCharacter);
+    }
+
     internal static async ValueTask<CommandEffect> ExecuteAsync(LocalPastQuestsCommand command,CommandContext context,
-        ILocalAssetsStore store,ILocalQuestCatalog quests,CancellationToken token)
+        ILocalAssetsStore store,ILocalQuestCatalog quests,CancellationToken token,Func<uint,LocalItemTemplate?>? items=null)
     {
         var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
         var old=context.Snapshot.Get<LocalAssetsSnapshot>();
@@ -261,15 +375,17 @@ internal static class LocalPastQuestsExecutor
         {
             var before=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(before,account);
             if(quests is not ILocalPastQuestCatalog catalog)throw new InvalidDataException("Past quest catalog is not prepared");
-            var character=LocalPastQuestsRules.Complete(account.Selected!,catalog.PastQuests,token);
-            foreach(ushort id in account.Selected!.Gameplay.Quests.Active.Keys.Except(character.Gameplay.Quests.Active.Keys))
-                LocalQuestsRules.ValidateActive(quests.Get(id)??throw new InvalidDataException("Active past quest definition is unavailable"),account.Selected.Gameplay.Quests.Active[id]);
-            if(command.Preview||ReferenceEquals(character,account.Selected))
+            var selected=account.Selected!;
+            var character=LocalPastQuestsRules.Complete(selected,catalog.PastQuests,token);
+            foreach(ushort id in selected.Gameplay.Quests.Active.Keys.Except(character.Gameplay.Quests.Active.Keys))
+                LocalQuestsRules.ValidateActive(quests.Get(id)??throw new InvalidDataException("Active past quest definition is unavailable"),selected.Gameplay.Quests.Active[id]);
+            if(command.Preview||ReferenceEquals(character,selected))
                 return new("LocalPastQuests",new LocalGameplayOutcome(LocalGameplayStatus.Unchanged,account,before,Apply:true));
             var replay=LocalQuestAcceptReplay.For(account,context.Snapshot.Get<LocalQuestAcceptReplay>());
-            foreach(ushort id in account.Selected!.Gameplay.Quests.Active.Keys.Except(character.Gameplay.Quests.Active.Keys))replay=replay.Forget(id);
-            var write=await store.PrepareGameplayChangeAsync(account,before,character,before,token);
-            try{return new("LocalPastQuests",Prepared:new LocalGameplayPrepared(write,account,before,character,before,
+            foreach(ushort id in selected.Gameplay.Quests.Active.Keys.Except(character.Gameplay.Quests.Active.Keys))replay=replay.Forget(id);
+            var nextAssets=PlanAssetsWithChainQuestItems("past",account,before,selected,character,quests,items);
+            var write=await store.PrepareGameplayChangeAsync(account,before,character,nextAssets,token);
+            try{return new("LocalPastQuests",Prepared:new LocalGameplayPrepared(write,account,before,character,nextAssets,
                 (a,b)=>new LocalGameplayOutcome(LocalGameplayStatus.Completed,a,b,Apply:true){QuestReplay=replay}));}
             catch{write.Dispose();throw;}
         }
@@ -279,7 +395,7 @@ internal static class LocalPastQuestsExecutor
     }
 
     internal static async ValueTask<CommandEffect> ExecuteChapterAsync(LocalGmQuestChapterCommand command,CommandContext context,
-        ILocalAssetsStore store,ILocalQuestCatalog quests,CancellationToken token)
+        ILocalAssetsStore store,ILocalQuestCatalog quests,CancellationToken token,Func<uint,LocalItemTemplate?>? items=null)
     {
         var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
         var old=context.Snapshot.Get<LocalAssetsSnapshot>();
@@ -308,8 +424,9 @@ internal static class LocalPastQuestsExecutor
                 return new("LocalGmQuestChapter",new LocalGameplayOutcome(LocalGameplayStatus.Unchanged,account,before,Reason:chapter.Label,Apply:true));
             var replay=LocalQuestAcceptReplay.For(account,context.Snapshot.Get<LocalQuestAcceptReplay>());
             foreach(ushort id in selected.Gameplay.Quests.Active.Keys.Except(character.Gameplay.Quests.Active.Keys))replay=replay.Forget(id);
-            var write=await store.PrepareGameplayChangeAsync(account,before,character,before,token);
-            try{return new("LocalGmQuestChapter",Prepared:new LocalGameplayPrepared(write,account,before,character,before,
+            var nextAssets=PlanAssetsWithChainQuestItems("chapter",account,before,selected,character,quests,items);
+            var write=await store.PrepareGameplayChangeAsync(account,before,character,nextAssets,token);
+            try{return new("LocalGmQuestChapter",Prepared:new LocalGameplayPrepared(write,account,before,character,nextAssets,
                 (a,b)=>new LocalGameplayOutcome(LocalGameplayStatus.Completed,a,b,Reason:chapter.Label,Apply:true){QuestReplay=replay}));}
             catch{write.Dispose();throw;}
         }
@@ -319,7 +436,7 @@ internal static class LocalPastQuestsExecutor
     }
 
     internal static async ValueTask<CommandEffect> ExecuteSkipByButtonAsync(LocalQuestSkipByButtonCommand command,CommandContext context,
-        ILocalAssetsStore store,ILocalQuestCatalog quests,CancellationToken token)
+        ILocalAssetsStore store,ILocalQuestCatalog quests,CancellationToken token,Func<uint,LocalItemTemplate?>? items=null)
     {
         var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
         var old=context.Snapshot.Get<LocalAssetsSnapshot>();
@@ -338,8 +455,9 @@ internal static class LocalPastQuestsExecutor
                 return new("LocalQuestSkipByButton",new LocalGameplayOutcome(LocalGameplayStatus.Unchanged,account,before,Apply:true));
             var replay=LocalQuestAcceptReplay.For(account,context.Snapshot.Get<LocalQuestAcceptReplay>());
             foreach(ushort id in selected.Gameplay.Quests.Active.Keys.Except(character.Gameplay.Quests.Active.Keys))replay=replay.Forget(id);
-            var write=await store.PrepareGameplayChangeAsync(account,before,character,before,token);
-            try{return new("LocalQuestSkipByButton",Prepared:new LocalGameplayPrepared(write,account,before,character,before,
+            var nextAssets=PlanAssetsWithChainQuestItems("skip-button",account,before,selected,character,quests,items);
+            var write=await store.PrepareGameplayChangeAsync(account,before,character,nextAssets,token);
+            try{return new("LocalQuestSkipByButton",Prepared:new LocalGameplayPrepared(write,account,before,character,nextAssets,
                 (a,b)=>new LocalGameplayOutcome(LocalGameplayStatus.Completed,a,b,Apply:true){QuestReplay=replay}));}
             catch{write.Dispose();throw;}
         }

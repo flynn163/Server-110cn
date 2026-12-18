@@ -227,7 +227,7 @@ public static partial class Client110MallGiftModule
         }
     }
 
-    private sealed class ShopPurchaseCountHandler : IFrameHandler
+    private sealed class ShopPurchaseCountHandler(ILocalCommerceCatalog? commerce) : IFrameHandler
     {
         // 110CN HUD automatically queries the global Fatigue-Mileage remote UI shop on town entry
         // (Npc/400001265_Fatigue_Mileage.npc / ItemShop/400000190_Fatigue_Mileage.shp), which is not
@@ -282,7 +282,7 @@ public static partial class Client110MallGiftModule
                 else
                 {
                     var assets = outcome.Assets ?? context.Session.Snapshot.Get<LocalAssetsSnapshot>();
-                    rows = BuildSnapshotPurchaseCounts(outcome.Account, assets);
+                    rows = BuildSnapshotPurchaseCounts(outcome.Account, assets, commerce);
                 }
 
                 byte[] reply = Client110MallGiftPackets.ShopPurchaseCount6Tables(rows);
@@ -301,7 +301,7 @@ public static partial class Client110MallGiftModule
             // project directly from the authoritative LocalAssetsSnapshot.CashPurchases / NpcPurchases.
             var fallbackAccount = context.Session.Snapshot.Get<LocalAccountSnapshot>();
             var fallbackAssets = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
-            var fallbackRows = BuildSnapshotPurchaseCounts(fallbackAccount, fallbackAssets);
+            var fallbackRows = BuildSnapshotPurchaseCounts(fallbackAccount, fallbackAssets, commerce);
             await SendAckAsync(context, Client110MallGiftPackets.ShopPurchaseCountOpcode, packet.Sequence,
                 Client110MallGiftPackets.ShopPurchaseCount6Tables(fallbackRows), token);
             await context.RecordResultAsync("Client110ShopPurchaseCountProjected", $"npc={request.Npc}; rows={fallbackRows.Length}");
@@ -420,7 +420,8 @@ public static partial class Client110MallGiftModule
 
     private static (byte Group, uint Product, int Purchased)[] BuildSnapshotPurchaseCounts(
         LocalAccountSnapshot? account,
-        LocalAssetsSnapshot? assets)
+        LocalAssetsSnapshot? assets,
+        ILocalCommerceCatalog? commerce)
     {
         var rows = new Dictionary<(byte Group, uint Product), int>();
 
@@ -442,7 +443,7 @@ public static partial class Client110MallGiftModule
             }
         }
 
-        if (assets is not null)
+        if (account is not null && assets is not null && assets.Current(account) && assets.AccountRevision == account.AssetRevision)
         {
             foreach (var entry in assets.CashPurchases)
             {
@@ -453,6 +454,11 @@ public static partial class Client110MallGiftModule
                 if (LocalNpcPurchaseRules.IsCounter(entry.Key))
                 {
                     uint product = entry.Key & 0x7FFFFFFFu;
+                    // N2269 and N2467 use their own quota identities. Only exclude Daphne
+                    // counters confirmed by its loaded catalog, not a broad range of item IDs.
+                    if (product is LocalValorTraceTrade.GoldQuotaProduct or LocalValorTraceTrade.MedalQuotaProduct
+                        || commerce?.IsDaphneQuota(product) == true)
+                        continue;
                     if (product is > 0 and <= int.MaxValue)
                         rows[(2, product)] = purchased;
                 }

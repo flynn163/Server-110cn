@@ -48,21 +48,41 @@ internal sealed partial class MySqlStateStore : IClient110SkinStorageStore
         IReadOnlyList<ushort> characterIds,
         CancellationToken token)
     {
-        if (characterIds.Count == 0)
+        if (characterIds.Count == 0 || !LocalAccountIdentity.IsValid(account))
             return ImmutableDictionary<ushort, uint>.Empty;
         try
         {
             await using var db = await _factory.OpenAsync(token);
             await using var tx = await db.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, cancellationToken: token);
-            var map = new Dictionary<ushort, uint>(characterIds.Count);
-            foreach (ushort charId in characterIds)
+            // Skin keys only contain a character ID. Resolve ownership and job in the same read view.
+            var requested = characterIds.ToHashSet();
+            var jobs = new Dictionary<ushort, byte>();
+            using (var query = new MySqlCommand("SELECT id, job FROM local_entry_characters WHERE account=@account", db, tx))
             {
-                if (charId == 0 || map.ContainsKey(charId))
-                    continue;
+                query.Parameters.AddWithValue("@account", account);
+                await using var reader = await query.ExecuteReaderAsync(token);
+                while (await reader.ReadAsync(token))
+                {
+                    ushort id = reader.GetUInt16(0);
+                    if (id != 0 && requested.Contains(id))
+                        jobs.Add(id, reader.GetByte(1));
+                }
+            }
+            long nowUnix = _clock.GetUtcNow().ToUnixTimeSeconds();
+            Client110AccountSkinStorageState? shared = null;
+            var map = new Dictionary<ushort, uint>(jobs.Count);
+            foreach (var (charId, job) in jobs)
+            {
                 var rawChar = await ReadReturnValueAsync<Client110CharacterSkinStorageState>(
                     db, tx, SkinStorageCharacterKey(charId), token);
-                if (rawChar is { WeaponSkin: > 0 })
-                    map[charId] = rawChar.WeaponSkin;
+                if (rawChar is not { WeaponSkin: > 0 })
+                    continue;
+                shared ??= await ReadReturnValueAsync<Client110AccountSkinStorageState>(
+                    db, tx, SkinStorageAccountKey(account), token) ?? Client110AccountSkinStorageState.Empty;
+                uint weapon = Client110SkinStorageRules.SelectedWeaponSkin(
+                    new(charId, shared, rawChar), job, nowUnix, _client110SkinStorageCatalog);
+                if (weapon != 0)
+                    map.Add(charId, weapon);
             }
             await tx.CommitAsync(token);
             return map;
@@ -303,14 +323,17 @@ internal sealed partial class MySqlStateStore : IClient110SkinStorageStore
             var weapon = LocalItemRules.All(before).SingleOrDefault(r => r.Location == 0 && r.Slot == command.ItemSlot && r.Count > 0)
                 ?? throw new Client110SkinStorageRefusal(3, "Source weapon slot is empty");
 
+            var now = _clock.GetUtcNow();
+            long nowUnix = now.ToUnixTimeSeconds();
             if (weapon.Template.Kind != LocalItemKind.Weapon || weapon.Template.RentalWeapon || weapon.Attributes.Locked)
                 throw new Client110SkinStorageRefusal(101, "Selected item cannot be converted to a weapon skin");
+            if (LocalFixedExpirationPolicy.IsExpired(weapon, nowUnix))
+                throw new Client110SkinStorageRefusal(101, "The source weapon has expired");
             if (command.MakeMode == 2 && !LocalItemRules.PermitsJob(weapon.Template.UsableJobs, character.Job))
                 throw new Client110SkinStorageRefusal(101, "Character job cannot convert this weapon with a character-bound mold");
             if (catalog is not null && !catalog.IsWeaponSkinCandidate(weapon.Template.TemplateId))
                 throw new Client110SkinStorageRefusal(101, "Selected weapon is not eligible for weapon skin");
 
-            long nowUnix = _clock.GetUtcNow().ToUnixTimeSeconds();
             var snap = await ReadSkinStorageCoreAsync(write.Connection, write.Transaction, current, nowUnix, token);
 
             // makeMode=1 (秘传模具) grants account-wide weapon skin; makeMode=2 (神奇模具) grants character-bound weapon skin.
@@ -338,7 +361,8 @@ internal sealed partial class MySqlStateStore : IClient110SkinStorageStore
 
             uint remainingMat = recipe.MaterialCount;
             foreach (var mat in LocalItemRules.All(before)
-                .Where(r => r.Location == 0 && r.Template.TemplateId == recipe.MaterialItemId && !r.Attributes.Locked && r.Count > 0)
+                .Where(r => r.Location == 0 && r.Template.TemplateId == recipe.MaterialItemId && r.Count > 0
+                    && !r.Attributes.Locked && !LocalFixedExpirationPolicy.IsExpired(r, nowUnix))
                 .OrderBy(r => r.Slot))
             {
                 if (remainingMat == 0) break;
@@ -347,14 +371,14 @@ internal sealed partial class MySqlStateStore : IClient110SkinStorageStore
                 remainingMat -= take;
             }
             if (remainingMat > 0)
-                throw new Client110SkinStorageRefusal(104, $"Missing mold material {recipe.MaterialItemId} x{recipe.MaterialCount}");
+                throw new Client110SkinStorageRefusal(104, $"Insufficient usable mold material {recipe.MaterialItemId}, missing {remainingMat}");
 
             nextCharState = nextCharState with
             {
                 RecentAdded = Client110SkinStorageRules.AppendRecentAdded(nextCharState.RecentAdded, Client110SkinStorageRules.TypeWeaponSkin, granted)
             };
 
-            var proposed = LocalAssetMutations.PlanChange(current, before, debits.ToImmutable(), [], new());
+            var proposed = LocalAssetMutations.PlanChange(current, before, debits.ToImmutable(), [], new(), debitTime: now);
             assetsWrite = await PrepareGameplayChangeCore(current, before, character, proposed, null, token, sharedWrite: write);
 
             if (isAccount)

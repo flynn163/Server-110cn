@@ -168,20 +168,28 @@ public sealed class Client110PartyConnectArbitrationModule(
                 bool relayExpanded = (liveRelayMask & ~state.LastBroadcastRelayMask) != 0;
                 if (relayExpanded || newlyRelayReady || newlyDirectMutual)
                 {
-                    state.LastBroadcastRelayMask |= liveRelayMask;
-                    QueueFinishBroadcastLocked(state, state.LastBroadcastRelayMask, onlyTargetSession: null, outgoing);
-                    logReason = newlyDirectMutual ? "LateDirectCompensation" : "LateRelayCompensation";
-                    logRelayMask = state.LastBroadcastRelayMask;
-                    logDirectPairs = CountMutualDirectPairsLocked(state);
-                    logElapsedMs = now - state.CreatedTicks;
+                    state.LastBroadcastRelayMask = liveRelayMask;
+                    int beforeCount = outgoing.Count;
+                    QueueFinishBroadcastLocked(state, liveRelayMask, onlyTargetSession: null, outgoing, skipUnstartedMissingRelay: true);
+                    if (outgoing.Count > beforeCount)
+                    {
+                        logReason = newlyDirectMutual ? "LateDirectCompensation" : "LateRelayCompensation";
+                        logRelayMask = liveRelayMask;
+                        logDirectPairs = CountMutualDirectPairsLocked(state);
+                        logElapsedMs = now - state.CreatedTicks;
+                    }
                 }
                 else if (report.Kind == Client110PartyPackets.ConnectKindStart)
                 {
-                    QueueFinishBroadcastLocked(state, liveRelayMask, onlyTargetSession: context.Session.Id, outgoing);
-                    logReason = "LateStartSync";
-                    logRelayMask = liveRelayMask;
-                    logDirectPairs = CountMutualDirectPairsLocked(state);
-                    logElapsedMs = now - state.CreatedTicks;
+                    int beforeCount = outgoing.Count;
+                    QueueFinishBroadcastLocked(state, liveRelayMask, onlyTargetSession: context.Session.Id, outgoing, skipUnstartedMissingRelay: true);
+                    if (outgoing.Count > beforeCount)
+                    {
+                        logReason = "LateStartSync";
+                        logRelayMask = liveRelayMask;
+                        logDirectPairs = CountMutualDirectPairsLocked(state);
+                        logElapsedMs = now - state.CreatedTicks;
+                    }
                 }
             }
         }

@@ -12,6 +12,9 @@ internal static class LocalPlayerConnectionTests
     {
         yield return("players two accounts read current real session snapshots",TwoAccounts);
         yield return("players authenticated and opened boundaries exclude failed admission and Channel",Admission);
+        yield return("110CN B14 party channel completion retires binding before TCP cancellation reaches admission",ClosedChannelAdmission);
+        yield return("110CN B14 party channel normal opening rejects duplicate admission and active binding retirement",StrictChannelAdmission);
+        yield return("110CN B14 party channel cancellation rule excludes invalid or retired game owners",StrictGameAdmission);
         yield return("players newer account owner fences old binding and late cleanup",Replacement);
         yield return("players duplicate UID and equal epoch owner ambiguity fail closed",Ambiguous);
         yield return("players identity fence rejects selection channel owner epoch and principal changes",Fences);
@@ -85,6 +88,63 @@ internal static class LocalPlayerConnectionTests
         directory.Admit(channelBinding);Equal(0,directory.CurrentPlayers().Count);
         await using var mismatch=await Owner.New("cloud:3",103);var wrong=Bind(directory,mismatch,principal:"cloud:4");
         Throws<InvalidOperationException>(()=>directory.Admit(wrong));Equal(0,directory.CurrentPlayers().Count);
+    }
+    // Exercise the previous host's Admit at the same boundary when running against a baseline binary.
+    private static bool AdmitOpened(LocalPlayerConnections directory,LocalPlayerConnectionBinding binding)
+    {
+        var method=typeof(LocalPlayerConnections).GetMethod("TryAdmitOpened",
+            System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic);
+        if(method!=null)return method.CreateDelegate<Func<LocalPlayerConnectionBinding,bool>>(directory)(binding);
+        directory.Admit(binding);
+        return true;
+    }
+    private static async Task ClosedChannelAdmission()
+    {
+        await using var directory=new LocalPlayerConnections(1);
+        await using var other=new LocalPlayerConnections(1);
+        await using var owner=await Owner.New("cloud:1",101);
+        using var tcpClosed=new CancellationTokenSource();
+        var retired=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var binding=Bind(directory,owner,0,TransportKind.Channel,close:()=>retired.TrySetResult());
+        tcpClosed.Token.ThrowIfCancellationRequested();
+        // Connection.Cancel closes the session before canceling the TCP token. The completion
+        // watcher runs independently and claims retirement before invoking the close callback.
+        owner.Session.Cancel();
+        await retired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        True(!tcpClosed.IsCancellationRequested&&!owner.Session.Snapshot.Active);
+        True(!AdmitOpened(directory,binding));
+        Equal(0,directory.RegisteredSessions().Count);
+        Equal(0,directory.CurrentPlayers().Count);
+        Throws<InvalidOperationException>(()=>directory.Admit(binding));
+        Throws<ArgumentException>(()=>AdmitOpened(other,binding));
+    }
+    private static async Task StrictChannelAdmission()
+    {
+        await using var directory=new LocalPlayerConnections(2);
+        await using var owner=await Owner.New("cloud:1",101);
+        var binding=Bind(directory,owner,0,TransportKind.Channel);
+        True(AdmitOpened(directory,binding));
+        Throws<InvalidOperationException>(()=>AdmitOpened(directory,binding));
+        Equal(0,directory.CurrentPlayers().Count);
+        await using var pending=await Owner.New("cloud:2",102);
+        var detached=Bind(directory,pending,0,TransportKind.Channel);
+        await directory.RetireAsync(detached);
+        True(pending.Session.Snapshot.Active);
+        Throws<InvalidOperationException>(()=>AdmitOpened(directory,detached));
+    }
+    private static async Task StrictGameAdmission()
+    {
+        await using var directory=new LocalPlayerConnections(2);
+        await using var owner=await Owner.New("cloud:1",101);
+        var wrong=Bind(directory,owner,principal:"cloud:2");
+        Throws<InvalidOperationException>(()=>AdmitOpened(directory,wrong));
+        await using var pending=await Owner.New("cloud:3",103);
+        var retired=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var binding=Bind(directory,pending,close:()=>retired.TrySetResult());
+        pending.Session.Cancel();
+        await retired.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Throws<InvalidOperationException>(()=>AdmitOpened(directory,binding));
+        Equal(0,directory.CurrentPlayers().Count);
     }
     private static async Task Replacement()
     {

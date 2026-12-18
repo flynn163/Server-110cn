@@ -9,8 +9,8 @@ internal static class SeriaExchangeTests
     internal const string Product="[name]\n`synthetic box`\n[grade]\n1\n[rarity]\n3\n[stackable type]\n`[booster]` 0\n[attach type]\n`[account]`\n[usable job]\n`[all]`\n[/usable job]\n[minimum level]\n1\n[stack limit]\n1000\n[expiration date]\n`2030-10-14 06:00:00`\n[booster info]\n[etc]\n1 490709559 1000 3\n[/etc]\n[/booster info]\n[purchase limit]\n`account` `daily` 1\n[/purchase limit]\n[need material]\n490709560 32\n[/need material]\n";
     internal const string Material="[name]\n`synthetic coin`\n[grade]\n1\n[rarity]\n2\n[stackable type]\n`[material]` 0\n[attach type]\n`[account]`\n[usable job]\n`[all]`\n[/usable job]\n[minimum level]\n1\n[fatiguetime monthly delete]\n[stack in account common item inventory]\n";
     internal const string Shop="[NPC]\n2\n[type]\n`[etc shop]`\n[sell info]\n[tab]\n`coins`\n[item list]\n490709686\n[/item list]\n[/tab]\n[/sell info]\n[show account common inventory item on itemshop]\n490709560\n[/show account common inventory item on itemshop]\n";
-    internal static LocalCommerceCatalog Catalog(string product=Product,string shop=Shop)
-        =>CommerceTests.FixtureCatalog(change:(texts,indices)=>
+    internal static LocalCommerceCatalog Catalog(string product=Product,string shop=Shop,ResourceBudgetPolicy? policy=null)
+        =>CommerceTests.FixtureCatalog(budgetPolicy:policy,change:(texts,indices)=>
         {
             texts["town/local.twn"]="[area]\n1 `local.map`\n[permission]\n[need level]\n1\n[/permission]\n[/area]\n";
             texts["map/local.map"]="[NPC]\n2 `[left]` 455 125 0\n[/NPC]\n";
@@ -25,6 +25,51 @@ internal static class SeriaExchangeTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Seria regional shop preserves native daily quota currency and rejects altered acquisition rules",Resources);
+        yield return("110CN ordinary Seria shop has no legacy exchange and still rejects broken exchange rules",OrdinaryShop);
+        yield return("110CN C21 Seria fallback cannot sell base-only products from a replaced shop",RegionalFallback);
+        yield return("110CN C21 Seria exchange rejects generic checkout when currency validation fails",RejectedExchange);
+    }
+    private static Task RegionalFallback()
+    {
+        var c=new LocalCharacter(1,0,"test",0,20,0,1,new(ImmutableDictionary<string,long>.Empty),38,1,455,125,0,0,"");
+        var regional=Catalog(policy:ResourceBudgetPolicy.Client110);
+        Check.True(regional.SeriaExchange is not null);
+        Check.True(!regional.NpcPurchaseOffers(c,2).Any(offer=>offer.TemplateId==10));
+        Check.Throws<InvalidDataException>(()=>regional.ResolveNpc(c,2,15,10));
+        Check.Throws<InvalidDataException>(()=>regional.ResolveNpc(c,0,15,10));
+        Check.Throws<InvalidDataException>(()=>regional.ResolveNpc(c,0,15,LocalSeriaExchangeRules.Product));
+        return Task.CompletedTask;
+    }
+    private static Task RejectedExchange()
+    {
+        var c=new LocalCharacter(1,0,"test",0,20,0,1,new(ImmutableDictionary<string,long>.Empty),38,1,455,125,0,0,"");
+        var rejected=Catalog(shop:Shop.Replace("490709560","490708123"),policy:ResourceBudgetPolicy.Client110);
+        Check.True(rejected.SeriaExchange is null);
+        Check.True(rejected.MerchantGaps.Any(g=>g.Shop==15&&g.Stage=="ShopRules"));
+        Check.Throws<InvalidDataException>(()=>rejected.ResolveNpc(c,2,15,LocalSeriaExchangeRules.Product));
+        Check.Throws<InvalidDataException>(()=>rejected.ResolveNpc(c,0,15,LocalSeriaExchangeRules.Product));
+        Check.True(!rejected.NpcPurchaseOffers(c,2).Any(offer=>offer.TemplateId==LocalSeriaExchangeRules.Product));
+        var mixed=Catalog(shop:Shop.Replace("490709560","490708123").Replace("490709686","490709686 10"),policy:ResourceBudgetPolicy.Client110);
+        Check.Equal(5u,mixed.ResolveNpc(c,2,15,10).UnitPrice);
+        Check.Throws<InvalidDataException>(()=>mixed.ResolveNpc(c,2,15,LocalSeriaExchangeRules.Product));
+        return Task.CompletedTask;
+    }
+    private static Task OrdinaryShop()
+    {
+        var policy=ResourceBudgetPolicy.Client110;
+        string noCurrency=Shop[..Shop.IndexOf("[show account",StringComparison.Ordinal)];
+        var regular=Catalog(shop:noCurrency.Replace("490709686","10"),policy:policy);
+        Check.True(regular.SeriaExchange is null);
+        Check.True(!regular.MerchantGaps.Any(g=>g.Shop==15),"Absent legacy exchange must not invalidate an ordinary shop");
+        var c=new LocalCharacter(1,0,"test",0,20,0,1,new(ImmutableDictionary<string,long>.Empty),38,1,455,125,0,0,"");
+        Check.Equal(5u,regular.ResolveNpc(c,2,15,10).UnitPrice);
+        foreach(string invalid in new[]{noCurrency,Shop.Replace("490709560","490708123"),noCurrency+"[activation condition]\n1\n"})
+        {
+            var rejected=Catalog(shop:invalid,policy:policy);
+            Check.True(rejected.SeriaExchange is null);
+            Check.True(rejected.MerchantGaps.Any(g=>g.Shop==15&&g.Stage=="ShopRules"));
+        }
+        return Task.CompletedTask;
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {

@@ -51,7 +51,11 @@ public static class Client110ExchangePaymentItemModule
                 .Select(s => new Client110ExchangePaymentItemSlot(s.Slot, s.Count))
                 .ToImmutableArray();
             var effect = await context.Session.SubmitAsync(
-                new Client110ExchangePaymentItemCommand(packet.Sequence, slots),
+                new Client110ExchangePaymentItemCommand(packet.Sequence, slots)
+                {
+                    NativeRequestPosition = context.NativeRequestPosition,
+                    NativeRequestIsNew = context.NativeRequestIsNew
+                },
                 token);
             var outcome = effect.Outcome as Client110ExchangePaymentItemOutcome
                 ?? throw new ProtocolException("Exchange payment item owner omitted its command outcome");

@@ -6,6 +6,7 @@ namespace Serve100.Game;
 public sealed record LocalCashCartPlan(LocalCharacter Character,LocalAssetsSnapshot Assets,bool RefreshPets,ImmutableArray<uint> QualitySeeds)
 {
     public LocalContractGrantProof? ContractGrant {get;init;}
+    internal (long Start,long End)? CommitWindow {get;init;}
 }
 
 // C64 checkout and its dedicated premium writer share one complete asset planner.
@@ -82,6 +83,14 @@ public static class LocalCashCartRules
         var premiumState=before.Premium;
         var purchases=before.CashPurchases;
         var characterPurchases=character.Gameplay.CharacterCashPurchases;
+        long validFrom=0,validUntil=long.MaxValue;
+        void IncludeWindow(LocalCashPurchasePeriod period,LocalCashPurchaseWindow window)
+        {
+            // Keep the effective period, including any still-active legacy weekly bucket.
+            if(period==LocalCashPurchasePeriod.Lifetime)return;
+            validFrom=Math.Max(validFrom,window.CommitStart);
+            validUntil=Math.Min(validUntil,window.Reset);
+        }
         foreach(var cashOffer in cashOffers)
         {
             cashDebit=checked(cashDebit+cashOffer.Cera);
@@ -101,6 +110,7 @@ public static class LocalCashCartRules
                     throw new InvalidDataException("Character cash purchase period is unsupported");
                 var previous=characterPurchases.GetValueOrDefault(cashOffer.CharacterRestriction);
                 var characterWindow=LocalCashPurchaseLimits.Resolve(cashOffer.CharacterPeriod,purchaseTime,previous);
+                IncludeWindow(cashOffer.CharacterPeriod,characterWindow);
                 if(characterWindow.Future)
                     throw new InvalidDataException("Character cash purchase period cannot move backwards");
                 uint bought=checked(characterWindow.Used+1);
@@ -122,6 +132,7 @@ public static class LocalCashCartRules
                     throw new InvalidDataException("Cash account restriction definition is invalid");
                 var previousPurchase=purchases.GetValueOrDefault(cashOffer.AccountRestriction);
                 var window=LocalCashPurchaseLimits.Resolve(cashOffer.AccountPeriod,purchaseTime,previousPurchase);
+                IncludeWindow(cashOffer.AccountPeriod,window);
                 if(window.Future)throw new InvalidDataException("Cash purchase period cannot move backwards");
                 uint bought=checked(window.Used+1);
                 if(cashOffer.AccountLimit==0 || bought>cashOffer.AccountLimit)
@@ -204,6 +215,13 @@ public static class LocalCashCartRules
                 mileage=LocalMileageRules.AddPurchase(mileage,award,catalog.MileagePurchaseLimit);
         }
         couponDebits=couponDebits.AddRange(LocalCashCouponRules.AvatarVoucherDebits(character,before,avatarOffers,purchaseTime));
+        foreach(var debit in couponDebits)
+        {
+            if(debit.Expected is not {} source)continue;
+            // Match coupon qualification: a historical stamp can be suppressed by the 110CN lifetime policy.
+            if(LocalFixedExpirationPolicy.EffectiveExpiry(source) is {} expires)validUntil=Math.Min(validUntil,expires);
+            if(LocalFixedExpirationPolicy.EffectiveResourceExpiration(source.Template) is {} fixedEnd)validUntil=Math.Min(validUntil,fixedEnd);
+        }
         if(before.Cera<cashDebit)throw Funds(11);
         if(before.Gold<goldDebit)throw Funds(20);
         if(!avatarOffers.IsEmpty)nextCharacter=nextCharacter with {Gameplay=LocalSpecialAssetsRules.PlanGrant(nextCharacter.Gameplay,avatarOffers.Select(offer=>LocalCashAvatarRules.Grant(offer,purchaseTime,Seed())).ToImmutableArray())};
@@ -221,7 +239,8 @@ public static class LocalCashCartRules
         if(!cashOffers.Any(offer=>offer.NativeFreePointOnly))
             (next,contractGrant)=LocalContractActivation.ActivateNewInventoryContracts(before,next,purchaseTime);
         if(frozenSeeds is {} supplied&&seedIndex!=supplied.Length)throw new InvalidDataException("Cash quality proof contains unused values");
-        return new(nextCharacter,next,refreshPets,chosen.ToImmutable()){ContractGrant=contractGrant};
+        return new(nextCharacter,next,refreshPets,chosen.ToImmutable())
+            {ContractGrant=contractGrant,CommitWindow=validUntil==long.MaxValue?null:(validFrom,validUntil)};
     }
     private static InvalidDataException Funds(ushort error)
     {var ex=new InvalidDataException("Insufficient funds for complete cart");ex.Data["CashError"]=error;return ex;}

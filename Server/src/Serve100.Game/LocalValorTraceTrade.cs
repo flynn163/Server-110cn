@@ -38,7 +38,7 @@ public sealed record LocalValorTraceTrade(uint NotificationNpc,ImmutableHashSet<
         var input = sale.Rows[0];
         var row = LocalItemRules.All(before).SingleOrDefault(item => item.Location == 0 && item.Slot == input.Slot);
         uint count = input.Count;
-        long? expiry = row?.Attributes.ExpiresAt;
+        long? expiry = row is null ? null : LocalFixedExpirationPolicy.EffectiveDeadline(row);
         if (input.List != 0 || row is not {Template.Kind:LocalItemKind.Stackable} || count == 0 || count > row.Count
             || row.Attributes.Locked || (expiry is { } end && end <= proof.PurchasedAt.ToUnixTimeSeconds())
             || !trade.GoldPrices.TryGetValue(row.Template.TemplateId,out var price))
@@ -50,7 +50,8 @@ public sealed record LocalValorTraceTrade(uint NotificationNpc,ImmutableHashSet<
         var plan = LocalAssetMutations.PlanChange(account,before,[new(row.InstanceId,count,row)],[],new(Gold:checked((long)count*price)));
         plan = plan with { CashPurchases = plan.CashPurchases.SetItem(LocalNpcPurchaseRules.Counter(GoldQuotaProduct),
             new(window.Start,checked(window.Used+count))) };
-        return new(account.Selected!,plan){QuotaDeadline=expiry is { } exp ? Math.Min(window.Reset,exp) : window.Reset};
+        return new(account.Selected!,plan){QuotaNotBefore=window.CommitStart,
+            QuotaDeadline=expiry is { } exp ? Math.Min(window.Reset,exp) : window.Reset};
     }
 
     public static LocalCashPurchaseWindow Window(LocalAssetsSnapshot assets,uint quotaProduct,DateTimeOffset now)
@@ -58,9 +59,16 @@ public sealed record LocalValorTraceTrade(uint NotificationNpc,ImmutableHashSet<
             assets.CashPurchases.GetValueOrDefault(LocalNpcPurchaseRules.Counter(quotaProduct)),WeeklyResetDay);
 
     public LocalValorTraceCounts Counts(LocalAssetsSnapshot assets,DateTimeOffset now)
-        => new(NotificationNpc,
-            (ushort)Math.Min(Window(assets,GoldQuotaProduct,now).Used,GoldLimit),
-            (ushort)Math.Min(Window(assets,MedalQuotaProduct,now).Used,MedalLimit));
+    {
+        return new(NotificationNpc,Used(GoldQuotaProduct,GoldLimit),Used(MedalQuotaProduct,MedalLimit));
+
+        ushort Used(uint product,uint limit)
+        {
+            var window=Window(assets,product,now);
+            // The trade is closed while its saved week is ahead of the server clock.
+            return (ushort)(window.Future ? limit : Math.Min(window.Used,limit));
+        }
+    }
 }
 
 public sealed record LocalValorTraceCounts(uint Npc,ushort GoldUsed,ushort MedalsUsed);

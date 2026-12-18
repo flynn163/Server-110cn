@@ -26,6 +26,7 @@ internal static partial class TownRouteCatalogTests
         yield return ("Town catalog missing maps unknown destinations and conflicting roads remain isolated gaps", CatalogIsolation);
         yield return ("Town catalog completed phase selects last sorted quest and falls back for missing slots", CompletedPhases);
         yield return ("Town catalog event phases retain only stable roads and completed phase takes priority", EventPhases);
+        yield return ("110CN relaxed event roads require the active phase or all event variants", RelaxedEventRoads);
         yield return ("110CN Seon warp gate sentinel requires the exact qualified PVF button", Client110SeonWarpGateSentinel);
         yield return ("Town catalog menu warp composes ordinary area AND OR and levels without route-kind fallback", CatalogMenuQualifications);
         yield return ("Town catalog airship room return menu requires its source resource destination and qualifications", AirshipRoomQualifications);
@@ -34,6 +35,8 @@ internal static partial class TownRouteCatalogTests
         yield return ("Town catalog dungeon selectors follow readable PVF areas while area levels and quest permissions remain enforced", DungeonSelectors);
         yield return ("Special lobby accepts native bare gate and CommonMap root without relaxing qualifications", SpecialLobbyResources);
         yield return ("Town routes and merchant scenes preserve rooted Live event maps and permissions", LiveEventResources);
+        yield return ("110CN mixed town NPC blocks keep explicit placements and deny quest-visible actors in routes and shops", MixedNpcPlacements);
+        yield return ("110CN malformed and ambiguous NPC suffixes do not authorize partial blocks or affect independent blocks", InvalidMixedNpcPlacements);
         yield return ("Town path resolver prefers literal resources falls back to regional (r) and merges scene diagnostics", RegionalMapFallbackAndMergedSceneDiagnostics);
         yield return ("Town catalog Death Valley episode 75/0 enforces active chapter quests level 95 and closing quest 6066", DeathValleyEpisodeQualifications);
         yield return ("Town catalog geometry and teleport metadata summaries preserve identical route decisions", MetadataSummaryPreservesExactRoutingBehavior);
@@ -228,6 +231,53 @@ internal static partial class TownRouteCatalogTests
                     Check.Equal(plain.AllowsTransition(actor, p, q), annotated.AllowsTransition(actor, p, q));
             }
         }
+        return Task.CompletedTask;
+    }
+
+    private const string QuestVisible = "`[visible on dungeon if quest clear]`";
+
+    private static Task MixedNpcPlacements()
+    {
+        var fixture = new CatalogFixture();
+        string script = $"[NPC]\n11 `[left]` 704 195 0 12 `[right]` 361 190 0\n" +
+            $"13 {QuestVisible} `[right]` 541 175 0 14 {QuestVisible} `[left]` 704 194 0\n[/NPC]";
+        fixture.Add(140, 2, "mixed", script);
+        var actor = Character(110) with { Town = 140, Area = 2, X = 700, Y = 195 };
+        var routes = LocalTownRoutes.ParseCatalog(fixture.Towns, fixture.Maps, isClient110: true);
+        var scenes = TownRouteCatalog.CommerceScenes.Read(new CommerceResourceTexts(
+            new Dictionary<string, string> { ["town/a.twn"] = fixture.Towns[140], [CatalogFixture.Path("mixed")] = script },
+            new Dictionary<string, IReadOnlyDictionary<long, string>> { ["town"] = new Dictionary<long, string> { [140] = "town/a.twn" } },
+            ResourceBudgetPolicy.Client110));
+        foreach (var (id, x, y, allowed) in new (uint, ushort, ushort, bool)[]
+            { (11, 704, 195, true), (12, 361, 190, true), (13, 541, 175, false), (14, 704, 194, false) })
+        {
+            Check.Equal(allowed, routes.HasNpc(actor, new(id, 140, 2, x, y, new string('A', 64))));
+            Check.Equal(allowed, scenes.HasNpc(actor, id));
+        }
+        Check.True(!scenes.HasNpc(actor with { Area = 1 }, 11));
+        Check.True(scenes.Gaps.Single().Reason.Contains("visible on dungeon if quest clear", StringComparison.Ordinal));
+        Check.True(TownNpcPlacements.Read(script, isClient110: false).IsEmpty);
+        return Task.CompletedTask;
+    }
+
+    private static Task InvalidMixedNpcPlacements()
+    {
+        const string prefix = "[NPC]\n11 `[left]` 170 182 0 ";
+        const string conditional = $"12 {QuestVisible} `[right]` 80 160 0";
+        const string separate = "\n[NPC]\n21 `[right]` 102 202 0\n[/NPC]";
+        foreach (string invalid in new[]
+        {
+            $"12 {QuestVisible} `[right]` 80 160", $"12 {QuestVisible} `[right]` 32768 160 0",
+            $"12 {QuestVisible} `[unknown]` 80 160 0", $"11 {QuestVisible} `[left]` 90 180 0",
+            "12 `[other condition]` `[right]` 80 160 0", conditional + " 15 `[left]` 10 10 0"
+        })
+        {
+            var only = TownNpcPlacements.Read(prefix + invalid + "\n[/NPC]" + separate, isClient110: true).Single();
+            Check.Equal(21u, only.Id);
+        }
+        Check.True(TownNpcPlacements.Read($"[NPC]\n{conditional}\n[/NPC]", true).IsEmpty);
+        Check.True(TownNpcPlacements.Read(prefix + conditional, true).IsEmpty);
+        Check.True(TownNpcPlacements.Read($"[event]\n{prefix}{conditional}\n[/NPC]\n[/event]", true).IsEmpty);
         return Task.CompletedTask;
     }
 
@@ -654,6 +704,32 @@ internal static partial class TownRouteCatalogTests
         Check.True(!missingPhase.AllowsTransition(Character(100), from, Point(120, 1)), "Unreadable possible phase cannot prove a stable road");
         Check.True(missingPhase.AllowsTransition(Character(100, 901), from, Point(120, 5)));
         Gap(missingPhase, 120, 0, "event1");
+        return Task.CompletedTask;
+    }
+
+    private static Task RelaxedEventRoads()
+    {
+        var f = new CatalogFixture();
+        f.Add(120, 1, "street", Ordinary("0 0 1 1 120 2", "0 0 1 1 120 3"), phases: ["event", "story"]);
+        for (ushort area = 2; area <= 5; area++) f.Add(120, area, "target" + area, Ordinary());
+        f.Maps[CatalogFixture.Path("event")] = Ordinary("0 0 1 1 120 2", "0 0 1 1 120 4");
+        f.Maps[CatalogFixture.Path("story")] = Ordinary("0 0 1 1 120 5");
+        f.Rules(120, Phase("by event", 0, 0) + Phase("completed quest", 901, 1));
+        f.Add(121, 1, "story_only", Ordinary(), phases: ["story"]);
+        f.Rules(121, Phase("completed quest", 901, 0));
+        var routes = LocalTownRoutes.ParseCatalog(f.Towns, f.Maps, isClient110: true);
+        routes.RelaxedClient110QuestGates = true;
+
+        var from = Point(120, 1);
+        var hero = Character(110) with { Town = 120, Area = 1 };
+        Check.True(routes.AllowsTransition(hero, from, Point(120, 2)), "The common exit stays open");
+        foreach (ushort area in new ushort[] { 3, 4, 5 })
+            Check.True(!routes.AllowsTransition(hero, from, Point(120, area)), $"Unknown event cannot authorize exit {area}");
+        var done = Character(110, 901) with { Town = 120, Area = 1 };
+        Check.True(routes.AllowsTransition(done, from, Point(120, 5)));
+        Check.True(!routes.AllowsTransition(done, from, Point(120, 2)), "A confirmed phase takes precedence over shared event roads");
+        Check.True(routes.AllowsTransition(hero with { Town = 121 }, Point(121, 1), Point(120, 5)),
+            "A quest-only town retains its existing relaxed unlock");
         return Task.CompletedTask;
     }
 

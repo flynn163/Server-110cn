@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -391,6 +392,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                     // It must not reroll or acquire a reward after a catalog update.
                     bool blackDiamondActive=LocalDungeonCombatRules.HasBlackDiamondBonus(account,context.Snapshot.Get<LocalChannelState>(),_time.GetUtcNow());
                     uint rewardWeight=replay?0:LocalDungeonSettlementRules.RewardWeight(account,assets,run);
+                    LocalDungeonState cardDrawRun=CardDrawRun(run,account.Selected!.Id);
                     LocalDungeonCardRewardPlan? freeCard=null;LocalDungeonPaidCardRewardPlan? paidCard=null;
                     bool isAdvancedClearCardDungeon=Client110AdvancedClearCards.SupportsClearCards(run.Definition!.Id);
                     if(!replay&&!run.Definition.DisableClearReward&&isAdvancedClearCardDungeon&&advancedClearCards is not null)
@@ -403,7 +405,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                         }
                         else
                         {
-                            freeCard=advancedClearCards.Plan(run,account.Selected!);
+                            freeCard=advancedClearCards.Plan(cardDrawRun,account.Selected!);
                             paidCard=null;
                             if(freeCard is not null)
                                 _pendingCards=new(account.OwnerGuid,account.Epoch,account.Selected!.Id,run.RunId,input.Body,rewardWeight,play.RankPoint,freeCard,null);
@@ -419,8 +421,8 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                         }
                         else
                         {
-                            freeCard=cardRewards?.Plan(run,rewardWeight,play.RankPoint,account.Selected!,luck);
-                            paidCard=paidCardRewards?.Plan(run,rewardWeight,account.Selected!,luck);
+                            freeCard=cardRewards?.Plan(cardDrawRun,rewardWeight,play.RankPoint,account.Selected!,luck);
+                            paidCard=paidCardRewards?.Plan(cardDrawRun,rewardWeight,account.Selected!,luck);
                             freeCard=LocalClient110GoldRewards.Apply(run,LocalStormLaneCardRewards.Apply(run,freeCard));
                             paidCard=LocalClient110GoldRewards.Apply(run,LocalStormLaneCardRewards.Apply(run,paidCard));
                             if(blackDiamondActive&&!run.Definition.DisableBlackDiamondCardReward&&paidCard is {UnavailableReason:null})
@@ -431,14 +433,14 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                         }
                     }
                     if(!replay&&run.Definition is {Id:LocalOperationHopeMission.Dungeon,OperationHope:not null,DisableClearReward:false})
-                        freeCard=(operationHopeRewards??throw new InvalidDataException("Operation Hope reward catalog is unavailable")).PlanCard(account,assets,run);
+                        freeCard=(operationHopeRewards??throw new InvalidDataException("Operation Hope reward catalog is unavailable")).PlanCard(account,assets,cardDrawRun);
                     result=replay ? LocalDungeonSettlementRules.ReadResult(assets,run,entry)
                         : new(entry.ElapsedMilliseconds,play.RankPoint,entry.MonsterExperienceTotals,FreeCardReward:freeCard,PaidCardReward:paidCard)
                         {NamedExperience=entry.NamedExperience,
                          SpecialReward=run.Definition!.DisableClearReward||!run.Definition.UsesOrdinaryRewards||isAdvancedClearCardDungeon||rewardWeight==0?null:
-                            specialRewards?.Plan(account,assets,run,_time.GetUtcNow()),
+                            specialRewards?.Plan(account,assets,cardDrawRun,_time.GetUtcNow()),
                           CompletionReward=run.Definition.DisableClearReward||!run.Definition.UsesOrdinaryRewards||isAdvancedClearCardDungeon?null:
-                            completionRewards?.Plan(run,rewardWeight==0?1:rewardWeight),
+                            completionRewards?.Plan(cardDrawRun,rewardWeight==0?1:rewardWeight),
                           OculusReward=oculusPlan,
                           AbaddonReward=run.Definition.Abaddon?LocalAbaddonRules.Reward(assets,run):null};
                     if(guildClear is not null)result=result with {GuildReward=LocalGuildDungeonProgressRules.FreezeReward(guildClear,guildItems!)};
@@ -513,8 +515,8 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                     if(command is LocalDungeonCardTimeoutCommand cardTimeout)
                     {
                         byte member=LocalOperationHopeAdmission.CardMember(run);
-                        try{return await ClaimAsync(new(member,true,[member]){Client110Bridge=cardTimeout.Client110Bridge},account,assets,run,state,result,token);}
-                        catch(InvalidDataException ex) when(ex.Data[nameof(LocalAssetLimitKind)] is LocalAssetLimitKind.Gold or LocalAssetLimitKind.Weight)
+                        try{return await ClaimAsync(new(member,true,[member]){Client110Bridge=cardTimeout.Client110Bridge},account,assets,run,state,result,token,allowOverflowMail:cardTimeout.Client110Bridge);}
+                        catch(InvalidDataException ex) when(ex.Data[nameof(LocalAssetLimitKind)] is LocalAssetLimitKind.Gold or LocalAssetLimitKind.Weight || ex.Data[typeof(LocalAssetDestinationCapacity)] is LocalAssetDestinationCapacity)
                         {
                             // A full wallet/bag is a business refusal, not a lost owner.
                             // Stop this run's automatic attempt without claiming or
@@ -666,7 +668,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
     }
     private async ValueTask<CommandEffect> ClaimAsync(LocalDungeonFreeCardCommand command,LocalAccountSnapshot account,
         LocalAssetsSnapshot assets,LocalDungeonState run,LocalDungeonSettlementState state,
-        LocalDungeonSettlementReceiptResult result,CancellationToken token)
+        LocalDungeonSettlementReceiptResult result,CancellationToken token,bool allowOverflowMail=false)
     {
         // Oculus [result board]0 opens the dedicated state9/10 card input.
         // Its manual local-member C71 is sent without a C70/ACK70 guard. The
@@ -733,7 +735,36 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
             new LocalAssetGrant(item.Template,item.Count,item.Attributes,item.Raw119,item.Detail)).ToImmutableArray();
         grants=grants.AddRange(LocalDungeonSpecialRewardRules.Grants(result.SpecialReward))
             .AddRange(LocalDungeonCompletionRewardRules.Grants(result.CompletionReward));
-        var planned=LocalAssetMutations.PlanChange(account,assets,[],grants,new(Gold:reward.Gold),receipt);
+        LocalAssetsSnapshot planned;
+        bool mailed=false;
+        try { planned=LocalAssetMutations.PlanChange(account,assets,[],grants,new(Gold:reward.Gold),receipt); }
+        catch(InvalidDataException ex) when(allowOverflowMail && !grants.IsDefaultOrEmpty
+            && ex.Data[typeof(LocalAssetDestinationCapacity)] is LocalAssetDestinationCapacity)
+        {
+            // Do not publish any direct item grant when the bundle cannot fit.
+            // Mail, the frozen claim receipt and gold are one gameplay transaction.
+            // Expected mail capacity/attachment refusals leave the claim untouched.
+            (LocalMailboxState Next,long MailId,bool Created) delivery;
+            try
+            {
+                delivery=LocalMailboxRules.Deliver(cardCharacter.Id,cardCharacter.Gameplay.Mailbox,
+                    LocalDungeonSettlementRules.FreeCardOverflowMailKey(run),
+                    new("系统","副本翻牌奖励","背包对应栏位已满，自动翻牌道具已转至邮件。请腾出空位后领取。",0,grants),
+                    checked((uint)_time.GetUtcNow().ToUnixTimeSeconds()),allowSupportedNew:true);
+            }
+            catch(InvalidDataException)
+            {
+                return new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(
+                    LocalDungeonSettlementStatus.CardTimeoutBlocked,account,run,
+                    state with {FreeCardTimeoutBlocked=true},Apply:true,Reason:"Automatic free-card overflow mail was refused; reward retained"));
+            }
+            if(!delivery.Created)throw new InvalidDataException("Free-card overflow mail exists without its settlement claim");
+            cardCharacter=cardCharacter with {Gameplay=cardCharacter.Gameplay with {Mailbox=delivery.Next}};
+            receipt=LocalDungeonSettlementRules.FreeCardReceipt(run,reward,result.SpecialReward,result.CompletionReward,cardLuck.Proof,delivery.MailId)
+                with {SpecialGrants=receipt.SpecialGrants};
+            planned=LocalAssetMutations.PlanChange(account,assets,[],[],new(Gold:reward.Gold),receipt);
+            mailed=true;
+        }
         if(result.SpecialReward is {Ordinal:>0} grantedSpecial)
             planned=LocalAssetMutations.PlanChange(account,planned,[],[],new(),
                 receipt with {Key=LocalDungeonSpecialRewardRules.Key(grantedSpecial.Day,grantedSpecial.Ordinal,LocalDungeonSpecialRewardRules.Dungeon(grantedSpecial))});
@@ -745,7 +776,8 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                 throw new InvalidDataException("Prepared free-card transaction omitted its frozen entitlement");
             var success=Success(write.ProposedAccount,write.ProposedAssets,LocalOperationHopeMission.Completed(run));
             var failure=new CommandEffect("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(
-                LocalDungeonSettlementStatus.PersistenceFailure,account,run,state,Reason:"Free-card claim rolled back"));
+                mailed?LocalDungeonSettlementStatus.CardTimeoutBlocked:LocalDungeonSettlementStatus.PersistenceFailure,account,run,
+                mailed?state with {FreeCardTimeoutBlocked=true}:state,Apply:mailed,Reason:"Free-card claim rolled back"));
             return new("LocalDungeonSettlement",Prepared:new LocalDungeonPreparedEffect(write,success,failure));
         }
         catch{write.Dispose();throw;}
@@ -1020,6 +1052,25 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                 account,run,old,assets,Reason:"Weiyang PVF has no card window"));
         }
         return Reject("Weiyang PVF disables ordinary result rewards and cards");
+    }
+    internal static LocalDungeonState CardDrawRun(LocalDungeonState run,ushort characterId)
+    {
+        if(run.SharedPartyGeneration==Guid.Empty&&run.GuildParty is null&&run.PartyCombatMembers.IsDefaultOrEmpty)
+            return run;
+        return run with {Seed=DerivePartyMemberCardSeed(run.RunId,run.Seed,characterId)};
+    }
+    internal static uint DerivePartyMemberCardSeed(Guid runId,uint baseSeed,ushort characterId)
+    {
+        ReadOnlySpan<byte> domain="Serve100.PartyMemberCardSeed/v1"u8;
+        Span<byte> input=stackalloc byte[domain.Length+22];
+        domain.CopyTo(input);
+        runId.TryWriteBytes(input.Slice(domain.Length,16));
+        BinaryPrimitives.WriteUInt32LittleEndian(input.Slice(domain.Length+16,4),baseSeed);
+        BinaryPrimitives.WriteUInt16LittleEndian(input.Slice(domain.Length+20,2),characterId);
+        Span<byte> hash=stackalloc byte[32];
+        SHA256.HashData(input,hash);
+        uint derived=BinaryPrimitives.ReadUInt32LittleEndian(hash);
+        return derived==0?1u:derived;
     }
     private static bool SameSettlementInputExceptBody(LocalDungeonSettlementReceiptInput a,LocalDungeonSettlementReceiptInput b)
         =>a.Version==b.Version&&a.Owner==b.Owner&&a.Epoch==b.Epoch&&a.CharacterId==b.CharacterId

@@ -5,6 +5,7 @@ namespace Serve100.Infrastructure.Resources;
 
 public sealed partial class LocalCommerceCatalog
 {
+    private bool _client110RegionalSeriaShop;
     public LocalSeriaExchangeOffer? SeriaExchange {get;private set;}
     private string SeriaShop(uint npc,uint shop,string original)
     {
@@ -16,9 +17,16 @@ public sealed partial class LocalCommerceCatalog
     private void PrepareSeriaExchange(string shop,HashSet<uint> supported)
     {
         var script=new GiftResourceScript(shop);
-        if(script.Section("NPC")!="2"||script.Section("type")!="`[etc shop]`"
-            ||script.Section("show account common inventory item on itemshop")!="490709560")
-            throw new InvalidDataException("Seria regional shop binding or common currency differs");
+        if(script.Section("NPC")!="2"||script.Section("type")!="`[etc shop]`")
+            throw new InvalidDataException("Seria regional shop binding differs");
+        const string currency="show account common inventory item on itemshop";
+        // The 110CN regional list is an ordinary shop when neither the exchange
+        // product nor its currency panel is present. Still validate the list.
+        if(_resources.BudgetPolicy.IsClient110&&!script.Fields.Any(field=>field.Name.Equals(currency,StringComparison.OrdinalIgnoreCase))
+            &&!LocalPvfNpcShopCatalog.ParseProducts(shop,0,isClient110:true).Contains(LocalSeriaExchangeRules.Product))
+            return;
+        if(script.Section(currency)!="490709560")
+            throw new InvalidDataException("Seria regional shop common currency differs");
         // Parse the full closed shop grammar before admitting the reviewed product.
         string ordinary=Regex.Replace(shop,@"(?ims)^\[show account common inventory item on itemshop\].*?^\[/show account common inventory item on itemshop\]\s*","");
         if(!LocalPvfNpcShopCatalog.ParseProducts(ordinary,0).Contains(LocalSeriaExchangeRules.Product))return;

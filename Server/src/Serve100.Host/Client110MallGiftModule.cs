@@ -107,7 +107,7 @@ public static partial class Client110MallGiftModule
         => new()
         {
             [Client110MallGiftPackets.CashBuyOpcode] = new CashBuyHandler(commerce, battlePass, clock, entryStates, quests, unlockSpecialChannelQuests),
-            [Client110MallGiftPackets.ShopPurchaseCountOpcode] = new ShopPurchaseCountHandler(),
+            [Client110MallGiftPackets.ShopPurchaseCountOpcode] = new ShopPurchaseCountHandler(commerce),
             [Client110MallGiftPackets.GiftBoxUseOpcode] = new GiftBoxHandler(fate, fateRewards, clock),
             [Client110MallGiftPackets.CashPackageOpenOpcode] = new CashPackageHandler(clock),
             [Client110MallGiftPackets.LotteryOpcode] = new LotteryHandler(),

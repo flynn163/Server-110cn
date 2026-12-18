@@ -273,7 +273,13 @@ internal static partial class LocalTownResourceTests
             yield return ("110CN Saint Land Q12412 actual routes preserve opening and closing conditions",()=>SaintLandStoryRoute(pvf,profile));
         yield return ("NPC area move prepares role targets and native minimap arrivals without granting ordinary roads", NpcAreaMoves);
         yield return ("NPC area move isolates missing ambiguous conditional and unqualified destinations", NpcAreaMoveRefusals);
+        yield return ("110CN NPC area move never substitutes Seria for missing or ambiguous ordinary navigation", OrdinaryNpcMoveWithoutNavigation);
         yield return ("NPC area move honors quest visibility for both the source and the return destination", NpcAreaMoveVisibility);
+        yield return ("110CN B11 town travel rejects a missing event destination NPC",()=>EventNpcMove(false,false));
+        yield return ("110CN B11 town travel rejects a missing event departure NPC",()=>EventNpcMove(true,false));
+        yield return ("110CN B11 town travel does not infer an event NPC from a different phase",()=>EventNpcMove(false,true));
+        yield return ("110CN B11 town travel preserves common and quest-selected NPC placements",SharedEventNpcMoves);
+        yield return ("110CN B11 town travel keeps ambiguous NPC placements closed in relaxed mode",DuplicateNpcMove);
         if(!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DNF110_PVF_PATH"))
             &&!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH")))
             yield return ("110CN Dr Li NPC area move accepts both native destinations with their own area permissions", DrLiAreaMoves);

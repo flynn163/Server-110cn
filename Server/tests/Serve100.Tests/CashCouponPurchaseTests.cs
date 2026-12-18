@@ -55,14 +55,54 @@ internal static class CashCouponPurchaseTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN B6 trade MySQL checkout cannot debit a coupon expiring before commit",()=>CouponExpiry(true,1));
         yield return("Cash coupon real MySQL atomic wallet coupon reward rollback capacity funds replay and cold facts",CommerceIntegrationTests.CashCouponStorage);
         yield return("Cash coupon real TCP64 ordered ACK wallet full bag rollback exhausted-source replay and cold reconnect",CommerceIntegrationTests.CashCouponTcp);
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B6 trade checkout cannot debit a coupon expiring before commit",()=>CouponExpiry(false,1));
+        yield return("110CN B6 trade checkout cannot partially debit an expired coupon stack",()=>CouponExpiry(false,2));
         yield return("CERA cart fills the consumed coupon bag slot before empty quick slots",CheckoutBagSlot);
         yield return("Cash coupon independent19B34B grammar complete source qualification and per-row debit aggregation",RulesAndProtocol);
     }
+    private static async Task CouponExpiry(bool mysql,uint count)
+    {
+        await using var f=mysql?await QuestCinematicTests.Fixture.CreateMySql():await QuestCinematicTests.Fixture.Create("coupon-expiry");
+        var start=new DateTimeOffset(2030,1,5,12,0,0,TimeSpan.FromHours(8));
+        var grant=LocalGiftBoxRules.Grant(Template(Coupon),count,start);
+        var funded=LocalAssetMutations.PlanChange(f.Account,f.Assets,[],[grant],new(Cera:50));
+        using(var write=await f.AssetsStore.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,funded,default))
+        {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
+        var source=f.Assets.Items.Single(item=>item.Template.TemplateId==Coupon);
+        var expires=DateTimeOffset.FromUnixTimeSeconds(source.Attributes.ExpiresAt!.Value);
+        var now=expires.AddSeconds(-1);
+        long original=f.Assets.Cera;
+        var executor=new LocalCommerceExecutor(f.AssetsStore,new Catalog(),new CouponItems(),new FoundationExecutor(),clock:()=>now);
+        var request=Command(72,Line(slot:source.Slot));
+        CommandEffect? failure;
+        using(var prepared=(await executor.ExecuteAsync(request,f.Context(),default)).Prepared)
+        {
+            Check.True(prepared is not null);
+            now=expires;
+            failure=prepared!.Commit();
+        }
+        await f.Reconnect(Guid.NewGuid());
+        Check.Equal(original,f.Assets.Cera);
+        Check.True(failure?.Outcome is LocalCommerceOutcome {Result:LocalCommerceStatus.PersistenceFailure});
+        Check.True(LocalItemRules.Same(source,f.Assets.Items.Single(item=>item.Template.TemplateId==Coupon)));
+        Check.True(!f.Assets.Items.Any(item=>item.Template.TemplateId==Reward));
+        var denied=await executor.ExecuteAsync(request,f.Context(),default);
+        Check.True(denied.Outcome is LocalCommerceOutcome {Result:LocalCommerceStatus.Rejected});
+        now=expires.AddSeconds(-1);
+        using var retry=(await executor.ExecuteAsync(request,f.Context(),default)).Prepared;
+        Check.True(retry is not null&&retry.Commit() is null);
+        await f.Reconnect(Guid.NewGuid());
+        Check.Equal(original-7,f.Assets.Cera);
+        Check.Equal((int)count-1,f.Assets.Items.Where(item=>item.Template.TemplateId==Coupon).Sum(item=>(int)item.Count));
+        Check.Equal(1,f.Assets.Items.Count(item=>item.Template.TemplateId==Reward));
+    }
+
     private static Task CheckoutBagSlot()
     {
         var buyer=CashOwlPurchaseTests.Character;

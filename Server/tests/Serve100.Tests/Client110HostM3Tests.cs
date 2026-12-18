@@ -310,62 +310,10 @@ public static class Client110HostM3Tests
         Check.Bytes(LocalCommercePackets.Rejected(4), harness.Sent.Single(p => p.Class == 1 && p.Opcode == 21).Body);
     }
 
-    private static async Task NpcSellAndRepurchaseLoop()
-    {
-        var item = Harness.MakeStackable(slot: 65, templateId: 2600001u, count: 5u);
-        await using var harness = await Harness.CreateAsync(phase: LocalEntryPhase.TownReady, gold: 1000, initialItems: [item]);
-
-        // Sell 2 units from slot 65 for +400 gold
-        uint checksum = unchecked((0u + 65u + 2u) * 2u);
-        byte[] c22 = new PacketWriter(20).U32(1u).U32(2u).U8(1).U8(0).U16(65).U32(2u).U32(checksum).Bytes();
-        var sellResult = await harness.DispatchAsync(22, c22, seq: 40);
-        Check.Equal("Client110CommerceSold", sellResult.Outcome);
-        Check.True(harness.LastCommand is LocalSellCommand { Npc: 1u, Shop: 2u });
-
-        var ack22 = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 22);
-        Check.Equal((byte)1, ack22.Body[0]);
-        Check.Equal(1400u, BinaryPrimitives.ReadUInt32LittleEndian(ack22.Body.AsSpan(1)));
-
-        var n13 = harness.Sent.Single(p => p.Class == 0 && p.Opcode == 13);
-        ushort bagCount = BinaryPrimitives.ReadUInt16LittleEndian(n13.Body.AsSpan(3));
-        Check.Equal(5 + bagCount * Client110AssetsPackets.ItemRowBytes, n13.Body.Length);
-
-        // N292 must carry 1 repurchase entry: price=400 + 188B item row with count=2
-        var n292 = harness.Sent.Single(p => p.Class == 0 && p.Opcode == Client110CommercePackets.RepurchaseListOpcode);
-        Check.Equal(1 + Client110CommercePackets.RepurchaseEntryBytes, n292.Body.Length);
-        Check.Equal((byte)1, n292.Body[0]);
-        Check.Equal(400u, BinaryPrimitives.ReadUInt32LittleEndian(n292.Body.AsSpan(1)));
-        Check.Equal(2600001u, BinaryPrimitives.ReadUInt32LittleEndian(n292.Body.AsSpan(5 + 2)));
-        Check.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(n292.Body.AsSpan(5 + 6)));
-
-        // C310 repurchase index 0 succeeds with 3B ACK310 (targetSlot != 65 because slot 65 still holds remaining 3) + empty N292
-        harness.ClearSent();
-        byte[] c310 = new PacketWriter(5).U8(0).U32(1u).Bytes();
-        var repurchaseRes = await harness.DispatchAsync(Client110CommercePackets.RepurchaseOpcode, c310, seq: 41);
-        Check.Equal("Client110RepurchaseAccepted", repurchaseRes.Outcome);
-
-        var ack310 = harness.Sent.Single(p => p.Class == 1 && p.Opcode == Client110CommercePackets.RepurchaseOpcode);
-        Check.Equal(3, ack310.Body.Length);
-        Check.Equal((byte)1, ack310.Body[0]);
-        ushort targetSlot = BinaryPrimitives.ReadUInt16LittleEndian(ack310.Body.AsSpan(1));
-        Check.Equal((ushort)66, targetSlot);
-
-        var n292Empty = harness.Sent.Single(p => p.Class == 0 && p.Opcode == Client110CommercePackets.RepurchaseListOpcode);
-        Check.Bytes([0], n292Empty.Body);
-
-        // Out-of-range index and malformed 4B C310 both return graceful 3B rejection without throwing
-        harness.ClearSent();
-        var missingRes = await harness.DispatchAsync(Client110CommercePackets.RepurchaseOpcode, c310, seq: 42);
-        Check.Equal("Client110RepurchaseRejected", missingRes.Outcome);
-        Check.Bytes(Client110CommercePackets.RepurchaseRejected(3),
-            harness.Sent.Single(p => p.Class == 1 && p.Opcode == Client110CommercePackets.RepurchaseOpcode).Body);
-
-        harness.ClearSent();
-        var malformedRes = await harness.DispatchAsync(Client110CommercePackets.RepurchaseOpcode, new byte[4], seq: 43);
-        Check.Equal("Client110RepurchaseRejected", malformedRes.Outcome);
-        Check.Bytes(Client110CommercePackets.RepurchaseRejected(0),
-            harness.Sent.Single(p => p.Class == 1 && p.Opcode == Client110CommercePackets.RepurchaseOpcode).Body);
-    }
+    // The previous synthetic seller changed a bag copy and could not prove that C310
+    // wrote either the gold debit or the returned stack to the character store.
+    private static Task NpcSellAndRepurchaseLoop()
+        =>NpcPurchaseTests.RepurchaseFlow(false,false,single:true);
 
     private static async Task ExperienceBookC30Flow()
     {

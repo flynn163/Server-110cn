@@ -1,0 +1,79 @@
+{
+  "domain": "dungeon_combat",
+  "packets": [
+    {
+      "transport": "game",
+      "direction": "NOTI",
+      "opcode": 35,
+      "domain": "dungeon_combat",
+      "name_cn": "通关经验与翻牌奖励表通知（含 Sec6 黑钻加翻开关与成员金牌标志）",
+      "name_en": "SettlementCardsNotice",
+      "logical_len": "277 + 29*own + 8*named + 8*kind1",
+      "expects_ack": 0,
+      "wire_layout": "Sec1(105B 基础经验: clearExp, rankExp, blackDiamondExp, 0, U8(0), 22*U32) + Sec2(2B: 0,0) + Sec3(52+8*named B: 8*U32(0), 1, champ, superChamp, boss, namedCount, named*[U32 code, U32 exp]) + Sec4(8+29*own B: 8成员 Kind0 免费牌, 每项 U32(tpl)+U32(qty)+Raw[21](0)) + Sec5(20+8*kind1 B: U32(paidCost)+8成员 Kind1 8B/项+8空 Kind2) + Sec6(34B: U32(0), U32(0), U8(blackDiamondCard: 0=普通黄金牌 / 1=黑钻加翻), U8(flag2 -> ResultUI+0x8fc), U32(monsterTotal), 3*U32(0), 8*U8(memberGoldFx -> ResultUI+0x151c)) + Sec7(56B: 7空组 kinds 5,6,7,9,8,12,13 x 8成员)",
+      "server_status": "implemented",
+      "server_handler": "Client110DungeonPackets.SettlementCardsN35 / SettlementCardsMultiSeatN35 / SettlementWithoutCardsN35; Client110DungeonModule.Settlement.cs",
+      "client_rvas": [
+        "0x3faff90",
+        "0x3fb0011",
+        "0x3fb0a49",
+        "0x3fb0e2f",
+        "0x3fb0eeb",
+        "0x3fb0f06",
+        "0x3fb0f20",
+        "0x3fb0f30",
+        "0x3fb0f42",
+        "0x3fb13b8",
+        "0x3f19230",
+        "0x565d610",
+        "0x565f310",
+        "0x5661a70",
+        "0x5661a80"
+      ],
+      "notes": "2026-12-17 DNF.exe 反汇编实证：Sec6 偏移 +8 的首个 U8（0x3fb0e2f 读入 [rsp+0x69]）控制 ResultUI+0x153c（0x5661a70）：仅当 Event 0x40 激活或该字节非 0 且当前副本未标记 [disable black diamond card reward]（0x3f19230 校验 CDungeon+0x6e0==0）时置 1 并二次调用 0x565d610 切换黑钻下排卡背（[rbx+0xa0] idx=10 / 配合魔王契约 idx=4）；为 0 时下排卡背显示普通金色黄金牌（Reward_Ver2.img idx=0x7c / 配合魔王契约 idx=3）。Sec6 末尾 8 字节由 0x565f310 写入 ResultUI+0x151c[0..7]（1=金牌高亮特效 Reward_Ver2.img idx=0xc8）。此前服务端硬编码 Sec6 首字节为 1，导致非黑钻玩家也错误进入黑钻卡背分支；已修正为按 blackDiamondCard 动态下发。",
+      "verified_source": "DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B RVA 0x3fb0e2f..0x3fb0f42 / 0x3f19230 / 0x565d610..0x565dab1 / 0x5661a70; Client110DungeonPackets.cs; Client110DungeonModule.Settlement.cs"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x3f19230",
+      "name": "Dungeon_IsBlackDiamondCardRewardDisabled",
+      "class_or_module": "CDungeon",
+      "domain": "dungeon_combat",
+      "summary_cn": "按 dungeonId 查找 CDungeon 并返回 [CDungeon+0x6e0]（[disable black diamond card reward] PVF 标签）。N35 Sec6 (0x3fb0f20) 在置位 ResultUI+0x153c 前调用此函数。",
+      "related_packets": "N35, C71",
+      "key_offsets": "CDungeon+0x6e0: bool disable_black_diamond_card_reward",
+      "verified_source": "DNF.exe RVA 0x3f19230 disassembly (2026-12-17)"
+    },
+    {
+      "rva": "0x565d610",
+      "name": "ResultUI_RefreshRewardCardsVisual",
+      "class_or_module": "ResultUI",
+      "domain": "dungeon_combat",
+      "summary_cn": "刷新通关翻牌界面上下两排 8 张卡背贴图。上排固定加载 Reward_Ver2.img idx=0x24(36)；下排依据 +0x153d(网吧)、+0x153e(惊喜牌)、+0x153c(黑钻 N35 Sec6 首字节) 与 0x4373910(DevilContract Slot0 plus_goldcard == 3) 选择卡背：(+0x153c=0,无契约)->Reward_Ver2.img 0x7c(金色黄金牌)；(+0x153c=0,有契约)->[+0xa0] idx=3；(+0x153c=1,无契约)->[+0xa0] idx=10；(+0x153c=1,有契约)->[+0xa0] idx=4。",
+      "related_packets": "N35, ACK897",
+      "key_offsets": "ResultUI+0x60=Reward_Ver2.img; ResultUI+0xa0=Reward_cn/interface2_reward_ver2_cn.img; ResultUI+0x1348=paidCost; ResultUI+0x1504=bottomRowEnabled; ResultUI+0x151c[8]=memberGoldFx; ResultUI+0x153c=blackDiamondCardFlag; ResultUI+0x153d=pcRoomFlag; ResultUI+0x153e=surpriseFlag; ResultUI+0x1540==2 hides bottom row",
+      "verified_source": "DNF.exe RVA 0x565d610..0x565dab1 + 0x564d676..0x564d945 disassembly + ImagePacks2 sprite extraction (2026-12-17)"
+    },
+    {
+      "rva": "0x4373910",
+      "name": "DevilContractPremium_GetSlotState",
+      "class_or_module": "CharacPremium::DevilContractPremium",
+      "domain": "dungeon_combat",
+      "summary_cn": "查询国服 8 槽角色特权服务（DevilContract，ACK897 写入全局 0x14b483588，每日上限源自 Script.pvf Etc/Chn_CharacPremium.etc）某槽位状态：0=未激活、2=今日次数用尽、3=激活且有剩余次数。Slot 0 对应 [plus_goldcard]（每日 10 次免费黄金牌，在 ResultUI 中免除金币检查、隐藏 paidCost 并切换 idx=3/4 契约卡背）；Slot 6 对应自动修理。",
+      "related_packets": "C897, ACK897, N35",
+      "key_offsets": "g_DevilContract=0x14b483588; +0x31+slot*9=U32 expiresAt; +0x35+slot*9=U8 usedToday; +0x75=Slot0 daily limit (10)",
+      "verified_source": "DNF.exe RVA 0x4373910 / 0x43739b0 / 0x4373b04 / 0x43753b0 + Script.pvf etc/chn_characpremium.etc (2026-12-17)"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "client110_settlement_party_seed_and_black_diamond_card_20261217",
+      "domain": "dungeon_combat",
+      "title_cn": "110CN 组队独立翻牌种子与 N35 Sec6 黑钻/普通黄金牌卡背协议",
+      "sequence_summary": "1) 组队共享局通关 C46 结算时，LocalDungeonSettlementExecutor 仅对多人共享局（SharedPartyGeneration/GuildParty/PartyCombatMembers）按 SHA256(domain, RunId, Seed, CharacterId) 派生独立 cardDrawRun 种子，避免同队成员翻牌掉落完全相同，同时保持单人局原 Seed 确定性。2) N35 Sec6 首个 U8 按玩家黑钻生效且副本未禁黑钻动态下发 1/0，修复全员硬编码 1 导致非黑钻玩家不显示普通金色黄金牌（Reward_Ver2.img idx=0x7c）的问题。",
+      "involved_opcodes": "C46, N35, C71, ACK71, ACK897",
+      "verified_source": "DNF.exe RVA 0x3fb0e2f..0x3fb0f42 / 0x565d610..0x565dab1; LocalDungeonSettlement.Executor.cs; Client110DungeonPackets.cs; Client110DungeonModule.Settlement.cs"
+    }
+  ]
+}

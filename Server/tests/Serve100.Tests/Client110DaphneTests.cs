@@ -86,8 +86,11 @@ internal static class Client110DaphneTests
         return Task.CompletedTask;
     }
 
+    internal static ILocalCommerceCatalog SyntheticShop() => new Shop(Client110DaphneStore.Parse(Example(), Product));
+
     private sealed class Shop(Client110DaphneStore catalog, DateTimeOffset? week = null) : ILocalCommerceCatalog
     {
+        public bool IsDaphneQuota(uint product) => catalog.IsQuota(product);
         public LocalNpcOffer ResolveNpc(LocalCharacter buyer, uint npc, uint shop, uint item)
             => npc == 30 && shop == 0 ? catalog.Resolve(item, week ?? Thursday) : throw new InvalidDataException();
         public LocalCashOffer ResolveCash(LocalCharacter buyer, uint item) => throw new NotSupportedException();

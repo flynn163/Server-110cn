@@ -52,7 +52,8 @@ internal static class Client110EntrySyncPipeline
         Func<DateTimeOffset>? clock = null,
         Client110GrowthSupportCatalogData? growthSupportCatalog = null,
         ILocalExpertJobCatalog? expertJobs = null,
-        IClient110AdvancedDungeonStore? elvenmereStore = null)
+        IClient110AdvancedDungeonStore? elvenmereStore = null,
+        Client110SocialModule.TownAudience? skinAudience = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(mallGiftProjector);
@@ -75,7 +76,7 @@ internal static class Client110EntrySyncPipeline
                         enableAuctionState,
                         returnCatalog, achievementEnabled, stormCastleAdventureFame, adventureCollectionEnabled,
                         dungeonAndLifeStore, monsterCollectionCatalog, itemDictionaryBookmarkEnabled, skinStorageEnabled,
-                        attendanceCatalog, festivalCatalog, battlePass, clock, growthSupportCatalog, expertJobs, elvenmereStore));
+                        attendanceCatalog, festivalCatalog, battlePass, clock, growthSupportCatalog, expertJobs, elvenmereStore, skinAudience));
                 IFrameHandler guildWrapped = guildLifecycle is null && guildExtStore is null
                     ? gatedCore
                     : new GuildRestoreHandler(guildLifecycle, guildExtStore, guildStore, gatedCore);
@@ -135,7 +136,8 @@ internal static class Client110EntrySyncPipeline
         Func<DateTimeOffset>? clock,
         Client110GrowthSupportCatalogData? growthSupportCatalog,
         ILocalExpertJobCatalog? expertJobs,
-        IClient110AdvancedDungeonStore? elvenmereStore) : IFrameHandler
+        IClient110AdvancedDungeonStore? elvenmereStore,
+        Client110SocialModule.TownAudience? skinAudience) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -234,7 +236,7 @@ internal static class Client110EntrySyncPipeline
             if (skinStorageEnabled && (LocalEntryModule.IsInitialTownProjection(result)
                 || result.Outcome == "LocalEntrySpecialLobbyLoading"
                 || beforeAccount?.Phase != LocalEntryPhase.TownReady))
-                await Client110SkinStorageModule.ProjectTownEntryAsync(effectiveContext, packet.Sequence, token);
+                await Client110SkinStorageModule.ProjectTownEntryAsync(effectiveContext, packet.Sequence, token, skinAudience);
             if (result.Outcome is "LocalEntryTownLoading" or "LocalEntryTownEntered" or "LocalEntryTownReady"
                 or "LocalEntrySpecialLobbyReady")
             {

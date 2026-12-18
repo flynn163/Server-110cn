@@ -229,6 +229,10 @@ public sealed class TcpServer : IAsyncDisposable
                 _log.LogInformation("PartyRelayReady {Address} TCP {Port} UDP {FirstPort} count {PortCount}",
                     _advertisedRelay.Address,_advertisedRelay.Port,_options.NativePartyUdpRelayFirstPort,_options.NativePartyUdpRelayPortCount);
             }
+            else if(_options.Client110BridgeEnabled&&!_options.NativePartyRelayEnabled&&(_partyWorld is not null||_options.NativeP2pEnabled))
+            {
+                _log.LogWarning("PartyRelayDisabled Client110Bridge=True NativePartyRelayEnabled=False; 110CN party P2P arbitration has no TCP/UDP relay fallback");
+            }
             var endpoints=new[]{(TransportKind.Channel,_options.ChannelPort,0),(TransportKind.Game,_options.GamePort,19)}
                 .Concat(_options.AdditionalGameChannels.Select(c=>(TransportKind.Game,c.Value,c.Key)));
             foreach (var (kind,port,channelId) in endpoints)
@@ -779,16 +783,7 @@ public sealed class TcpServer : IAsyncDisposable
                 if(_server._udpRelay is not null&&_kind==TransportKind.Game&&PeerAddress is not null)
                     _server._relaySources.Add(_session.Id,PeerAddress);
                 await Trace([],"Connected",_remoteEndpoint);
-                if(prefetchedFrames is not null)
-                {
-                    foreach(var raw in prefetchedFrames)
-                    {
-                        var envelope=new FrameEnvelope(raw,ReceivedCorrelation(raw));
-                        await Trace(envelope.Raw,"Received",correlation:envelope.Correlation);
-                        await _received.Writer.WriteAsync(envelope,_closed.Token);
-                    }
-                }
-                receive=ReceiveAsync();send=SendAsync();monitor=MonitorPeerAsync();dispatch=OpenAndDispatchAsync();
+                receive=ReceiveAsync(prefetchedFrames);send=SendAsync();monitor=MonitorPeerAsync();dispatch=OpenAndDispatchAsync();
                 Task completed=await System.Threading.Tasks.Task.WhenAny(receive,dispatch,send,monitor,_session.Completion);
                 await completed;
             }
@@ -888,22 +883,35 @@ public sealed class TcpServer : IAsyncDisposable
                 await _server._lifecycle.OpenedAsync(_kind,new(_session,QueueSendAsync,
                     (outcome,detail)=>Trace([],outcome,detail)){AradOnlineSince=AradOnlineSince,ChannelId=_channelId,AuthenticatedAccount=_authenticatedAccount,AdvertisedAddress=_server._options.AdvertisedAddress,NativePartyNotices=_server.NativePartyNotices,NativeChannelInformation=_server.NativeChannelInformation,NativeChannelInformationPreSent=_n1PreSent,Client110Bridge=_server._options.Client110BridgeEnabled,Client110AvatarActions=_server._client110AvatarActions,PetNames=_server.PetNames,SkillCatalog=_server.SkillCatalog,NativeTownProfile140=_server.NativeTownProfile140,NativePeerKey=_nativePeerKey,RelaySources=_server._relaySources,PeerRoutes=_server._peerRoutes,GamePeerAddress=PeerAddress,UdpIdentify=_server._udpIdentify,TcpRttMs=()=>TcpRttProbe.TryGetMinRttMs(_socket),NativeTcpRelayEndpoint=PeerAddress is null?null:_server._advertisedRelay,IsNativePartyTcpRegistered=()=>_server.IsNativePartyTcpRegistered(_nativePeerKey,_session.Id),NativePeerIdentify=_server._udpIdentify?.Endpoint,OnlinePeers=_server.OnlineGameContexts,FindOnlinePeer=_server.FindOnlineGameContext,TrySendBatch=TryQueueBatch,TrySendProjection=TryQueueProjection,
                         Players=_server.Players,SendCompletedAsync=QueueSendCompletedAsync},_closed.Token);
-                _closed.Token.ThrowIfCancellationRequested();_server.Players.Admit(_playerBinding!);
+                _closed.Token.ThrowIfCancellationRequested();
+                if(!_server.Players.TryAdmitOpened(_playerBinding!))return;
             }
             if(_kind==TransportKind.Game)_server._socialPresence?.ConnectionOpened(_channelId);
             await DispatchAsync();
         }
-        private async Task ReceiveAsync()
+        private async Task ReceiveAsync(byte[][]? prefetchedFrames)
         {
             byte[] buffer=new byte[_server._options.ReceiveChunkBytes];
             try
             {
                 while(true)
                 {
-                    int count=_stream is null?await _socket.ReceiveAsync(buffer,SocketFlags.None,_closed.Token)
-                        :await _stream.ReadAsync(buffer,_closed.Token);
-                    if(count==0) { _frames.Complete();return; }
-                    var batch=_frames.Push(buffer.AsSpan(0,count)).Select(raw=>new FrameEnvelope(raw,ReceivedCorrelation(raw))).ToArray();
+                    // Admission may read more complete frames than fit in the bounded queue.
+                    // Let the receive pump wait for dispatch while preserving wire order.
+                    IReadOnlyList<byte[]> frames;
+                    if(prefetchedFrames is not null)
+                    {
+                        frames=prefetchedFrames;
+                        prefetchedFrames=null;
+                    }
+                    else
+                    {
+                        int count=_stream is null?await _socket.ReceiveAsync(buffer,SocketFlags.None,_closed.Token)
+                            :await _stream.ReadAsync(buffer,_closed.Token);
+                        if(count==0) { _frames.Complete();return; }
+                        frames=_frames.Push(buffer.AsSpan(0,count));
+                    }
+                    var batch=frames.Select(raw=>new FrameEnvelope(raw,ReceivedCorrelation(raw))).ToArray();
                     foreach(var frame in batch) await Trace(frame.Raw,"Received",correlation:frame.Correlation);
                     for(int i=0;i<batch.Length;i++)
                     {
@@ -1420,6 +1428,9 @@ public sealed class TcpServer : IAsyncDisposable
             catch(SocketException ex) { await TraceSocketEnd([],ex,PacketDirection.ServerToClient); }
             finally
             {
+                // Dispatch may be awaiting a later frame already removed from the
+                // channel. Preserve any completed write or failure from this batch.
+                foreach(var frame in pending)frame.Receipt?.TrySetCanceled();
                 Interlocked.Exchange(ref _outboundPendingBytes,0);
                 Cancel();
             }
@@ -1437,40 +1448,31 @@ public sealed class TcpServer : IAsyncDisposable
         private static int CoalesceTownMoveFrames(List<FrameEnvelope> pending)
         {
             if(pending.Count<2)return 0;
-            // 游戏协议 NOTI 22（9B 城镇位置）与 NOTI 546（15B 城镇移动动作）：16B 头 + 至少 9B 体（[16..18]=actorId, [22]=grid）。
-            // 同批次内对同一远端 actorId 连续未发出的纯中途移动帧只保留最新一帧；若前帧是停步(grid==5)或带特殊视觉状态，则不覆盖丢失。
-            Dictionary<ushort,int>? lastIndexByActor=null;
+            // Only a plain, intermediate step can be superseded. Never bridge a
+            // receipt, a scene transition, or the actor's own removal.
+            Dictionary<ushort,(int Index,ushort Opcode)>? steps=null;
             bool[]? dropped=null;
             int removed=0;
             for(int i=0;i<pending.Count;i++)
             {
                 var frame=pending[i];
-                if(frame.Receipt is not null||frame.OnSent is not null||frame.SendToken.CanBeCanceled)
-                    continue;
-                var raw=frame.Raw;
-                if(raw.Length<18||raw[0]!=0)
-                    continue;
-                ushort op=System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(1,2));
-                bool isMoveOp=op==LocalEntryPackets.PositionOpcode||op==Client110SocialPackets.MotionNoticeOpcode;
-                if(!isMoveOp)
-                    continue;
-                ushort actorId=System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(raw.AsSpan(16,2));
-                lastIndexByActor??=new Dictionary<ushort,int>(4);
-                if(lastIndexByActor.TryGetValue(actorId,out int prior))
+                if(frame.Receipt is not null||frame.OnSent is not null||frame.SendToken.CanBeCanceled
+                    ||!LocalSocialPresencePackets.TryClassifyTownUpdate(frame.Raw,out var actor,out var opcode,out var replaceable))
                 {
-                    var priorRaw=pending[prior].Raw;
-                    ushort priorOp=System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(priorRaw.AsSpan(1,2));
-                    // 仅合并同类可覆盖的纯走步帧：保留带非零 VisualState 的 N546 动作帧（加密后体长不可直读，仅对明文或同 opcode 走步安全判断）。
-                    // 注意 raw 在 TcpServer 队列里已是加密后的线帧，只读未加密的 16B 头 + 明文检查不可依赖 [22]；
-                    // 改为仅合并同 opcode(N22) 且对 N546 保持最新帧合并（因每条 N546 自带最新完整坐标+方向+速度+状态）。
-                    if(priorOp==op)
-                    {
-                        dropped??=new bool[pending.Count];
-                        dropped[prior]=true;
-                        removed++;
-                    }
+                    steps?.Clear();
+                    continue;
                 }
-                lastIndexByActor[actorId]=i;
+                if(steps is not null&&steps.Remove(actor,out var prior)&&prior.Opcode==opcode)
+                {
+                    dropped??=new bool[pending.Count];
+                    dropped[prior.Index]=true;
+                    removed++;
+                }
+                if(replaceable)
+                {
+                    steps??=new(4);
+                    steps[actor]=(i,opcode);
+                }
             }
             if(removed==0)return 0;
             int write=0;

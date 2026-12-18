@@ -28,6 +28,7 @@ public sealed record LocalNpcPurchaseProof(LocalNpcBuyCommand Request,DateTimeOf
 }
 public sealed record LocalNpcPurchasePlan(LocalCharacter Character,LocalAssetsSnapshot Assets)
 {
+    public long? QuotaNotBefore {get;init;}
     public long? QuotaDeadline {get;init;}
 }
 
@@ -77,11 +78,11 @@ public static class LocalNpcPurchaseRules
             throw new InvalidDataException("NPC product, buyer, quantity or payment rules are invalid");
         long gold=checked((long)offer.UnitPrice*count);
         if(gold>before.Gold)throw new InvalidDataException("Insufficient NPC purchase gold");
-        long? deadline=null;
+        long? notBefore=null,deadline=null;
         foreach(var limit in limits)
         {
             var window=Window(buyer,before,QuotaProduct(rule,limit),limit,proof.PurchasedAt);
-            IncludeDeadline(limit,window);
+            IncludeWindow(limit,window);
             if(window.Future||count>limit.Count||window.Used>limit.Count-count)
                 throw new InvalidDataException("NPC purchase limit reached");
         }
@@ -129,7 +130,7 @@ public static class LocalNpcPurchaseRules
             {
                 var window=Window(buyer,before,original,quota,proof.PurchasedAt);
                 if(window.Future)throw new InvalidDataException("Raid refund source has a future purchase window");
-                IncludeDeadline(quota,window);
+                IncludeWindow(quota,window);
                 // Traded or older source items can be returned without creating quota credit.
                 if(window.Used==0)continue;
                 uint remaining=window.Used-Math.Min(window.Used,count);
@@ -140,12 +141,14 @@ public static class LocalNpcPurchaseRules
                 else buyer=buyer with {Gameplay=buyer.Gameplay with {NpcPurchases=counts}};
             }
         }
-        return new(buyer,next){QuotaDeadline=deadline};
+        return new(buyer,next){QuotaNotBefore=notBefore,QuotaDeadline=deadline};
 
-        void IncludeDeadline(LocalNpcPurchaseLimit limit,LocalCashPurchaseWindow window)
+        // A refund also changes its source item's counters, which may reset on a different day.
+        void IncludeWindow(LocalNpcPurchaseLimit limit,LocalCashPurchaseWindow window)
         {
-            if(limit.Period!=LocalCashPurchasePeriod.Lifetime)
-                deadline=Math.Min(deadline??long.MaxValue,window.Reset);
+            if(limit.Period==LocalCashPurchasePeriod.Lifetime)return;
+            notBefore=Math.Max(notBefore??long.MinValue,window.CommitStart);
+            deadline=Math.Min(deadline??long.MaxValue,window.Reset);
         }
     }
 
@@ -154,7 +157,7 @@ public static class LocalNpcPurchaseRules
     {
         foreach(var row in allItems.Where(r=>r.Location==location&&r.Template.TemplateId==payment.Template.TemplateId).OrderBy(r=>r.Slot))
         {
-            if(row.Attributes.Locked||row.Attributes.ExpiresAt is {} end&&end<=purchasedAt.ToUnixTimeSeconds()
+            if(row.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(row,purchasedAt.ToUnixTimeSeconds())
                 ||!LocalItemRules.SameBoxSourceTemplate(row.Template,payment.Template)||!LocalItemRules.OrdinaryNew(row))continue;
             uint take=(uint)Math.Min(left,row.Count);if(take==0)continue;
             debits.Add(new(row.InstanceId,take,row));left-=take;if(left==0)break;

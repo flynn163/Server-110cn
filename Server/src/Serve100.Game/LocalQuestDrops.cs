@@ -130,7 +130,10 @@ public static class LocalQuestDrops
         if(run.Definition is null||run.Definition.Difficulty>9)throw new InvalidDataException("Quest drop difficulty is outside the native range");
         if(drops is null){if(!receipt.Grants.IsDefaultOrEmpty)throw new InvalidDataException("Death contains grants without a quest-drop rule");return;}
         bool legacy=drops.Version==LegacyVersion;
-        if(legacy&&run.Definition.Difficulty>4)throw new InvalidDataException("Quest drop difficulty is outside the native range");
+        // v2 is shared by both catalogs. Only the 110CN catalog and a verified
+        // objective can plan rolls above 4. Replay uses the frozen run and rule.
+        int maxDifficulty=legacy?4:9;
+        if(run.Definition.Difficulty>maxDifficulty)throw new InvalidDataException("Quest drop difficulty is outside the native range");
         if(legacy?run.Definition.DisableDrops||!run.Definition.UsesOrdinaryRewards:!run.Definition.AllowsOrdinaryMonsterDrops)
             throw new InvalidDataException("This dungeon cannot contain quest item rewards");
         if(drops.Version!=Version&&!legacy||drops.Rolls.IsDefaultOrEmpty||drops.Rolls.Length>MaximumRows||receipt.Grants.IsDefault)
@@ -138,9 +141,9 @@ public static class LocalQuestDrops
         var expected=new Dictionary<uint,ulong>();var held=new Dictionary<uint,ulong>();var identities=new HashSet<(ushort,int)>();int trials=0;
         foreach(var row in drops.Rolls)
         {
-            ValidateRule(row.Rule,legacy,legacy?4:9);
+            ValidateRule(row.Rule,legacy,maxDifficulty);
             if(row.Quest is 0 or >=40000||row.Row<0||!identities.Add((row.Quest,row.Row))||row.ObjectiveHash is not {Length:64}
-                ||!row.ObjectiveHash.All(Uri.IsHexDigit)||!Matches(row.Rule,run.Definition!.Id,code,kind,run.Definition.Difficulty)
+                ||!row.ObjectiveHash.All(Uri.IsHexDigit)||!Matches(row.Rule,run.Definition!.Id,code,kind,run.Definition.Difficulty,maxDifficulty)
                 ||legacy&&row.Rule.Difficulty!=-1&&row.Rule.Difficulty!=run.Definition.Difficulty
                 ||row.Rule.MaximumHeld>=0&&row.Limit>row.Rule.MaximumHeld||row.Rolled>row.Rule.Count
                 ||held.TryGetValue(row.Rule.Template,out ulong previous)&&previous!=row.HeldBefore)

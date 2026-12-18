@@ -8,6 +8,14 @@ internal static class Client110QuestClaimFlowTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B13 quest collection excludes locked stacks from the remaining mask",
+            () => UnusableMaterials(locked: true, talk: false));
+        yield return ("110CN B13 quest NPC hand-in counts only unexpired items and honors the lifetime policy",
+            () => UnusableMaterials(locked: false, talk: true));
+        yield return ("110CN B13 quest NPC dialogue refuses locked materials before recording a meeting",
+            () => UnusableMaterials(locked: true, talk: true));
+        yield return ("110CN B13 quest collection skips a locked first stack and persists exactly one claim",
+            () => ClaimUsableStack(false));
         yield return ("110CN Weiyang letter acknowledges NPC progress in place and preserves hand-in after reconnect",
             WeiyangLetterHandIn);
         yield return ("110CN quest 2675 claims its ordinary reward and pet together and only once",
@@ -46,8 +54,92 @@ internal static class Client110QuestClaimFlowTests
 
     public static IEnumerable<(string, Func<Task>)> MySqlCases()
     {
+        yield return ("110CN B13 quest MySQL locked first stack preserves its identity across claim and reconnect",
+            () => ClaimUsableStack(true));
         yield return ("110CN MySQL quest 2675 atomically claims its ordinary reward and pet and survives reconnect",
             () => DuelGuidePetClaim(useMySql: true));
+    }
+
+    private static LocalQuestDefinition CollectionQuest(bool talk)
+        => LocalQuestCatalog.Parse(7201, LocalGameplayRulesTests.MeetNpc.Replace("meet npc", "seeking")
+            .Replace("100\n[/int data]", "2600001 2\n[/int data]")) with
+        {
+            Client110Verified = true,
+            Kind = talk ? LocalQuestKind.SeekAndMeetNpc : LocalQuestKind.Seeking
+        };
+
+    private static async Task UnusableMaterials(bool locked, bool talk)
+    {
+        var quest = CollectionQuest(talk);
+        var catalog = new LocalGameplayRulesTests.QuestCatalog(quest);
+        await using var f = await QuestCinematicTests.Fixture.Create("quest-eligibility", catalog: catalog);
+        var actor = LocalQuestsRules.Accept(f.Account.Selected!, f.Assets, quest, catalog);
+        var template = new LocalItemTemplate(2600001, LocalItemKind.Stackable, 65, 150, ushort.MaxValue, 2, 0, 1,
+            ushort.MaxValue, quest.Hash) { PvfGiftItem = true, RelativeLifetimeSeconds = 3600 };
+        var now = DateTimeOffset.UtcNow;
+        LocalItemAsset Row(ushort slot, DateTimeOffset acquired, bool secure)
+        {
+            var grant = LocalGiftBoxRules.Grant(template, 1, acquired);
+            return new(Guid.NewGuid(), template, 1, 0, slot, grant.Attributes with { Locked = secure }, grant.Raw119, []);
+        }
+        var unavailable = Row(65, locked ? now : now.AddHours(-2), locked);
+        var eligible = Row(66, now, false);
+        var assets = f.Assets with { Items = [unavailable, eligible] };
+        bool saved = LocalFixedExpirationPolicy.DisableAllItemExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableAllItemExpirations = false;
+            if (talk && locked)
+                Check.Throws<InvalidDataException>(() => LocalQuestsRules.Trigger(actor, assets, quest, 0, 0, catalog));
+            Check.Equal(talk ? 513u : 1u, LocalQuestsRules.Remaining(actor, assets, quest, catalog));
+            Check.Throws<InvalidDataException>(() => LocalQuestsRules.Materials(assets, quest));
+            LocalFixedExpirationPolicy.DisableAllItemExpirations = true;
+            if (locked)
+                Check.Throws<InvalidDataException>(() => LocalQuestsRules.Materials(assets, quest));
+            else
+            {
+                var met = LocalQuestsRules.Trigger(actor, assets, quest, 0, 0, catalog);
+                Check.Equal(0u, LocalQuestsRules.Remaining(met, assets, quest, catalog));
+                Check.Equal(2, LocalQuestsRules.Materials(assets, quest).Length);
+            }
+        }
+        finally { LocalFixedExpirationPolicy.DisableAllItemExpirations = saved; }
+    }
+
+    private static async Task ClaimUsableStack(bool useMySql)
+    {
+        var quest = CollectionQuest(false);
+        var catalog = new LocalGameplayRulesTests.QuestCatalog(quest) { Award = 0 };
+        await using var f = useMySql
+            ? await QuestCinematicTests.Fixture.CreateMySql(catalog: catalog)
+            : await QuestCinematicTests.Fixture.Create("quest-locked-materials", catalog: catalog);
+        await f.Apply(new LocalQuestAcceptCommand(quest.Id), LocalGameplayStatus.Accepted);
+        var template = new LocalItemTemplate(2600001, LocalItemKind.Stackable, 65, 150, ushort.MaxValue, 2, 0, 1,
+            ushort.MaxValue, quest.Hash);
+        var granted = LocalAssetsRules.PlanChange(f.Account, f.Assets, [], [new(template, 4, new(0, 0))], new());
+        using (var write = await f.AssetsStore.PrepareGameplayChangeAsync(f.Account, f.Assets, f.Account.Selected!, granted, default))
+        {
+            write.Commit();
+            f.Account = write.ProposedAccount;
+            f.Assets = write.ProposedAssets;
+        }
+        var first = f.Assets.Items.Where(x => x.Template.TemplateId == template.TemplateId).OrderBy(x => x.Slot).First();
+        var locked = LocalItemLockRules.PlanOrdinary(f.Account, f.Assets,
+            new(0, first.Slot, LocalItemLockOperation.Lock, DateTimeOffset.UtcNow.ToUnixTimeSeconds())).Next;
+        using (var write = await f.AssetsStore.PrepareAssetsAsync(f.Account, f.Assets, locked, default))
+        {
+            write.Commit();
+            f.Account = write.ProposedAccount;
+            f.Assets = write.ProposedAssets;
+        }
+        var claim = new LocalQuestCompleteCommand(quest.Id);
+        await f.Apply(claim, LocalGameplayStatus.Completed);
+        await f.Reconnect(Guid.NewGuid());
+        await f.Apply(claim, LocalGameplayStatus.Completed);
+        var retained = f.Assets.Items.Single(x => x.Template.TemplateId == template.TemplateId);
+        Check.True(retained.InstanceId == first.InstanceId && retained.Attributes.Locked && retained.Count == 2);
+        Check.True(f.Assets.Receipts.ContainsKey($"quest:{quest.Id}"));
+        Check.True(!f.Account.Selected!.Gameplay.Quests.Active.ContainsKey(quest.Id));
     }
 
     private static Task ActualQuestPetResource()

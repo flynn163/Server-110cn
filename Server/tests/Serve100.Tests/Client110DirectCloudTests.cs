@@ -20,6 +20,8 @@ public static class Client110DirectCloudTests
             () => { ServerOptionsValidation(); return Task.CompletedTask; });
         yield return ("110CN direct admission admits valid HMAC C1 over real TCP socket and rejects forged C1",
             DirectAdmissionRealTcpSocketAsync);
+        yield return ("110CN direct admission drains coalesced login through a bounded queue and releases the slot for reconnect",
+            DirectAdmissionBoundedQueueReconnectAsync);
         yield return ("110CN direct admission answers pre-login 1554/637 handshakes before C1 and rejects abuse",
             DirectAdmissionPreLoginHandshakeAsync);
     }
@@ -219,6 +221,74 @@ public static class Client110DirectCloudTests
             int read = await stream.ReadAsync(probe, cts.Token);
             Check.Equal(0, read);
             Check.Equal("cloud:77", observedAccount);
+        }
+    }
+
+    private static async Task DirectAdmissionBoundedQueueReconnectAsync()
+    {
+        var key = TestKey();
+        var options = new ServerOptions
+        {
+            Address = "127.0.0.1", AdvertisedAddress = "127.0.0.2",
+            Client110BridgeEnabled = true, CloudDirectEnabled = true,
+            ChannelPort = 0, GamePort = 0, MaximumConnections = 1, ReceiveQueueCapacity = 1
+        };
+        var received = new List<(Guid Session, string Account, ushort Opcode, ushort Sequence)>();
+        var dispatched = System.Threading.Channels.Channel.CreateBounded<ushort>(3);
+        var handler = new LambdaFrameHandler((packet, context, _) =>
+        {
+            received.Add((context.Session.Id, context.AuthenticatedAccount, packet.Opcode, packet.Sequence));
+            Check.True(dispatched.Writer.TryWrite(packet.Opcode));
+            return ValueTask.FromResult(new RouteResult("Received"));
+        });
+        var routes = new RouteRegistry([
+            new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1), handler),
+            new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 2), handler),
+            new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 166), handler)
+        ]);
+        using var admission = new Client110DirectAdmission(key, _ => "普通频道", TimeSpan.FromSeconds(5));
+        var server = new TcpServer(options, routes, new NullDiagnosticSink(), NullLogger.Instance,
+            nativeChannelInformation: true, client110DirectAdmission: admission);
+        try
+        {
+            await server.StartAsync();
+            for (int pass = 1; pass <= 2; pass++)
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using (var client = new TcpClient())
+                {
+                    await client.ConnectAsync(IPAddress.Loopback, server.GamePort, deadline.Token);
+                    var stream = client.GetStream();
+                    var n1 = await ReadExact110S2CFrameAsync(stream).WaitAsync(deadline.Token);
+                    Check.True(Client110PacketCodec.TryExtractN1CodecMaterial(Client110PacketCrypto.DecryptN1(n1.AsSpan(16)), out var material));
+                    using var crypto = new Client110PacketCrypto(material);
+                    var ticket = Client110NativeTicket.Create(key, 77u, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddHours(2));
+                    var login = Encode110C2SFrame(1, 1, 1, BuildSynthetic110C1Body(77u, ticket), crypto);
+                    byte[] endpoint = new PacketWriter().U8(1).Raw([127, 0, 0, 1]).Raw([127, 0, 0, 1])
+                        .U8(0x27).U8(0x10).U32(1500).Block("direct110"u8).Bytes();
+                    var peer = Encode110C2SFrame(1, 2, 2, endpoint, crypto);
+                    var poll = Encode110C2SFrame(1, 166, 3, [], crypto);
+                    // The login and peer request may arrive in one read, followed by a partial frame.
+                    byte[] firstWrite = [.. login, .. peer, .. poll[..5]];
+                    await stream.WriteAsync(firstWrite, deadline.Token);
+                    Check.Equal((ushort)1, await dispatched.Reader.ReadAsync(deadline.Token));
+                    Check.Equal((ushort)2, await dispatched.Reader.ReadAsync(deadline.Token));
+                    await stream.WriteAsync(poll.AsMemory(5), deadline.Token);
+                    Check.Equal((ushort)166, await dispatched.Reader.ReadAsync(deadline.Token));
+                }
+                await Check.Eventually(() => server.ClosedConnections == pass && server.AvailableConnectionSlots == 1
+                    && server.ActiveConnections == 0, "Disconnected login must release the only connection slot");
+                Check.Equal(pass * 3, received.Count);
+                var owner = received[^3].Session;
+                Check.Equal((owner, "cloud:77", (ushort)1, (ushort)1), received[^3]);
+                Check.Equal((owner, "cloud:77", (ushort)2, (ushort)2), received[^2]);
+                Check.Equal((owner, "cloud:77", (ushort)166, (ushort)3), received[^1]);
+                if (pass == 2) Check.True(owner != received[0].Session);
+            }
+        }
+        finally
+        {
+            await server.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
 

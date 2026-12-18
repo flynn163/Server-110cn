@@ -2960,6 +2960,61 @@ public static class Client110RuntimeFixesTests
             Check.Equal(0u, f.Account.Selected!.Gameplay.Quests.Active[13128].Remaining[0]);
         }
 
+        // Q13128: the blocking cinematic NPC is reported first, then the real boss.
+        {
+            var q = LocalQuestCatalog.Parse(13128,
+                "[grade]\n`[episode]`\n[job]\n`[all]`\n[level]\n110 10000\n[type]\n`[clear map]`\n[sub type]\n-1\n[int data]\n100005059\n[/int data]\n[dungeon info]\n100002781 -1\n[/dungeon info]",
+                retainUnsupportedEligibility: false, isClient110: true);
+            var quests = new StaticQuestCatalog([q]);
+            var layer = new LocalDungeonRoom(4, 0, 100005059,
+                [new(109013494, 103, 0, true), new(109013496, 103, 0, false), new(109013488, 103, 3, true)], 0);
+            var baseRoom = new LocalDungeonRoom(4, 0, 100004785,
+                [new(109014032, 103, 3, false){ Dummy=true }, new(109013496, 103, 0, false),
+                 new(109013494, 103, 0, false), new(63821, 103, 3, false){ Dummy=true }], 0) { CinematicLayer=layer };
+            var def = new LocalDungeonDefinition(100002781, 110, 0, 4, 0, baseRoom)
+            { Rooms=[baseRoom], QuestConnections=ImmutableHashSet.Create((ushort)13128), ResourceHash=hash,
+              BasisLevel=110, DisableDrops=true, Client110RelaxedStory=true };
+            var (f, nav, combat) = await SetupRun("q13128-zelle-deferred-layer-cleanup", def, quests, q);
+            await using var fixture = f;
+            f.Apply(await nav.ExecuteAsync(new LocalDungeonLoadedCommand(), f.Context, default));
+            var layerMove=(LocalDungeonOutcome)f.Apply(await nav.ExecuteAsync(new LocalDungeonMoveCommand(4,0){Layer=true,Sequence=31},f.Context,default)).Outcome!;
+            Check.Equal(LocalDungeonStatus.RoomStarted,layerMove.Result);
+            var ready=(LocalDungeonOutcome)f.Apply(await nav.ExecuteAsync(new LocalDungeonLoadedCommand(),f.Context,default)).Outcome!;
+            ushort npc=LocalDungeonNavigation.SceneActorBase(ready.Run), boss=checked((ushort)(npc+2));
+            var queued=(LocalDungeonCombatOutcome)f.Apply(await combat.ExecuteAsync(LocalDungeonSettlementTests.Report(npc,ushort.MaxValue,7),f.Context,default)).Outcome!;
+            Check.Equal(LocalDungeonCombatStatus.Deferred,queued.Result);
+            Check.Equal(100005059u,queued.Run.PendingBossCleanup[npc].MapId);
+            var premature=(LocalDungeonCombatOutcome)f.Apply(await combat.ExecuteAsync(new LocalDungeonDrainCleanupCommand(queued.Run.RunId,npc),f.Context,default)).Outcome!;
+            Check.True(premature.Result!=LocalDungeonCombatStatus.Accepted && !premature.Run.DungeonCleared);
+            var settle=new LocalDungeonSettlementExecutor(f.Store,f.Store,new FoundationExecutor());
+            var confirmation=(LocalDungeonSettlementOutcome)f.Apply(await settle.ExecuteAsync(
+                LocalDungeonSettlementTests.Confirmation(boss,f.Account.Selected!.Id),f.Context,default)).Outcome!;
+            Check.Equal(LocalDungeonSettlementStatus.PendingConfirmation,confirmation.Result);
+            Check.True(confirmation.PendingConfirmation is not null);
+            var kill=(LocalDungeonCombatOutcome)f.Apply(await combat.ExecuteAsync(LocalDungeonSettlementTests.Report(boss,ushort.MaxValue,0),f.Context,default)).Outcome!;
+            Check.Equal(LocalDungeonCombatStatus.Accepted,kill.Result);
+            Check.True(kill.Run.DeadActors.Contains(boss) && !kill.Run.DungeonCleared);
+            Check.Equal(1u,f.Account.Selected!.Gameplay.Quests.Active[13128].Remaining[0]);
+            var wrong=(LocalDungeonCombatOutcome)f.Apply(await combat.ExecuteAsync(new LocalDungeonDrainCleanupCommand(Guid.NewGuid(),npc),f.Context,default)).Outcome!;
+            Check.Equal(LocalDungeonCombatStatus.Rejected,wrong.Result);
+            var drained=(LocalDungeonCombatOutcome)f.Apply(await combat.ExecuteAsync(new LocalDungeonDrainCleanupCommand(kill.Run.RunId,npc),f.Context,default)).Outcome!;
+            Check.Equal(LocalDungeonCombatStatus.Accepted,drained.Result);
+            Check.True(drained.Run.DungeonCleared && drained.Run.PendingBossCleanup.IsEmpty);
+            Check.Equal(0u,f.Account.Selected!.Gameplay.Quests.Active[13128].Remaining[0]);
+            Check.Equal(0u,drained.ExperienceAward);
+            Check.True(drained.Drops.IsEmpty);
+            var finished=f.Context;
+            finished=finished with { Snapshot=finished.Snapshot with { Modules=finished.Snapshot.Modules!.Add(
+                typeof(LocalDungeonPendingConfirmationState),confirmation.PendingConfirmation!) } };
+            var settled=(LocalDungeonSettlementOutcome)f.Apply(await settle.ExecuteAsync(
+                new LocalDungeonTryConfirmPendingCommand(),finished,default)).Outcome!;
+            Check.True(settled.Result==LocalDungeonSettlementStatus.Entered,settled.Reason??"Expected cached confirmation to enter settlement");
+            Check.True(f.Assets.Receipts.ContainsKey(LocalDungeonSettlementRules.EntryKey(drained.Run)));
+            var repeat=(LocalDungeonCombatOutcome)f.Apply(await combat.ExecuteAsync(new LocalDungeonDrainCleanupCommand(kill.Run.RunId,npc),f.Context,default)).Outcome!;
+            Check.Equal(LocalDungeonCombatStatus.Rejected,repeat.Result);
+            Check.Equal(0u,f.Account.Selected!.Gameplay.Quests.Active[13128].Remaining[0]);
+        }
+
         // Case 3: Empty-base Boss room with purely non-blocking cutscene layer (100002877 shape) -> still clears on base Loaded
         {
             var quests = new StaticQuestCatalog([]);
@@ -5885,7 +5940,7 @@ public static class Client110RuntimeFixesTests
         var handlers = Client110QuestsCommerceModule.BuildCommandHandlers(quests);
         Check.True(handlers.ContainsKey(Client110CommercePackets.MaterialBuyOpcode), "C742 handler must be registered");
 
-        async Task<List<WirePacket>> RunBuyFrameAsync(ushort opcode, byte[] body)
+        async Task<List<WirePacket>> RunBuyFrameAsync(ushort opcode, byte[] body, uint expectedShop, uint expectedNpc)
         {
             var sent = new List<WirePacket>();
             GameSession? sessionRef = null;
@@ -5897,7 +5952,8 @@ public static class Client110RuntimeFixesTests
                 var npcCmd = (LocalNpcBuyCommand)cmd;
                 Check.Equal(10344910u, npcCmd.Template);
                 Check.Equal(10u, npcCmd.Count);
-                Check.Equal(100000694u, npcCmd.Shop);
+                Check.Equal(expectedShop, npcCmd.Shop);
+                Check.Equal(expectedNpc, npcCmd.Npc);
                 var grantedRow = new LocalItemAsset(Guid.NewGuid(), thinMistTpl, 10, 0, 122, new(0, 0), raw119, []);
                 var committed = plan110.Assets with { Owner = sid, Items = [remainingCargo, grantedRow] };
                 return ValueTask.FromResult(new CommandEffect("LocalCommerce", new LocalCommerceOutcome(
@@ -5929,14 +5985,19 @@ public static class Client110RuntimeFixesTests
         }
 
         byte[] c21Kind5 = new PacketWriter(17).U32(10344910u).U32(10u).U32(100000694u).U32(100001774u).U8(5).Bytes();
-        var sentC21 = await RunBuyFrameAsync(21, c21Kind5);
+        var sentC21 = await RunBuyFrameAsync(21, c21Kind5, 100000694u, 100001774u);
         Check.True(sentC21.Any(p => p.Class == 1 && p.Opcode == 21 && p.Body[0] == 1), "C21(buyKind=5) must emit ACK 21 success");
         Check.True(sentC21.Any(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 12), "C21 must emit N13(list=12) account cargo refresh");
 
         byte[] c742Body = new PacketWriter(19).U32(10344910u).U32(10u).U32(100000694u).U32(1u).U8(12).U16(0).Bytes();
-        var sentC742 = await RunBuyFrameAsync(Client110CommercePackets.MaterialBuyOpcode, c742Body);
+        var sentC742 = await RunBuyFrameAsync(Client110CommercePackets.MaterialBuyOpcode, c742Body, 100000694u, 1u);
         Check.True(sentC742.Any(p => p.Class == 1 && p.Opcode == 21 && p.Body[0] == 1), "C742 must reply with ACK 21 success");
         Check.True(sentC742.Any(p => p.Class == 0 && p.Opcode == 13 && p.Body[0] == 12), "C742 must emit N13(list=12) account cargo refresh");
+
+        // Routing only. Lost Land C742 carries a material count in the same field as the C21 NPC.
+        byte[] lostLandC742 = new PacketWriter(19).U32(10344910u).U32(10u).U32(1006u).U32(1u).U8(12).U16(0).Bytes();
+        var sentLostLand = await RunBuyFrameAsync(Client110CommercePackets.MaterialBuyOpcode, lostLandC742, 1006u, 1054u);
+        Check.True(sentLostLand.Any(p => p.Class == 1 && p.Opcode == 21 && p.Body[0] == 1));
 
         // 5. LocalPvfNpcShopCatalog parses NPC 488 Fusion_machineShop (category entry without [use category]) and Curio ([material account inventory type]) only in 110CN.
         const string fusionShopScript = """

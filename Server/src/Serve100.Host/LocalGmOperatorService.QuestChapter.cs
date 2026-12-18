@@ -30,6 +30,7 @@ public sealed partial class LocalGmOperatorService
         }
 
         var session = candidates[0];
+        var priorAssets = session.Snapshot.Get<LocalAssetsSnapshot>();
         var outcome = (await session.SubmitAsync(intent, token)).Outcome as LocalGameplayOutcome
             ?? throw new InvalidDataException("Unexpected quest chapter owner result");
         if (outcome.Result is not (LocalGameplayStatus.Completed or LocalGameplayStatus.Unchanged))
@@ -43,6 +44,12 @@ public sealed partial class LocalGmOperatorService
             {
                 await Client110QuestsCommerceModule.ProjectQuestsInternalAsync(
                     onlineContext, 0, updated, quests, outcome.Assets, token, unlockSpecialChannelQuests);
+                if (outcome.Assets is { } afterAssets
+                    && (priorAssets is null || !LocalItemRules.SameAssets(priorAssets, afterAssets)))
+                {
+                    await Client110AssetsSkillsModule.ProjectOrdinaryBagDeltaAndFull110Async(
+                        onlineContext, 0, priorAssets, afterAssets, token);
+                }
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
             {

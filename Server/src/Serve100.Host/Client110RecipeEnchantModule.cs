@@ -30,11 +30,17 @@ internal static class Client110RecipeEnchantModule
             try
             {
                 if (before is null) return await Reject("No selected inventory");
+                // Slot contents and the inventory revision can both change before a retry.
+                // A freshly wrapped sequence, however, is a different operation.
+                if (context.NativeRequestIsNew == false || context.NativeRequestPosition is { } position
+                    && (position < 0 || unchecked((ushort)position) != packet.Sequence))
+                    return await Reject("Stale native workshop request");
                 var rows = LocalItemRules.All(before);
                 LocalItemAsset Find(byte list, ushort slot) => rows.SingleOrDefault(row => row.Location == list && row.Slot == slot)
                     ?? throw new InvalidDataException("Requested recipe or enchant slot is empty");
                 var previous = context.Session.Snapshot.Get<LocalClient110WorkshopReplay>();
-                bool currentReplay = previous is not null && previous.Revision == before.Revision
+                bool currentReplay = context.NativeRequestIsNew is null && previous is not null
+                    && previous.Revision == before.Revision
                     && previous.AccountRevision == before.AccountRevision && previous.CharacterId == before.CharacterId;
                 if (recipe)
                 {

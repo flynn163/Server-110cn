@@ -54,7 +54,8 @@ public static class LocalDungeonCommerceRules
         return room;
     }
     // 遗忘之地三家杂货商按商店文件里的 [NPC] 绑定。客户端确认框有时只带回商店号。
-    internal static uint LostLandShopNpc(uint shop) => shop switch
+    public const uint LostLandDungeonId = 4000;
+    public static uint LostLandShopNpc(uint shop) => shop switch
     {
         1005 => 1051,
         1006 => 1054,
@@ -63,13 +64,17 @@ public static class LocalDungeonCommerceRules
     };
     internal static bool IsLostLandMaterialShop(uint npc, uint shop)
         => npc != 0 && LostLandShopNpc(shop) == npc;
-    internal static LocalCommerceCommand BindLostLandShop(LocalCommerceCommand command)
+    internal static LocalCommerceCommand BindLostLandShop(LocalCommerceCommand command, bool requireMatchingNpc = true)
     {
         switch(command)
         {
             case LocalNpcBuyCommand buy when LostLandShopNpc(buy.Shop) is uint npc && npc != 0 && buy.Npc != npc:
+                if (requireMatchingNpc && buy.Npc != 0)
+                    throw new InvalidDataException("Lost Land buyer specified a different merchant");
                 return buy with { Npc = npc };
             case LocalSellCommand sale when LostLandShopNpc(sale.Shop) is uint npc && npc != 0 && sale.Npc != npc:
+                if (requireMatchingNpc && sale.Npc != 0)
+                    throw new InvalidDataException("Lost Land seller specified a different merchant");
                 return sale with { Npc = npc };
             default:
                 return command;
@@ -78,7 +83,7 @@ public static class LocalDungeonCommerceRules
     // 这三家店摆在尚未通关的房间里。只认当前已加载、已清空、并且地图上放了该 NPC 的房间。
     internal static LocalDungeonRoom? PlacedShopRoom(LocalAccountSnapshot account, LocalDungeonState? run, LocalTownRecovery? recovery, uint npc)
     {
-        if(npc is not (1051 or 1052 or 1054) || run?.Definition is not { Id: 4000 }
+        if(npc is not (1051 or 1052 or 1054) || run?.Definition is not { Id: LostLandDungeonId }
             || LoadedRoom(account, run, recovery) is not { } room || !room.NpcTemplates.Contains(npc))
             return null;
         return LocalDungeonCombatRules.RoomCleared(run, room) ? room : null;

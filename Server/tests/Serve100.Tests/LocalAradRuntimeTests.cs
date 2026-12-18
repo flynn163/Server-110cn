@@ -18,6 +18,7 @@ internal static class LocalAradRuntimeTests
     {
         yield return ("Arad real region catalog, map gates, daily limits and settlement replays",Regions);
         yield return ("Arad native battle packets use the revision-specific layouts",Packets);
+        yield return ("Arad background settlement and auto-continue succeed during active solo and party dungeons",DungeonBackgroundRuntimeAndPartyGuard);
         yield return ("Arad native TCP opens the roster, recovers a failed settlement and reloads MySQL progress",()=>RoundTrip(false));
         if(Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is not null)
             yield return ("110CN Arad C1800 projects the native roster, handles rejection and replay, and reloads MySQL",()=>RoundTrip(true));
@@ -304,5 +305,163 @@ internal static class LocalAradRuntimeTests
         socket.Close();
         await fixture.Reconnect(Guid.NewGuid());
         Check.True(persisted.Same(fixture.Account.Adventure));
+    }
+
+    private sealed class MemoryAradStore(LocalAssetsSnapshot assets) : ILocalAradStore, ILocalAssetsStore
+    {
+        public LocalAccountSnapshot? CommittedAccount { get; private set; }
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot account, CancellationToken token)
+            => Task.FromResult(assets with { Owner = account.OwnerGuid, Epoch = account.Epoch, CharacterId = account.Selected!.Id, Revision = account.Selected!.Revision });
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected, LocalAssetsSnapshot before, LocalAssetsSnapshot next, CancellationToken token)
+            => throw new NotSupportedException();
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAradAsync(LocalAccountSnapshot account, LocalAssetsSnapshot before, LocalAradMutation plan, CancellationToken token)
+        {
+            var nextChar = plan.Character with { Revision = plan.Character.Revision + 1 };
+            var proposed = account with
+            {
+                Selected = nextChar,
+                Characters = [..account.Characters.Select(c => c.Id == nextChar.Id ? nextChar : c)],
+                Adventure = plan.Adventure
+            };
+            var proposedAssets = before with { Revision = nextChar.Revision };
+            return ValueTask.FromResult<IPreparedLocalAssetsWrite>(new Prepared(proposed, proposedAssets, () => CommittedAccount = proposed));
+        }
+        private sealed class Prepared(LocalAccountSnapshot account, LocalAssetsSnapshot assets, Action onCommit) : IPreparedLocalAssetsWrite
+        {
+            public LocalAccountSnapshot ProposedAccount => account;
+            public LocalAssetsSnapshot ProposedAssets => assets;
+            public void Commit() => onCommit();
+            public void Dispose() { }
+        }
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed class StateSeedOutcome(params IModuleState[] states) : IModuleOutcome
+    {
+        public string Status => "Seeded";
+        public ImmutableArray<IModuleState> StateChanges => [..states];
+    }
+
+    private sealed class SeedExecutor(ICommandExecutor next) : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+            => command is SeedStatesCommand seed
+                ? ValueTask.FromResult(new CommandEffect("Seed", new StateSeedOutcome(seed.States)))
+                : next.ExecuteAsync(command, context, token);
+    }
+
+    private sealed record SeedStatesCommand(params IModuleState[] States) : SessionCommand;
+
+    private sealed class ProbeExecutor : ICommandExecutor
+    {
+        public List<SessionCommand> Passed { get; } = [];
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+        {
+            Passed.Add(command);
+            return ValueTask.FromResult(new CommandEffect("Probe"));
+        }
+    }
+
+    private static async Task DungeonBackgroundRuntimeAndPartyGuard()
+    {
+        using var config = EffectiveConfiguration.Load(Program.Root);
+        var pvfPath = Environment.GetEnvironmentVariable("DNF110_PVF_PATH") ?? config.PvfPath;
+        var profilePath = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") ?? config.ClientProfilePath;
+        using var pvf = new PvfResourceProvider(pvfPath, profilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
+        var catalog = LocalAradRuntimeResources.Read(pvf);
+        var economy = LocalAradEconomyResources.Read(pvf);
+        var directory = LocalAdventureDirectoryCatalog.Read(pvf);
+        var conquest = LocalAradConquestResources.Load(pvf);
+        var shop = LocalAdventureEconomyResources.Read(pvf);
+        var roster = new LocalAradRosterProvider(pvf, directory, catalog, economy);
+
+        var now = new DateTimeOffset(2026, 12, 17, 10, 43, 49, TimeSpan.Zero);
+        var (baseAcc, baseAssets) = AvatarServiceTestSeed.Empty();
+        var baseChar = baseAcc.Selected!;
+        var character = baseChar with
+        {
+            Level = 110,
+            Gameplay = baseChar.Gameplay with { Progression = baseChar.Gameplay.Progression with { GrowType = 0x21 } }
+        };
+        var member = new LocalAradMember(LocalAdventureRules.CandidateGroup, character.Id, 0);
+        ImmutableArray<LocalAradMember> members = [member, default, default, default];
+
+        var store = new MemoryAradStore(baseAssets);
+        var executor = new LocalAradRuntimeExecutor(store, store, roster,
+            catalog, economy, conquest, new FoundationExecutor(), new FixedTimeProvider(now));
+        await using var session = new GameSession(8, new SeedExecutor(executor));
+
+        var battle = new LocalAradBattle(session.Id, character.Id, 1, 1, 0, 0, now.AddSeconds(-30), now.AddSeconds(-30), members, 1, 0, 0, 0, 0);
+        var arad = catalog.Refresh(new(TutorialCompleted: true), now, 17) with { Battle = battle };
+        var account = baseAcc with
+        {
+            Phase = LocalEntryPhase.TownReady,
+            OwnerGuid = session.Id,
+            Selected = character,
+            Characters = [character],
+            Adventure = baseAcc.Adventure with { Name = "TestTeam", CreatedDate = 20261217, Arad = arad },
+            AdventureEconomy = shop
+        };
+        var assets = baseAssets with { Owner = session.Id, Epoch = account.Epoch, CharacterId = character.Id, Revision = character.Revision };
+        var activeRun = new LocalDungeonState(session.Id, account.Epoch, character.Id, LocalDungeonPhase.Ready, 28, [], Seed: 123)
+        {
+            RunId = Guid.NewGuid()
+        };
+
+        await session.SubmitAsync(new SeedStatesCommand(account, assets, activeRun, new LocalChannelState(LocalChannelKind.Town, Ready: true)), default);
+
+        var snap = session.Snapshot;
+        var currentAccount = snap.Get<LocalAccountSnapshot>()!;
+        Check.True(LocalAradDailyRules.CanUseAradInDungeonBackground(currentAccount, snap));
+        Check.True(!LocalAradDailyRules.CanUseAradInLobby(currentAccount, snap));
+
+        // 活跃副本中：C1794 后台结算应成功，不返回错误码 3（玩家不存在）
+        var finishEffect = await session.SubmitAsync(new LocalAradRuntimeCommand(new(1794, 1), 10, true, now.AddMinutes(-5)), default);
+        var finishOutcome = (LocalAradRuntimeOutcome)finishEffect.Outcome!;
+        Check.Equal((ushort)0, finishOutcome.Error);
+        Check.True(finishOutcome.End is { Reason: 1 });
+        Check.True(store.CommittedAccount is not null && store.CommittedAccount.Adventure.Arad.Battle is null);
+        Check.True(store.CommittedAccount!.Adventure.Points3 > 0);
+
+        // 活跃副本中：C1793 后台巡回续刷（Mode=2）应成功
+        var nextEffect = await session.SubmitAsync(new LocalAradRuntimeCommand(
+            new(1793, Region: 1, Dungeon: 2, Mode: 2, Difficulty: 0, LimitedGrade: 0, Members: members), 11, true, now.AddMinutes(-5)), default);
+        var nextOutcome = (LocalAradRuntimeOutcome)nextEffect.Outcome!;
+        Check.Equal((ushort)0, nextOutcome.Error);
+        Check.True(store.CommittedAccount.Adventure.Arad.Battle is { Dungeon: 2 });
+
+        // 活跃副本中：C1800/C1876 仍受大厅限制拒绝
+        var openOutcome = (LocalAradRuntimeOutcome)(await session.SubmitAsync(new LocalAradRuntimeCommand(new(1800, 0), 12, true, now), default)).Outcome!;
+        Check.Equal((ushort)3, openOutcome.Error);
+        var watchOutcome = (LocalAradRuntimeOutcome)(await session.SubmitAsync(new LocalAradRuntimeCommand(new(1876, 2), 13, true, now), default)).Outcome!;
+        Check.Equal((ushort)3, watchOutcome.Error);
+
+        // 共享组队副本守卫：放行 C1794 / C1793 / 加百利触发，仍拦截 C1800
+        var probe = new ProbeExecutor();
+        var guard = new LocalPartyDungeonGuardExecutor(probe);
+        await using var partySession = new GameSession(8, new SeedExecutor(guard));
+        var partyRun = new LocalDungeonState(partySession.Id, account.Epoch, character.Id, LocalDungeonPhase.Ready, 28, [], Seed: 456)
+        {
+            RunId = Guid.NewGuid(),
+            SharedPartyGeneration = Guid.NewGuid()
+        };
+        await partySession.SubmitAsync(new SeedStatesCommand(
+            account with { OwnerGuid = partySession.Id },
+            assets with { Owner = partySession.Id },
+            partyRun,
+            new LocalChannelState(LocalChannelKind.Town, Ready: true)), default);
+
+        await partySession.SubmitAsync(new LocalAradRuntimeCommand(new(1794, 1), 20, true, now), default);
+        await partySession.SubmitAsync(new LocalAradRuntimeCommand(new(1793, Region: 1, Dungeon: 2, Mode: 2, Members: members), 21, true, now), default);
+        await partySession.SubmitAsync(new LocalAradGabrielTriggerCommand(), default);
+        Check.Equal(3, probe.Passed.Count);
+
+        var partyOpen = (LocalAradRuntimeOutcome)(await partySession.SubmitAsync(new LocalAradRuntimeCommand(new(1800, 0), 22, true, now), default)).Outcome!;
+        Check.Equal((ushort)3, partyOpen.Error);
+        Check.Equal(3, probe.Passed.Count);
     }
 }

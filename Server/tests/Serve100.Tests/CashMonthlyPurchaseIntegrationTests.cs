@@ -34,11 +34,91 @@ internal static class CashMonthlyPurchaseIntegrationTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN B6 trade MySQL mixed cart rolls back at character day reset",()=>RequireSameWindow([MonthlySku,DailySku],19,1,true));
         yield return("Monthly account MySQL cart atomicity rollback replay character sharing cold load boundary history and future rejection",CommerceIntegrationTests.MonthlyCashStorage);
         yield return("Monthly real TCP64 first-town complete851 keeps month week character-day snapshots on replay and reconnect",CommerceIntegrationTests.MonthlyCashTcp);
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
-    {yield break;}
+    {
+        yield return("110CN B6 trade legacy Thursday checkout cannot roll back past the Monday transition",LegacyTransition);
+        yield return("110CN B6 trade account month reset cannot commit a previous month checkout",()=>RequireSameWindow([MonthlySku],1,1));
+        yield return("110CN B6 trade mixed cart rolls back at character day reset",()=>RequireSameWindow([MonthlySku,DailySku],19,1));
+        yield return("110CN B6 trade account weekly checkout rejects clock rollback to previous week",()=>RequireSameWindow([WeeklySku],19,-1));
+        yield return("110CN B6 trade monthly checkout survives an unrelated day reset",()=>RequireSameWindow([MonthlySku],19,1,shouldCommit:true));
+    }
+
+    private static async Task LegacyTransition()
+    {
+        await using var f=await QuestCinematicTests.Fixture.Create("cash-legacy-clock");
+        var transition=new DateTimeOffset(2026,10,22,6,0,0,TimeSpan.FromHours(8));
+        long legacy=transition.AddDays(-7).ToUnixTimeSeconds();
+        f.Sql($"UPDATE local_entry_accounts SET cera=50; INSERT INTO local_cash_purchases(account,restriction_id,period_start,count) VALUES('local',{Weekly},{legacy},1)");
+        await f.Reconnect(Guid.NewGuid());
+        var now=transition;
+        var executor=new LocalCommerceExecutor(f.AssetsStore,new Catalog(),new CommerceIntegrationTests.Items(),
+            new FoundationExecutor(),clock:()=>now);
+        var request=new LocalCashBuyCommand(71,WeeklySku);
+        CommandEffect? failure;
+        using(var prepared=(await executor.ExecuteAsync(request,f.Context(),default)).Prepared)
+        {
+            Check.True(prepared is not null);
+            now=transition.AddSeconds(-1);
+            failure=prepared!.Commit();
+        }
+        await f.Reconnect(Guid.NewGuid());
+        Check.Equal(50L,f.Assets.Cera);
+        Check.Equal(new LocalCashPurchaseCount(legacy,1),f.Assets.CashPurchases[Weekly]);
+        Check.True(failure?.Outcome is LocalCommerceOutcome {Result:LocalCommerceStatus.PersistenceFailure});
+        Check.True((await executor.ExecuteAsync(request,f.Context(),default)).Outcome is LocalCommerceOutcome {Result:LocalCommerceStatus.Rejected});
+        now=transition;
+        using(var retry=(await executor.ExecuteAsync(request,f.Context(),default)).Prepared)
+            Check.True(retry is not null&&retry.Commit() is null);
+        await f.Reconnect(Guid.NewGuid());
+        Check.Equal(45L,f.Assets.Cera);
+        Check.Equal(new LocalCashPurchaseCount(LocalCashPurchaseLimits.WeekStart(now),1),f.Assets.CashPurchases[Weekly]);
+    }
+
+    private static async Task RequireSameWindow(ImmutableArray<uint> products,int day,int direction,
+        bool mysql=false,bool shouldCommit=false)
+    {
+        await using var f=mysql?await QuestCinematicTests.Fixture.CreateMySql():await QuestCinematicTests.Fixture.Create("cart-window");
+        var funded=LocalAssetMutations.PlanChange(f.Account,f.Assets,[],[],new(Cera:50));
+        using(var write=await f.AssetsStore.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,funded,default))
+        {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
+        // 2026-10-19 is a Monday. Cross exactly one second in either direction.
+        var reset=new DateTimeOffset(2026,10,day,6,0,0,TimeSpan.FromHours(8));
+        var now=direction>0?reset.AddSeconds(-1):reset;
+        var executor=new LocalCommerceExecutor(f.AssetsStore,new Catalog(),new CommerceIntegrationTests.Items(),
+            new FoundationExecutor(),clock:()=>now);
+        var request=new LocalCashBuyCommand(70,products);
+        long original=f.Assets.Cera;
+        CommandEffect? failure;
+        using(var prepared=(await executor.ExecuteAsync(request,f.Context(),default)).Prepared)
+        {
+            Check.True(prepared is not null);
+            now=now.AddSeconds(direction);
+            failure=prepared!.Commit();
+        }
+        await f.Reconnect(Guid.NewGuid());
+        if(!shouldCommit)
+        {
+            Check.Equal(original,f.Assets.Cera);
+            Check.True(failure?.Outcome is LocalCommerceOutcome {Result:LocalCommerceStatus.PersistenceFailure});
+            Check.True(f.Assets.CashPurchases.IsEmpty&&f.Account.Selected!.Gameplay.CharacterCashPurchases.IsEmpty);
+            Check.True(!f.Assets.Items.Any(item=>item.Template.TemplateId==10));
+            using var retry=(await executor.ExecuteAsync(request,f.Context(),default)).Prepared;
+            Check.True(retry is not null&&retry.Commit() is null);
+            await f.Reconnect(Guid.NewGuid());
+        }
+        else Check.True(failure is null);
+        Check.Equal(original-(products.Contains(WeeklySku)?5:7)-(products.Contains(DailySku)?3:0),f.Assets.Cera);
+        Check.Equal(products.Length,f.Assets.Items.Where(item=>item.Template.TemplateId==10).Sum(item=>(int)item.Count));
+        if(products.Contains(DailySku))
+            Check.Equal(new LocalCashPurchaseCount(LocalCashPurchaseLimits.DayStart(now),1),f.Account.Selected!.Gameplay.CharacterCashPurchases[Daily]);
+        if(products.Contains(WeeklySku))
+            Check.Equal(new LocalCashPurchaseCount(LocalCashPurchaseLimits.WeekStart(now),1),f.Assets.CashPurchases[Weekly]);
+        else Check.Equal(new LocalCashPurchaseCount(LocalCashPurchaseLimits.MonthStart(now),1),f.Assets.CashPurchases[Monthly]);
+    }
 }
 
 internal static partial class CommerceIntegrationTests
@@ -137,7 +217,11 @@ internal static partial class CommerceIntegrationTests
         await Send(socket,143,Convert.FromHexString("002400000001"),11);Check.Equal((byte)0,(await Until(socket,0,13)).Body[0]);
         Check.Equal((byte)3,(await Expected(socket,0,14,11)).Body[0]);await Expected(socket,0,53,11);AssertMileageSnapshot((await Expected(socket,0,413,11)).Body);
         MonthlyCash851((await Expected(socket,0,851,11)).Body,bought,bought,bought);
-        Check.Equal((byte)2,(await Expected(socket,0,13,11)).Body[0]);await Send(socket,120,[],12);
+        Check.Equal((byte)2,(await Expected(socket,0,13,11)).Body[0]);
+        // Entry clears the two Weiyang containers even when both are empty.
+        Check.Bytes([47,0,0],(await Expected(socket,0,13,11)).Body);
+        Check.Bytes([48,0,0],(await Expected(socket,0,13,11)).Body);
+        await Send(socket,120,[],12);
         await Expected(socket,1,120,12);await Expected(socket,0,2,12);await CashCartBarrier(socket,13);
         Check.Equal(bought?35L:50L,(await fixture.Store.ReadAssetsAsync(fixture.Account,default)).Cera);
     }

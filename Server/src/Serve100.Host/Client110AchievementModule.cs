@@ -130,16 +130,16 @@ internal sealed class Client110AchievementModule(Client110AchievementCatalog cat
         await NotifyCategoryLevelUpIfNeededAsync(context, packet.Sequence, projection, token);
     }
 
-    public static async ValueTask<byte[]?> TryBuildOtherNoticeAsync(RouteContext subjectContext, CancellationToken token)
+    public static async ValueTask<byte[]?> TryBuildNoticeBodyAsync(RouteContext context, CancellationToken token)
     {
-        if (subjectContext.Session.Snapshot.Get<LocalAccountSnapshot>() is not { Phase: LocalEntryPhase.TownReady, Selected: not null })
+        if (context.Session.Snapshot.Get<LocalAccountSnapshot>() is not { Phase: LocalEntryPhase.TownReady, Selected: not null })
             return null;
         try
         {
-            var result = await subjectContext.Session.SubmitAsync(new Client110AchievementProjectCommand(), token);
+            var result = await context.Session.SubmitAsync(new Client110AchievementProjectCommand(), token);
             if (result.Outcome is not Client110AchievementOutcome { Projection: { } projection })
                 return null;
-            return Client110AchievementPackets.OtherNotice(
+            return Client110AchievementPackets.Notice(
                 projection.Categories.Select(Wire).ToArray(),
                 projection.Entries.Where(row => row.Stage > 1 || row.Progress > 0).Select(Wire).ToArray());
         }
@@ -148,4 +148,7 @@ internal sealed class Client110AchievementModule(Client110AchievementCatalog cat
             return null;
         }
     }
+
+    public static ValueTask<byte[]?> TryBuildOtherNoticeAsync(RouteContext subjectContext, CancellationToken token)
+        => TryBuildNoticeBodyAsync(subjectContext, token);
 }

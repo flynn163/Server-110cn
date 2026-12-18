@@ -41,18 +41,19 @@ public static partial class LocalAdventurePackets
         try {return Text.GetString(bytes);}
         catch(DecoderFallbackException){throw new ProtocolException("Invalid adventure name encoding");}
     }
-    // Native 110CN C1395 (0x142a8a5b9): U16(actor) + U32(extra) = 6B (100-cap uses 2B).
-    public static ushort ReadTarget(ReadOnlySpan<byte> body,bool isClient110=false)
+    // Native 110CN C1395 (0x142a8a5b9): U16(actor) + U32(mode) = 6B (100-cap uses 2B).
+    public static (ushort Target,uint Mode) ReadProfileRequest(ReadOnlySpan<byte> body,bool isClient110=false)
     {
-        var reader=new PacketReader(body);ushort target=reader.U16();
-        if(isClient110 && reader.Remaining>=4 && (body.Length==6 || reader.Raw(4).IndexOfAnyExcept((byte)0)>=0))
+        var reader=new PacketReader(body);ushort target=reader.U16();uint mode=0;
+        if(isClient110 && reader.Remaining>=4 && (body.Length==6 || body.Slice(2,4).IndexOfAnyExcept((byte)0)>=0))
         {
-            var r6=new PacketReader(body);target=r6.U16();_=r6.U32();EndRequest(ref r6,6,16);
+            var r6=new PacketReader(body);target=r6.U16();mode=r6.U32();EndRequest(ref r6,6,16);
         }
         else EndRequest(ref reader,2,16);
         if(target==0)throw new ProtocolException("Adventure profile requires an actor");
-        return target;
+        return (target,mode);
     }
+    public static ushort ReadTarget(ReadOnlySpan<byte> body,bool isClient110=false)=>ReadProfileRequest(body,isClient110).Target;
     public static (byte Job,byte Packed) ReadProfession(ReadOnlySpan<byte> body)
     {var reader=new PacketReader(body);var result=(reader.U8(),reader.U8());EndRequest(ref reader,2,16);return result;}
     public static (byte Tag,uint Token,byte Job,byte Packed) ReadRegistration(ReadOnlySpan<byte> body)
@@ -139,8 +140,10 @@ public static partial class LocalAdventurePackets
     // Native 110CN N1331/ACK1395 mode=2 (0x142a887b7 / 0x142a80d97 -> 0x142a89ea0):
     // [U8(1) if ack] + I32(2) + U16(actor) + Block(0x157C = 100*52B MemberRow + 100*3B GroupRow).
     // Note: 0x142a89f62 terminates the group loop on the first (Id==0 && Count==0) entry, so non-empty entries are packed first.
+    // ACK1395 mode=2 (0x142a80d97 -> 0x142a89ea0 + 0x141245160 -> UI 0x1b8) 需在 Block(0x157C) 后附带与 N2176/N2177 相同的成就载荷。
     public static byte[] ProfileCollection110(ushort actor,byte tag,
-        IReadOnlyList<LocalAdventureMemberView> members,IReadOnlyList<LocalAdventureGroupView> groups,bool ack=false)
+        IReadOnlyList<LocalAdventureMemberView> members,IReadOnlyList<LocalAdventureGroupView> groups,bool ack=false,
+        ReadOnlySpan<byte> trailingData=default)
     {
         var raw=new byte[CollectionBlob110Bytes];
         int memberCount=Math.Min(members.Count,100);
@@ -157,9 +160,11 @@ public static partial class LocalAdventurePackets
             raw[at+2]=group.Complete?(byte)1:(byte)0;
             groupIndex++;
         }
-        var writer=new PacketWriter(CollectionBlob110Bytes+16);
+        var writer=new PacketWriter(CollectionBlob110Bytes+16+trailingData.Length);
         if(ack)writer.U8(1);
-        return writer.I32(2).U16(actor).Block(raw).Bytes();
+        writer.I32(2).U16(actor).Block(raw);
+        if(!trailingData.IsEmpty)writer.Raw(trailingData);
+        return writer.Bytes();
     }
 
     // Native 110CN ACK 1469 (0x142a80ea0): U8(1) + Block(52B MemberRow) — omits 100-cap's 7B group prefix.

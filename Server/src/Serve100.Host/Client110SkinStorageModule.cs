@@ -20,22 +20,38 @@ public static class Client110SkinStorageModule
 {
     private static int _spraySequenceCounter;
 
-    internal static Dictionary<ushort, IFrameHandler> BuildCommandRoutes(IClient110SkinStorageCatalog? catalog = null)
-        => new()
+    internal static Dictionary<ushort, IFrameHandler> BuildCommandRoutes(
+        IClient110SkinStorageCatalog? catalog = null, Client110SocialModule.TownAudience? audience = null)
+    {
+        audience ??= new();
+        return new()
         {
-            [Client110SkinStoragePackets.SelectSkinOpcode] = LocalSessionProjectionGate.Serialize(new SelectSkinHandler(catalog)),
+            [Client110SkinStoragePackets.SelectSkinOpcode] = LocalSessionProjectionGate.Serialize(new SelectSkinHandler(catalog, audience)),
             [Client110SkinStoragePackets.MakeSkinOpcode] = LocalSessionProjectionGate.Serialize(new MakeWeaponSkinHandler()),
-            [Client110SkinStoragePackets.SendEmoticonOpcode] = new SendEmoticonHandler(),
+            [Client110SkinStoragePackets.SendEmoticonOpcode] = new SendEmoticonHandler(audience),
             [Client110SkinStoragePackets.EmoticonShortcutOpcode] = LocalSessionProjectionGate.Serialize(new EmoticonShortcutHandler()),
-            [Client110SkinStoragePackets.UseSprayOpcode] = new UseSprayHandler(),
+            [Client110SkinStoragePackets.UseSprayOpcode] = new UseSprayHandler(audience),
             [Client110SkinStoragePackets.ChangeEmotionOpcode] = LocalSessionProjectionGate.Serialize(new ChangeEmotionHandler())
         };
+    }
 
-    /// <summary>
-    /// Preloads the selected character's skin storage snapshot into session state BEFORE town entry
-    /// builds the initial self/peer N2 Mode 0 / Mode 1 actor projections so WeaponSkinId (+0x6f/+0x8e)
-    /// and PartyFrameId (+0x3e) are present from the very first spawn frame.
-    /// </summary>
+    private static bool CanReuse(Client110SkinStorageSnapshot? snapshot, ushort characterId, long nowUnix)
+    {
+        // N1545 filters expired rows, but N1546 and the town actor also need sanitized selections.
+        return snapshot is not null && snapshot.CharacterId == characterId
+            && AllActive(snapshot.Character.Owned, nowUnix) && AllActive(snapshot.Account.Owned, nowUnix);
+
+        static bool AllActive(ImmutableArray<Client110OwnedSkinEntry> owned, long now)
+        {
+            if (!owned.IsDefaultOrEmpty)
+                foreach (var entry in owned)
+                    if (!Client110SkinStorageRules.IsActive(entry, now))
+                        return false;
+            return true;
+        }
+    }
+
+    /// <summary>Load the selected character's skins before building the first N2 Mode 0 town actors.</summary>
     internal static async ValueTask EnsurePreloadedAsync(
         RouteContext context,
         CancellationToken token)
@@ -43,8 +59,8 @@ public static class Client110SkinStorageModule
         var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
         if (account?.Selected is not { } character)
             return;
-        if (context.Session.Snapshot.Get<Client110SkinStorageSnapshot>() is { } existing
-            && existing.CharacterId == character.Id)
+        if (CanReuse(context.Session.Snapshot.Get<Client110SkinStorageSnapshot>(), character.Id,
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
             return;
 
         try
@@ -62,14 +78,15 @@ public static class Client110SkinStorageModule
     internal static async ValueTask ProjectTownEntryAsync(
         RouteContext context,
         ushort sequence,
-        CancellationToken token)
+        CancellationToken token,
+        Client110SocialModule.TownAudience? audience = null)
     {
         var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
         if (account?.Selected is not { } character)
             return;
 
         var existing = context.Session.Snapshot.Get<Client110SkinStorageSnapshot>();
-        bool preloaded = existing is not null && existing.CharacterId == character.Id;
+        bool preloaded = CanReuse(existing, character.Id, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
 
         Client110SkinStorageSnapshot snap;
         if (preloaded)
@@ -119,6 +136,7 @@ public static class Client110SkinStorageModule
             frames.Add((0, Client110SkinStoragePackets.RecentAddedSkinOpcode,
                 Client110SkinStoragePackets.RecentAdded(ToWireRecent(snap.Character.RecentAdded))));
 
+        var snapshot = context.Session.Snapshot;
         await SendAllAsync(context, sequence, frames, token);
 
         // Fallback when entry did not preload skin storage: refresh self + same-area peers with N2 Mode 0
@@ -127,7 +145,7 @@ public static class Client110SkinStorageModule
             && (snap.Character.PartyFrame != Client110SkinStorageRules.DefaultPartyFrame
                 || snap.Character.WeaponSkin != 0))
         {
-            await BroadcastAppearanceNowAsync(context, sequence, LocalEntryModule.View(character), token);
+            await BroadcastAppearanceNowAsync(context, sequence, snapshot, audience ?? new(), token);
         }
     }
 
@@ -184,7 +202,7 @@ public static class Client110SkinStorageModule
 
     // ======================== Command Handlers ========================
 
-    private sealed class SelectSkinHandler(IClient110SkinStorageCatalog? catalog) : IFrameHandler
+    private sealed class SelectSkinHandler(IClient110SkinStorageCatalog? catalog, Client110SocialModule.TownAudience audience) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -227,11 +245,8 @@ public static class Client110SkinStorageModule
             // CUser::SetWeaponSkin -> CUser::RefreshWeaponSkin -> TownAvatar::Refresh without writing
             // TownAvatar+0xf48. Therefore emit N2 Mode 0 immediately (bypassing LocalTownAppearance's
             // 400ms coalescing window) strictly BEFORE ACK1565 so both equip and unequip redraw immediately.
-            if (outcome.AppearanceChanged
-                && context.Session.Snapshot.Get<LocalAccountSnapshot>() is { Selected: { } character })
-            {
-                await BroadcastAppearanceNowAsync(context, packet.Sequence, LocalEntryModule.View(character), token);
-            }
+            if (outcome.AppearanceChanged)
+                await BroadcastAppearanceNowAsync(context, packet.Sequence, context.Session.Snapshot, audience, token);
 
             await SendAckAsync(context, Client110SkinStoragePackets.SelectSkinOpcode, packet.Sequence,
                 Client110SkinStoragePackets.SelectSkinAccepted(request.Type, applied), token);
@@ -253,6 +268,9 @@ public static class Client110SkinStorageModule
             Client110MakeSkinRequest request;
             try
             {
+                // C1591 identifies a slot, not the weapon instance occupying it when the frame was sent.
+                if (context.NativeRequestIsNew == false)
+                    throw new ProtocolException("Stale weapon skin conversion request");
                 request = Client110SkinStoragePackets.ReadMakeSkin(packet.Body);
             }
             catch (ProtocolException error)
@@ -307,7 +325,7 @@ public static class Client110SkinStorageModule
         }
     }
 
-    private sealed class SendEmoticonHandler : IFrameHandler
+    private sealed class SendEmoticonHandler(Client110SocialModule.TownAudience audience) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -321,20 +339,22 @@ public static class Client110SkinStorageModule
                 return new("Client110SendEmoticonRejected", error.Message);
             }
 
-            var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+            var snapshot = context.Session.Snapshot;
+            var account = snapshot.Get<LocalAccountSnapshot>();
             if (account?.Selected is not { } character || emoticonId == 0)
                 return new("Client110SendEmoticonIgnored");
 
             long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            if (context.Session.Snapshot.Get<Client110SkinStorageSnapshot>() is { } snap
-                && snap.CharacterId == character.Id
-                && !Client110SkinStorageRules.OwnsSkin(snap, Client110SkinStorageRules.TypeEmoticon, emoticonId, nowUnix))
+            if (snapshot.Get<Client110SkinStorageSnapshot>() is not { } snap
+                || snap.CharacterId != character.Id
+                || !Client110SkinStorageRules.OwnsSkin(snap, Client110SkinStorageRules.TypeEmoticon, emoticonId, nowUnix))
             {
                 return new("Client110SendEmoticonRejected", $"Emoticon {emoticonId} is not owned");
             }
 
             byte[] noticeBody = Client110SkinStoragePackets.EmoticonNotice(character.Id, emoticonId);
-            await BroadcastToSceneAsync(context, Client110SkinStoragePackets.EmoticonNoticeOpcode, packet.Sequence, noticeBody, token);
+            await BroadcastToSceneAsync(context, snapshot, audience, Client110SkinStoragePackets.EmoticonNoticeOpcode,
+                packet.Sequence, noticeBody, token);
             return new("Client110SendEmoticonBroadcast");
         }
     }
@@ -380,7 +400,7 @@ public static class Client110SkinStorageModule
         }
     }
 
-    private sealed class UseSprayHandler : IFrameHandler
+    private sealed class UseSprayHandler(Client110SocialModule.TownAudience audience) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -396,7 +416,8 @@ public static class Client110SkinStorageModule
                 return new("Client110UseSprayRejected", error.Message);
             }
 
-            var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+            var snapshot = context.Session.Snapshot;
+            var account = snapshot.Get<LocalAccountSnapshot>();
             if (account?.Selected is not { } character)
             {
                 await SendAckAsync(context, Client110SkinStoragePackets.UseSprayOpcode, packet.Sequence,
@@ -406,7 +427,7 @@ public static class Client110SkinStorageModule
 
             long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             uint sprayId = Client110SkinStorageRules.DefaultSpray;
-            if (context.Session.Snapshot.Get<Client110SkinStorageSnapshot>() is { } snap && snap.CharacterId == character.Id)
+            if (snapshot.Get<Client110SkinStorageSnapshot>() is { } snap && snap.CharacterId == character.Id)
             {
                 sprayId = snap.Character.Spray == 0 ? Client110SkinStorageRules.DefaultSpray : snap.Character.Spray;
                 if (!Client110SkinStorageRules.OwnsSkin(snap, Client110SkinStorageRules.TypeSpray, sprayId, nowUnix))
@@ -417,21 +438,20 @@ public static class Client110SkinStorageModule
                 }
             }
 
-            var point = LocalPartyModule.VisiblePoint(context.Session.Snapshot, character);
+            var point = Client110SocialModule.CaptureReady(context, snapshot, requireTownScene: true) is { } current
+                ? LocalTownRules.Point(current) : LocalPartyModule.VisiblePoint(snapshot, character);
             uint seqId = unchecked((uint)Interlocked.Increment(ref _spraySequenceCounter));
             if (seqId == 0) seqId = unchecked((uint)Interlocked.Increment(ref _spraySequenceCounter));
 
             var entry = new Client110SprayAreaEntry(
                 character.Id, sprayId, point.Town, point.Area, request.PosX, request.PosY, request.Facing, seqId);
 
-            await SendAckAsync(context, Client110SkinStoragePackets.UseSprayOpcode, packet.Sequence,
-                Client110SkinStoragePackets.UseSprayAccepted(), token);
             await BroadcastToSceneAsync(
-                context,
+                context, snapshot, audience,
                 Client110SkinStoragePackets.SprayInAreaNoticeOpcode,
                 packet.Sequence,
                 Client110SkinStoragePackets.SprayInAreaNotice(mode: 1, [entry]),
-                token);
+                token, acknowledgeSpray: true);
             return new("Client110UseSprayApplied");
         }
     }
@@ -590,63 +610,25 @@ public static class Client110SkinStorageModule
     }
 
     private static async ValueTask BroadcastAppearanceNowAsync(
-        RouteContext source,
-        ushort sequence,
-        LocalCharacterView view,
-        CancellationToken token)
+        RouteContext source, ushort sequence, SessionSnapshot snapshot,
+        Client110SocialModule.TownAudience audience, CancellationToken token)
     {
-        var snapshot = source.Session.Snapshot;
-        await source.SendAsync(
-            PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalEntryPackets.RosterOpcode, sequence,
-                LocalActorProjection.Mode0(source, snapshot, view)),
-            token);
-
-        var sourceAccount = snapshot.Get<LocalAccountSnapshot>();
-        if (sourceAccount?.Selected is not { } sourceChar)
+        if (snapshot.Get<LocalAccountSnapshot>()?.Selected is not { } actor)
             return;
-        var sourcePoint = LocalPartyModule.VisiblePoint(snapshot, sourceChar);
-        byte[]? peerFrame = null;
-
-        foreach (var peer in source.OnlinePeers?.Invoke() ?? [])
-        {
-            if (peer.Session == source.Session || peer.ChannelId != source.ChannelId || peer.TrySendBatch is null)
-                continue;
-            if (peer.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected is not { } peerChar)
-                continue;
-            var peerPoint = LocalPartyModule.VisiblePoint(peer.Session.Snapshot, peerChar);
-            if (!LocalTownVisibility.SharedArea(sourcePoint.Town, sourcePoint.Area, peerPoint.Town, peerPoint.Area))
-                continue;
-            peerFrame ??= PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalEntryPackets.RosterOpcode, 0,
-                LocalActorProjection.Mode0(peer, snapshot, view));
-            peer.TrySendBatch([peerFrame], static () => true);
-        }
+        var body = LocalActorProjection.Mode0(source, snapshot, LocalEntryModule.View(actor));
+        await BroadcastToSceneAsync(source, snapshot, audience, LocalEntryPackets.RosterOpcode, sequence, body, token);
     }
 
     private static async ValueTask BroadcastToSceneAsync(
-        RouteContext source,
-        ushort noticeOpcode,
-        ushort sequence,
-        byte[] body,
-        CancellationToken token)
+        RouteContext source, SessionSnapshot snapshot, Client110SocialModule.TownAudience audience,
+        ushort noticeOpcode, ushort sequence, byte[] body, CancellationToken token, bool acknowledgeSpray = false)
     {
+        var publish = audience.Prepare(source, snapshot, _ =>
+            PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, noticeOpcode, 0, body));
+        if (acknowledgeSpray)
+            await SendAckAsync(source, Client110SkinStoragePackets.UseSprayOpcode, sequence,
+                Client110SkinStoragePackets.UseSprayAccepted(), token);
         await source.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, noticeOpcode, sequence, body), token);
-
-        var sourceAccount = source.Session.Snapshot.Get<LocalAccountSnapshot>();
-        if (sourceAccount?.Selected is not { } sourceChar)
-            return;
-        var sourcePoint = LocalPartyModule.VisiblePoint(source.Session.Snapshot, sourceChar);
-        byte[] peerFrame = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, noticeOpcode, 0, body);
-
-        foreach (var peer in source.OnlinePeers?.Invoke() ?? [])
-        {
-            if (peer.Session == source.Session || peer.ChannelId != source.ChannelId || peer.TrySendBatch is null)
-                continue;
-            if (peer.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected is not { } peerChar)
-                continue;
-            var peerPoint = LocalPartyModule.VisiblePoint(peer.Session.Snapshot, peerChar);
-            if (!LocalTownVisibility.SharedArea(sourcePoint.Town, sourcePoint.Area, peerPoint.Town, peerPoint.Area))
-                continue;
-            peer.TrySendBatch([peerFrame], static () => true);
-        }
+        publish?.Invoke();
     }
 }

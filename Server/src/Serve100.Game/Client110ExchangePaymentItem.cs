@@ -12,7 +12,11 @@ public sealed record Client110ExchangePaymentItemCatalog(
 
 public sealed record Client110ExchangePaymentItemCommand(
     ushort Sequence,
-    ImmutableArray<Client110ExchangePaymentItemSlot> Slots) : SessionCommand;
+    ImmutableArray<Client110ExchangePaymentItemSlot> Slots) : SessionCommand
+{
+    public long? NativeRequestPosition { get; init; }
+    public bool? NativeRequestIsNew { get; init; }
+}
 
 public sealed record Client110ExchangePaymentItemPlan(
     Client110ExchangePaymentItemCommand Request,
@@ -20,6 +24,26 @@ public sealed record Client110ExchangePaymentItemPlan(
     LocalAssetsSnapshot Assets,
     uint TotalRewardCount,
     long AtSeconds);
+
+// Only the most recent committed exchange in this session is eligible for replay.
+internal sealed record Client110ExchangePaymentReplay(
+    string Account, Guid Owner, long Epoch, ushort Character, long Selection,
+    LocalChannelKind Channel, ushort SpecialChannel, ushort Town, ushort Area,
+    long Revision, long AccountRevision, Client110ExchangePaymentItemCommand Request, uint Reward) : IModuleState
+{
+    public bool SamePosition(LocalAccountSnapshot account, LocalAssetsSnapshot assets, LocalChannelState? channel,
+        Client110ExchangePaymentItemCommand request)
+        => Account == account.Account && Owner == account.OwnerGuid && Epoch == account.Epoch
+            && account.Selected is { } current && Character == current.Id
+            && Selection == (channel?.SelectionGeneration ?? 0) && Channel == (channel?.Kind ?? LocalChannelKind.Town)
+            && SpecialChannel == (channel?.SpecialChannelId ?? 0) && Town == current.Town && Area == current.Area
+            && Request.Sequence == request.Sequence && Request.NativeRequestPosition == request.NativeRequestPosition
+            // The connection tracks full sequence wraps. A quest save can advance the character
+            // revision without creating a new transport request. Keep the version fence for direct callers.
+            && (request.NativeRequestPosition.HasValue
+                ? request.NativeRequestIsNew != true
+                : Revision == assets.Revision && AccountRevision == assets.AccountRevision);
+}
 
 public sealed record Client110ExchangePaymentItemOutcome(
     bool Accepted,
@@ -31,7 +55,9 @@ public sealed record Client110ExchangePaymentItemOutcome(
     LocalAssetsSnapshot? Assets = null) : IModuleOutcome
 {
     public string Status => Accepted ? "Applied" : "Rejected";
-    public ImmutableArray<IModuleState> StateChanges => Account is not null && Assets is not null ? [Account, Assets] : [];
+    internal Client110ExchangePaymentReplay? Replay { get; init; }
+    public ImmutableArray<IModuleState> StateChanges => Account is null || Assets is null ? []
+        : Replay is null ? [Account, Assets] : [Account, Assets, Replay];
 }
 
 public static class Client110ExchangePaymentItemRules
@@ -70,7 +96,7 @@ public static class Client110ExchangePaymentItemRules
 
         foreach (var entry in request.Slots)
         {
-            if (entry.Count == 0 || !seenSlots.Add(entry.Slot))
+            if (entry is null || entry.Count == 0 || !seenSlots.Add(entry.Slot))
                 throw new InvalidDataException("Exchange payment item slots must be unique with positive count");
 
             var source = LocalItemRules.All(before)
@@ -95,6 +121,9 @@ public static class Client110ExchangePaymentItemRules
         uint totalRewardCount = checked((uint)totalReward);
         var grants = ImmutableArray.CreateBuilder<LocalAssetGrant>();
         uint stackCap = Math.Max(1u, LocalItemRules.StackCapacity(catalog.RewardItem));
+        if (catalog.RewardItem.AccountCommonInventory
+            && totalReward > (ulong)stackCap * LocalItemRules.CommonInventorySlotCount)
+            throw new InvalidDataException("Exchange payment item exceeds common inventory capacity");
         uint remaining = totalRewardCount;
         while (remaining > 0)
         {
@@ -133,38 +162,16 @@ public static class Client110ExchangePaymentItemRules
             catalog,
             DateTimeOffset.FromUnixTimeSeconds(plan.AtSeconds));
         if (expected.TotalRewardCount != plan.TotalRewardCount
-            || expected.Character != plan.Character
-            || !LocalAssetRulesEqual(expected.Assets, plan.Assets))
+            // A locked MySQL reread materializes new collections even for an unchanged character.
+            || !LocalAssetsRules.SameAccountFacts(account, account with { Selected = plan.Character })
+            || expected.Assets.Owner != plan.Assets.Owner || expected.Assets.Epoch != plan.Assets.Epoch
+            || expected.Assets.CharacterId != plan.Assets.CharacterId || expected.Assets.Revision != plan.Assets.Revision
+            || !LocalItemRules.SameAssets(expected.Assets, plan.Assets))
         {
             throw new InvalidDataException("Exchange payment item plan differs from authoritative state");
         }
     }
 
-    private static bool LocalAssetRulesEqual(LocalAssetsSnapshot a, LocalAssetsSnapshot b)
-    {
-        if (a.Revision != b.Revision
-            || a.AccountRevision != b.AccountRevision
-            || a.Gold != b.Gold
-            || a.Items.Length != b.Items.Length)
-        {
-            return false;
-        }
-
-        for (int i = 0; i < a.Items.Length; i++)
-        {
-            var left = a.Items[i];
-            var right = b.Items[i];
-            if (left.Location != right.Location
-                || left.Slot != right.Slot
-                || left.Template.TemplateId != right.Template.TemplateId
-                || left.Count != right.Count
-                || left.Attributes != right.Attributes)
-            {
-                return false;
-            }
-        }
-        return true;
-    }
 }
 
 public sealed class Client110ExchangePaymentItemExecutor(
@@ -193,15 +200,31 @@ public sealed class Client110ExchangePaymentItemExecutor(
         try
         {
             var cached = context.Snapshot.Get<LocalAssetsSnapshot>();
-            before = cached is not null && cached.Current(account)
+            before = cached is not null && cached.Current(account) && cached.AccountRevision == account.AssetRevision
                 ? cached
-                : await assetsStore.ReadAssetsAsync(account, cached, token);
+                : await assetsStore.ReadAssetsAsync(account, token);
         }
         catch (LocalEntryLeaseException)
         {
             return new("Client110ExchangePaymentItem", new Client110ExchangePaymentItemOutcome(
                 false, 0, Client110ExchangePaymentItemRules.DefaultErrorCode, "Account lease lost"));
         }
+
+        // Check before looking up the source slots: a full-stack exchange already removed them.
+        var channel = context.Snapshot.Get<LocalChannelState>();
+        if (request.NativeRequestPosition is { } position && (position < 0 || unchecked((ushort)position) != request.Sequence))
+            return new("Client110ExchangePaymentItem", new Client110ExchangePaymentItemOutcome(
+                false, 0, Client110ExchangePaymentItemRules.DefaultErrorCode, "Invalid exchange request position"));
+        if (context.Snapshot.Get<Client110ExchangePaymentReplay>() is { } last
+            && last.SamePosition(account, before, channel, request)
+            && !request.Slots.IsDefaultOrEmpty && last.Request.Slots.SequenceEqual(request.Slots))
+            return new("Client110ExchangePaymentItem", new Client110ExchangePaymentItemOutcome(
+                true, last.Reward, Account: account, Before: before, Assets: before) { Replay = last });
+        // A reused native position cannot replace the committed request with a different payment.
+        // Direct callers without connection metadata still validate changed inputs as new plans.
+        if (request.NativeRequestIsNew == false)
+            return new("Client110ExchangePaymentItem", new Client110ExchangePaymentItemOutcome(
+                false, 0, Client110ExchangePaymentItemRules.DefaultErrorCode, "Stale exchange request"));
 
         Client110ExchangePaymentItemPlan plan;
         try
@@ -222,6 +245,12 @@ public sealed class Client110ExchangePaymentItemExecutor(
         try
         {
             using var prepared = await assetsStore.PrepareClient110ExchangePaymentItemAsync(account, before, plan, token);
+            var committed = prepared.ProposedAssets;
+            var character = account.Selected!;
+            var replay = new Client110ExchangePaymentReplay(account.Account, account.OwnerGuid, account.Epoch,
+                character.Id, channel?.SelectionGeneration ?? 0, channel?.Kind ?? LocalChannelKind.Town,
+                channel?.SpecialChannelId ?? 0, character.Town, character.Area, committed.Revision,
+                committed.AccountRevision, request, plan.TotalRewardCount);
             prepared.Commit();
             return new("Client110ExchangePaymentItem", new Client110ExchangePaymentItemOutcome(
                 true,
@@ -230,7 +259,7 @@ public sealed class Client110ExchangePaymentItemExecutor(
                 null,
                 prepared.ProposedAccount,
                 before,
-                prepared.ProposedAssets));
+                committed) { Replay = replay });
         }
         catch (Exception ex) when (ex is InvalidDataException or LocalEntryLeaseException or LocalEntryPersistenceException)
         {

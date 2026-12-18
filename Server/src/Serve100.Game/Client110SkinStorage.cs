@@ -92,6 +92,8 @@ public sealed record Client110SkinStorageSnapshot(
 {
     public static Client110SkinStorageSnapshot Empty(ushort characterId = 0)
         => new(characterId, Client110AccountSkinStorageState.Empty, Client110CharacterSkinStorageState.Empty);
+
+    internal static Client110SkinStorageSnapshot Cleared { get; } = Empty();
 }
 
 public sealed class Client110SkinStorageRefusal(ushort errorCode, string message) : Exception(message)
@@ -663,8 +665,17 @@ public static class Client110SkinStorageRules
     }
 
     /// <summary>
-    /// Ensures every active selection is still owned and unexpired before sending N1546.
+    /// Apply the same ownership, expiry and job rules to the roster and town entry.
     /// </summary>
+    public static uint SelectedWeaponSkin(Client110SkinStorageSnapshot snapshot, byte characterJob,
+        long nowUnix, IClient110SkinStorageCatalog? catalog)
+    {
+        uint weapon = snapshot.Character.WeaponSkin;
+        return weapon != 0 && OwnsSkin(snapshot, TypeWeaponSkin, weapon, nowUnix, catalog, characterJob)
+            && (catalog is null || catalog.CanJobUseWeaponSkin(characterJob, weapon)) ? weapon : 0u;
+    }
+
+    /// <summary>Ensures every active selection is still owned and unexpired before sending N1546.</summary>
     public static Client110CharacterSkinStorageState SanitizeSelections(
         Client110SkinStorageSnapshot snapshot,
         byte characterJob,
@@ -682,11 +693,7 @@ public static class Client110SkinStorageRules
 
         uint dmg = OwnsSkin(snapshot, TypeDamageFont, c.DamageFont, nowUnix, catalog, characterJob) ? c.DamageFont : DefaultDamageFont;
         uint buff = OwnsSkin(snapshot, TypeBuffDamageFont, c.BuffDamageFont, nowUnix, catalog, characterJob) ? c.BuffDamageFont : DefaultBuffDamageFont;
-        uint weapon = c.WeaponSkin != 0
-            && OwnsSkin(snapshot, TypeWeaponSkin, c.WeaponSkin, nowUnix, catalog, characterJob)
-            && (catalog is null || catalog.CanJobUseWeaponSkin(characterJob, c.WeaponSkin))
-            ? c.WeaponSkin
-            : 0u;
+        uint weapon = SelectedWeaponSkin(snapshot, characterJob, nowUnix, catalog);
         uint spray = OwnsSkin(snapshot, TypeSpray, c.Spray, nowUnix, catalog, characterJob) ? c.Spray : DefaultSpray;
 
         var emo = ImmutableArray.CreateBuilder<uint>(4);

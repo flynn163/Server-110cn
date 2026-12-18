@@ -108,9 +108,15 @@ public static class LocalFixedExpirationPolicy
                || template.WeeklyDeletionDay is not null
                || EffectiveMonthlyDeletion(template));
 
+    internal static long? EffectiveDeadline(LocalItemAsset row)
+    {
+        long? instance = EffectiveExpiry(row);
+        long? resource = EffectiveResourceExpiration(row.Template);
+        return instance is { } stamp && resource is { } end ? Math.Min(stamp, end) : instance ?? resource;
+    }
+
     public static bool IsExpired(LocalItemAsset row, long nowSeconds)
-        => EffectiveExpiry(row) is { } expiry && expiry <= nowSeconds
-           || EffectiveResourceExpiration(row.Template) is { } end && end <= nowSeconds;
+        => EffectiveDeadline(row) is { } expiry && expiry <= nowSeconds;
 
     public static bool IsExpired(LocalSpecialAsset row, long nowSeconds)
         => EffectiveExpiry(row) is { } expiry && expiry <= nowSeconds

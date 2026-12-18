@@ -1043,7 +1043,8 @@ public static partial class Client110BakalRaidModule
             return EncodeNotice(9, 0, body);
         }
 
-        private static byte[] BuildPartyRosterBody(BakalPartyProjectionSnapshot snap, byte channelByte, bool client110)
+        private static byte[] BuildPartyRosterBody(BakalPartyProjectionSnapshot snap, byte channelByte, bool client110,
+            IReadOnlyList<Client110PartyFatigueRow>? fatigues = null)
         {
             var leader = snap.Members.FirstOrDefault(m => m.PartySlot == snap.LeaderSlot) ?? snap.Members[0];
             byte group = client110 ? (byte)Client110ChannelDirectoryPackets.DefaultServerGroup : (byte)0;
@@ -1072,8 +1073,8 @@ public static partial class Client110BakalRaidModule
             if (!client110)
                 return LocalPartyPackets.Members(detail, memberViews, leader.PartySlot);
             return memberViews.Length == 1 && memberViews[0].Slot == 0 && leader.PartySlot == 0
-                ? Client110PartyPackets.Self110(detail)
-                : Client110PartyPackets.Members110(detail, memberViews, leader.PartySlot);
+                ? Client110PartyPackets.Self110(detail, fatigues)
+                : Client110PartyPackets.Members110(detail, memberViews, leader.PartySlot, fatigues: fatigues);
         }
 
         private static bool TryResolveMemberEndpoint(
@@ -1241,6 +1242,22 @@ public static partial class Client110BakalRaidModule
             byte[] realtimeFrame = EncodeNotice(153, 0, LocalPartyPeerPackets.Realtime(realtime));
             byte[] hostFrame = EncodeNotice(26, 0, LocalPartyP2pPackets.Host(hostSlot));
 
+            Client110PartyFatigueRow[]? fatigues = null;
+            if (resolved.Count == snap.Members.Length)
+            {
+                var now = DateTimeOffset.UtcNow;
+                fatigues = resolved
+                    .OrderBy(r => r.Member.PartySlot)
+                    .Select(r =>
+                    {
+                        var refreshed = LocalProgressionRules.RefreshFatigue(r.Character.Gameplay.Progression, now);
+                        ushort limit = refreshed.FatigueLimit;
+                        ushort remaining = Math.Min(refreshed.Fatigue, limit);
+                        return new Client110PartyFatigueRow(r.Member.PartySlot, (ushort)(limit - remaining), limit);
+                    })
+                    .ToArray();
+            }
+
             for (int i = 0; i < resolved.Count; i++)
             {
                 var (member, recipient, _) = resolved[i];
@@ -1256,7 +1273,8 @@ public static partial class Client110BakalRaidModule
                 }
 
                 byte[]? p2pFrame = endpointFrames is not null && endpointFrames.TryGetValue(member.SessionId, out var pf) ? pf : null;
-                byte[] n9Frame = EncodeNotice(9, 0, BuildPartyRosterBody(snap, channelByte, recipient.Client110Bridge));
+                byte[] n9Frame = EncodeNotice(9, 0, BuildPartyRosterBody(snap, channelByte, recipient.Client110Bridge,
+                    recipient.Client110Bridge ? fatigues : null));
 
                 // 严格对齐 100 级 NativePeer 顺序：N11(端点) -> N9(队伍成员) -> N11(刷新 PeerTransport) -> N26(Host 选举) -> N153(血条)
                 if (p2pFrame is not null)

@@ -867,7 +867,10 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         if (EffectiveMaps(snapshot, area, character).All(path => snapshot.Maps.TryGetValue(path, out var map)
             && map.Routes.TryGetValue(target, out var permission) && permission.Allows(level, character, relaxedQuestGates)))
             return true;
-        if (relaxedQuestGates && !area.Phases.IsEmpty)
+        // Relaxing quest gates cannot establish which event map is active. In towns
+        // with event phases the selected quest map or the common exits above are final.
+        if (relaxedQuestGates && !area.Phases.IsEmpty
+            && (PhaseExempt(source) || snapshot.Phases[source.Town].All(rule => rule.Kind == "completed quest")))
         {
             return area.Phases.Prepend(area.Path).Any(path => snapshot.Maps.TryGetValue(path, out var map)
                 && map.Routes.TryGetValue(target, out var permission) && permission.Allows(level, character, relaxedQuestGates));

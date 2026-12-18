@@ -118,8 +118,8 @@ internal sealed partial class TownRouteCatalog
                             if(result._maps.Count>=MaximumMaps)throw new InvalidDataException("Commerce map directory exceeds capacity");
                             string? script=TownResourcePathResolver.ResolveText(mapPath,resources.OptionalText,out string resolvedMapPath);
                             if(script is null){result._gaps.Add(key,mapPath,TownStartupDiagnostics.MissingCommerceMapReason);continue;}
-                            var placements=TownNpcPlacements.Read(script,isClient110);
-                            bool seriaImport=TownNpcPlacements.IsSeriaCommerceMap(mapPath);
+                            var placements=TownNpcPlacements.Read(script,isClient110,out bool hasQuestVisibleRows);
+                            bool seriaImport=TownNpcPlacements.IsSeriaCommerceMap(mapPath,isClient110);
                             if(seriaImport)
                             {
                                 try
@@ -138,6 +138,8 @@ internal sealed partial class TownRouteCatalog
                             result._maps.Add(mapPath,placedIds);
                             if(placements.IsEmpty && BareTagCount(script,"NPC")>0)
                                 result._gaps.Add(key,mapPath,"No supported unconditional NPC placement");
+                            else if(hasQuestVisibleRows)
+                                result._gaps.Add(key,mapPath,"NPCs marked [visible on dungeon if quest clear] remain unavailable; only explicit unconditional placements are admitted");
                             if(!seriaImport&&BareTagCount(script,"import script")>0)
                                 result._gaps.Add(key,mapPath,"Imported NPC placements require their own resolved resource; only explicit local placements are admitted");
                         }

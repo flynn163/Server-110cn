@@ -46,6 +46,15 @@ internal static partial class NpcPurchaseTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B17 shop C310 holds a failed repurchase for retry and preserves owner identity",()=>RepurchaseFlow(false,true));
+        yield return("110CN B17 shop mixed sale preserves line prices and stale C310 cannot buy the next row",()=>RepurchaseFlow(false,false));
+        yield return("110CN B17 shop repurchase prefers the original high slot over a nearly full lower slot",()=>RepurchaseFlow(false,false,layout:SaleLayout.Partial));
+        yield return("110CN B17 shop split repurchase synchronizes both stacks and charges once",()=>RepurchaseFlow(false,false,layout:SaleLayout.Split));
+        yield return("110CN B17 shop weapon buyback restores the original upgraded core and clears the retired UID",()=>RepurchaseFlow(false,false,layout:SaleLayout.Weapon));
+        yield return("110CN B9 trade valor trace medal exchange honors suppressed weekly source expiry",()=>ValorTraceShop(false,historicalGold:false));
+        yield return("110CN B9 trade valor trace gold exchange honors suppressed weekly source expiry",()=>ValorTraceShop(false,historicalGold:true));
+        yield return("110CN B6 trade legacy Thursday NPC quota keeps its live week over Monday reset",()=>LegacyNpcWeek(true));
+        yield return("110CN B6 trade legacy Thursday NPC quota rejects rollback from the first Monday bucket",()=>LegacyNpcWeek(false));
         yield return("NPC checkout fills matching bag and empty bag before quick stacks without moving player items",PurchasePlacement);
         yield return("110CN GaeBolg 125 energy core exchanges preserve both super-core box costs quotas and opening rewards",GaeBolgExchangeRules);
         yield return("110CN GaeBolg direct rewards and entry publish the same inventory44 core quantity",GaeBolgInventory44Projection);
@@ -53,6 +62,13 @@ internal static partial class NpcPurchaseTests
         yield return("NPC purchase707 independent four-group bytes validation and legacy quota meaning",WireAndResources);
         yield return("NPC shop original hidden tab indices flat job pages and nonproduct markers preserve qualification",ShopPages);
         yield return("110CN valor trace exchanges and merit shop come from the native trader resource",ValorTraceShop);
+        yield return("110CN valor trace full-stack C22 retries with a residual shop replay only the exact committed exchange",
+            () => ValorTraceShop(useMySql:false,fullStack:true));
+        yield return("110CN valor trace N2269 keeps future weekly quotas closed independently across clock rollback",ValorTraceFutureQuotas);
+        yield return("NPC raid refund prepared before a clock rollback preserves daily and weekly source quotas in SQLite",
+            () => RaidRefund(useMySql:false));
+        yield return("NPC raid refund prepared before a clock rollback preserves a weekly-only source quota in SQLite",
+            () => RaidRefund(useMySql:false,weeklyOnly:true));
         yield return("110CN valor trace merchants in mutually exclusive by-event raid phases stay reachable",ValorTraceByEventPhaseVariants);
         yield return("NPC shop EOF completed tabs retain exact boundaries eligibility and expired-product refusal",ShopEof);
     }
@@ -103,6 +119,17 @@ internal static partial class NpcPurchaseTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN B17 shop MySQL C310 restores only the sold quantity and persists gold and fresh identity",()=>RepurchaseFlow(true,false));
+        yield return("110CN B12 trade MySQL spring exchange rechecks a cold character and replays only the exact last payment",
+            Client110ExchangePaymentItemTests.PaymentMySql);
+        yield return("110CN B12 trade MySQL repeated C2100 after quest acceptance preserves both the quest and the payment",
+            ()=>Client110ExchangePaymentItemTests.PaymentHostReplay(false));
+        yield return("110CN B12 trade MySQL C2100 after a full sequence wrap performs a new exchange",
+            ()=>Client110ExchangePaymentItemTests.PaymentHostReplay(true));
+        yield return("110CN B12 trade MySQL C2100 rejects changed retry quantities, replays the original ACK and accepts the next sequence",
+            ()=>Client110ExchangePaymentItemTests.PaymentHostReplay(false,conflictingRetry:true));
+        yield return("110CN B9 trade MySQL valor trace medal exchange honors suppressed weekly source expiry",()=>ValorTraceShop(true,historicalGold:false));
+        yield return("110CN B9 trade MySQL valor trace gold exchange honors suppressed weekly source expiry",()=>ValorTraceShop(true,historicalGold:true));
         yield return("110CN GaeBolg MySQL selected lobby exchanges and box opening preserve rollback replay and reconnect",GaeBolgExchangeMySql);
         yield return("Challenge shop MySQL selected lobby exchange preserves position quotas rollback replay and reconnect",ChallengeShopFlow);
         yield return("Challenge shop real TCP21 and707 publish committed counts and inventory in the selected lobby",ChallengeShopTcp);
@@ -177,6 +204,45 @@ internal static partial class NpcPurchaseTests
         Check.True(f.Assets.Items.Single(row=>row.Template.TemplateId==10).InstanceId!=Guid.Empty);
         Check.True(LocalItemRules.SameAssets(f.Assets,await f.AssetsStore.ReadAssetsAsync(f.Account,default)));
     }
+    private static async Task LegacyNpcWeek(bool crossMonday)
+    {
+        var catalog=Catalog(Quota(true,"weekly"),common:false);
+        await using var f=await QuestCinematicTests.Fixture.Create("npc-legacy-clock");
+        var transition=new DateTimeOffset(2026,10,22,6,0,0,TimeSpan.FromHours(8));
+        var monday=transition.AddDays(-3);
+        var now=crossMonday?monday.AddSeconds(-1):transition;
+        await Seed(f,catalog,now);
+        uint key=LocalNpcPurchaseRules.Counter(10);
+        long legacy=transition.AddDays(-7).ToUnixTimeSeconds();
+        f.Sql($"INSERT INTO local_cash_purchases(account,restriction_id,period_start,count) VALUES('local',{key},{legacy},2)");
+        await f.Reconnect(Guid.NewGuid());
+        var executor=Executor(f,catalog,()=>now);
+        var request=new LocalNpcBuyCommand(71,10,1,1,2);
+        CommandEffect? failure;
+        using(var prepared=(await executor.ExecuteAsync(request,f.Context(),default)).Prepared)
+        {
+            Check.True(prepared is not null);
+            now=crossMonday?monday:transition.AddSeconds(-1);
+            failure=prepared!.Commit();
+        }
+        await f.Reconnect(Guid.NewGuid());
+        if(crossMonday)
+        {
+            Check.True(failure is null);
+            Check.Equal(new LocalCashPurchaseCount(legacy,3),f.Assets.CashPurchases[key]);
+        }
+        else
+        {
+            Check.Equal(new LocalCashPurchaseCount(legacy,2),f.Assets.CashPurchases[key]);
+            Check.True(failure?.Outcome is LocalCommerceOutcome {Result:LocalCommerceStatus.PersistenceFailure});
+            now=transition;
+            await Buy(f,executor,request);
+            await f.Reconnect(Guid.NewGuid());
+            Check.Equal(new LocalCashPurchaseCount(monday.ToUnixTimeSeconds(),1),f.Assets.CashPurchases[key]);
+        }
+        Check.Equal(1u,f.Assets.Items.Single(item=>item.Template.TemplateId==10).Count);
+    }
+
     private static async Task Quotas()
     {
         foreach(bool accountLimit in new[]{false,true})foreach(var (name,period) in new[]{("daily",LocalCashPurchasePeriod.Daily),("weekly",LocalCashPurchasePeriod.Weekly),("monthly",LocalCashPurchasePeriod.Monthly),("accumulate",LocalCashPurchasePeriod.Lifetime)})
@@ -227,26 +293,59 @@ internal static partial class NpcPurchaseTests
         using(var prepared=boundary.Prepared){Check.True(prepared is not null);now=now.AddDays(1);Check.True(prepared!.Commit() is not null);}
         Check.True(LocalItemRules.SameAssets(f.Assets,await f.AssetsStore.ReadAssetsAsync(f.Account,default)));
     }
-    private static async Task RaidRefund()
+    private static Task RaidRefund()=>RaidRefund(useMySql:true);
+    private static async Task RaidRefund(bool useMySql,bool weeklyOnly=false)
     {
         var catalog=CommerceTests.FixtureCatalog(change:(texts,indices)=>
         {
             texts["etc/additionalraidreward.etc"]="[shop list]\n[shop]\n[item shop]\n2\n[npc index]\n1\n[/shop]\n[/shop list]\n";
             texts["itemshop/local.shp"]="[type]\n`[etc shop]`\n[sell info]\n[tab]\n`shop`\n[item list]\n10 11\n[/item list]\n[/tab]\n[/sell info]\n";
             const string stack="[stackable type]\n`[waste]` 0\n[minimum level]\n1\n[usable job]\n`[all]`\n[/usable job]\n[stack limit]\n10\n";
-            texts["stackable/local.stk"]=stack+"[price]\n5\n[purchase limit]\n`character` `daily` 3 `account` `weekly` 4\n[/purchase limit]\n";
+            string scope=weeklyOnly?"":"`character` `daily` 3 ";
+            texts["stackable/local.stk"]=stack+"[price]\n5\n[purchase limit]\n"+scope+"`account` `weekly` 4\n[/purchase limit]\n";
             ((Dictionary<long,string>)indices["stackable"])[11]="stackable/refund.stk";
             texts["stackable/refund.stk"]=stack+"[refund purchase item]\n10\n[need material]\n10 1\n[/need material]\n";
         });
-        await using var f=await QuestCinematicTests.Fixture.CreateMySql();await f.Position(38,0,100,100);
+        await using var f=useMySql ? await QuestCinematicTests.Fixture.CreateMySql()
+            : await QuestCinematicTests.Fixture.Create("raid-refund-rollback");
+        await f.Position(38,0,100,100);
         var seeded=LocalAssetMutations.PlanChange(f.Account,f.Assets,[],[],new(Gold:50));
         using(var write=await f.AssetsStore.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,seeded,default))
         {write.Commit();f.Account=write.ProposedAccount;f.Assets=write.ProposedAssets;}
         var now=Now;var executor=Executor(f,catalog,()=>now);uint key=LocalNpcPurchaseRules.Counter(10);
         await Buy(f,executor,new(1,10,2,1,2));
-        Check.Equal(2u,f.Account.Selected!.Gameplay.NpcPurchases[10].Count);
+        if(!weeklyOnly)Check.Equal(2u,f.Account.Selected!.Gameplay.NpcPurchases[10].Count);
         Check.Equal(2u,f.Assets.CashPurchases[key].Count);
         var request=new LocalNpcBuyCommand(2,11,1,1,2);
+        var rollback=DateTimeOffset.FromUnixTimeSeconds((weeklyOnly
+            ?LocalCashPurchaseLimits.WeekStart(now):LocalCashPurchaseLimits.DayStart(now))-1);
+        // Re-planning at the earlier instant already rejects the future source quota.
+        Check.Throws<InvalidDataException>(()=>LocalNpcPurchaseRules.Plan(f.Account,f.Assets,new(request,rollback,0),catalog));
+        var priorGold=f.Assets.Gold;
+        var priorQuota=f.Assets.CashPurchases[key];
+        CommandEffect? rolledBack;
+        using(var prepared=(await executor.ExecuteAsync(request,f.Context(),default)).Prepared)
+        {
+            var proposed=(LocalCommerceOutcome)prepared!.Success.Outcome!;
+            Check.Equal(1u,proposed.Assets!.CashPurchases[key].Count);
+            if(!weeklyOnly)Check.Equal(1u,proposed.Account.Selected!.Gameplay.NpcPurchases[10].Count);
+            now=rollback;
+            rolledBack=prepared.Commit();
+        }
+        await f.Reconnect(Guid.NewGuid());
+        Check.Equal(priorQuota,f.Assets.CashPurchases[key]);
+        if(!weeklyOnly)Check.Equal(2u,f.Account.Selected!.Gameplay.NpcPurchases[10].Count);
+        Check.Equal(priorGold,f.Assets.Gold);
+        Check.Equal(2u,f.Assets.Items.Single(r=>r.Template.TemplateId==10).Count);
+        Check.True(!f.Assets.Items.Any(r=>r.Template.TemplateId==11));
+        Check.True(rolledBack?.Outcome is LocalCommerceOutcome {Result:LocalCommerceStatus.PersistenceFailure});
+        now=Now;
+        if(weeklyOnly)
+        {
+            await Buy(f,executor,request);
+            Check.Equal(1u,f.Assets.CashPurchases[key].Count);
+            return;
+        }
         using(var prepared=(await executor.ExecuteAsync(request,f.Context(),default)).Prepared)
         {
             Check.True(prepared is not null);now=now.AddDays(1);

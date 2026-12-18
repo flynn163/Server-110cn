@@ -41,6 +41,7 @@ internal sealed partial class TownRouteCatalog
         catch(Exception ex) when(ex is FileNotFoundException or InvalidDataException)
         {gaps.Add(Outdoor,"npc index",ex.Message+"; NPC transfers stay closed");return ([],null,[]);}
         var roles=new Dictionary<uint,uint[]>();
+        var roomTransferRoles=new HashSet<uint>();
         var nativeExitRoles=new HashSet<uint>();
         var scripts=new Dictionary<uint,string>();
         bool isClient110=resources.BudgetPolicy.IsClient110;
@@ -100,6 +101,8 @@ internal sealed partial class TownRouteCatalog
                 if(isClient110&&id==619&&!FiendwarReturnRole(text))
                     throw new InvalidDataException("Fiendwar episode return NPC differs from the supported pair");
                 roles.Add(id,targets.Values.ToArray());
+                if(targets.Count==1&&(targets.ContainsKey("`[enter town]`")||targets.ContainsKey("`[exit town]`")))
+                    roomTransferRoles.Add(id);
                 if(targets.Count==1 && targets.TryGetValue("`[exit town]`",out uint exitTarget) && exitTarget==0)
                     nativeExitRoles.Add(id);
             }
@@ -143,7 +146,8 @@ internal sealed partial class TownRouteCatalog
                 // 110CN 活动城镇（如新春福气饺子馆 Town 127/0）在目标城镇放有静态 [enter town] NPC（如 500000036），
                 // 其配对 NPC（如 500000035）动态投放在赛丽亚房 (38,1)，静态 new_seria_room.map 并不包含该活动 NPC。
                 // 为该配对双向补建赛丽亚房 <-> 活动城镇的 NPC 路由，落点坐标仍由运行时 Position() 严格校验。
-                if(isClient110&&roles[row.Npc].Length==1&&row.Npc is not (400001092 or 400001093)
+                // 普通 [move town] 缺失或冲突的导航不能证明赛丽亚房有配对入口。
+                if(isClient110&&roomTransferRoles.Contains(row.Npc)&&row.Npc is not (400001092 or 400001093)
                     &&areas.ContainsKey(Home)&&areas.ContainsKey(row.Area)&&row.Area!=Home
                     &&maps.Values.Any(m=>m.Npcs.Any(n=>n.Id==row.Npc)))
                 {
@@ -305,10 +309,10 @@ internal sealed partial class TownRouteCatalog
             if(!(PhaseExempt(key)||snapshot.Phases[key.Town]
                 .All(rule=>rule.Kind is "completed quest" or "by event" or "depend townarea event")))
                 return false;
-            var effective=EffectiveMaps(snapshot,snapshot.Areas[key],character);
-            return relaxedQuestGates
-                ? effective.Any(path=>snapshot.Maps.TryGetValue(path,out var map)&&map.Npcs.Any(row=>row.Id==id))
-                : effective.All(path=>snapshot.Maps.TryGetValue(path,out var map)&&map.Npcs.Count(row=>row.Id==id)==1);
+            // Relaxing quest requirements cannot select an event phase or resolve duplicate placements.
+            // EffectiveMaps already narrows a completed quest phase to its selected map.
+            return EffectiveMaps(snapshot,snapshot.Areas[key],character).All(path=>
+                snapshot.Maps.TryGetValue(path,out var map)&&map.Npcs.Count(row=>row.Id==id)==1);
         }
         var arriving=character with {Town=target.Town,Area=target.Area,X=target.X,Y=target.Y,Direction=target.Direction};
         var targetArea=new AreaKey(target.Town,target.Area);

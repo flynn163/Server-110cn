@@ -19,7 +19,8 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
         if(run is not {SharedPartyGeneration:var generation}||generation==Guid.Empty
             ||command is LocalOperationHopeSelectCommand && run.Gate==LocalOperationHopeAdmission.Gate && run.Phase==LocalDungeonPhase.Selecting
             ||PersonalAction(command,context,account,run)
-            ||command is LocalAradConquestTick or LocalPetClockCommand or LocalDungeonLuckTickCommand or LocalBattlePassMissionRefreshCommand {CountLogin:false}
+            ||command is LocalAradConquestTick or LocalAradRuntimeCommand {Request.Opcode:1793 or 1794} or LocalAradGabrielTriggerCommand
+                or LocalPetClockCommand or LocalDungeonLuckTickCommand or LocalBattlePassMissionRefreshCommand {CountLogin:false}
             ||command is ObserveFrameCommand or LocalHeartbeatCommand or LocalTownSyncCommand or LocalPositionCommand
                 or LocalMotionCommand or LocalAccountInfoCommand or LocalCharacterInfoCommand or LocalAssetsReadCommand or LocalFateExchangeQueryCommand
                 or LocalDungeonSpecialRewardCountCommand or LocalPartyAuthorityCommand or LocalPartyPeerRegisterCommand

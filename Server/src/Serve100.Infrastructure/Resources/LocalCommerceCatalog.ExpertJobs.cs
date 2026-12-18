@@ -14,9 +14,11 @@ public sealed partial class LocalCommerceCatalog
     private void PrepareExpertShop(uint npc,uint shop,string text,HashSet<uint> supported,
         Dictionary<uint,LocalItemTemplate> templates)
     {
-        if(npc!=144||shop!=64)throw new InvalidDataException("Expert shop has no matching NPC role");
+        // Seon's 110CN shop has its own wire identity and its own PVF product list.
+        if((npc,shop)!=(144u,64u)&&!(_resources.BudgetPolicy.IsClient110&&(npc,shop)==(100001878u,100000802u)))
+            throw new InvalidDataException("Expert shop has no matching NPC role");
         var stock=new Dictionary<byte,HashSet<uint>>();
-        foreach(var row in ExpertShopProducts(text))
+        foreach(var row in ExpertShopProducts(text,npc))
         {
             string source=_resources.Text(_resources.Resolve("stackable",row.Key));
             string skillText=CommerceResourceTexts.Section(source,"need skill");
@@ -48,16 +50,19 @@ public sealed partial class LocalCommerceCatalog
         }
     }
 
-    // Matched Abelro64 pages are ordered alchemist, enchanter, doll controller.
+    // Both matched shops order the pages alchemist, enchanter, doll controller.
     // This is a separate closed grammar; ordinary shop categories stay unchanged.
     public static ImmutableDictionary<uint,(byte Job,byte Level)> ExpertShopProducts(string text)
+        =>ExpertShopProducts(text,144);
+
+    private static ImmutableDictionary<uint,(byte Job,byte Level)> ExpertShopProducts(string text,uint expectedNpc)
     {
         var script=new GiftResourceScript(text);
         string[] allowed=["NPC","type","sell info","/sell info","use category","tab","/tab","use toggle","/use toggle",
             "expert job level","category entry","/category entry","id","item list","/item list","message"];
         if(script.Fields.Any(field=>!allowed.Contains(field.Name,StringComparer.OrdinalIgnoreCase))
             ||CommerceResourceTexts.Section(text,"type").Trim()!="`[expert shop]`"
-            ||!GiftResourceScript.Integers(CommerceResourceTexts.Section(text,"NPC").Trim()).SequenceEqual(new uint[]{144}))
+            ||!GiftResourceScript.Integers(CommerceResourceTexts.Section(text,"NPC").Trim()).SequenceEqual(new[]{expectedNpc}))
             throw new InvalidDataException("Unsupported expert shop identity or conditions");
         string normalized=text.Replace("\r","");
         foreach(string tag in new[]{"sell info","tab","use toggle"})

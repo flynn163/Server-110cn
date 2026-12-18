@@ -556,11 +556,16 @@ public static class LocalDungeonSettlementRules
         {throw new InvalidDataException("Settlement result receipt is malformed",error);}
     }
     public static LocalRewardReceipt FreeCardReceipt(LocalDungeonState run,LocalDungeonCardRewardPlan reward,
-        LocalDungeonSpecialRewardPlan? special=null,LocalDungeonCompletionRewardPlan? completion=null,LocalDungeonCardLuckClaim? luck=null)
+        LocalDungeonSpecialRewardPlan? special=null,LocalDungeonCompletionRewardPlan? completion=null,LocalDungeonCardLuckClaim? luck=null,long? overflowMailId=null)
     {
         var input=FreeCardInput(run,reward,special,completion);
-        return new(FreeCardKey(run),JsonSerializer.Serialize(input),JsonSerializer.Serialize(new LocalDungeonFreeCardReceiptResult(reward.Gold){Luck=luck}));
+        return new(FreeCardKey(run),JsonSerializer.Serialize(input),JsonSerializer.Serialize(new LocalDungeonFreeCardReceiptResult(reward.Gold)
+            {Luck=luck,OverflowMailId=overflowMailId}));
     }
+    internal static string FreeCardOverflowMailKey(LocalDungeonState run)=>FreeCardKey(run)+":overflow";
+    public static long? FreeCardOverflowMailId(LocalAssetsSnapshot assets,LocalDungeonState run)
+        =>assets.Receipts.TryGetValue(FreeCardKey(run),out var receipt)
+            ? JsonSerializer.Deserialize<LocalDungeonFreeCardReceiptResult>(receipt.Result)?.OverflowMailId : null;
     internal static LocalDungeonFreeCardReceiptInput FreeCardInput(LocalDungeonState run,LocalDungeonCardRewardPlan reward,
         LocalDungeonSpecialRewardPlan? special,LocalDungeonCompletionRewardPlan? completion)
     {
@@ -584,9 +589,15 @@ public static class LocalDungeonSettlementRules
         var expectedInput=FreeCardInput(run,reward,result.SpecialReward,result.CompletionReward);
         if(previous.Key!=FreeCardKey(run) || previous.Revision<=0 || previous.Revision>assets.Revision
             || !MatchesCardJson(expectedInput,previous.Input)
-            || previous.Result!=JsonSerializer.Serialize(new LocalDungeonFreeCardReceiptResult(reward.Gold){Luck=claim.Luck}))
+            || previous.Result!=JsonSerializer.Serialize(new LocalDungeonFreeCardReceiptResult(reward.Gold){Luck=claim.Luck,OverflowMailId=claim.OverflowMailId}))
             throw new InvalidDataException("Free-card claim conflicts with its original committed reward");
-        ValidateFreeGrants(reward,result.SpecialReward,result.CompletionReward,previous.Grants);
+        if(claim.OverflowMailId is {} mailId)
+        {
+            if(mailId!=LocalMailboxRules.StableId($"mail:{run.CharacterId}:{FreeCardOverflowMailKey(run)}")
+                || !previous.Grants.IsDefaultOrEmpty)
+                throw new InvalidDataException("Free-card mailed claim conflicts with its stable destination");
+        }
+        else ValidateFreeGrants(reward,result.SpecialReward,result.CompletionReward,previous.Grants);
         LocalDungeonCardArtifactRules.ValidateReceipt(reward,previous.SpecialGrants);
         if(result.SpecialReward is {Ordinal:>0} special
             &&(!assets.Receipts.TryGetValue(LocalDungeonSpecialRewardRules.Key(special.Day,special.Ordinal,LocalDungeonSpecialRewardRules.Dungeon(special)),out var counter)

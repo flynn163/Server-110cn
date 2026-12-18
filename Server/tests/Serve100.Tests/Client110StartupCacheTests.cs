@@ -43,6 +43,18 @@ internal static class Client110StartupCacheTests
         Check.Throws<InvalidDataException>(() => LocalExpertJobCatalog.ParseDisassemblyEquipment(1004,
             "[rarity]\n2\n[attach type]\n`[trade delete]`\n"));
 
+        // 110CN weapons (e.g. 117000079.equ) can carry [item category] both inside [weapon overspec per item] and at top level.
+        const string duplicateCategoryEquipment =
+            "[rarity]\n3\n[grade]\n84\n[minimum level]\n80\n" +
+            "[weapon overspec per item]\n[item category]\n`legacy`\n[/item category]\n[/weapon overspec per item]\n" +
+            "[item category]\n`legacy`\n[/item category]\n";
+        var dupParsed = LocalExpertJobCatalog.ParseDisassemblyEquipment(117000079, duplicateCategoryEquipment);
+        Check.Equal(117000079u, dupParsed.TemplateId);
+        Check.Equal((byte)3, dupParsed.Rarity);
+        Check.Equal((byte)84, dupParsed.Grade);
+        Check.Equal((byte)80, dupParsed.MinimumLevel);
+        Check.False(dupParsed.BossDrop);
+
         // Verify PrepareDisassembly batch caching across reopen without rereading equipment chunks.
         string root = Path.Combine(Program.Work, "startup-cache-expert-disassembly");
         const string exjBase =

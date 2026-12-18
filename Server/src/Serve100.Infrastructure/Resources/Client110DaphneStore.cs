@@ -17,7 +17,9 @@ public sealed class Client110DaphneStore
         new(true, LocalCashPurchasePeriod.Weekly, 1) { WeeklyReset = DayOfWeek.Thursday };
     public static long Week(DateTimeOffset now) => LocalCashPurchaseLimits.WeekStart(now, DayOfWeek.Thursday);
     // Keep weekly account counters separate from other shops selling these emblems.
-    public static uint Quota(uint item) => checked(1_100_000_000u + item);
+    private const uint QuotaBase = 1_100_000_000;
+    public static uint Quota(uint item) => checked(QuotaBase + item);
+    internal bool IsQuota(uint product) => product > QuotaBase && _templates.ContainsKey(product - QuotaBase);
 
     internal sealed record Product(uint Item, uint BasePrice, int Weight, bool AccountBox);
     internal sealed record Pool(int Draw, ImmutableArray<Product> Items);
@@ -146,6 +148,7 @@ public sealed partial class LocalCommerceCatalog
 {
     public bool DaphneEnabled { get; init; }
     public Client110DaphneStore? Daphne { get; private set; }
+    public bool IsDaphneQuota(uint product) => Daphne?.IsQuota(product) == true;
 
     internal void PrepareDaphne()
     {

@@ -2261,6 +2261,52 @@
         "0x3f8caa6",
         "0x3f8cb0c"
       ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 1395,
+      "name_cn": "冒险团与冒险图鉴资料查询",
+      "name_en": "ENUM_CMDPACKET_REQUEST_ADVENTURE_INFO",
+      "domain": "quest_adventure",
+      "logical_len": "6B (mode=0 可裁剪至 2B; bs=16B)",
+      "server_status": "implemented",
+      "server_handler": "LocalAdventureModule.cs; LocalCharacterInfoModule.cs",
+      "wire_layout": "U16(actor) + U32(mode: 0=冒险团 UI 0x1d7/0x1d8, 2=冒险图鉴 UI 0x1b8)",
+      "notes": "Esc 菜单 ADVENTURE_COLLECTION(enum 76 @ 0x42bc949) 发 self+mode=2，冒险团入口(0x523eb60)发 self+mode=0；查看他人图鉴发 other+mode=2。",
+      "verified_source": "DNF.exe SHA256=E33229FD... RVA 0x2a8a570/0x42bc949/0x2a80d20 + Script.pvf ClientOnly/MainHudMenu_Ver2.co + LocalAdventureModule.cs",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x2a8a570",
+        "0x42bc96e",
+        "0x42622e0",
+        "0x4516d2d",
+        "0x523ec2c",
+        "0x555c205",
+        "0x555c504",
+        "0x55e566e",
+        "0x55e5a14"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 1395,
+      "name_cn": "冒险团与冒险图鉴查询应答(含查看他人)",
+      "name_en": "ENUM_CMDPACKET_ADVENTURE_INFO",
+      "domain": "quest_adventure",
+      "logical_len": "mode=0/1: U8(1)+N1331; mode=2: U8(1)+I32(2)+U16(actor)+Block(0x157C)+成就载荷(14B+)",
+      "server_status": "implemented",
+      "server_handler": "LocalAdventureModule.cs; LocalCharacterInfoModule.cs",
+      "wire_layout": "外层 U8(1) + I32(mode) + U16(actorId)。mode=0/1 走 0x2a88fd0 打开 UI 0x1d7(自己) 或 0x1d8(他人)；mode=2 走 0x5921420+0x2a89ea0 读 Block(0x157C) 后再走 0x1245160(isOther=actor!=self) 读完整成就载荷(同 N2176/N2177: I32+3*I32*N + I32+3*I32*M + U32(0) + U16(0)) 并打开冒险图鉴窗口 UI 0x1b8。",
+      "notes": "mode=2 无论自己还是查看他人，0x2a80dc7 均无条件调用 0x1245160 读取成就载荷，必须附带至少 14B 空成就载荷；查看他人冒险团维持 N1331(mode=2)+N2177+ACK1395(mode=1)。",
+      "verified_source": "DNF.exe 0x2a80d20..0x2a80e99 / 0x1245160..0x1245bbd; LocalAdventurePackets.cs; Client110AdventureFullTests.cs",
+      "client_rvas": [
+        "0x2a80d20",
+        "0x2a88fd0",
+        "0x2a89ea0",
+        "0x1245160"
+      ]
     }
   ],
   "functions": [
@@ -3123,7 +3169,9 @@
       "summary_cn": "人工名。写入是否可保存预约的标记；实际槽位与待入场标记由调用者返回后另行设置。",
       "key_offsets": "88 91 98 1A 00 00 C3 写 [rcx+0x1a98]=dl。0x565c6a9 调用时 dl=0，0x565c9ec 调用时 dl=1。",
       "verified_source": "110CN DNF.exe E33229FD…DE22B 原始指令与 ResultUI_OnChoice 调用点。",
-      "related_opcodes": ["C72"]
+      "related_opcodes": [
+        "C72"
+      ]
     },
     {
       "rva": "0x1ba99b0",
@@ -3132,7 +3180,10 @@
       "summary_cn": "地下城准备场景初始化检查预约。标记有效时读槽位，发送 18 字节 C1782(op2)，然后清除标记和槽位。",
       "key_offsets": "0x58e88bf 调用；0x1ba9a27 检查 +0x1a90；0x1ba9a39 读 +0x1a94；0x1ba9a85/0x1ba9a8c 清零标记、置槽位为 -1。",
       "verified_source": "110CN DNF.exe E33229FD…DE22B，发送函数日志名与定向读取的调用点、包体长度及操作号。",
-      "related_opcodes": ["N27", "C1782"]
+      "related_opcodes": [
+        "N27",
+        "C1782"
+      ]
     },
     {
       "rva": "0x4628850",
@@ -3325,6 +3376,55 @@
       "related_opcodes": [
         "C208",
         "ACK208"
+      ]
+    },
+    {
+      "rva": "0x42bb670",
+      "name": "MainHudMenuManager_ExecuteMenuAction",
+      "class_or_module": "MainHudMenuManager",
+      "domain": "quest_adventure",
+      "summary_cn": "Esc 选择菜单 77 项动作分发器 (0..0x4c)，结合 ClientOnly/MainHudMenu_Ver2.co 与映射表 0xca000d0 执行各入口打开逻辑。case 76 (0x42bc949) 对应 ADVENTURE_COLLECTION（冒险图鉴），调用 C1395 发送器 0x2a8a570(self, mode=2)；case 67..70/72 (0x42bc9e8) 与 case 5 (0x42bb9f3) 走 0x523eb60 打开冒险团 UI 0x1d7。",
+      "key_offsets": "case 76=0x42bc949; jumpTable=0x42bcac0; menuNames=0xca000d0 (init 0xc1bb0..0xc2170)",
+      "verified_source": "DNF.exe SHA256=E33229FD... RVA 0x42bb670 / 0xc1bb0 / 0x61e7700; Script.pvf ClientOnly/MainHudMenu_Ver2.co",
+      "related_opcodes": [
+        "C1395",
+        "ACK1395"
+      ]
+    },
+    {
+      "rva": "0x4793c00",
+      "name": "IRDMonster::RecordDamage",
+      "class_or_module": "IRDMonster",
+      "domain": "dungeon_combat",
+      "summary_cn": "怪物受击伤害与命中统计写入函数：入口先调 attacker->vtable[0x508] 与 [0x500] 替换攻击者（944个IRDPassiveObject子类会回溯父对象，但462+18个IRDMonster/IRDAICharacter召唤物与APC类返回自身），随后写入 [this+0x46d0] 命中次数 map 与 [this+0x4680](链表头+0x4690) 累计伤害 map；末尾调 attacker->vtable[0x7c0] 与 GetMyCharacter() 比对。导致召唤师召唤兽、混沌魔灵恶魔等以自身指针作为伤害表 key。",
+      "key_offsets": "monster+0x4680(damageMap), monster+0x4690(damageListHead), monster+0x46d0(hitCountMap), vtable+0x500/+0x508/+0x7c0",
+      "verified_source": "DNF.exe 47.0.16.0 SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B 静态反汇编",
+      "related_opcodes": [
+        "C39"
+      ]
+    },
+    {
+      "rva": "0x47f29f0",
+      "name": "IRDActiveObject::GetParent",
+      "class_or_module": "IRDActiveObject",
+      "domain": "dungeon_combat",
+      "summary_cn": "战斗活动对象（462个召唤物/APC类及18个怪物类）vtable+0x120 槽位：读取弱引用 [this+0x4350](controlBlock) 与 [this+0x4358](rawPtr)，校验 controlBlock+8 引用计数非零后返回 rawPtr-0x30 作为父对象/召唤者指针。",
+      "key_offsets": "actor+0x4350(parentWeakControl), actor+0x4358(parentWeakRaw, -0x30得IRDObject*)",
+      "verified_source": "DNF.exe 47.0.16.0 SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B 静态反汇编",
+      "related_opcodes": [
+        "C39"
+      ]
+    },
+    {
+      "rva": "0x49219e0",
+      "name": "IRDActiveObject::GetTopParent",
+      "class_or_module": "IRDActiveObject",
+      "domain": "dungeon_combat",
+      "summary_cn": "462个召唤物/AI角色类 vtable+0x7c0 槽位：沿 vtable+0x120(0x47f29f0) 递归向上追溯顶层主人 CPlayer*。sendDieMonsterPacket(0x47fa025) 用其解析 C39 reportedOwnerKey，但 0x47fa5d4 遍历伤害行时直接按 stage 中各对象自身 (type, id) 写入，不归并至主人。",
+      "key_offsets": "vtable+0x120 -> 0x47f29f0 -> actor+0x4350/+0x4358(-0x30)",
+      "verified_source": "DNF.exe 47.0.16.0 SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B 静态反汇编",
+      "related_opcodes": [
+        "C39"
       ]
     }
   ],
@@ -5190,6 +5290,31 @@
         "0x3f6351b",
         "0x4572498",
         "0x457a61e"
+      ]
+    },
+    {
+      "flow_id": "client110_esc_adventure_collection_1395_mode2",
+      "domain": "quest_adventure",
+      "title": "110CN Esc 冒险图鉴 (UI 0x1b8) 与冒险团 (UI 0x1d7) C1395 mode 分流契约",
+      "sequence_summary": "1) Script.pvf ClientOnly/MainHudMenu_Ver2.co 中 ADVENTURE_COLLECTION 在 DNF.exe 0xc1bb0 映射为菜单枚举 76，Esc 点击走 0x42bc949 发送 C1395(self, mode=2)；冒险团点击走 0x523eb60 发送 C1395(self, mode=0)。2) 服务端 LocalAdventurePackets.ReadProfileRequest 保留 U32 mode，LocalAdventureModule 与 LocalCharacterInfoModule 按 mode 分流：mode==2 时在 ACK1395 直接返回 I32(2)+U16(actor)+Block(0x157C)+成就载荷(同 N2176/N2177，无成就时兜底 14B 空列表) 触发客户端 0x2a80d97 打开冒险图鉴 UI 0x1b8；mode!=2 保持 N1331(mode=2)+ACK1395(mode=1) 打开冒险团 UI 0x1d7/0x1d8。",
+      "pitfalls": "1) 严禁丢弃 C1395 的 U32 mode 并硬编码回 mode=1，否则 Esc 冒险图鉴会错开冒险团 UI 0x1d7；2) ACK1395(mode=2) 必须在 Block(0x157C) 后附带完整成就载荷(0x1245160)，否则客户端包读取越界；3) 拒绝或不可用时若请求为 mode=2 应发 Rejected(3) 而非 ProfileEmpty110(mode=0)。",
+      "verified_source": "DNF.exe SHA256=E33229FD... + Script.pvf ClientOnly/MainHudMenu_Ver2.co + Client110AdventureFullTests.AdventureProfileMode2CollectionRouting",
+      "related_opcodes": [
+        "C1395",
+        "ACK1395",
+        "N1331",
+        "N2176",
+        "N2177"
+      ],
+      "related_rvas": [
+        "0x42bb670",
+        "0x42bc949",
+        "0x2a8a570",
+        "0x2a80d20",
+        "0x1245160",
+        "0x523eb60",
+        "0xc1bb0",
+        "0x61e7700"
       ]
     }
   ]

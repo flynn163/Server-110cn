@@ -27,6 +27,10 @@ internal static partial class Client110PartyDungeonFixesTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B16 party queued C37 cannot count toward the next room", () => QueuedRoomRequest(37, false));
+        yield return ("110CN B16 party queued C37 cannot release the next room for a waiting leader", () => QueuedRoomRequest(37, true));
+        yield return ("110CN B16 party queued C191 cannot change the next room scene", () => QueuedRoomRequest(191, false));
+        yield return ("110CN B16 party same-room C37 stays valid when another player finishes loading", SameRoomCompletion);
         yield return ("110CN PartyGuard whitelists C1709/read-only commands, allows ch88 special-channel consumables, and returns typed refusals without N488 throws",
             GuardWhitelistsBenignCommandsAndAllowsClient110SpecialChannelConsumables);
         yield return ("110CN Shared dungeon C43 pickup maps 16-bit SceneSlot to 32-bit ObjectKey and silently rejects stale slots with error 21",
@@ -35,6 +39,8 @@ internal static partial class Client110PartyDungeonFixesTests
             ThreePlayerInDungeonLeaveAndKickPreserveStableSlotsWithN10N9Kind2N26);
         yield return ("110CN Shared guild event fills read-only baseline for unchanged peers and C45 forwards 18B RoomExtension with requester-only ACK45",
             SharedGuildEventReadOnlyBaselineCommitAndC45ExtensionRequesterOnlyAck);
+        yield return ("110CN Shared party settlement derives distinct deterministic card-draw seeds per member without altering solo runs",
+            SharedPartyCardDrawSeedDerivesDistinctSeedsPerMemberWithoutChangingSolo);
         foreach (var extra in Batch20261210Cases())
             yield return extra;
     }
@@ -261,9 +267,9 @@ internal static partial class Client110PartyDungeonFixesTests
         // N10 = 2B [leftSlot, reason]
         Check.Bytes([expectedLeftSlot, expectedWalkoutReason], frames[n10Idx].Body);
 
-        // N9(kind=2) 精确长度 = 29 + 14 * n；+12 为 memberCount，成员从 +13 起每条 14B，尾部 16B 中 +1 为 leaderSlot
+        // N9(kind=2) 精确长度 = 29 + 14 * n + 4 * n（成员疲劳数组）；+12 为 memberCount，成员从 +13 起每条 14B，尾部 16B+4*n 中 +2 为 leaderSlot
         byte[] n9 = frames[n9Idx].Body;
-        Check.Equal(29 + 14 * expectedRemainingSlots.Length, n9.Length);
+        Check.Equal(29 + 18 * expectedRemainingSlots.Length, n9.Length);
         Check.Equal((byte)2, n9[9]);
         Check.Equal((byte)expectedRemainingSlots.Length, n9[12]);
         for (int i = 0; i < expectedRemainingSlots.Length; i++)
@@ -318,6 +324,115 @@ internal static partial class Client110PartyDungeonFixesTests
         }
         Check.Equal(1, f.Sent[0].Count(p => p.Class == 1 && p.Opcode == 45));
         Check.Equal(0, f.Sent[1].Count(p => p.Class == 1 && p.Opcode == 45));
+    }
+
+    private static async Task QueuedRoomRequest(ushort opcode, bool leaderLoaded)
+    {
+        await using var f = await MultiPartyDungeonFixture.CreateAsync(2, false);
+        await f.EnterAndLoadFirstRoomAsync();
+        var before = f.Coordinator.For(f.Leader)!;
+        ushort actor = LocalDungeonNavigation.ActorBase(before.Run);
+        var killed = await f.Coordinator.ExecuteAsync(f.Leader, LocalGuildPartyDungeonTests.Death(actor, f.Leader.Character));
+        Check.True(killed.Accepted, killed.Reason ?? "The first room must be clear");
+        var gate = LocalSessionProjectionGate.ForParty(before.Roster.Generation);
+        await gate.WaitAsync();
+        Task<RouteResult> delayed;
+        try
+        {
+            // The leader owns the projection gate while the follower's previous-room packet arrives.
+            delayed = f.SendAsync(1, opcode, opcode == 37 ? new byte[8] : new byte[] { 1, 3 }, 601).AsTask();
+            Check.True(!delayed.IsCompleted);
+            var moved = await f.Coordinator.ExecuteAsync(f.Leader, new LocalDungeonMoveCommand(1, 0));
+            Check.True(moved.Accepted, moved.Reason ?? "The party must enter the second room");
+            if (leaderLoaded)
+                Check.True((await f.Coordinator.ExecuteAsync(f.Leader, new LocalDungeonLoadedCommand())).Accepted);
+        }
+        finally { gate.Release(); }
+        await delayed.WaitAsync(TimeSpan.FromSeconds(5));
+        var next = f.Coordinator.For(f.Leader)!;
+        Check.Equal(before.Run.RunId, next.Run.RunId);
+        Check.Equal(before.RoomGeneration + 1, next.RoomGeneration);
+        Check.Equal(LocalDungeonPhase.Loading, next.Run.Phase);
+        Check.Equal(leaderLoaded ? 1 : 0, next.Loaded.Count);
+        Check.True(!next.Loaded.Contains(f.Players[1].Session.Id));
+        Check.True(f.Sent.All(frames => frames.All(packet => packet.Opcode is not (170 or 37))));
+        if (opcode == 191)
+        {
+            await f.SendAsync(1, 191, [1, 3], 602);
+            Check.True(f.Sent.All(frames => frames.Count(packet => packet.Opcode == 170) == 1));
+        }
+        if (!leaderLoaded)
+            await f.SendAsync(0, 37, new byte[8], 603);
+        Check.Equal(LocalDungeonPhase.Loading, f.Coordinator.For(f.Leader)!.Run.Phase);
+        await f.SendAsync(1, 37, new byte[8], 604);
+        Check.Equal(LocalDungeonPhase.Ready, f.Coordinator.For(f.Leader)!.Run.Phase);
+    }
+
+    private static async Task SameRoomCompletion()
+    {
+        await using var f = await MultiPartyDungeonFixture.CreateAsync(2, false);
+        Check.Equal("LocalPartyDungeonSelectorOpened", (await f.SendAsync(0, 15, new byte[4], 701)).Outcome);
+        var entered = await f.Coordinator.ExecuteAsync(f.Leader, new LocalDungeonEnterCommand(42, true, 0));
+        Check.True(entered.Accepted, entered.Reason ?? "The party must enter its first room");
+        var gate = LocalSessionProjectionGate.ForParty(f.Coordinator.For(f.Leader)!.Roster.Generation);
+        await gate.WaitAsync();
+        Task<RouteResult> delayed;
+        try
+        {
+            delayed = f.SendAsync(1, 37, new byte[8], 702).AsTask();
+            Check.True(!delayed.IsCompleted);
+            Check.True((await f.Coordinator.ExecuteAsync(f.Leader, new LocalDungeonLoadedCommand())).Accepted);
+        }
+        finally { gate.Release(); }
+        await delayed.WaitAsync(TimeSpan.FromSeconds(5));
+        var current = f.Coordinator.For(f.Leader)!;
+        Check.Equal(LocalDungeonPhase.Ready, current.Run.Phase);
+        Check.Equal(2, current.Loaded.Count);
+        Check.Equal(1, f.Sent[1].Count(p => p.Class == 1 && p.Opcode == 37 && p.Sequence == 702));
+    }
+
+    private static Task SharedPartyCardDrawSeedDerivesDistinctSeedsPerMemberWithoutChangingSolo()
+    {
+        var room = new LocalDungeonRoom(0, 0, 15u, []);
+        var def = new LocalDungeonDefinition(15u, 22, 0, 0, 0, room) { Rooms = [room] };
+        var runId = Guid.Parse("11111111-2222-3333-4444-555555555555");
+        var soloRun = new LocalDungeonState(Guid.NewGuid(), 1, 10, LocalDungeonPhase.Ready, 100, [def.Id], def, 77777u)
+        {
+            RunId = runId,
+            Room = room
+        };
+
+        // 单人副本保持原 Seed 不变，确保既有单人确定性零回归
+        Check.Equal(77777u, LocalDungeonSettlementExecutor.CardDrawRun(soloRun, 10).Seed);
+        Check.Equal(77777u, LocalDungeonSettlementExecutor.CardDrawRun(soloRun, 20).Seed);
+
+        // 组队共享副本：同局同基础 Seed 下，不同队员派生互不相同且稳定可重放的抽卡种子
+        var sharedRun = soloRun with
+        {
+            SharedPartyGeneration = Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"),
+            PartyMemberCount = 2
+        };
+        uint seedChar1 = LocalDungeonSettlementExecutor.CardDrawRun(sharedRun, 10).Seed;
+        uint seedChar2 = LocalDungeonSettlementExecutor.CardDrawRun(sharedRun, 20).Seed;
+        uint seedChar3 = LocalDungeonSettlementExecutor.CardDrawRun(sharedRun, 30).Seed;
+        Check.True(seedChar1 != 0 && seedChar2 != 0 && seedChar3 != 0, "Derived party card seeds must be non-zero");
+        Check.True(seedChar1 != seedChar2 && seedChar1 != seedChar3 && seedChar2 != seedChar3,
+            "Party members in the same run must receive distinct card-draw seeds");
+        Check.Equal(seedChar1, LocalDungeonSettlementExecutor.CardDrawRun(sharedRun, 10).Seed);
+
+        // 不同局（RunId 不同）对同一角色派生不同种子
+        var nextRun = sharedRun with { RunId = Guid.Parse("66666666-7777-8888-9999-aaaaaaaaaaaa") };
+        Check.True(seedChar1 != LocalDungeonSettlementExecutor.CardDrawRun(nextRun, 10).Seed,
+            "Different party runs must derive distinct member card-draw seeds");
+
+        // 仅携带 PartyCombatMembers 时同样识别为多人共享局
+        var combatPartyRun = soloRun with
+        {
+            PartyCombatMembers = [10, 20]
+        };
+        Check.Equal(seedChar1, LocalDungeonSettlementExecutor.CardDrawRun(combatPartyRun, 10).Seed);
+        Check.Equal(seedChar2, LocalDungeonSettlementExecutor.CardDrawRun(combatPartyRun, 20).Seed);
+        return Task.CompletedTask;
     }
 
     // -------------------------------------------------------------------------

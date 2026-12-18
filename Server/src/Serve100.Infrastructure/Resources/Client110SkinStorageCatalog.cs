@@ -157,8 +157,18 @@ public sealed class Client110SkinStorageCatalog : IClient110SkinStorageCatalog
     {
         if (_items is null || equipmentTemplateId == 0)
             return true;
+        // Conversion can consume the last physical copy, leaving the skin outside startup item preparation.
+        // Check the PVF allowlist before Get, which can otherwise lazy-load unrelated stackables.
+        if (!_items.PreparedTemplateIds.Contains(equipmentTemplateId))
+        {
+            EnsurePrepared();
+            if (!_weaponSkinCandidates.Contains(equipmentTemplateId)
+                || _resources?.TryResolve("equipment", equipmentTemplateId) is null)
+                return false;
+            _items.Prepare([equipmentTemplateId]);
+        }
         var template = _items.Get(equipmentTemplateId);
-        return template is { Kind: LocalItemKind.Weapon } && LocalItemRules.PermitsJob(template.UsableJobs, characterJob);
+        return template is { Kind: LocalItemKind.Weapon } && LocalItemRules.PermitsJob(template, characterJob);
     }
 
     public bool IsKnownEmotion(ushort emotionId, out bool requiresUnlock)

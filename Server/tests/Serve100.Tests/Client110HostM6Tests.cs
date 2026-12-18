@@ -37,6 +37,12 @@ public static class Client110HostM6Tests
             CashBuyC64WithFestivalBonusAndWalletNotices);
         yield return ("110CN Host M6 shop purchase count C707 emits 6-table ACK707 (25B empty and multi-table real counts from CashPurchases/NpcPurchases)",
             ShopPurchaseCountC707SixTablesRealAndEmpty);
+        yield return ("110CN C707 snapshot fallback omits reserved valor trace counters and retains ordinary purchases",
+            ShopPurchaseCountC707ReservedCounters);
+        yield return ("110CN C707 snapshot fallback ignores stale owners selections and revisions",
+            ShopPurchaseCountC707StaleAssets);
+        yield return ("110CN C707 snapshot fallback hides Daphne quota keys without suppressing ordinary products",
+            ShopPurchaseCountC707DaphneCounters);
         yield return ("110CN Host M6 gift box C160 parses unstripped padded selection box, emits 19B+11B*n ACK160 + 188B avatar/pet/N105/10B N103 refresh and 30B fate box ACK160",
             GiftBoxC160SelectionWithPaddedBodyAndSpecialContainers188);
         yield return ("110CN Host M6 lottery C27 emits 195B ACK27 (equipment & talisman) and random boxes C1122/C208 emit 15+188*n / 9+188*n with padded C2S tolerance",
@@ -308,6 +314,52 @@ public static class Client110HostM6Tests
             Check.Equal(0, reader.I32());
             Check.Equal(0, reader.I32());
             reader.End();
+        }
+    }
+
+    private static async Task ShopPurchaseCountC707ReservedCounters()
+    {
+        var ledger = ImmutableDictionary<uint, LocalCashPurchaseCount>.Empty
+            .Add(LocalNpcPurchaseRules.Counter(LocalValorTraceTrade.GoldQuotaProduct), new(1, 7))
+            .Add(LocalNpcPurchaseRules.Counter(LocalValorTraceTrade.MedalQuotaProduct), new(1, 42))
+            .Add(LocalNpcPurchaseRules.Counter(490023504), new(1, 2))
+            .Add(310, new(1, 1));
+        await using var harness = await Harness.CreateAsync(cashPurchases: ledger);
+        await harness.DispatchAsync(Client110MallGiftPackets.ShopPurchaseCountOpcode, new PacketWriter(4).U32(2).Bytes(), seq: 32);
+        var ack = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 707);
+        Check.Bytes(Client110MallGiftPackets.ShopPurchaseCount6Tables([(2, 310u, 1), (2, 490023504u, 2)]), ack.Body);
+    }
+
+    private static async Task ShopPurchaseCountC707DaphneCounters()
+    {
+        var ledger = ImmutableDictionary<uint, LocalCashPurchaseCount>.Empty
+            .Add(LocalNpcPurchaseRules.Counter(Client110DaphneStore.Quota(1001)), new(1, 1))
+            .Add(LocalNpcPurchaseRules.Counter(1001), new(1, 2))
+            .Add(LocalNpcPurchaseRules.Counter(1_100_001_050), new(1, 3));
+        await using var harness = await Harness.CreateAsync(cashPurchases: ledger, commerce: Client110DaphneTests.SyntheticShop());
+        await harness.DispatchAsync(Client110MallGiftPackets.ShopPurchaseCountOpcode, new PacketWriter(4).U32(2).Bytes(), seq: 34);
+        var ack = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 707);
+        Check.Bytes(Client110MallGiftPackets.ShopPurchaseCount6Tables([(2, 1001u, 2), (2, 1_100_001_050u, 3)]), ack.Body);
+    }
+
+    private static async Task ShopPurchaseCountC707StaleAssets()
+    {
+        var ledger = ImmutableDictionary<uint, LocalCashPurchaseCount>.Empty
+            .Add(LocalNpcPurchaseRules.Counter(490023504), new(1, 2));
+        Func<LocalAssetsSnapshot, LocalAssetsSnapshot>[] stale =
+        [
+            row => row with { CharacterId = 102 },
+            row => row with { Owner = Guid.NewGuid() },
+            row => row with { Epoch = row.Epoch + 1 },
+            row => row with { Revision = row.Revision + 1 },
+            row => row with { AccountRevision = row.AccountRevision + 1 }
+        ];
+        foreach (var change in stale)
+        {
+            await using var harness = await Harness.CreateAsync(cashPurchases: ledger, initialSnapshot: change);
+            await harness.DispatchAsync(Client110MallGiftPackets.ShopPurchaseCountOpcode, new PacketWriter(4).U32(2).Bytes(), seq: 33);
+            var ack = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 707);
+            Check.Bytes(Client110MallGiftPackets.ShopPurchaseCount6Tables(), ack.Body);
         }
     }
 
@@ -887,7 +939,8 @@ public static class Client110HostM6Tests
             ImmutableDictionary<uint, LocalCashPurchaseCount>? charNpcPurchases = null,
             ILocalCommerceCatalog? commerce = null,
             LocalBattlePassDefinition? battlePass = null,
-            ILocalFateRewardBoxCatalog? fateRewards = null)
+            ILocalFateRewardBoxCatalog? fateRewards = null,
+            Func<LocalAssetsSnapshot, LocalAssetsSnapshot>? initialSnapshot = null)
         {
             var executor = new SyntheticExecutor(battlePass);
             var session = new GameSession(16, executor);
@@ -993,7 +1046,7 @@ public static class Client110HostM6Tests
                 CashPurchases = cashPurchases ?? ImmutableDictionary<uint, LocalCashPurchaseCount>.Empty
             };
 
-            await session.SubmitAsync(new SeedCommand(account, assets));
+            await session.SubmitAsync(new SeedCommand(account, initialSnapshot?.Invoke(assets) ?? assets));
             return holder;
         }
 

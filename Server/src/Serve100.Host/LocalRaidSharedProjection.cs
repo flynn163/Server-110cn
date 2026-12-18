@@ -23,7 +23,31 @@ internal static class LocalRaidSharedProjection
                 new(0,0,4,0,0,0,0,0,0,0,0,0,0,0,0),new(0,0,0,0,0,0,0),new(0,leader.Slot,0,0,0,0,0,0,0))
                 {TitleBytes=titleBytes};
             var members110=party.Members.Select(member=>new LocalPartyMemberView(member.Slot,member.Identity.Uid,new(0,0,0,0,0,0,0))).ToArray();
-            return Client110PartyPackets.Members110(detail,members110,leader.Slot);
+            Client110PartyFatigueRow[]? fatigues=null;
+            var online=(recipient.OnlinePeers?.Invoke()??[]).Append(recipient).DistinctBy(p=>p.Session).ToArray();
+            if(online.Length>0)
+            {
+                var now=DateTimeOffset.UtcNow;
+                var list=new List<Client110PartyFatigueRow>(party.Members.Length);
+                bool allResolved=true;
+                foreach(var member in party.Members.OrderBy(m=>m.Slot))
+                {
+                    var peer=online.FirstOrDefault(p=>p.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id==member.Identity.Uid);
+                    var selected=peer?.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                    if(selected is null)
+                    {
+                        allResolved=false;
+                        break;
+                    }
+                    var refreshed=LocalProgressionRules.RefreshFatigue(selected.Gameplay.Progression,now);
+                    ushort limit=refreshed.FatigueLimit;
+                    ushort remaining=Math.Min(refreshed.Fatigue,limit);
+                    list.Add(new(member.Slot,(ushort)(limit-remaining),limit));
+                }
+                if(allResolved&&list.Count==party.Members.Length)
+                    fatigues=list.ToArray();
+            }
+            return Client110PartyPackets.Members110(detail,members110,leader.Slot,fatigues:fatigues);
         }
         var members=party.Members.Select(member=>new LocalRaidPartyMemberView(member.Slot,member.Identity.Uid,new(0,0,0,0,0,0,0))).ToArray();
         byte leaderSlot=party.Members.Single(member=>member.Identity==party.Leader).Slot;

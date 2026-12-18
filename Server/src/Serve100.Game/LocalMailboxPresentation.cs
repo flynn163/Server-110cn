@@ -65,7 +65,7 @@ public static partial class LocalMailboxRules
             if(state==0 && !mail.FullyClaimed)
             {
                 if(mail.Gold>0 && !mail.GoldClaimed || mail.Attachments.Any(a=>!a.Claimed
-                    && (a.Asset.Attributes.ExpiresAt is not {} expiry || expiry>at)))
+                    && (LocalFixedExpirationPolicy.EffectiveExpiry(a.Asset) is not {} expiry || expiry>at)))
                     throw new InvalidDataException("Mail assets must be claimed before deletion");
                 var attachments=mail.Attachments.Select(a=>
                 {

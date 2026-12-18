@@ -420,7 +420,7 @@ public static class Client110HostRaidTests
         var legacyN9 = LocalRaidSharedProjection.Party(activeParty, player.Context with { Client110Bridge = false });
         if (client110Bridge)
         {
-            Check.Equal(legacyN9.Length + 13 + 1, n9.Body.Length); // +13B header + 1B*1 member
+            Check.Equal(legacyN9.Length + 13 + 1 + 4, n9.Body.Length); // +13B header + 1B*1 member + 4B*1 fatigue row
             Check.Equal((byte)Client110ChannelDirectoryPackets.DefaultServerGroup, n9.Body[6]); // ServerGroup = 1
         }
         else

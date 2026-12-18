@@ -103,6 +103,9 @@ internal static class Client110GameplayRoutes
         var monsterCollectionSupport110 = services.GetService<Client110MonsterCollectionSupport>();
         var monsterCollectionLoader110 = monsterCollectionSupport110?.Loader;
         var monsterCollectionCatalog110 = monsterCollectionSupport110?.Catalog;
+        var parties110 = services.GetService<LocalPartyWorld>();
+        var raids110 = raidLobbies ? services.GetService<LocalRaidRecruiting>() : null;
+        var skinAudience = new Client110SocialModule.TownAudience(parties110, bakalCoordinator110, raids110);
         var skinStorageStore110 = services.GetService<IClient110SkinStorageStore>();
         var skinStorageCatalog110 = services.GetService<IClient110SkinStorageCatalog>();
         var attendanceCatalog110 = services.GetService<Client110AttendanceEventsSupport>()?.Catalog;
@@ -246,7 +249,7 @@ internal static class Client110GameplayRoutes
         builder.ApplyAdapter(LocalAncientHeroLuckyBoxModule.Routes, "LocalAncientHeroLuckyBox");
         if (skinStorageStore110 is not null)
         {
-            foreach (var kvp in Client110SkinStorageModule.BuildCommandRoutes(skinStorageCatalog110))
+            foreach (var kvp in Client110SkinStorageModule.BuildCommandRoutes(skinStorageCatalog110, skinAudience))
                 builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110SkinStorage");
         }
         else
@@ -284,7 +287,6 @@ internal static class Client110GameplayRoutes
         var clearRewards110 = pvf110 is not null && services.GetService<PvfResourceProvider>() is { BudgetPolicy.IsClient110: true } source110
             ? new Client110ClearRewardCatalog(source110, pvf110) : null;
         // 7. 110CN Legion & Pre-Bakal (81/83/84/91)
-        var parties110 = services.GetService<LocalPartyWorld>();
         Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? onGrowthContentCleared110 =
             growthSupportCatalog110 is not null
                 ? (ctx, seq, dgnId, ct) => Client110GrowthSupportModule.RecordDungeonClearAsync(
@@ -360,7 +362,6 @@ internal static class Client110GameplayRoutes
 
         // 9. Raid lobby foundation (when enabled) mounted BEFORE Bakal so Bakal wraps shared raid opcodes cleanly
         var raidDelivery110 = raidLobbies ? services.GetService<LocalRaidRecruitDelivery>() : null;
-        var raids110 = raidLobbies ? services.GetService<LocalRaidRecruiting>() : null;
         if (raidDelivery110 is not null)
             builder.ApplyAdapter(routes => LocalRaidModule.Routes(routes, raidDelivery110), "LocalRaid");
 
@@ -451,6 +452,7 @@ internal static class Client110GameplayRoutes
             monsterCollectionCatalog: monsterCollectionStore110 is not null ? monsterCollectionCatalog110 : null,
             itemDictionaryBookmarkEnabled: itemDictBookmarkStore110 is not null,
             skinStorageEnabled: skinStorageStore110 is not null,
+            skinAudience: skinAudience,
             attendanceCatalog: attendanceCatalog110,
             festivalCatalog: festival110,
             battlePass: battlePass110,

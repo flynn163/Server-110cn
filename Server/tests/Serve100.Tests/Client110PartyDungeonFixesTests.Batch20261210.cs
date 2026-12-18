@@ -21,7 +21,37 @@ internal static partial class Client110PartyDungeonFixesTests
         yield return ("110CN Party 2026-12-10 P1-3: town SendRoster emits N26, application to non-leader redirects to leader, and cross-area gear change unicasts 110CN Mode0",
             TownRosterEmitsN26NonLeaderApplicationRedirectsAndCrossAreaGearSyncsMode0);
         yield return ("110CN Party 2026-12-10 P1-5: C166->N153 live HP% poll and N1662(13B)->C1646(4B)->ACK1646(1B/7B) mid-dungeon disconnect rejoin + clear",
-            RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle);
+            () => RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState.Current));
+        yield return ("110CN Party disconnect rejoin excludes a retired owner after same-character reselection",
+            () => RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState.Reselected));
+        yield return ("110CN Party disconnect rejoin excludes an obsolete account epoch",
+            () => RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState.ChangedEpoch));
+        yield return ("110CN Party disconnect rejoin expires a queued offer on reselection and permits a fresh offer",
+            () => RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState.ReselectedAfterOffer));
+        yield return ("110CN Party disconnect rejoin retry restores a queued offer dropped while full",
+            () => TownRejoinRetry(RejoinRetry.QueuedWhileFull));
+        yield return ("110CN Party disconnect rejoin retry preserves eligibility after a full-party rejection",
+            () => TownRejoinRetry(RejoinRetry.FullAtReply));
+        yield return ("110CN Party disconnect rejoin retry ignores a stale party key without consuming the current ticket",
+            () => TownRejoinRetry(RejoinRetry.WrongParty));
+        yield return ("110CN Party disconnect rejoin retry preserves the original offer after a wrong-channel request",
+            () => TownRejoinRetry(RejoinRetry.WrongChannel));
+        yield return ("110CN Party disconnect rejoin retry releases a refused projection for the next move",
+            () => TownRejoinRetry(RejoinRetry.QueueRefused));
+        yield return ("110CN Party disconnect rejoin retry rejects an old selection reply and allows the next offer",
+            () => TownRejoinRetry(RejoinRetry.OldSelection));
+        yield return ("110CN B14 party reoffers town rejoin once the missing endpoint is restored",
+            () => TownRejoinRetry(RejoinRetry.Endpoint));
+        yield return ("110CN B14 party reoffers after the original team returns from a different dungeon",
+            () => TownRejoinRetry(RejoinRetry.Busy));
+        yield return ("110CN B14 party town rejoin cannot enter a teammate's active selector",
+            () => TownRejoinRetry(RejoinRetry.Selector));
+        yield return ("110CN B14 party topology owner blocks a late town rejoin during dungeon loading",
+            () => TownRejoinRetry(RejoinRetry.LoadingRace));
+        yield return ("110CN B14 party committed town rejoin reaches other players after ACK failure",
+            () => TownRejoinRetry(RejoinRetry.AckFailure));
+        yield return ("110CN B14 party committed dungeon rejoin reaches other players after ACK failure",
+            () => RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState.AckFailure));
         yield return ("110CN Elvenmere LifecycleWrapper never re-acquires LocalSessionProjectionGate over already-serialized C15/C34/C36/C37/C39/C40/C46/C117 routes",
             ElvenmereLifecycleWrapperNeverDeadlocksSerializedInnerRoutes);
     }
@@ -495,7 +525,174 @@ internal static partial class Client110PartyDungeonFixesTests
     // Case 10: P1-5 C166->N153 实时血量轮询 + 副本中途掉线重登 N1662(13B)->C1646(4B)->ACK1646(1B/7B) 无损归队通关
     // -------------------------------------------------------------------------
 
-    private static async Task RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle()
+    private enum RejoinRetry { QueuedWhileFull, FullAtReply, WrongParty, WrongChannel, QueueRefused, OldSelection,
+        Endpoint, Busy, Selector, LoadingRace, AckFailure }
+
+    private static async Task TownRejoinRetry(RejoinRetry scenario)
+    {
+        await using var f = await MultiPartyDungeonFixture.CreateAsync(playerCount: 2, withGuaranteedDrop: false);
+        var world = f.Core.World;
+        var party = world.For(f.Leader)!;
+        var guest = f.Players[1];
+        guest.Session.Cancel();
+        await guest.Session.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        await f.Module.ClosedAsync(f.Contexts[1], default);
+        Check.Equal(1, world.For(f.Leader)!.Members.Length);
+
+        await using var session = new GameSession(32, new PartySessionExecutor(f.Core.Store, new LocalPartyDungeonCoordinatorTests.Publisher()));
+        var player = new LocalPartyDungeonCoordinatorTests.Player(session, channel: 19);
+        var stored = f.Core.Store.Accounts[guest.Account.Account];
+        var account = stored.Account with { OwnerGuid = session.Id, Epoch = stored.Account.Epoch + 1 };
+        var assets = stored.Assets with { Owner = session.Id, Epoch = account.Epoch };
+        f.Core.Store.Accounts[account.Account] = new(account, assets);
+        await player.Publish(account, assets, LocalDungeonState.Empty,
+            new LocalChannelState(LocalChannelKind.Town, true) { SelectionGeneration = 2 });
+
+        var offers = new List<(Func<bool> Current, Action? Sent)>();
+        bool refuse = scenario == RejoinRetry.QueueRefused;
+        var original = f.Contexts[1];
+        bool Queue(IReadOnlyList<byte[]> frames, Func<bool> guard, Action? sent)
+        {
+            if (frames.Count != 0 && PacketCodec.Decode(frames[0], TransportKind.Game, PacketDirection.ServerToClient)
+                is { Class: 0, Opcode: Client110PartyPackets.DisconnInfoNoticeOpcode } offer)
+            {
+                Check.Equal(1, frames.Count);
+                Check.Equal((uint)party.Id, BinaryPrimitives.ReadUInt32LittleEndian(offer.Body));
+                if (!guard()) return false;
+                if (refuse)
+                {
+                    refuse = false;
+                    return false;
+                }
+                offers.Add((guard, sent));
+                return true;
+            }
+            if (!original.TrySendBatch!(frames, guard)) return false;
+            sent?.Invoke();
+            return true;
+        }
+        var context = original with
+        {
+            Session = session, NativePeerKey = 4099,
+            TrySendBatch = (frames, guard) => Queue(frames, guard, null),
+            TrySendProjection = (frames, guard, sent) => Queue(frames, guard, sent)
+        };
+        f.Contexts[1] = context;
+        byte[] endpoint = new PacketWriter().U8(1).Raw([127, 0, 0, 1]).Raw([127, 0, 0, 1])
+            .U8(0x27).U8(0x10).U32(1500).Block("townrejoin"u8).Bytes();
+        ushort seq = 500;
+        await f.SendAsync(0, 2, endpoint, ++seq);
+        await f.SendAsync(1, 2, endpoint, ++seq);
+        ValueTask<RouteResult> Move() => f.Module.HandleAsync(ClientPacket(35, new byte[7], ++seq), new StubInnerHandler(), context, default);
+        async Task Reply(RouteContext source, uint key, ushort error)
+        {
+            f.ClearFrames();
+            var request = ClientPacket(Client110PartyPackets.RejoinPartyOpcode, new PacketWriter(4).U32(key).Bytes(), ++seq);
+            var result = await f.Module.HandleAsync(request, null, source, default);
+            Check.Equal(error == 0 ? "Client110PartyRejoinedInTown" : "Client110PartyRejoinRejected", result.Outcome);
+            Check.Bytes(error == 0 ? Client110PartyPackets.RejoinPartyAccepted110() : Client110PartyPackets.RejoinPartyRejected110(error, key),
+                f.Sent[1].Single(p => p.Class == 1 && p.Opcode == Client110PartyPackets.RejoinPartyOpcode).Body);
+        }
+
+        await Move();
+        if (scenario == RejoinRetry.QueueRefused) Check.Equal(0, offers.Count);
+        await Move();
+        var first = offers.Single();
+        Check.True(first.Current());
+        if (scenario != RejoinRetry.QueuedWhileFull) first.Sent?.Invoke();
+        if (scenario == RejoinRetry.AckFailure)
+        {
+            f.ClearFrames();
+            var broken = context with { SendAsync = (_, _) => throw new IOException("ACK1646 interrupted") };
+            await Check.ThrowsAsync<IOException>(() => Reply(broken, party.Id, 0));
+            Check.Equal(2, world.For(f.Leader)!.Members.Length);
+            Check.True(f.Sent[0].Any(p => p.Class == 0 && p.Opcode == 11));
+            Check.Equal(1, f.Sent[0].Count(p => p.Class == 0 && p.Opcode == 9));
+            Check.False(first.Current());
+            return;
+        }
+        if (scenario is RejoinRetry.Endpoint or RejoinRetry.Busy or RejoinRetry.Selector or RejoinRetry.LoadingRace)
+        {
+            var leader = f.Players[0];
+            var prior = f.Contexts[0];
+            if (scenario == RejoinRetry.Endpoint)
+                f.Contexts[0] = prior with { NativePeerKey = 0 };
+            else
+                await leader.Publish(LocalDungeonState.Empty with
+                {
+                    Owner = leader.Session.Id, Epoch = leader.Account.Epoch, CharacterId = leader.Identity.Character,
+                    Phase = scenario == RejoinRetry.Selector ? LocalDungeonPhase.Selecting : LocalDungeonPhase.Loading
+                });
+            if (scenario == RejoinRetry.LoadingRace)
+            {
+                // Last line of defense if the party's dungeon starts after the host's precheck.
+                Check.False((await world.RejoinAsync(player.Identity, party.Id, party.Generation, 1)).Accepted);
+                Check.Equal(1, world.For(f.Leader)!.Members.Length);
+                await leader.Publish(LocalDungeonState.Empty);
+                await Reply(context, party.Id, 0);
+                return;
+            }
+            await Reply(context, party.Id, scenario == RejoinRetry.Endpoint ? (ushort)23 : (ushort)21);
+            await Move();
+            Check.Equal(1, offers.Count);
+            f.Contexts[0] = prior;
+            await leader.Publish(LocalDungeonState.Empty);
+            await Move();
+            await Move();
+            Check.Equal(2, offers.Count);
+            Check.False(first.Current());
+            Check.True(offers[1].Current());
+            offers[1].Sent?.Invoke();
+        }
+        else if (scenario == RejoinRetry.OldSelection)
+        {
+            var channel = session.Snapshot.Get<LocalChannelState>()!;
+            await player.Publish(channel with { SelectionGeneration = channel.SelectionGeneration + 1 });
+            Check.False(first.Current());
+            await Reply(context, party.Id, 20);
+            await Move();
+            Check.Equal(2, offers.Count);
+            Check.True(offers[1].Current());
+            offers[1].Sent?.Invoke();
+        }
+        else if (scenario is RejoinRetry.QueuedWhileFull or RejoinRetry.FullAtReply)
+        {
+            Check.True((await world.SetAsync(f.Leader, party.Settings with { Capacity = 1 })).Accepted);
+            if (scenario == RejoinRetry.QueuedWhileFull) Check.False(first.Current());
+            else await Reply(context, party.Id, 7);
+            await Move();
+            Check.Equal(1, offers.Count);
+            Check.True((await world.SetAsync(f.Leader, party.Settings with { Capacity = 2 })).Accepted);
+            await Move();
+            await Move();
+            Check.Equal(2, offers.Count);
+            Check.False(first.Current());
+            Check.True(offers[1].Current());
+            offers[1].Sent?.Invoke();
+        }
+        else if (scenario is RejoinRetry.WrongParty or RejoinRetry.WrongChannel)
+        {
+            if (scenario == RejoinRetry.WrongParty) await Reply(context, (uint)party.Id + 1, 20);
+            else await Reply(context with { ChannelId = 20 }, party.Id, 20);
+            await Move();
+            Check.Equal(1, offers.Count);
+        }
+        // A completed offer must not be repeated on ordinary roster settings changes.
+        int delivered = offers.Count;
+        Check.True((await world.SetAsync(f.Leader, party.Settings with { Capacity = 3 })).Accepted);
+        await Move();
+        Check.Equal(delivered, offers.Count);
+        Check.Equal(1, world.For(f.Leader)!.Members.Length);
+        await Reply(context, party.Id, 0);
+        var rejoined = world.For(player.Identity)!;
+        Check.Equal(party.Generation, rejoined.Generation);
+        Check.Equal((byte)1, rejoined.Members.Single(m => m.Identity.Session == session).Slot);
+        Check.True(offers.All(offer => !offer.Current()));
+    }
+
+    private enum DisconnectState { Current, Reselected, ChangedEpoch, ReselectedAfterOffer, AckFailure }
+
+    private static async Task RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState state)
     {
         byte[] material = Enumerable.Range(0, LocalChannelInformationPackets.CodecMaterialLength)
             .Select(i => (byte)((i * 17 + 3) & 0xFF)).ToArray();
@@ -550,9 +747,25 @@ internal static partial class Client110PartyDungeonFixesTests
         Check.Equal((byte)100, n153[3]);
         Check.Equal((byte)45, n153[9]);
 
-        // 队员 P1 (Slot 1) 在副本首房中途意外掉线 (ClosedAsync)
+        // TcpServer cancels and joins the session before invoking party cleanup.
         f.ClearFrames();
+        var guest = f.Players[1];
+        var originalIdentity = guest.Identity;
+        Check.True(f.Core.World.ForDisconnectedSession(guest.Session, 19) is null);
+        if (state == DisconnectState.Reselected)
+        {
+            var selection = guest.Session.Snapshot.Get<LocalChannelState>()!;
+            await guest.Publish(selection with { SelectionGeneration = selection.SelectionGeneration + 1 });
+        }
+        if (state == DisconnectState.ChangedEpoch)
+            await guest.Publish(guest.Account with { Epoch = guest.Account.Epoch + 1 });
+        guest.Session.Cancel();
+        await guest.Session.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+        Check.False(originalIdentity.IsCurrent(false));
+        Check.True(f.Core.World.For(originalIdentity) is null);
+        Check.True(f.Core.World.ForDisconnectedSession(guest.Session, 20) is null);
         await f.Module.ClosedAsync(f.Contexts[1], CancellationToken.None);
+        Check.True(f.Core.World.ForDisconnectedSession(guest.Session, 19) is null);
         Check.Equal(1, f.Core.World.For(f.Leader)!.Members.Length);
 
         // P1 使用新会话 (Epoch + 1) 重登进城，发 C2 + C35 -> 单播收到 13B N1662（老队友 P0 不收 N1662）
@@ -587,6 +800,7 @@ internal static partial class Client110PartyDungeonFixesTests
             new LocalDungeonActorSpace(reconnectedSession.Id, 6000));
 
         var reconnectedSent = new List<WirePacket>();
+        Func<bool>? offerCurrent = null;
         var reconnectedCtx = new RouteContext(
             reconnectedSession,
             (raw, _) =>
@@ -606,7 +820,11 @@ internal static partial class Client110PartyDungeonFixesTests
             {
                 if (!guard()) return false;
                 foreach (var raw in frames)
-                    reconnectedSent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                {
+                    var frame = PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient);
+                    if (frame is { Class: 0, Opcode: Client110PartyPackets.DisconnInfoNoticeOpcode }) offerCurrent = guard;
+                    reconnectedSent.Add(frame);
+                }
                 return true;
             }
         };
@@ -617,16 +835,56 @@ internal static partial class Client110PartyDungeonFixesTests
         f.ClearFrames();
         await f.Module.HandleAsync(ClientPacket(35, new byte[7], 1105), new StubInnerHandler(), reconnectedCtx, CancellationToken.None);
 
+        byte[] c1646Ok = new PacketWriter(4).U32(partyId).Bytes();
+        if (state is DisconnectState.Reselected or DisconnectState.ChangedEpoch)
+        {
+            Check.False(reconnectedSent.Any(p => p.Class == 0 && p.Opcode == Client110PartyPackets.DisconnInfoNoticeOpcode));
+            var rejected = await f.Module.HandleAsync(ClientPacket(Client110PartyPackets.RejoinPartyOpcode, c1646Ok, 1106),
+                null, reconnectedCtx, CancellationToken.None);
+            Check.Equal("Client110PartyRejoinRejected", rejected.Outcome);
+            Check.Bytes(Client110PartyPackets.RejoinPartyRejected110(20, partyId),
+                reconnectedSent.Single(p => p.Class == 1 && p.Opcode == Client110PartyPackets.RejoinPartyOpcode).Body);
+            Check.Equal(1, f.Core.World.For(f.Leader)!.Members.Length);
+            return;
+        }
+        Check.True(reconnectedSent.Any(p => p.Class == 0 && p.Opcode == Client110PartyPackets.DisconnInfoNoticeOpcode),
+            "A retired member must receive the original party rejoin offer after reconnecting");
         var n1662 = reconnectedSent.Single(p => p.Class == 0 && p.Opcode == Client110PartyPackets.DisconnInfoNoticeOpcode).Body;
         Check.Equal(13, n1662.Length);
         Check.Equal((uint)partyId, BinaryPrimitives.ReadUInt32LittleEndian(n1662.AsSpan(0, 4)));
         Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(n1662.AsSpan(9, 4)));
         Check.True(!f.Sent[0].Any(p => p.Class == 0 && p.Opcode == Client110PartyPackets.DisconnInfoNoticeOpcode));
+        Check.True(offerCurrent?.Invoke() == true);
+        if (state == DisconnectState.ReselectedAfterOffer)
+        {
+            var firstOffer = offerCurrent!;
+            var channel = reconnectedSession.Snapshot.Get<LocalChannelState>()!;
+            await reconnectedPlayer.Publish(channel with { SelectionGeneration = channel.SelectionGeneration + 1 });
+            Check.False(firstOffer());
+            f.ClearFrames();
+            await f.Module.HandleAsync(ClientPacket(35, new byte[7], 1106), new StubInnerHandler(), reconnectedCtx, CancellationToken.None);
+            await f.Module.HandleAsync(ClientPacket(35, new byte[7], 1107), new StubInnerHandler(), reconnectedCtx, CancellationToken.None);
+            Check.Equal(1, reconnectedSent.Count(p => p.Class == 0 && p.Opcode == Client110PartyPackets.DisconnInfoNoticeOpcode));
+            Check.True(offerCurrent?.Invoke() == true);
+            Check.False(firstOffer());
+            return;
+        }
 
         f.ClearFrames();
-        byte[] c1646Ok = new PacketWriter(4).U32(partyId).Bytes();
+        if (state == DisconnectState.AckFailure)
+        {
+            var broken = reconnectedCtx with { SendAsync = (_, _) => throw new IOException("ACK1646 interrupted") };
+            await Check.ThrowsAsync<IOException>(() => f.Module.HandleAsync(
+                ClientPacket(Client110PartyPackets.RejoinPartyOpcode, c1646Ok, 1106), null, broken, default).AsTask());
+            Check.Equal(2, f.Core.World.For(f.Leader)!.Members.Length);
+            Check.Equal(origRunId, reconnectedSession.Snapshot.Get<LocalDungeonState>()!.RunId);
+            var sync = f.Sent[0].Single(p => p.Class == 0 && p.Opcode == 9);
+            Check.Equal((byte)2, sync.Body[9]);
+            return;
+        }
         var rejoinRes = await f.Module.HandleAsync(ClientPacket(Client110PartyPackets.RejoinPartyOpcode, c1646Ok, 1106), null, reconnectedCtx, CancellationToken.None);
         Check.Equal("Client110PartyRejoinedInDungeon", rejoinRes.Outcome);
+        Check.True(offerCurrent?.Invoke() == false);
 
         Check.Bytes([1], reconnectedSent.Single(p => p.Class == 1 && p.Opcode == Client110PartyPackets.RejoinPartyOpcode).Body);
         Check.True(reconnectedSent.Any(p => p.Class == 0 && p.Opcode == 27 && p.Body.Length == 44));

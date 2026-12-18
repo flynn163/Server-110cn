@@ -16,7 +16,12 @@ internal static partial class LocalPartyDungeonStoreTests
         yield return("Ordinary party MySQL formal entry retires old solo checkpoint atomically and rollback preserves it",()=>OrdinaryPartyDeath(checkpoint:true));
         yield return("Party dungeon MySQL checkpoint retirement requires frozen admission and rejects creation replacement and non-entry costs",CheckpointAdmission);
         yield return("Wisdom party MySQL rolls back last member failure and cold reads each admission once",WisdomPartyCosts);
-        yield return("Party Operation Hope MySQL two member entry rolls back together and cold reads each quota once",HopeEntry);
+        yield return("Party Operation Hope MySQL two member entry rolls back together and cold reads each quota once",
+            ()=>HopeEntry(Path.Combine(Program.Root,"Data/Pvf/Script.pvf"),Path.Combine(Program.Root,"Data/Pvf/Client100Profile.json"),false));
+        if(Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is {Length:>0} pvf
+            &&Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") is {Length:>0} profile)
+            yield return("110CN Operation Hope MySQL two member rollback and quota replay on actual resources",
+                ()=>HopeEntry(pvf,profile,true));
         yield return("Party dungeon MySQL commits two and four frozen fatigue ticket costs and replays exact proposals",CommitCosts);
         yield return("Party dungeon MySQL last member owner epoch revision and inventory conflicts leave every member unchanged",Conflicts);
         yield return("Party dungeon MySQL late SQL failure abandonment and cancellation roll back the complete group",Rollback);
@@ -25,10 +30,11 @@ internal static partial class LocalPartyDungeonStoreTests
         yield return("Party dungeon MySQL keeps fatigue Battle Pass progress in the same prepared group transaction",BattlePass);
     }
 
-    private static async Task HopeEntry()
+    private static async Task HopeEntry(string pvf,string profile,bool client110)
     {
-        using var resources=new PvfResourceProvider(Path.Combine(Program.Root,"Data/Pvf/Script.pvf"),
-            Path.Combine(Program.Root,"Data/Pvf/Client100Profile.json"));
+        using var resources=client110
+            ? new PvfResourceProvider(pvf,profile,budgetPolicy:ResourceBudgetPolicy.Client110)
+            : new PvfResourceProvider(pvf,profile);
         var quests=new LocalQuestCatalog(resources);
         quests.Prepare();
         var catalog=new LocalDungeonCatalog(resources,quests);
@@ -58,12 +64,26 @@ internal static partial class LocalPartyDungeonStoreTests
         var leader=players[0].Identity;
         Check.True((await world.InviteAsync(leader,players[1].Identity,1)).Accepted);
         Check.True((await world.AnswerAsync(players[1].Identity,leader.Character,true)).Accepted);
+        // The matched 110CN PVF requires 4897 fame at difficulty 2. Exercise the
+        // individual member boundary before injecting the storage failure.
+        uint followerFame=4896;
         var coordinator=new LocalPartyDungeonCoordinator(world,fixture.Store,fixture.Store,fixture.Store,towns,catalog,quests,
-            peerReady:_=>true,guildEventPlannerFactory:(assets,_)=>new LocalDungeonExecutor(fixture.Store,towns,catalog,new FoundationExecutor(),assets,clientDelegatedCombat:true));
+            peerReady:_=>true,guildEventPlannerFactory:(assets,_)=>new LocalDungeonExecutor(fixture.Store,towns,catalog,new FoundationExecutor(),assets,clientDelegatedCombat:true),
+            client110Fame:client110?(_,c,_)=>c.Id==leader.Character?4897u:followerFame:null);
         var selection=await coordinator.ExecuteAsync(leader,new LocalDungeonSelectCommand(8523));
         Check.True(selection.Accepted,selection.Reason??"MySQL party selector failed");
         var enter=new LocalDungeonEnterCommand(8523,true,0){Difficulty=2};
         string before=await fixture.Facts();
+        if(client110)
+        {
+            var low=await coordinator.ExecuteAsync(leader,enter);
+            Check.True(!low.Accepted);
+            var rejection=(LocalDungeonOutcome)low.Members.Single().Outcome;
+            Check.Equal(LocalDungeonRejection.Client110FameUnavailable,rejection.Rejection);
+            Check.Equal(4897u,rejection.RequiredFame);
+            Check.Equal(before,await fixture.Facts());
+            followerFame=4897;
+        }
         await fixture.Sql($"CREATE TRIGGER fail_hope_member BEFORE UPDATE ON local_entry_characters FOR EACH ROW BEGIN IF OLD.id={players[1].Identity.Character} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='hope rollback'; END IF; END");
         try
         {

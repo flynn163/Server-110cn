@@ -144,9 +144,12 @@ public sealed partial class LocalCommerceCatalog
                 _repairNpcs.Add(npc);
                 if(npc==2&&shop==15&&resolvedShopPath.Equals("itemshop/(r)equipmentshop7.shp",StringComparison.OrdinalIgnoreCase))
                 {
+                    _client110RegionalSeriaShop=isClient110;
                     try{PrepareSeriaExchange(shopScript,supported);}
                     catch(InvalidDataException ex){_townGaps.Add(new(npc,shop,resolvedShopPath,ex.Message,Stage:"ShopRules",References:fullChain));}
                 }
+                // A failed 110CN regional exchange must not reappear through ordinary product registration.
+                bool reserveSeriaExchange=owner==2&&shop==15&&(_client110RegionalSeriaShop||SeriaExchange is not null);
                 if(CommerceResourceTexts.Section(shopScript,"type").Trim()=="`[expert shop]`")
                 {
                     try{PrepareExpertShop(owner,shop,shopScript,supported,purchaseTemplates);}
@@ -168,7 +171,7 @@ public sealed partial class LocalCommerceCatalog
                     foreach(long id in ids)
                     {
                         uint item=(uint)id;
-                        if(SeriaExchange?.Product.TemplateId==item&&owner==2&&shop==15)continue;
+                        if(reserveSeriaExchange&&item==LocalSeriaExchangeRules.Product)continue;
                         if(!products.ContainsKey(item)&&seenNew.Add(item))newItems.Add(item);
                     }
                 }
@@ -210,7 +213,7 @@ public sealed partial class LocalCommerceCatalog
                     foreach(long id in ids)
                     {
                         uint item=(uint)id;
-                        if(SeriaExchange?.Product.TemplateId==item&&owner==2&&shop==15)continue;
+                        if(reserveSeriaExchange&&item==LocalSeriaExchangeRules.Product)continue;
                         var product=products.GetValueOrDefault(item);
                         if(product is null)
                         {

@@ -22,6 +22,8 @@ internal static partial class CommerceTests
         yield return("Commerce independent100 request and native153 ACK vectors",()=>Run(Wire));
         yield return("Inventory sort20 independent protobuf success rejection and malformed envelope bounds",()=>Run(InventorySortWire));
         yield return("Commerce closed PVF NPC/shop/job/price and recovery restrictions",()=>Run(Catalog));
+        yield return("110CN C22 requires a resolved shop owner even for explicit NPC roles",()=>Run(Client110SaleIdentity));
+        yield return("110CN C21 keeps unknown awakening shop limits closed on preparation and fallback",()=>Run(Client110AwakeningLimits));
         yield return("Commerce native sale quotes cover unlisted equipment and stackables",()=>Run(NativeSale));
         yield return("Commerce equipment monetary value excludes skill container values",()=>Run(EquipmentValue));
         yield return("Commerce zero-price disposal keeps purchase prices and forbidden sale closed",()=>Run(ZeroSaleValue));
@@ -30,6 +32,42 @@ internal static partial class CommerceTests
         yield return("Cash cart independent native ordinary rows and final-index24B ACK vectors",()=>Run(CashCartWire));
     }
     private static Task Run(Action action){action();return Task.CompletedTask;}
+    private static void Client110SaleIdentity()
+    {
+        var c=new LocalCharacter(1,0,"test",0,20,0,1,new(ImmutableDictionary<string,long>.Empty),38,0,100,100,0,0,"");
+        var catalog=FixtureCatalog(budgetPolicy:ResourceBudgetPolicy.Client110,change:(texts,indices)=>
+        {
+            var shops=(Dictionary<long,string>)indices["itemshop"];
+            texts["npc/local.npc"]="[role]\n`[item shop]` 2 `[item shop]` 18 `[item shop 2nd]` 1209 `[item shop]` 30 `[limit trading system]` 0\n[/role]\n";
+            // 18 has no index entry, 1209 has no script, 30 has no wire owner.
+            shops[1209]="itemshop/missing.shp";
+            shops[30]="itemshop/empty-owner.shp";texts[shops[30]]="[NPC]\n0\n[sell info]\n[/sell info]\n";
+            shops[31]="itemshop/aggregate.shp";texts[shops[31]]="[NPC]\n123\n[sell info]\n[/sell info]\n";
+        });
+        catalog.RequireSale(c,1,2);
+        catalog.RequireSale(c,0,2);
+        catalog.RequireSale(c,1,31);
+        foreach(var (shop,stage) in new (uint,string)[]{(18,"ShopIndex"),(1209,"ShopScript"),(30,"ShopOwner")})
+        {
+            Check.True(catalog.MerchantGaps.Any(g=>g.Npc==1&&g.Shop==shop&&g.Stage==stage));
+            Check.Equal(0u,catalog.ResolveShopOwnerNpc(shop));
+            Check.Throws<InvalidDataException>(()=>catalog.RequireSale(c,1,shop));
+            Check.Throws<InvalidDataException>(()=>catalog.RequireSale(c,0,shop));
+        }
+    }
+    private static void Client110AwakeningLimits()
+    {
+        var c=new LocalCharacter(1,0,"test",0,20,0,1,new(ImmutableDictionary<string,long>.Empty),38,0,100,100,0,0,"");
+        var catalog=FixtureCatalog(budgetPolicy:ResourceBudgetPolicy.Client110,change:(texts,_)=>
+        {
+            texts["itemshop/local.shp"]=texts["itemshop/local.shp"].Replace("`basic job`","`2awaakening job`")
+                +"[mulit buy limit]\n1\n[not redeem page]\n1\n";
+        });
+        Check.True(catalog.MerchantGaps.Any(g=>g.Npc==1&&g.Shop==2&&g.Stage=="ShopRules"));
+        Check.True(catalog.NpcPurchaseOffers(c,1).IsEmpty);
+        Check.Throws<InvalidDataException>(()=>catalog.ResolveNpc(c,1,2,10));
+        Check.Throws<InvalidDataException>(()=>catalog.ResolveNpc(c,0,2,10));
+    }
     private static void NativeSale()
     {
         var catalog=FixtureCatalog(change:(texts,indices)=>
@@ -142,7 +180,8 @@ internal static partial class CommerceTests
         Check.Equal(25,LocalCommercePackets.Claimed([(mail.Ids[0],2)]).Length);Check.Equal(15,LocalCommercePackets.MailChanged(mail.Ids,2).Length);
     }
     internal static LocalCommerceCatalog FixtureCatalog(string shopSuffix="",string priceSuffix="",string cashSuffix="",bool equipment=false,string equipmentSuffix="",string disassemblySuffix="",string? recoveryRows=null,bool cashServices=false,bool saintPackage=false,
-        Action<Dictionary<string,string>,Dictionary<string,IReadOnlyDictionary<long,string>>>? change=null,bool prepare=true)
+        Action<Dictionary<string,string>,Dictionary<string,IReadOnlyDictionary<long,string>>>? change=null,bool prepare=true,
+        ResourceBudgetPolicy? budgetPolicy=null)
     {
         var texts=new Dictionary<string,string>
         {
@@ -206,7 +245,7 @@ internal static partial class CommerceTests
             texts["etc/disjoint.etc"]="[cube creation const]\n100 2 2 2 2 2 2 2 2\n[cube index]\n`[no element]` 10\n[/cube index]\n[additional result]\n0 0 0 0 0 0 0 0\n[additional result const]\n0 0 0 0 0 0 0 0\n[additional result expand]\n0 0 0 0 0 0 0 0\n[additional result expand const]\n0 0 0 0 0 0 0 0\n"+disassemblySuffix;
         }
         change?.Invoke(texts,indices);
-        var catalog=LocalCommerceCatalog.Parse(texts.ToDictionary(p=>p.Key,p=>p.Value.Replace("\n","\r\r\n")),indices);if(prepare)catalog.Prepare();return catalog;
+        var catalog=LocalCommerceCatalog.Parse(texts.ToDictionary(p=>p.Key,p=>p.Value.Replace("\n","\r\r\n")),indices,budgetPolicy);if(prepare)catalog.Prepare();return catalog;
     }
     private static void Catalog()
     {

@@ -1174,6 +1174,31 @@ internal static class Client110TransportTests
         Check.Bytes(moveA3, frames[1]);
         Check.Bytes(moveB2, frames[2]);
 
+        // A stop, an action or a scene boundary may never be overwritten by a later step.
+        byte[] Motion(byte state, ushort parameter = 0) => PacketCodec.EncodeGame(PacketDirection.ServerToClient,
+            0, Client110SocialPackets.MotionNoticeOpcode, 0, Client110SocialPackets.MotionNotice(10, 123, 456, 3, 90, state, parameter));
+        byte[] motion = Motion(0);
+        byte[] stop = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalEntryPackets.PositionOpcode, 0,
+            LocalEntryPackets.Position(10, 151, 211, 5));
+        byte[] removeA = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 6, 0, LocalSocialPresencePackets.Remove(10));
+        byte[] marked = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalEntryPackets.PositionOpcode, 0,
+            LocalEntryPackets.Position(10, 200, 250, 4), compressed: true);
+        foreach (var sequence in new byte[][][]
+        {
+            [stop, moveA2], [Motion(2), motion], [Motion(0, 1), motion],
+            [moveA1, removeA, moveA2], [moveA1, marked, moveA3], [moveA1, motion, moveA3]
+        })
+        {
+            var queue = sequence.ToList();
+            Check.Equal(0, TcpServer.CoalesceTownMoveFramesForTest(queue));
+            Check.True(queue.SequenceEqual(sequence), "Preserve non-replaceable transitions in order");
+        }
+        var walking = new List<byte[]> { motion, Motion(0), Motion(3), motion };
+        Check.Equal(2, TcpServer.CoalesceTownMoveFramesForTest(walking));
+        Check.Equal(2, walking.Count);
+        Check.Bytes(Motion(3), walking[0]);
+        Check.Bytes(motion, walking[1]);
+
         // 2) ServerOptions 出站字节预算与写超时边界校验。
         var ok = new ServerOptions { MaxOutboundPendingBytes = 2 * 1024 * 1024, SendWriteTimeoutMilliseconds = 5000 };
         ok.Validate();

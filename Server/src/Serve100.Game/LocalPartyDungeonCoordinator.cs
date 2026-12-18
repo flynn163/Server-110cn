@@ -38,13 +38,33 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
     public bool HasCohort(Guid partyGeneration)=>(world.Owner.Snapshot.Get<LocalPartyDungeonWorldState>()
         ??LocalPartyDungeonWorldState.Empty).Cohorts.ContainsKey(partyGeneration);
 
-    public async Task<LocalPartyDungeonResult> ExecuteAsync(LocalPartyIdentity sender,SessionCommand command,CancellationToken token=default)
+    public Task<LocalPartyDungeonResult> ExecuteAsync(LocalPartyIdentity sender,SessionCommand command,CancellationToken token=default)
+        =>ExecuteWithRetryAsync(sender,command,token,null);
+
+    public Task<LocalPartyDungeonResult> ExecuteRoomRequestAsync(LocalPartyIdentity sender,SessionCommand command,
+        LocalPartyDungeonCohort observed,CancellationToken token)
     {
-        var result=await ExecuteCoreAsync(sender,command,token);
-        return result.Status=="GuildEventPlanned"?await ExecuteCoreAsync(sender,command,token):result;
+        ArgumentNullException.ThrowIfNull(observed);
+        if(command is not (LocalDungeonLoadedCommand or LocalDungeonSceneControlCommand))
+            throw new ArgumentException("Expected a shared room loading or scene-control request",nameof(command));
+        return ExecuteWithRetryAsync(sender,command,token,observed);
     }
-    private async Task<LocalPartyDungeonResult> ExecuteCoreAsync(LocalPartyIdentity sender,SessionCommand command,CancellationToken token,LocalPartyDungeonCohort? release=null)
+
+    private async Task<LocalPartyDungeonResult> ExecuteWithRetryAsync(LocalPartyIdentity sender,SessionCommand command,
+        CancellationToken token,LocalPartyDungeonCohort? observed)
     {
+        var result=await ExecuteCoreAsync(sender,command,token,observed:observed);
+        return result.Status=="GuildEventPlanned"?await ExecuteCoreAsync(sender,command,token,observed:observed):result;
+    }
+    private async Task<LocalPartyDungeonResult> ExecuteCoreAsync(LocalPartyIdentity sender,SessionCommand command,CancellationToken token,
+        LocalPartyDungeonCohort? release=null,LocalPartyDungeonCohort? observed=null)
+    {
+        // Other members may finish loading while this request waits. Only the
+        // requesting member's admission, party, run and room must remain the same.
+        bool Superseded(LocalPartyDungeonCohort? current)=>observed is not null&&
+            (current is null||observed.Roster.Generation!=current.Roster.Generation||observed.Run.RunId!=current.Run.RunId
+                ||observed.RoomGeneration!=current.RoomGeneration
+                ||!observed.Roster.Members.Any(m=>m.Identity==sender&&current.Roster.Members.Any(c=>ReferenceEquals(c,m))));
         if(command is LocalDungeonReturnCommand or LocalDungeonSelectionReturnCommand or LocalPartyMovieReturnCommand)
         {
             var selected=For(sender);
@@ -54,6 +74,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         }
         var captured=world.For(sender);
         var capturedCohort=For(sender);
+        if(Superseded(capturedCohort))return new(true,"RoomRequestSuperseded",null,null,[]);
         if(captured is null||captured.Members.Length<2&&!LocalOperationHopeAdmission.IsOrdinaryPartyRun(capturedCohort?.Run))
         {
             if(capturedCohort is not null)
@@ -77,6 +98,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
             var state=owner.Snapshot.Get<LocalPartyDungeonWorldState>()??LocalPartyDungeonWorldState.Empty;
             var roster=owner.Snapshot.Get<LocalPartyWorldState>()?.For(sender);
             var previous=state.Cohorts.GetValueOrDefault(captured.Generation);
+            if(Superseded(previous))return new(true,"RoomRequestSuperseded",null,null,[]);
             if(release is not null&&(previous!=release||previous.Run.Phase!=LocalDungeonPhase.Loading
                 ||previous.Loaded.Count!=previous.Roster.Members.Length))return new(true,"LoadReplay",null,roster,[]);
             if(previous is not null&&LocalOperationHopeAdmission.IsOrdinaryPartyRun(previous.Run)

@@ -36,6 +36,130 @@ public static class Client110EquipmentCraftTests
     internal static IEnumerable<(string, Func<Task>)> WorkshopMySqlCases()
     {
         yield return ("110CN C25 craft then C1928 enchant rollback, commit and cold inventory read", WorkshopStorage);
+        var pvf = Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        var profile = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if (File.Exists(pvf) && File.Exists(profile))
+        {
+            yield return ("110CN B19 workshop C25 changed retry count cannot charge more materials", () => WorkshopFrames(pvf, profile, Retry.Count));
+            yield return ("110CN B19 workshop C1928 changed retry target cannot consume another card", () => WorkshopFrames(pvf, profile, Retry.Target));
+            yield return ("110CN B19 workshop C25 old request stays spent after enchant changed inventory", () => WorkshopFrames(pvf, profile, Retry.Late));
+            yield return ("110CN B19 workshop C25 complete sequence wrap is a fresh craft", () => WorkshopFrames(pvf, profile, Retry.Wrap));
+        }
+    }
+
+    private enum Retry { Count, Target, Late, Wrap }
+
+    private sealed class WorkshopOwner : ICommandExecutor
+    {
+        public QuestCinematicTests.Fixture Fixture { get; set; } = null!;
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+            => command is ObserveFrameCommand { Name: "WorkshopBootstrap" }
+                ? ValueTask.FromResult(new CommandEffect("WorkshopBootstrap",
+                    new LocalSocialOutcome("Seeded", [Fixture.Account, Fixture.Assets, Fixture.Replay])))
+                : new LocalClient110RecipeEnchantExecutor(Fixture.AssetsStore, new FoundationExecutor())
+                    .ExecuteAsync(command, context, token);
+    }
+
+    private static async Task WorkshopFrames(string pvf, string profile, Retry retry)
+    {
+        using var provider = new PvfResourceProvider(pvf, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
+        var experts = new LocalExpertJobCatalog(provider);
+        var catalog = new LocalClient110WorkshopCatalog(provider, new LocalPvfItemTemplates(provider), experts,
+            new LocalEquipmentCraftCatalog(provider));
+        bool enchant = retry is Retry.Target or Retry.Late;
+        if (enchant) experts.Prepare();
+        var recipe = catalog.ReadRecipe(10313442);
+        Check.Equal(100322784u, recipe.Product.TemplateId);
+        var routes = Client110RecipeEnchantModule.Routes(catalog).ToDictionary(r => r.Key.Opcode, r => r.Value);
+        var bootstrap = new WorkshopOwner();
+        await using var session = new GameSession(8, bootstrap);
+        await using var f = await QuestCinematicTests.Fixture.CreateMySql(session.Id);
+        bootstrap.Fixture = f;
+        var now = DateTimeOffset.UtcNow;
+        var grants = ImmutableArray.CreateBuilder<LocalAssetGrant>();
+        grants.Add(LocalGiftBoxRules.Grant(MakeStack(recipe.TemplateId, 65, 5).Template, 5, now));
+        foreach (var (material, units) in recipe.Materials)
+            grants.Add(LocalGiftBoxRules.Grant(MakeStack(material, 121, 1, 121, 176).Template, 5 * units, now));
+        if (enchant)
+        {
+            grants.Add(LocalGiftBoxRules.Grant(MakeStack(10332685, 66, 2).Template, 2, now));
+            grants.Add(LocalGiftBoxRules.Grant(MakeStack(3616, 126, 2, 121, 176).Template with { MonsterCard = true }, 2, now));
+        }
+        var seed = LocalAssetMutations.PlanChange(f.Account, f.Assets, [], grants.ToImmutable(), new(), preferQuickSlots: false);
+        using (var write = await f.AssetsStore.PrepareGameplayChangeAsync(f.Account, f.Assets, f.Account.Selected!, seed, default))
+        {
+            write.Commit();
+            f.Account = write.ProposedAccount;
+            f.Assets = write.ProposedAssets;
+        }
+        await session.SubmitAsync(new ObserveFrameCommand("WorkshopBootstrap"));
+        var sequence = new NativeRequestSequence();
+        LocalItemAsset Item(uint id) => LocalItemRules.All(f.Assets).Single(i => i.Template.TemplateId == id);
+        var slot = Item(recipe.TemplateId).Slot;
+        byte[] Craft(ushort count) => new PacketWriter(11).U32(slot).U8(0).U16(count).U32(0).Bytes();
+        byte[] Enchant(ushort target) => new PacketWriter(24).U32(Item(3616).Slot).U32(target)
+            .U32(Item(10332685).Slot).U32(0).U32(0).U32(0).Bytes();
+        async Task Send(ushort op, ushort seq, byte[] body, bool accept)
+        {
+            var replies = new List<WirePacket>();
+            var context = new RouteContext(session, (bytes, _) =>
+            {
+                replies.Add(PacketCodec.Decode(bytes, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            }, (_, _) => ValueTask.CompletedTask)
+            { NativeRequestPosition = sequence.Observe(seq), NativeRequestIsNew = sequence.IsNew, Client110Bridge = true };
+            var previous = f.Assets;
+            var result = await routes[op].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, op, seq, false, body, []),
+                context, default);
+            f.Sync(session);
+            Check.Equal(accept ? "Client110RecipeEnchantUsed" : "Client110RecipeEnchantRejected", result.Outcome);
+            var ack = replies.Single(frame => frame.Class == 1 && frame.Opcode == op);
+            Check.Equal(seq, ack.Sequence);
+            if (!accept)
+            {
+                Check.Bytes([0, op == 25 ? (byte)4 : (byte)19, 0], ack.Body);
+                Check.Equal(1, replies.Count);
+                Check.True(LocalItemRules.SameAssets(previous, f.Assets));
+                Check.Equal(previous.Revision, f.Assets.Revision);
+                return;
+            }
+            Check.Equal((byte)1, ack.Body[0]);
+            Check.True(replies.Select(x => x.Opcode).SequenceEqual(op == 25 ? new ushort[] {25, 13} : new ushort[] {13, 1928}));
+            Check.Equal(previous.Revision + 1, f.Assets.Revision);
+        }
+        await Send(25, 17, Craft(2), true);
+        await Send(25, 17, Craft(2), false);
+        var rings = LocalItemRules.All(f.Assets).Where(r => r.Template.TemplateId == recipe.Product.TemplateId).OrderBy(r => r.Slot).ToArray();
+        Check.Equal(2, rings.Length);
+        if (retry == Retry.Count)
+        {
+            await Send(25, 17, Craft(1), false);
+            await Send(25, 18, Craft(1), true);
+        }
+        else if (retry == Retry.Wrap)
+        {
+            for (int i = 1; i <= ushort.MaxValue; i++) sequence.Observe(unchecked((ushort)(17 + i)));
+            await Send(25, 17, Craft(2), true);
+        }
+        else
+        {
+            await Send(1928, 18, Enchant(rings[0].Slot), true);
+            if (retry == Retry.Target) await Send(1928, 18, Enchant(rings[1].Slot), false);
+            else await Send(25, 17, Craft(2), false);
+        }
+        await f.Reconnect(Guid.NewGuid());
+        uint left = retry == Retry.Wrap ? 1u : retry == Retry.Count ? 2u : 3u;
+        Check.Equal(left, Item(recipe.TemplateId).Count);
+        foreach (var (material, units) in recipe.Materials) Check.Equal(left * units, Item(material).Count);
+        Check.Equal((int)(5 - left), LocalItemRules.All(f.Assets).Count(i => i.Template.TemplateId == recipe.Product.TemplateId));
+        if (enchant)
+        {
+            Check.Equal(1u, Item(3616).Count);
+            Check.Equal(1u, Item(10332685).Count);
+            var items = LocalItemRules.All(f.Assets);
+            Check.Equal(3616u, items.Single(i => i.InstanceId == rings[0].InstanceId).Attributes.Enchantment);
+            Check.Equal(0u, items.Single(i => i.InstanceId == rings[1].InstanceId).Attributes.Enchantment);
+        }
     }
 
     private static async Task WorkshopStorage()

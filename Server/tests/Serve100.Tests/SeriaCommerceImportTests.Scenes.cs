@@ -39,6 +39,94 @@ internal static partial class SeriaCommerceImportTests
     {
         yield return("Seria commerce exact twenty-seven regional entry scenes admit only the frozen NPC2",RegionalScenes);
         yield return("Seria commerce regional imports preserve overrides and reject unknown conditional or changed dependencies",RegionalBoundaries);
+        yield return("110CN Seria commerce resolves ten content gates by literal then regional member and retains area permissions",ContentGates);
+        yield return("110CN Seria commerce Unknown Forest uses its explicit regional member and only the local NPC override",ForestOverride);
+        yield return("110CN Seria commerce content gates reject unconfirmed paths and malformed or missing dependencies",ContentBoundaries);
+    }
+
+    // Independent inventory of the ten ordinary imports. Unknown Forest is a distinct resource form.
+    private static readonly (ushort Town,ushort Area,string Path)[] ContentScenes=
+    [
+        (65,0,"Contents/2023/RoadOfDomination/Map/town/Road_of_Domination_Town/Gate_Room.map"),
+        (129,0,"Contents/2023/RoadOfDomination/Map/town/Road_of_Domination_Town/Gate_Room_Control.map"),
+        (141,0,"Contents/2022/NoblesseCode/Map/Town/SeriaGate/Gate.map"),
+        (146,0,"Contents/2022/StolenLandIspins/Map/Town/StolenLandIspins_0.map"),
+        (146,3,"Contents/2022/StolenLandIspins/Map/Town/StolenLandIspins_3.map"),
+        (152,0,"Contents/2022/BakalRaid/Map/Town/SeriaGate/Gate.map"),
+        (160,0,"Contents/2022/DimensionCloister/Town/DimensionCloister_0.map"),
+        (161,0,"Contents/2022/MachineRevolution/Town/MachineRevolution_Seria.map"),
+        (170,0,"Contents/2023/CodeNameGaeBolg/Town/BastionControlStation_Seria.map"),
+        (178,0,"Contents/2023/DuskyIsland/Town/WatcherVillage_0.map")
+    ];
+    private const string ForestScene="Contents/2023/UnknownForest/Town/UnknownForest_Seria.map";
+    private const string ForestImport="[import script]\n`Common/(R)Gate_Seria.map`\n";
+    private const string Regional="map/common/(r)gate_seria.map";
+    private const string Literal="map/common/gate_seria.map";
+    private const string CommonActors="[NPC]\n2 `[right]` 559 111 0 32 `[right]` 882 190 0 7 `[left]` -2 10 0\n[/NPC]\n";
+    private static Task ContentGates()
+    {
+        var texts=new Dictionary<string,string>{{Regional,CommonActors}};
+        var towns=new Dictionary<long,string>();
+        foreach(var (town,area,path) in ContentScenes)
+        {
+            string file=towns[town]=$"town/{town}.twn";
+            texts[file]=texts.GetValueOrDefault(file,"")+$"[area]\n{area} `{path}`\n[permission]\n[need level]\n100\n[/permission]\n[/area]\n";
+            texts[path]=Main;
+        }
+        var indices=new Dictionary<string,IReadOnlyDictionary<long,string>>{{"town",towns}};
+        var scenes=TownRouteCatalog.CommerceScenes.Read(new CommerceResourceTexts(texts,indices,ResourceBudgetPolicy.Client110));
+        Check.True(scenes.Gaps.IsEmpty);
+        foreach(var (town,area,path) in ContentScenes)
+        {
+            var actor=TownRouteCatalogTests.Character(110) with {Town=town,Area=area};
+            Check.True(scenes.HasNpc(actor,2)&&scenes.HasNpc(actor,32)&&!scenes.HasNpc(actor,7));
+            Check.True(!scenes.HasNpc(actor with {Level=99},2));
+            Check.True(scenes.ImportedResourceHash(path) is {Length:64});
+            Check.Throws<InvalidDataException>(()=>ReadScene(path));
+        }
+        // A real literal overrides the regional member, including its identity.
+        texts[Literal]="[NPC]\n6 `[right]` 20 40 0\n[/NPC]\n";
+        var literal=TownRouteCatalog.CommerceScenes.Read(new CommerceResourceTexts(texts,indices,ResourceBudgetPolicy.Client110));
+        var visitor=TownRouteCatalogTests.Character(110) with {Town=146,Area=3};
+        Check.True(literal.HasNpc(visitor,6)&&!literal.HasNpc(visitor,2));
+        Check.True(literal.ImportedResourceHash(ContentScenes[4].Path)!=scenes.ImportedResourceHash(ContentScenes[4].Path));
+        return Task.CompletedTask;
+    }
+    private static Task ForestOverride()
+    {
+        const string local="[NPC]\n2 `[right]` 555 112 0 22 `[right]` 367 200 0\n[/NPC]\n";
+        var probes=new List<string>();
+        var result=TownNpcPlacements.ReadSeriaCommerce(ForestScene,ForestImport+local,RootHash,
+            path=>{probes.Add(path);return (CommonActors,RootHash);},ResourceBudgetPolicy.Client110);
+        Check.Equal(Regional,probes.Single());
+        Check.Equal(2,result.Npcs.Length);
+        Check.Equal(new TownNpcPlacements.Placement(2,555,112),result.Npcs[0]);
+        Check.Equal(22u,result.Npcs[1].Id);
+        Check.Throws<FileNotFoundException>(()=>TownNpcPlacements.ReadSeriaCommerce(ForestScene,ForestImport+local,RootHash,
+            path=>path==Literal?(CommonActors,RootHash):null,ResourceBudgetPolicy.Client110));
+        foreach(string bad in new[]{ForestImport,Main+local,ForestImport+local+local})
+            Check.Throws<InvalidDataException>(()=>TownNpcPlacements.ReadSeriaCommerce(ForestScene,bad,RootHash,
+                _=>(CommonActors,RootHash),ResourceBudgetPolicy.Client110));
+        return Task.CompletedTask;
+    }
+    private static Task ContentBoundaries()
+    {
+        string path=ContentScenes[0].Path;
+        void Reject(string scene,string source,string dependency)=>Check.Throws<InvalidDataException>(()=>
+            TownNpcPlacements.ReadSeriaCommerce(scene,source,RootHash,_=>(dependency,RootHash),ResourceBudgetPolicy.Client110));
+        Reject(path+".bak",Main,CommonActors);
+        Reject(path,ForestImport,CommonActors);
+        Reject(path,Main+Main,CommonActors);
+        Reject(path,"[condition]\n1\n"+Main+"[/condition]",CommonActors);
+        foreach(string invalid in new[]{"",CommonActors+Main,CommonActors+CommonActors,CommonActors.Replace("[/NPC]",""),
+            CommonActors.Replace("559","32768"),CommonActors.Replace("`[left]`","`[unknown]`")})
+            Reject(path,Main,invalid);
+        var probes=new List<string>();
+        Check.Throws<FileNotFoundException>(()=>TownNpcPlacements.ReadSeriaCommerce(path,Main,RootHash,
+            candidate=>{probes.Add(candidate);return candidate==Literal||candidate==Regional?null:(CommonActors,RootHash);},
+            ResourceBudgetPolicy.Client110));
+        Check.True(probes.SequenceEqual(new[]{Literal,Regional}));
+        return Task.CompletedTask;
     }
     private static TownNpcPlacements.CommercePlacement ReadScene(string path,string main=Main,string imported=Imported,string? hash=null)
         =>TownNpcPlacements.ReadSeriaCommerce(path,main,hash??RootHash,dependency=>
