@@ -79,7 +79,7 @@ internal static class LocalAradRuntimeModule
                 if(gabrielEnabled&&context.Client110Bridge)
                 {
                     if(opening)await LocalAradGabrielModule.SyncAfterOpenAsync(context,packet.Sequence,token);
-                    else if(opcode==1794&&end is {Reason:1})await LocalAradGabrielModule.TryTriggerAfterClearAsync(context,packet.Sequence,token);
+                    else if(outcome.SettledBattle&&end is {Reason:1})await LocalAradGabrielModule.TryTriggerAfterClearAsync(context,packet.Sequence,token);
                 }
                 await Send(1,opcode,ack);
                 if(opening)LocalAradConquestModule.MarkInitialized(context);

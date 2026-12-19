@@ -120,11 +120,8 @@ public static class LocalDungeonSpecialRewardRules
             if(!assets.Receipts.TryGetValue(freeKey,out var free)
                 ||!LocalItemRules.SameReceipt(counter with {Key=freeKey},free))
                 throw new InvalidDataException("Special-card daily counter lacks its jointly committed free card");
-            // This is the complete jointly committed free-card receipt. Its
-            // ordinary equipment/stackables and artifacts must be validated
-            // alongside the special/completion rows, never discarded as extras.
-            LocalDungeonSettlementRules.ValidateFreeGrants(input.Reward,plan,input.CompletionReward,counter.Grants);
-            LocalDungeonCardArtifactRules.ValidateReceipt(input.Reward,counter.SpecialGrants);used++;
+            LocalDungeonSettlementRules.ValidateFreeDelivery(source,input,free);
+            used++;
         }
         return checked((byte)used);
     }

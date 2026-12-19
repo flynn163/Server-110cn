@@ -329,14 +329,8 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
             var pruned=await world.PruneAsync(committed?CancellationToken.None:token);
             if(!pruned.Events.IsDefaultOrEmpty)
                 change=change with {Events=change.Events.IsDefault?pruned.Events:change.Events.AddRange(pruned.Events)};
-            if(context.Client110Bridge&&invite is not null&&change is {Accepted:true,Replayed:false,Invitation:{} pending}
-                &&!TryQueueInvitation(pending,context))
-            {
-                // No N7 was queued. A duplicate request must be able to retry immediately.
-                var withdrawn=await world.WithdrawUndeliveredAsync(pending);
-                change=new(false,"Rejected","The target or party endpoints are unavailable")
-                    {Events=change.Events.AddRange(withdrawn.Events)};
-            }
+            if(context.Client110Bridge&&invite is not null)
+                change=await QueueInvitationOrWithdrawAsync(change,context);
             // Roll back a join that cannot be projected via N11+N9, unless the membership
             // has already been superseded by a later admission or leadership change.
             if(answer is {Accepted:true}&&change.Accepted&&!change.Replayed&&identity is not null
@@ -880,6 +874,17 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
         return new("Client110PartyRejoinedInTown");
     }
 
+    // Both C10 and C2148 confirm a newly created invitation only after N7 enters
+    // the recipient's queue. A replay must never retract a previously queued offer.
+    private async ValueTask<LocalPartyChange> QueueInvitationOrWithdrawAsync(LocalPartyChange change,RouteContext context)
+    {
+        if(change is not {Accepted:true,Replayed:false,Invitation:{} pending}||TryQueueInvitation(pending,context))
+            return change;
+        var withdrawn=await world.WithdrawUndeliveredAsync(pending);
+        return new(false,"Rejected","The target or party endpoints are unavailable")
+            {Events=change.Events.AddRange(withdrawn.Events)};
+    }
+
     private async ValueTask<RouteResult> HandleExpandingPartyJoinOrInvite110Async(
         WirePacket packet,
         IFrameHandler? inner,
@@ -942,9 +947,12 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
 
         try
         {
-            var pruned=await world.PruneAsync(token);
+            var pruned=await world.PruneAsync(change.Replayed?token:CancellationToken.None);
             if(!pruned.Events.IsDefaultOrEmpty)
                 change=change with {Events=change.Events.IsDefault?pruned.Events:change.Events.AddRange(pruned.Events)};
+            change=await QueueInvitationOrWithdrawAsync(change,context);
+            if(!change.Accepted)
+                return await RejectExpandingAsync(0,change.Reason??"Rejected",PartyFailureMessage(10,change.Reason));
             if(!change.Replayed&&raids is not null)
                 await raids.PartyChangedAsync(change,context,CancellationToken.None);
             byte channelGroup=(byte)Client110ChannelDirectoryPackets.DefaultServerGroup;
@@ -955,8 +963,6 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
         finally
         {
             Publish(change,context);
-            if(change.Invitation is {} pending&&!change.Replayed)
-                TryQueueInvitation(pending,context);
         }
         return new("Client110ExpandingPartyJoinOrInvite"+change.Status,change.Reason);
     }

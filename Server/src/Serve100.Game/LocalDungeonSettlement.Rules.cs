@@ -583,27 +583,40 @@ public static class LocalDungeonSettlementRules
         if(result.OculusReward is {} oculus)return LocalOculusRewardEntitlements.HasClaim(assets,run,oculus);
         if(!assets.Receipts.TryGetValue(FreeCardKey(run),out var previous))return false;
         if(result.FreeCardReward is not {} reward)throw new InvalidDataException("Free-card claim has no frozen reward");
-        var claim=JsonSerializer.Deserialize<LocalDungeonFreeCardReceiptResult>(previous.Result)
-            ??throw new InvalidDataException("Free-card claim result is absent");
-        LocalDungeonCardLuckRules.ValidateClaim(reward.Luck,claim.Luck);
         var expectedInput=FreeCardInput(run,reward,result.SpecialReward,result.CompletionReward);
         if(previous.Key!=FreeCardKey(run) || previous.Revision<=0 || previous.Revision>assets.Revision
-            || !MatchesCardJson(expectedInput,previous.Input)
-            || previous.Result!=JsonSerializer.Serialize(new LocalDungeonFreeCardReceiptResult(reward.Gold){Luck=claim.Luck,OverflowMailId=claim.OverflowMailId}))
+            || !MatchesCardJson(expectedInput,previous.Input))
             throw new InvalidDataException("Free-card claim conflicts with its original committed reward");
-        if(claim.OverflowMailId is {} mailId)
-        {
-            if(mailId!=LocalMailboxRules.StableId($"mail:{run.CharacterId}:{FreeCardOverflowMailKey(run)}")
-                || !previous.Grants.IsDefaultOrEmpty)
-                throw new InvalidDataException("Free-card mailed claim conflicts with its stable destination");
-        }
-        else ValidateFreeGrants(reward,result.SpecialReward,result.CompletionReward,previous.Grants);
-        LocalDungeonCardArtifactRules.ValidateReceipt(reward,previous.SpecialGrants);
+        ValidateFreeDelivery(run,expectedInput,previous);
         if(result.SpecialReward is {Ordinal:>0} special
             &&(!assets.Receipts.TryGetValue(LocalDungeonSpecialRewardRules.Key(special.Day,special.Ordinal,LocalDungeonSpecialRewardRules.Dungeon(special)),out var counter)
                 ||!LocalItemRules.SameReceipt(previous with {Key=counter.Key},counter)))
             throw new InvalidDataException("Free-card special rewards lack their jointly committed daily ordinal");
         return true;
+    }
+    // The daily counter outlives the mail. Recheck the committed destination, not the current inbox.
+    internal static void ValidateFreeDelivery(LocalDungeonState run,LocalDungeonFreeCardReceiptInput input,LocalRewardReceipt receipt)
+    {
+        LocalDungeonFreeCardReceiptResult claim;
+        try{claim=JsonSerializer.Deserialize<LocalDungeonFreeCardReceiptResult>(receipt.Result)
+            ??throw new InvalidDataException("Free-card claim result is absent");}
+        catch(JsonException error){throw new InvalidDataException("Free-card claim result is malformed",error);}
+        var reward=input.Reward;
+        LocalDungeonCardLuckRules.ValidateClaim(reward.Luck,claim.Luck);
+        if(claim.Gold!=reward.Gold||receipt.Result!=JsonSerializer.Serialize(claim))
+            throw new InvalidDataException("Free-card claim conflicts with its original committed reward");
+        if(claim.OverflowMailId is {} mailId)
+        {
+            ValidateFreePlan(reward);
+            if(input.SpecialReward is {} special)LocalDungeonSpecialRewardRules.Validate(special);
+            if(input.CompletionReward is {} completion)LocalDungeonCompletionRewardRules.Validate(completion);
+            if(mailId!=LocalMailboxRules.StableId($"mail:{run.CharacterId}:{FreeCardOverflowMailKey(run)}")
+                || !receipt.Grants.IsDefaultOrEmpty
+                || reward.Items.IsDefaultOrEmpty && input.SpecialReward is not {Items.Length:>0} && input.CompletionReward is not {Items.Length:>0})
+                throw new InvalidDataException("Free-card mailed claim conflicts with its stable destination");
+        }
+        else ValidateFreeGrants(reward,input.SpecialReward,input.CompletionReward,receipt.Grants);
+        LocalDungeonCardArtifactRules.ValidateReceipt(reward,receipt.SpecialGrants);
     }
     public const string ZeroGoldFreePolicy="PVFFreeZeroGold/v1";
     public const string RandomPaidStackablePolicy="PVFNormalPaidStackableCard/v1";

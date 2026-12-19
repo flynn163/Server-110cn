@@ -295,7 +295,9 @@ public static class LocalPastQuestsRules
             var template=items(pair.Key);
             if(template is null||template.TemplateId!=pair.Key||template.Kind!=LocalItemKind.Stackable
                 ||template.FirstBagSlot!=177||template.LastBagSlot!=232
-                ||template.ResourceExpiration is not null||!LocalItemRules.ValidTemplate(template))
+                ||template.ResourceExpiration is not null||template.RelativeLifetimeSeconds!=0
+                ||template.DailyDeletion||template.WeeklyDeletionDay is not null||template.FatigueTimeMonthlyDeletion
+                ||!LocalItemRules.ValidTemplate(template))
                 continue;
             candidates[pair.Key]=(template,pair.Value-spent);
         }
@@ -305,7 +307,12 @@ public static class LocalPastQuestsRules
             &&(q.Grow<0||q.Grow==grow)
             &&(q.GrowNumber<0||q.GrowNumber==awakening)
             &&(q.Targets.IsEmpty||q.Targets.Any(t=>t.Matches(afterCharacter)))
-            &&!q.NonTargets.Any(t=>t.Matches(afterCharacter));
+            &&!q.NonTargets.Any(t=>t.Matches(afterCharacter))
+            // Future prerequisites and unanswered choices may still become available.
+            // Only committed clears can permanently disqualify a remaining branch.
+            &&(q.Parent==0||afterCleared.GetValueOrDefault(q.Parent)==0)
+            &&!q.Collisions.Any(id=>afterCleared.GetValueOrDefault(id)!=0)
+            &&!q.Answers.Any(a=>afterCleared.TryGetValue(a.Quest,out byte flag)&&flag!=0&&flag!=a.Answer+1);
 
         var neededByRemaining=new Dictionary<uint,ulong>();
         foreach(var q in quests.All)
@@ -321,9 +328,11 @@ public static class LocalPastQuestsRules
         if(neededByRemaining.Count==0)return [];
 
         var held=new Dictionary<uint,ulong>();
+        long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         foreach(var item in LocalItemRules.All(beforeAssets))
         {
-            if(item.Location==0&&candidates.ContainsKey(item.Template.TemplateId))
+            // Locked stock can be unlocked later. Expired stock cannot be handed in.
+            if(item.Location==0&&candidates.ContainsKey(item.Template.TemplateId)&&!LocalFixedExpirationPolicy.IsExpired(item,now))
                 held[item.Template.TemplateId]=checked(held.GetValueOrDefault(item.Template.TemplateId)+item.Count);
         }
 
@@ -335,8 +344,10 @@ public static class LocalPastQuestsRules
             ulong target=Math.Min(netProduced,needed);
             ulong existing=held.GetValueOrDefault(templateId);
             if(target<=existing)continue;
-            uint missing=checked((uint)Math.Min(target-existing,template.StackLimit));
-            if(missing>0)grants.Add(new(template,missing,new(0,0)));
+            // PlanChange splits the full quantity across stacks or rejects the entire skip.
+            // Truncating to one stack would commit the producer's clear flag permanently.
+            if(target-existing>uint.MaxValue)throw new InvalidDataException("Skipped quest item grant exceeds the supported quantity");
+            grants.Add(new(template,(uint)(target-existing),new(0,0)));
         }
         return grants.ToImmutable();
     }

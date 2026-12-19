@@ -18,7 +18,12 @@ internal static class LocalAradRuntimeTests
     {
         yield return ("Arad real region catalog, map gates, daily limits and settlement replays",Regions);
         yield return ("Arad native battle packets use the revision-specific layouts",Packets);
-        yield return ("Arad background settlement and auto-continue succeed during active solo and party dungeons",DungeonBackgroundRuntimeAndPartyGuard);
+        yield return ("Arad background settlement and auto-continue succeed during active solo and party dungeons",()=>DungeonBackgroundRuntimeAndPartyGuard());
+        if(Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is not null)
+        {
+            yield return ("110CN B25 Arad same-position settlement retry never rolls Gabriel twice",()=>DungeonBackgroundRuntimeAndPartyGuard(false));
+            yield return ("110CN B25 Arad restored battle end never rolls Gabriel again",()=>DungeonBackgroundRuntimeAndPartyGuard(true));
+        }
         yield return ("Arad native TCP opens the roster, recovers a failed settlement and reloads MySQL progress",()=>RoundTrip(false));
         if(Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is not null)
             yield return ("110CN Arad C1800 projects the native roster, handles rejection and replay, and reloads MySQL",()=>RoundTrip(true));
@@ -366,7 +371,7 @@ internal static class LocalAradRuntimeTests
         }
     }
 
-    private static async Task DungeonBackgroundRuntimeAndPartyGuard()
+    private static async Task DungeonBackgroundRuntimeAndPartyGuard(bool? repeatAtNewPosition=null)
     {
         using var config = EffectiveConfiguration.Load(Program.Root);
         var pvfPath = Environment.GetEnvironmentVariable("DNF110_PVF_PATH") ?? config.PvfPath;
@@ -391,8 +396,9 @@ internal static class LocalAradRuntimeTests
         ImmutableArray<LocalAradMember> members = [member, default, default, default];
 
         var store = new MemoryAradStore(baseAssets);
+        var triggers = new ProbeExecutor();
         var executor = new LocalAradRuntimeExecutor(store, store, roster,
-            catalog, economy, conquest, new FoundationExecutor(), new FixedTimeProvider(now));
+            catalog, economy, conquest, triggers, new FixedTimeProvider(now));
         await using var session = new GameSession(8, new SeedExecutor(executor));
 
         var battle = new LocalAradBattle(session.Id, character.Id, 1, 1, 0, 0, now.AddSeconds(-30), now.AddSeconds(-30), members, 1, 0, 0, 0, 0);
@@ -418,6 +424,34 @@ internal static class LocalAradRuntimeTests
         var currentAccount = snap.Get<LocalAccountSnapshot>()!;
         Check.True(LocalAradDailyRules.CanUseAradInDungeonBackground(currentAccount, snap));
         Check.True(!LocalAradDailyRules.CanUseAradInLobby(currentAccount, snap));
+
+        if(repeatAtNewPosition is bool fresh)
+        {
+            var handler=LocalAradRuntimeModule.Routes(directory,catalog,conquest,client110:true,gabrielEnabled:true)
+                .Single(route=>route.Key.Opcode==1794).Value;
+            var acks=new List<WirePacket>();
+            var context=new RouteContext(session,(frame,_)=>
+            {
+                var packet=PacketCodec.Decode(frame,TransportKind.Game,PacketDirection.ServerToClient);
+                if(packet.Class==1 && packet.Opcode==1794)acks.Add(packet);
+                return ValueTask.CompletedTask;
+            },(_,_)=>ValueTask.CompletedTask){Client110Bridge=true,AradOnlineSince=now.AddMinutes(-5)};
+            async Task Finish(ushort position,bool isNew)
+            {
+                var command=new WirePacket(TransportKind.Game,PacketDirection.ClientToServer,1,1794,position,false,[1,0,0,0],[]);
+                var result=await handler.HandleAsync(command,context with {NativeRequestPosition=position,NativeRequestIsNew=isNew},default);
+                Check.Equal("LocalAradRuntimeAccepted",result.Outcome);
+            }
+            await Finish(10,true);
+            var earned=store.CommittedAccount!.Adventure.Points3;
+            Check.True(earned>0 && triggers.Passed.OfType<LocalAradGabrielTriggerCommand>().Count()==1);
+            await Finish(fresh?(ushort)11:(ushort)10,fresh);
+            Check.Equal(2,acks.Count);
+            Check.True(acks[0].Body.SequenceEqual(acks[1].Body));
+            Check.Equal(earned,session.Snapshot.Get<LocalAccountSnapshot>()!.Adventure.Points3);
+            Check.Equal(1,triggers.Passed.OfType<LocalAradGabrielTriggerCommand>().Count());
+            return;
+        }
 
         // 活跃副本中：C1794 后台结算应成功，不返回错误码 3（玩家不存在）
         var finishEffect = await session.SubmitAsync(new LocalAradRuntimeCommand(new(1794, 1), 10, true, now.AddMinutes(-5)), default);

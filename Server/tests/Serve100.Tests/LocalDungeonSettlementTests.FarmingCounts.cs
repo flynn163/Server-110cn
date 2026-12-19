@@ -12,6 +12,9 @@ internal static partial class LocalDungeonSettlementTests
         yield return("Farming daily reward identities retain legacy JSON and bind Dark Temple aliases to one counter",FarmingCountIdentities);
         yield return("Farming shared daily receipts count both Dark Temple aliases and reject cross-dungeon or broken source facts",FarmingSharedReceipts);
         yield return("Farming pre-rental free-card receipts count once and preserve replay and tamper checks",FarmingPreRentalReceipts);
+        yield return("110CN B22 settlement mailed daily card counts once across aliases and a later direct claim",FarmingMailedReceipt);
+        yield return("110CN B22 settlement daily card rejects mismatched mail or simultaneous bag delivery",FarmingInvalidMailedReceipt);
+        yield return("110CN B22 settlement MySQL automatic overflow retains the daily count on reload and next clear",FarmingMailedReload);
         yield return("Farming daily count projection sends five canonical rows without writing and rejects alias or duplicate rows",FarmingCountProjection);
         yield return("Farming native1734 five-row snapshot and native12 names preserve independent byte vectors",FarmingCountWire);
     }
@@ -130,6 +133,59 @@ internal static partial class LocalDungeonSettlementTests
         var split=old with {Receipts=old.Receipts.SetItem(freeKey,assets.Receipts[freeKey])};
         Check.Throws<InvalidDataException>(()=>LocalDungeonSpecialRewardRules.Used(split,20261016,100000179));
         return Task.CompletedTask;
+    }
+
+    private static LocalAssetsSnapshot FarmingMailPair(bool wrongDestination=false,bool directGrant=false)
+    {
+        var assets=AddFarmingRuleReceipt(new LocalAssetsSnapshot(Guid.NewGuid(),1,7,10,[]),100000180,1);
+        string counter=LocalDungeonSpecialRewardRules.Key(20261016,1,100000179);
+        var free=assets.Receipts.Values.Single(row=>row.Key!=counter);
+        long mailId=LocalMailboxRules.StableId($"mail:{assets.CharacterId}:{free.Key}:overflow");
+        var mailed=free with
+        {
+            Result=JsonSerializer.Serialize(new LocalDungeonFreeCardReceiptResult(37){OverflowMailId=wrongDestination?mailId^1:mailId}),
+            Grants=directGrant?free.Grants:[]
+        };
+        return assets with {Receipts=assets.Receipts.SetItem(free.Key,mailed).SetItem(counter,mailed with {Key=counter})};
+    }
+
+    private static Task FarmingMailedReceipt()
+    {
+        var first=FarmingMailPair();
+        Check.Equal((byte)1,LocalDungeonSpecialRewardRules.Used(first,20261016,100000181));
+        var both=AddFarmingRuleReceipt(first,100000181,2);
+        Check.Equal((byte)2,LocalDungeonSpecialRewardRules.Used(both,20261016,100000179));
+        Check.Equal((byte)0,LocalDungeonSpecialRewardRules.Used(both,20261017,100000179));
+        return Task.CompletedTask;
+    }
+
+    private static Task FarmingInvalidMailedReceipt()
+    {
+        Check.Throws<InvalidDataException>(()=>LocalDungeonSpecialRewardRules.Used(FarmingMailPair(wrongDestination:true),20261016,100000180));
+        Check.Throws<InvalidDataException>(()=>LocalDungeonSpecialRewardRules.Used(FarmingMailPair(directGrant:true),20261016,100000180));
+        return Task.CompletedTask;
+    }
+
+    private static async Task FarmingMailedReload()
+    {
+        await using var f=await Seed("ghent-mailed-daily");
+        var clock=new SpecialClock();var special=new SpecialCards();var gold=new CardRewards(37);
+        await StartSpecialRound(f,0,gold,special,clock);
+        int capacity=LocalItemRules.BagLastSlot(SpecialMaterial(70000),f.Assets)-121+1;
+        var fill=Enumerable.Range(0,capacity).Select(i=>LocalGiftBoxRules.Grant(SpecialMaterial((uint)(70000+i)),1,clock.Now)).ToImmutableArray();
+        await SaveAssets(f,LocalAssetMutations.PlanChange(f.Account,f.Assets,[],fill,new()));
+        long opened=f.Settlement!.FreeCardOpenedAt!.Value;
+        var auto=new LocalDungeonCardTimeoutCommand(f.Run.RunId,opened){Client110Bridge=true};
+        var timer=new CardClock{Tick=opened+4000};
+        Check.Equal(LocalDungeonSettlementStatus.FreeCard,(await Execute(f,auto,rewards:gold,specialRewards:special,timeProvider:timer)).Result);
+        var cold=await f.ColdStoreAsync();
+        f.Account=await cold.ReadLocalEntryAsync(f.Account.OwnerGuid,f.Account.Epoch,default);
+        f.Assets=await cold.ReadAssetsAsync(f.Account,default);
+        Check.Equal(2,f.Account.Selected!.Gameplay.Mailbox.Mails.Single().Attachments.Length);
+        Check.Equal(37L,f.Assets.Gold);
+        Check.Equal((byte)5,(await SpecialCount(f,special,clock)).Remaining);
+        await StartSpecialRound(f,1,gold,special,clock);
+        Check.Equal((byte)5,(await SpecialCount(f,special,clock)).Remaining);
     }
 
     private sealed class FarmingCountCatalog(ImmutableArray<LocalDungeonSpecialRewardLimit> limits) : ILocalDungeonSpecialRewardCatalog

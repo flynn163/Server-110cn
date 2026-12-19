@@ -61,7 +61,8 @@ public sealed record LocalDungeonDamage(Guid RunId, long ElapsedMs, ImmutableDic
             || run.BlackPurgatoryEntry?.MemberCharacters.Contains(id) == true);
 
     private static bool HasOtherMembers(LocalDungeonState run)
-        => run.SharedPartyGeneration != Guid.Empty
+        // Some dungeon projections carry the party size without the combat roster.
+        => run.PartyMemberCount > 1 || run.SharedPartyGeneration != Guid.Empty
             || run.PartyCombatMembers.Any(id => id is not (0 or ushort.MaxValue) && id != run.CharacterId)
             || run.GuildParty?.MemberCharacters.Any(id => id is not (0 or ushort.MaxValue) && id != run.CharacterId) == true
             || run.ExileEntry?.MemberCharacters.Any(id => id is not (0 or ushort.MaxValue) && id != run.CharacterId) == true

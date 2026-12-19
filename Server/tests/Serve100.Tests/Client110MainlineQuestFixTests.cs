@@ -23,6 +23,11 @@ public static class Client110MainlineQuestFixTests
         yield return ("110CN Seon boss base dummy must not prematurely settle when layered combat boss exists", SeonCombatLayerBlocksPrematureBaseSettlement);
         yield return ("110CN Quest skip button C1726 codec, SkipEpicChapter & C1758 op9 tutorial report", QuestSkipButtonC1726AndReturnOp9);
         yield return ("110CN Past quests skip auto-grants missing chain quest items (e.g. Q3180 -> 10165054 -> Q21029)", PastQuestsSkipMissingChainQuestItems);
+        yield return ("110CN B23 quest skip fills the entire chain deficit over multiple stacks", SkipChainSplit);
+        yield return ("110CN B23 quest skip cannot commit a partial grant when only one slot remains", SkipChainCapacity);
+        yield return ("110CN B23 quest skip ignores incompatible and permanently closed story branches", SkipChainBranches);
+        yield return ("110CN B23 quest skip preserves future choices and counts held locked items", SkipChainFuture);
+        yield return ("110CN B23 quest skip excludes expired holdings and timed rewards", SkipChainExpiry);
     }
 
     private sealed class StubQuestCatalog(bool tolerateCrossVersion, params LocalQuestDefinition[] definitions) : ILocalQuestCatalog
@@ -937,6 +942,89 @@ public static class Client110MainlineQuestFixTests
         public LocalQuestDefinition? Get(ushort id) => regular.FirstOrDefault(q => q.Id == id);
         public ImmutableArray<LocalQuestDefinition> All => [.. regular];
         public uint ExperienceReward(LocalQuestDefinition quest, byte level) => 0;
+    }
+
+    // Synthetic chain with five pieces required, a stack limit of two, and a previously answered question.
+    private sealed class SkipChain
+    {
+        private const uint Item = 10165054;
+        private static readonly string Hash = new('A', 64);
+        public readonly LocalItemTemplate Template = new(Item, LocalItemKind.Stackable, 177, 232, ushort.MaxValue, 2, 0, 1, ushort.MaxValue, Hash);
+        public readonly LocalAssetsSnapshot Bag = new(Guid.NewGuid(), 1, 7, 1, []);
+        public readonly LocalCharacter Before = new(7, 0, "SkipChain", 0, 22, 0, 1, new(ImmutableDictionary<string, long>.Empty), 38, 0, 100, 100, 0, 0, Hash)
+        {
+            Gameplay = LocalGameplayProfile.Empty with { Initialized = true }
+        };
+        public readonly LocalQuestDefinition Reward = new(100, LocalQuestKind.MeetNpc, -1, [5], Hash, 18, 255, -1, -1, -1,
+            "epic", 0, [], [], [], [], [], [], [], [new(Item, 5)], null) { Client110Verified = true };
+        public readonly LocalQuestDefinition Next = new(101, LocalQuestKind.SeekAndMeetNpc, -1, [(int)Item, 5, 12], Hash, 22, 255, -1, -1, -1,
+            "epic", 0, [[100]], [], [], [], [], [], [new(Item, 5)], [], null) { Client110Verified = true };
+        public LocalAccountSnapshot Account => new("skipchain", Bag.Owner, 1, LocalEntryPhase.TownReady, [Before], Before);
+        public LocalCharacter After => Before with { Gameplay = Before.Gameplay with
+            { Quests = Before.Gameplay.Quests with { Cleared = Before.Gameplay.Quests.Cleared.Add(100, 1) } } };
+        public LocalItemAsset Stack(ushort slot, uint count) =>
+            new(Guid.NewGuid(), Template, count, 0, slot, new(0, 0), [.. new byte[119]], []);
+        public ImmutableArray<LocalAssetGrant> Grants(LocalAssetsSnapshot bag, LocalQuestDefinition? next = null, LocalItemTemplate? template = null) =>
+            LocalPastQuestsRules.PlanSkippedChainQuestItemGrants(Before, After, bag, new SyntheticPastQuestCatalog([Reward, next ?? Next]),
+                id => id == Item ? template ?? Template : null);
+    }
+
+    private static Task SkipChainSplit()
+    {
+        var f = new SkipChain();
+        var bag = f.Bag with { Items = [f.Stack(177, 1)] };
+        var planned = LocalAssetMutations.PlanChange(f.Account, bag, [], f.Grants(bag), new(), nextCharacter: f.After);
+        Check.True(planned.Items.OrderBy(i => i.Slot).Select(i => i.Count).SequenceEqual(new uint[] { 2, 2, 1 }));
+        Check.Equal(bag.Items[0].InstanceId, planned.Items.Single(i => i.Slot == 177).InstanceId);
+        Check.Equal(5L, LocalQuestsRules.Materials(planned, f.Next).Sum(d => (long)d.Count));
+        Check.True(f.Grants(planned).IsEmpty);
+        return Task.CompletedTask;
+    }
+
+    private static Task SkipChainCapacity()
+    {
+        var f = new SkipChain();
+        var other = f.Template with { TemplateId = 10165043 };
+        var bag = f.Bag with { Items = [.. Enumerable.Range(177, 55).Select(slot => f.Stack((ushort)slot, 2) with { Template = other })] };
+        var grants = f.Grants(bag);
+        Check.Throws<InvalidDataException>(() => LocalAssetMutations.PlanChange(f.Account, bag, [], grants, new(), nextCharacter: f.After));
+        Check.True(bag.Items.All(i => i.Template == other) && f.Before.Gameplay.Quests.Cleared.IsEmpty);
+        return Task.CompletedTask;
+    }
+
+    private static Task SkipChainBranches()
+    {
+        var f = new SkipChain();
+        Check.True(f.Grants(f.Bag, f.Next with { Answers = [(100, 1)] }).IsEmpty);
+        Check.True(f.Grants(f.Bag, f.Next with { Collisions = [100] }).IsEmpty);
+        Check.True(f.Grants(f.Bag, f.Next with { Grade = "sub", Parent = 100 }).IsEmpty);
+        return Task.CompletedTask;
+    }
+
+    private static Task SkipChainFuture()
+    {
+        var f = new SkipChain();
+        var held = f.Stack(177, 1);
+        var bag = f.Bag with { Items = [held with { Attributes = held.Attributes with { Locked = true } }] };
+        var next = f.Next with { Materials = [new(f.Template.TemplateId, 2)] };
+        Check.Equal(1u, f.Grants(bag, next with { Answers = [(100, 0)] }).Single().Count);
+        Check.Equal(1u, f.Grants(bag, next with { Answers = [(102, 1)] }).Single().Count);
+        return Task.CompletedTask;
+    }
+
+    private static Task SkipChainExpiry()
+    {
+        var f = new SkipChain();
+        var held = f.Stack(177, 1);
+        var expired = held with { Attributes = held.Attributes with { ExpiresAt = 1 } };
+        var next = f.Next with { Materials = [new(f.Template.TemplateId, 1)] };
+        var bag = f.Bag with { Items = [expired] };
+        Check.Equal(LocalFixedExpirationPolicy.DisableAllItemExpirations ? 0 : 1, f.Grants(bag, next).Length);
+        var timed = f.Template with { PvfGiftItem = true, RelativeLifetimeSeconds = 60 };
+        Check.True(LocalItemRules.ValidTemplate(timed));
+        Check.True(f.Grants(f.Bag, next, timed).IsEmpty);
+        Check.True(f.Grants(f.Bag, next, f.Template with { PvfGiftItem = true, DailyDeletion = true }).IsEmpty);
+        return Task.CompletedTask;
     }
 
     private static Task PastQuestsSkipMissingChainQuestItems()

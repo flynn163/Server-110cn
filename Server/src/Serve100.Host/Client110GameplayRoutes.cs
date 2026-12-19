@@ -39,6 +39,7 @@ internal static class Client110GameplayRoutes
         var bakalCoordinator110 = services.GetService<Client110BakalRaidModule.Client110BakalRaidCoordinator>()
             ?? new Client110BakalRaidModule.Client110BakalRaidCoordinator(bakalOptions110, parties: services.GetService<LocalPartyWorld>());
         Func<DateTimeOffset> clock110 = static () => DateTimeOffset.UtcNow;
+        var seria = commerceConcrete110 is null ? null : new Client110SeriaShelf(commerceConcrete110, clock110);
         var daphne = commerceConcrete110 is null ? null : new Client110DaphneShelf(commerceConcrete110, clock110);
 
         var builder = new RouteTableBuilder();
@@ -63,7 +64,7 @@ internal static class Client110GameplayRoutes
         var expertJobs110 = services.GetService<ILocalExpertJobCatalog>();
         if (quests110 is not null)
         {
-            foreach (var kvp in Client110QuestsCommerceModule.BuildCommandHandlers(quests110, unlockSpecialChannelQuests110, expertJobs110, daphne))
+            foreach (var kvp in Client110QuestsCommerceModule.BuildCommandHandlers(quests110, unlockSpecialChannelQuests110, expertJobs110, daphne, seria))
             {
                 var key = RouteTableBuilder.GameKey(kvp.Key);
                 if (kvp.Key == LocalEntryPackets.QuestAcceptOpcode)
@@ -133,7 +134,7 @@ internal static class Client110GameplayRoutes
             disguises: services.GetService<LocalDisguiseCatalog>(),
             prepareEpicDesign: services.GetService<LocalEpicDesignCatalog>() is { } epicDesign110 ? epicDesign110.Prepare : null,
             ridingPotions: services.GetService<LocalPvfItemTemplates>() is { } ridingTemplates110 ? ridingTemplates110.FindRidingPotion : null);
-        var festivalProjector = Client110FestivalItemsModule.CreateEntryProjector(festival110, collectBoxes110, clock110, battlePass110, daphne);
+        var festivalProjector = Client110FestivalItemsModule.CreateEntryProjector(festival110, collectBoxes110, clock110, battlePass110, daphne, seria);
         foreach (var kvp in festivalCommands)
         {
             var key = RouteTableBuilder.GameKey(kvp.Key);

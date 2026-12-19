@@ -55,7 +55,8 @@ public static class Client110QuestsCommerceModule
         ILocalQuestCatalog quests,
         bool unlockSpecialChannelQuests = false,
         ILocalExpertJobCatalog? expertJobs = null,
-        Client110DaphneShelf? daphne = null)
+        Client110DaphneShelf? daphne = null,
+        Client110SeriaShelf? seria = null)
     {
         var questHandler = new QuestHandler(quests, unlockSpecialChannelQuests, expertJobs);
         var pastQuestsHandler = new PastQuestsHandler(quests, unlockSpecialChannelQuests);
@@ -70,7 +71,7 @@ public static class Client110QuestsCommerceModule
             [1422] = pastQuestsHandler,
             [1449] = pastQuestsHandler,
             [Client110QuestPackets.QuestSkipByButtonOpcode] = new QuestSkipByButtonHandler(quests, unlockSpecialChannelQuests),
-            [Client110CommercePackets.BuyOpcode] = new NpcBuyHandler(daphne),
+            [Client110CommercePackets.BuyOpcode] = new NpcBuyHandler(daphne, seria),
             [Client110CommercePackets.MaterialBuyOpcode] = new NpcMaterialBuy742Handler(),
             [22] = new NpcSellHandler(),
             [Client110CommercePackets.RepurchaseOpcode] = new RepurchaseHandler(),
@@ -907,7 +908,7 @@ public static class Client110QuestsCommerceModule
         }
     }
 
-    private sealed class NpcBuyHandler(Client110DaphneShelf? daphne) : IFrameHandler
+    private sealed class NpcBuyHandler(Client110DaphneShelf? daphne, Client110SeriaShelf? seria) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -925,7 +926,12 @@ public static class Client110QuestsCommerceModule
             }
 
             if (buy.Shop != 0)
-                return await ExecuteNpcBuyAsync(context, packet, buy, Client110CommercePackets.BuyOpcode, token);
+            {
+                var outcome = await ExecuteNpcBuyAsync(context, packet, buy, Client110CommercePackets.BuyOpcode, token);
+                if (seria is not null && Client110SeriaShelf.Matches(buy))
+                    await seria.RefreshAsync(context, packet.Sequence, token);
+                return outcome;
+            }
 
             // Only the native Daphne request is allowed to use shop zero in ReadBuy110.
             long? week = daphne?.CurrentWeek(context);

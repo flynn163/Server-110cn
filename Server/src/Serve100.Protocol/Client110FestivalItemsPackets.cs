@@ -273,11 +273,25 @@ public static class Client110FestivalItemsPackets
         return result;
     }
 
+    private static byte[] SeriaShopMenu(int year)
+    {
+        const string title = "赛丽亚特别商店";
+        const string fields = $"[title] `{title}`\n[menu string] `特别商店`\n" +
+            "[menu icon image] 12\n[menu type] `event`\n";
+        var start = new DateTimeOffset(year, 1, 1, 0, 0, 0, TimeSpan.FromHours(8));
+        return new PacketWriter().U8(1).U8(0).U8(0)
+            .Block(GbkEncoding.GetBytes(title)).Block([]).Block([])
+            .I32(checked((int)start.ToUnixTimeSeconds()))
+            .I32(checked((int)(start.AddYears(1).ToUnixTimeSeconds() - 1)))
+            .Block([]).Block(GbkEncoding.GetBytes(fields)).U8(0).Bytes();
+    }
+
     public static byte[] EventVisibility108(
         IReadOnlyList<ushort> eventIds,
         uint? battlePassEndsAt = null,
         int dailyAttendanceTargetCount = 1,
-        IReadOnlyList<int>? dailyAttendanceDoubleDaysMmdd = null)
+        IReadOnlyList<int>? dailyAttendanceDoubleDaysMmdd = null,
+        int? seriaShopYear = null)
     {
         ArgumentNullException.ThrowIfNull(eventIds);
         bool includeBattlePassParam = battlePassEndsAt is > 0 and <= int.MaxValue;
@@ -296,14 +310,17 @@ public static class Client110FestivalItemsPackets
 
         int paramCount = 1 + (includeBattlePassParam ? 1 : 0) + (hasDailyAttendanceId ? 1 : 0);
         var seen = new HashSet<ushort>();
-        var writer = new PacketWriter(3 + totalEvents * 15 + paramCount * EventParamEntryBytes)
+        var menu = seriaShopYear is int year ? SeriaShopMenu(year) : null;
+        var writer = new PacketWriter(3 + totalEvents * 15 + paramCount * EventParamEntryBytes + (menu?.Length ?? 0))
             .U16(checked((ushort)totalEvents));
         for (int i = 0; i < eventIds.Count; i++)
         {
             ushort id = eventIds[i];
             if (id == 0 || !seen.Add(id))
                 throw new ProtocolException($"110CN N108 contains invalid or duplicate eventId '{id}'");
-            writer.U16(id).U32(0).U32(0).U32(0).U8(0);
+            writer.U16(id).U32(0).U32(0).U32(0);
+            if (id == 521 && menu is not null) writer.Raw(menu);
+            else writer.U8(0);
         }
         if (includeBattlePassParam && seen.Add(BattlePassEventId))
         {

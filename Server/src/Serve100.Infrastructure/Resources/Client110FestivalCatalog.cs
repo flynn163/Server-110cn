@@ -74,7 +74,8 @@ public sealed class Client110FestivalCatalog
         ImmutableArray<Client110FestivalEventEntry> enabledEvents,
         ImmutableArray<Client110SpringPackageEntry> springPackages,
         ImmutableArray<byte> collectBoxIds,
-        bool localTestCommandsEnabled)
+        bool localTestCommandsEnabled,
+        ImmutableArray<Client110SeriaProduct> seriaProducts = default)
     {
         SchemaVersion = schemaVersion;
         Profile = profile;
@@ -83,6 +84,9 @@ public sealed class Client110FestivalCatalog
         SpringPackages = springPackages;
         CollectBoxIds = collectBoxIds;
         LocalTestCommandsEnabled = localTestCommandsEnabled;
+
+        SeriaProducts = !seriaProducts.IsDefault && enabledEvents.Any(e => e.Enabled && e.EventId == Client110SeriaStore.EventId)
+            ? seriaProducts : [];
 
         var packageMap = ImmutableDictionary.CreateBuilder<uint, Client110SpringPackageEntry>();
         if (!springPackages.IsDefault)
@@ -105,9 +109,9 @@ public sealed class Client110FestivalCatalog
         {
             foreach (var ev in enabledEvents)
             {
-                // Daphne needs a character's weekly counters. Never advertise it in the generic
+                // Special shelves need the character's purchase counters. Never advertise it in the generic
                 // roster/channel list before the town projector has a prepared shelf.
-                if (ev.Enabled && ev.EventId != Client110DaphneStore.EventId)
+                if (ev.Enabled && ev.EventId is not (Client110DaphneStore.EventId or Client110SeriaStore.EventId))
                     activeIds.Add(ev.EventId);
             }
         }
@@ -115,6 +119,7 @@ public sealed class Client110FestivalCatalog
     }
 
     public ImmutableArray<ushort> GetActiveEventIds() => _activeEventIds;
+    public ImmutableArray<Client110SeriaProduct> SeriaProducts { get; }
     public bool DaphneEnabled => EnabledEvents.Any(ev => ev.Enabled && ev.EventId == Client110DaphneStore.EventId);
 
     public bool IsSpringPackageAllowed(uint templateId) => _packagesById.ContainsKey(templateId);
@@ -258,7 +263,8 @@ public sealed class Client110FestivalCatalog
             events.MoveToImmutable(),
             packages.MoveToImmutable(),
             collectBoxes.MoveToImmutable(),
-            localTestCommandsEnabled);
+            localTestCommandsEnabled,
+            Client110SeriaStore.Validate(dto.SeriaSpecialShop));
     }
 
     private static string RequireNonEmpty(string? value, string fieldName)
@@ -276,6 +282,7 @@ public sealed class Client110FestivalCatalog
         [JsonPropertyName("enabledEvents")] public List<FestivalEventEntryDto?>? EnabledEvents { get; set; }
         [JsonPropertyName("springPackages")] public List<SpringPackageEntryDto?>? SpringPackages { get; set; }
         [JsonPropertyName("collectBoxIds")] public List<int>? CollectBoxIds { get; set; }
+        [JsonPropertyName("seriaSpecialShop")] public List<Client110SeriaProduct?>? SeriaSpecialShop { get; set; }
         [JsonPropertyName("localTestCommandsEnabled")] public bool? LocalTestCommandsEnabled { get; set; }
     }
 

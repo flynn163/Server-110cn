@@ -15,6 +15,7 @@ public sealed partial class LocalCommerceCatalog
         .Where(offer=>offer.Purchase is not null)
         .SelectMany(offer=>offer.Purchase!.Payments.Select(payment=>payment.Template).Append(offer.Purchase.Product))
         .Concat(Daphne?.Templates ?? [])
+        .Concat(SeriaOffers.Select(offer => offer.Purchase!.Product))
         .DistinctBy(template=>template.TemplateId).ToImmutableArray();
 
     public ImmutableArray<LocalNpcOffer> NpcPurchaseOffers(LocalCharacter character,uint npc)

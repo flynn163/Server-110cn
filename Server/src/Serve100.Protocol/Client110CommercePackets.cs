@@ -141,7 +141,8 @@ public static class Client110CommercePackets
         reader.End();
         // 110CN 0x5396bd5: the Daphne weekly window always writes shop=0, npc=30, kind=6.
         bool daphne = shop == 0 && npc == 30 && kind == 6 && count == 1;
-        if (item is 0 or uint.MaxValue || count > ushort.MaxValue || (shop == 0 && !daphne))
+        if (item is 0 or uint.MaxValue || count > ushort.MaxValue || (shop == 0 && !daphne)
+            || (npc == 2 && shop == uint.MaxValue && count != 1))
             throw new ProtocolException("110CN NPC buy identity/count/shop outside native range");
         return new LocalNpcBuyRequest(item, count, shop, npc);
     }
@@ -164,7 +165,8 @@ public static class Client110CommercePackets
         for (int i = 0; i < slotCount; i++)
             slots[i] = new Client110MaterialBuySlot(reader.U8(), reader.U16());
         reader.End();
-        if (item is 0 or uint.MaxValue || count > ushort.MaxValue || shop == 0)
+        if (item is 0 or uint.MaxValue || count > ushort.MaxValue || shop == 0
+            || (npcOrRequiredCount == 2 && shop == uint.MaxValue))
             throw new ProtocolException("110CN C742 material buy identity/count/shop outside native range");
         return new Client110MaterialBuyRequest(item, count, shop, npcOrRequiredCount, slots);
     }

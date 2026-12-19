@@ -269,6 +269,7 @@ public static partial class Program
             builder.Services.AddSingleton(sp=>new LocalCommerceCatalog(sp.GetRequiredService<PvfResourceProvider>())
             {
                 BattlePassSchedule = gameplay.BattlePassSchedule(),
+                SeriaProducts = bridge110 ? sp.GetRequiredService<Client110FestivalCatalog>().SeriaProducts : [],
                 DaphneEnabled = bridge110 && sp.GetRequiredService<Client110FestivalCatalog>().DaphneEnabled
             });
             builder.Services.AddSingleton(sp=>new LocalRuneReconfigurationCatalog(sp.GetRequiredService<PvfResourceProvider>()));

@@ -7,6 +7,41 @@ namespace Serve100.Tests;
 
 internal static partial class DungeonCombatTests
 {
+    private static Task SummonProjection(bool direct,byte partySize)
+    {
+        var run=LocalDungeonState.Empty with {RunId=Guid.NewGuid(),CharacterId=12,PartyMemberCount=partySize,
+            Phase=LocalDungeonPhase.Ready,StartedAtTimestamp=Stopwatch.GetTimestamp()};
+        byte[] body=new byte[74+(direct?2:1)*14];
+        BinaryPrimitives.WriteUInt32LittleEndian(body,402);
+        body[30]=direct?(byte)2:(byte)1;
+        void Row(int i,ushort kind,ushort id,ulong damage)
+        {
+            var row=body.AsSpan(31+i*14,14);
+            BinaryPrimitives.WriteUInt16LittleEndian(row,kind);
+            BinaryPrimitives.WriteUInt16LittleEndian(row[2..],id);
+            BinaryPrimitives.WriteUInt64LittleEndian(row[4..],damage);
+            BinaryPrimitives.WriteUInt16LittleEndian(row[12..],1);
+        }
+        Row(0,direct?(ushort)0xF111:(ushort)0x0211,105,650);
+        if(direct)Row(1,0x0111,12,350);
+        LocalDungeonDamage Project(ushort owner)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4),owner);
+            return LocalDungeonDamage.AfterKill(run with {CharacterId=owner},new(402,owner,[..body]))
+                ?? throw new InvalidDataException("Missing summon projection");
+        }
+        var first=Project(12);
+        if(partySize==1)
+            Check.True(first.Totals[12]==1000 && first.SummonTotals is null);
+        else
+        {
+            var combined=LocalDungeonDamage.ForRun(run.RunId,[first,Project(23),first])!;
+            Check.True(combined.Totals.Count==(direct?1:0) && (!direct || combined.Totals[12]==350));
+            Check.True(combined.SummonTotals is {Count:1} && combined.SummonTotals[105]==650);
+        }
+        return Task.CompletedTask;
+    }
+
     private static Task DamageFeedProjection()
     {
         var run = LocalDungeonState.Empty with { CharacterId=12, PartyCombatMembers=[12,23], RunId=Guid.NewGuid(),

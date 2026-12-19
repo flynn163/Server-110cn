@@ -90,6 +90,7 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
         var supported=new HashSet<uint>();
         PrepareTownMerchants(supported);
         PrepareDaphne();
+        PrepareSeriaShop();
         PrepareValorTraceTrade(supported);
         PrepareRaidShops(supported);
         PrepareOculusMerchants(supported);
@@ -503,6 +504,8 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
     public LocalNpcOffer ResolveNpc(LocalCharacter character,uint npc,uint shop,uint template)
     {
         Ready();
+        if (_resources.BudgetPolicy.IsClient110 && Client110SeriaStore.Matches(npc, shop))
+            return Client110SeriaStore.Resolve(SeriaOffers, character, template);
         if(shop==uint.MaxValue && ValorTraceTrade is not null) return ResolveValorTraceMedal(character,npc,template);
         if(_resources.BudgetPolicy.IsClient110 && npc==Client110DaphneStore.Npc && shop==0) return ResolveDaphne(character,template);
         bool isClient110=_resources.BudgetPolicy.IsClient110;

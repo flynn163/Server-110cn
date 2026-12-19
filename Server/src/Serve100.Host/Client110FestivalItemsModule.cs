@@ -128,10 +128,11 @@ public static partial class Client110FestivalItemsModule
         ILocalCollectBoxes? collectBoxes,
         Func<DateTimeOffset> clock,
         Func<LocalBattlePassDefinition?>? battlePass = null,
-        Client110DaphneShelf? daphne = null)
+        Client110DaphneShelf? daphne = null,
+        Client110SeriaShelf? seria = null)
     {
         var stamps = new ConditionalWeakTable<GameSession, EntryProjectionStamp>();
-        return (packet, context, result, token) => ProjectEntryAsync(packet, context, result, catalog, collectBoxes, clock, battlePass, stamps, token, daphne);
+        return (packet, context, result, token) => ProjectEntryAsync(packet, context, result, catalog, collectBoxes, clock, battlePass, stamps, token, daphne, seria);
     }
 
     private static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> EnumerateRoutes(
@@ -189,7 +190,8 @@ public static partial class Client110FestivalItemsModule
         Func<LocalBattlePassDefinition?>? battlePass,
         ConditionalWeakTable<GameSession, EntryProjectionStamp> stamps,
         CancellationToken token,
-        Client110DaphneShelf? daphne = null)
+        Client110DaphneShelf? daphne = null,
+        Client110SeriaShelf? seria = null)
     {
         if (!context.Client110Bridge
             || result.Outcome is "LocalEntryAlreadyTownReady" or "LocalEntryTownSyncIgnored")
@@ -229,6 +231,9 @@ public static partial class Client110FestivalItemsModule
             ? assets
             : null;
         var activeEventIds = catalog.GetActiveEventIds();
+        bool showSeria = inTown && currentAssets is not null && !catalog.SeriaProducts.IsEmpty && seria?.Available == true;
+        if (showSeria)
+            activeEventIds = activeEventIds.Add(Client110SeriaStore.EventId);
         bool showDaphne = inTown && currentAssets is not null && catalog.DaphneEnabled && daphne?.Available == true;
         if (showDaphne)
             activeEventIds = activeEventIds.Add(Client110DaphneStore.EventId);
@@ -254,7 +259,8 @@ public static partial class Client110FestivalItemsModule
                 Client110FestivalItemsPackets.EventVisibility108(
                     combinedEventIds,
                     battlePassEndsAt,
-                    dailyAttendanceDoubleDaysMmdd: Client110FestivalItemsPackets.UpcomingSundayMmdd(now)),
+                    dailyAttendanceDoubleDaysMmdd: Client110FestivalItemsPackets.UpcomingSundayMmdd(now),
+                    seriaShopYear: showSeria ? now.ToOffset(TimeSpan.FromHours(8)).Year : null),
                 token);
         }
 
@@ -265,6 +271,8 @@ public static partial class Client110FestivalItemsModule
                 collectBoxBodies[i], token);
         }
 
+        if (showSeria)
+            await seria!.ProjectAsync(context, packet.Sequence, character, currentAssets!, now, token);
         if (showDaphne)
             await daphne!.ProjectAsync(context, packet.Sequence, character, currentAssets!, now, token);
 

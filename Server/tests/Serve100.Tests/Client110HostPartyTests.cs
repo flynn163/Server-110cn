@@ -30,6 +30,9 @@ public static class Client110HostPartyTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B21 party C2148 refused invitation can be retried immediately", () => CrossMapInvitation(false, true));
+        yield return ("110CN B21 party C2148 failed forwarding releases the leader for a fresh application", () => CrossMapInvitation(true, true));
+        yield return ("110CN B21 party C2148 duplicate preserves the original delivered invitation", () => CrossMapInvitation(false, false));
         yield return ("110CN B8 party C14 does not kick a replacement in the original slot",()=>DelayedRemoval(RemovalRace.KickReplacement));
         yield return ("110CN B8 party C14 does not kick a readmitted player in the same slot",()=>DelayedRemoval(RemovalRace.KickReadmitted));
         yield return ("110CN B8 party C14 cannot gain authority from a later promotion",()=>DelayedRemoval(RemovalRace.KickPromoted));
@@ -988,6 +991,51 @@ public static class Client110HostPartyTests
         Check.True(!f.Sent[0].Any(p=>p.Class==0&&p.Opcode is 8 or 9));
         Check.Equal("LocalPartyJoined",(await f.SendAsync(1,11,yes,2)).Outcome);
         Check.Equal(2,f.World.For(receiver)!.Members.Length);
+    }
+
+    private static async Task CrossMapInvitation(bool application, bool rejectFirst)
+    {
+        await using var f = await PartyHostFixture.CreateAsync(true, 3);
+        for (int i = 0; i < 3; i++)
+            await f.SendAsync(i, 2, BuildUdpRegister(port: (ushort)(7701 + i)), (ushort)(100 + i));
+        await f.Players[1].Change(c => c with { Name = "跨图队友", Town = 40, Area = 2 }, f.Store);
+        if (application)
+        {
+            var leader = f.Players[0].Identity;
+            var member = f.Players[1].Identity;
+            Check.True((await f.World.InviteAsync(leader, member, 1)).Accepted);
+            Check.True((await f.World.AnswerAsync(member, leader.Character, true)).Accepted);
+        }
+        const ushort opcode = Client110PartyPackets.ExpandingPartyJoinOrInviteOpcode;
+        var body = BuildExpandingJoinOrInvite2148(0, "跨图队友");
+        int receiver = application ? 0 : 1;
+        var original = f.Contexts[receiver];
+        f.ClearFrames();
+        if (rejectFirst)
+        {
+            bool refused = false;
+            f.Contexts[receiver] = original with { TrySendBatch = (_, _) => { refused = true; return false; } };
+            var failed = await f.SendAsync(2, opcode, body, 1);
+            Check.True(refused);
+            Check.Equal("Client110ExpandingPartyJoinOrInviteRejected", failed.Outcome);
+            var ack = f.Sent[2].Single(p => p.Class == 1 && p.Opcode == opcode);
+            Check.Equal(Client110PartyPackets.ExpandingPartyJoinOrInviteAckBytes, ack.Body.Length);
+            Check.Equal((byte)0, ack.Body[0]);
+            Check.True(f.Sent[2].Any(p => p.Class == 0 && p.Opcode == 488));
+            Check.True(f.World.InvitationFor(original.Session) is null);
+            f.Contexts[receiver] = original;
+            f.ClearFrames();
+        }
+        Check.Equal("Client110ExpandingPartyJoinOrInviteInvited", (await f.SendAsync(2, opcode, body, 2)).Outcome);
+        var pending = f.World.InvitationFor(original.Session);
+        Check.True(pending is not null);
+        Check.Equal("Client110ExpandingPartyJoinOrInviteReplay", (await f.SendAsync(2, opcode, body, 3)).Outcome);
+        Check.True(ReferenceEquals(pending, f.World.InvitationFor(original.Session)));
+        Check.Equal(1, f.Sent.SelectMany(frames => frames).Count(p => p.Class == 0 && p.Opcode == 7));
+        Check.True(f.Sent[receiver].Any(p => p.Class == 0 && p.Opcode == 7));
+        var yes = new PacketWriter(7).U16(f.Players[2].Identity.Character).U8(0).U32(0).Bytes();
+        Check.Equal("LocalPartyJoined", (await f.SendAsync(receiver, 11, yes, 4)).Outcome);
+        Check.Equal(application ? 3 : 2, f.World.For(f.Players[2].Identity)!.Members.Length);
     }
 
     private static async Task RefusedInvitation(bool anotherSender)
