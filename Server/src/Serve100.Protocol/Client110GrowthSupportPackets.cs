@@ -28,7 +28,7 @@ public sealed record Client110LevelupInfo1589Notice(
 public sealed record Client110SongOfBladeCharacterEntry(
     byte SlotIndex,
     int CharacterId,
-    bool IsBuffer,
+    bool IsBlade,
     string CharacterName);
 
 public readonly record struct Client110SongOfBladeMissionSlot(
@@ -58,7 +58,7 @@ public static class Client110GrowthSupportPackets
     public const int NewRoadmapNodeSlots = 64;
     public const int NewRoadmapNoticeBytes = NewRoadmapNodeSlots * 4; // 256B = 0x100
 
-    private static readonly Encoding ClientNameEncoding = Encoding.UTF8;
+    private static readonly Encoding ClientNameEncoding = CodePagesEncodingProvider.Instance.GetEncoding(54936)!;
 
     // N1588 (RVA 0x21c5100):
     //   U8(0) + I32(charId or -1) + I16(level) + U8(registered) + U8(flag1) + U8(flag2)
@@ -116,7 +116,7 @@ public static class Client110GrowthSupportPackets
     }
 
     // N2100 subType=3 (RVA 0x1494c9b):
-    //   I32(3) + U8(count) + count * { U8(slotIdx) + I32(charId) + U8(isBuffer) + String(cap=0x1E: I32 len + len bytes) }
+    //   I32(3) + U8(count) + count * { U8(serverGroup) + I32(displayIndex) + U8(isBlade) + String(cap=0x1E: I32 len + len bytes) }
     public static byte[] SongOfBladeCharactersNotice2100(IReadOnlyList<Client110SongOfBladeCharacterEntry> characters)
     {
         ArgumentNullException.ThrowIfNull(characters);
@@ -137,7 +137,7 @@ public static class Client110GrowthSupportPackets
             var c = characters[i];
             writer.U8(c.SlotIndex)
                 .I32(c.CharacterId)
-                .U8(c.IsBuffer ? (byte)1 : (byte)0)
+                .U8(c.IsBlade ? (byte)1 : (byte)0)
                 .I32(encoded[i].Length);
             if (encoded[i].Length > 0)
                 writer.Raw(encoded[i]);
@@ -190,9 +190,9 @@ public static class Client110GrowthSupportPackets
     {
         if (string.IsNullOrEmpty(text) || maxBytes <= 0)
             return [];
-        byte[] raw = ClientNameEncoding.GetBytes(text);
-        if (raw.Length <= maxBytes)
-            return raw;
-        return raw.AsSpan(0, maxBytes).ToArray();
+        // N1588 与 N2100 共用客户端的 GB18030 字符串读取器。不能从多字节字符中间截断。
+        byte[] bytes = new byte[maxBytes];
+        ClientNameEncoding.GetEncoder().Convert(text.AsSpan(), bytes, true, out _, out int written, out _);
+        return bytes[..written];
     }
 }

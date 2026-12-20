@@ -228,7 +228,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         GmGrantProof? gmGrant=null,LocalWeaponRentalPlan? rental=null,
         ILocalWeaponRentalCatalog? rentalCatalog=null,LocalDungeonState? rentalClear=null,LocalChannelTownScene? townScene=null,LocalExpertJobPlan? expertJob=null,
         LocalAdventurePurchasePlan? adventurePurchase=null,LocalAdventurePurchaseRules? adventurePurchaseRules=null,LocalAradMutation? arad=null,
-        LocalAccountStoryPlan? accountStory=null,LocalEpicBookSelection? epicBook=null,ILocalCommerceCatalog? epicBookCatalog=null,LocalCardUpgradePlan? cardUpgrade=null,
+        LocalAccountStoryPlan? accountStory=null,LocalAccountQuestCompletionPlan? accountQuest=null,LocalAccountQuestSyncPlan? accountQuestSync=null,LocalEpicBookSelection? epicBook=null,ILocalCommerceCatalog? epicBookCatalog=null,LocalCardUpgradePlan? cardUpgrade=null,
         LocalInventoryAction? inventoryAction=null,LocalMedalGemEquipPlan? medalGem=null,
         LocalClient110AccountFlagPlan? accountFlag=null,Client110AccountFlagCatalog? accountFlagCatalog=null,
         bool allowAccountCargoUpgrade=false,bool allowBattlePassUpdate=false)
@@ -237,6 +237,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         {
         LocalAssetsRules.Validate(before,expected);
         if(accountStory is not null)LocalAccountStoryRules.ValidatePlan(expected,before,accountStory);
+        if(accountQuest is not null)LocalAccountQuestRules.ValidateCompletionPlan(expected,before,accountQuest);
+        if(accountQuestSync is not null)LocalAccountQuestRules.ValidateSyncPlan(expected,before,accountQuestSync);
         if(epicBook is not null)LocalEpicBookRules.Verify(expected,before,nextCharacter,next,epicBook,epicBookCatalog!);
         arad?.Validate(expected,before);
         gmGrant?.Validate(expected,before,nextCharacter,next);
@@ -497,7 +499,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(progressProof is not null||petGrowth is not null)deathScope=DeathReadScope.Full;
         bool pickupCheckpointChanged=pickupScope.IsScoped
             &&expected.Selected!.Gameplay.DungeonCheckpoint!=nextCharacter.Gameplay.DungeonCheckpoint;
-        bool unchanged=accountStory is null&&adventurePurchase is null&&accountFlag is null&&(arad is null||expected.Adventure.Same(arad.Adventure))
+        bool unchanged=accountStory is null&&accountQuest is null&&accountQuestSync is null&&adventurePurchase is null&&accountFlag is null&&(arad is null||expected.Adventure.Same(arad.Adventure))
             &&LocalItemRules.SameAssets(before,next) && nextCharacter.Level==expected.Selected!.Level && nextCharacter.State==expected.Selected.State
             && nextCharacter.Stats.Values.OrderBy(p=>p.Key).SequenceEqual(expected.Selected.Stats.Values.OrderBy(p=>p.Key))
             && LocalItemRules.SameProfile(nextCharacter.Gameplay,expected.Selected.Gameplay) && playerMail is null&&cargoRecipient is null
@@ -517,7 +519,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 write.StageMetrics.Flags |= MySqlWriteTransaction.WriteStageMetrics.FlagUnchanged;
             if (!unchanged && sharedWrite is null)
             {
-                if(accountStory is not null)
+                if(accountStory is not null||accountQuest is not null||accountQuestSync is not null)
                     foreach(ushort id in expected.Characters.Select(c=>c.Id).Order())await LockAssetCharactersAsync(write,id,null,token);
                 else await LockAssetCharactersAsync(write, expected.Selected!.Id, playerMail?.Recipient.Id??cargoRecipient?.Id, token);
             }
@@ -527,7 +529,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             // Mail changes a second character. Preserve the complete account
             // roster projection for pet acquisitions and other multi-profile plans.
             bool needsPetSerial = NeedsNewPetSerial(nextCharacter);
-            bool selectedCharacterOnly=accountStory is null&&arad is null&&collection?.Definition.Enabled!=true&&gmGrant is null&&playerMail is null&&cargoRecipient is null&&!needsPetSerial;
+            bool selectedCharacterOnly=accountStory is null&&accountQuest is null&&accountQuestSync is null&&arad is null&&collection?.Definition.Enabled!=true&&gmGrant is null&&playerMail is null&&cargoRecipient is null&&!needsPetSerial;
             if (selectedCharacterOnly)
                 write.StageMetrics.Flags |= MySqlWriteTransaction.WriteStageMetrics.FlagSelectedOnly;
             if (pickupScope.IsScoped)
@@ -581,6 +583,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             if(!ReferenceEquals(actual,before)&&!LocalItemRules.SameAssets(actual,before))throw new LocalEntryLeaseException();
             if(midsummer is not null)LocalMidsummer2021Rules.ValidatePlan(current,actual,midsummer);
             if(accountStory is not null)LocalAccountStoryRules.ValidatePlan(current,actual,accountStory);
+            if(accountQuest is not null)LocalAccountQuestRules.ValidateCompletionPlan(current,actual,accountQuest);
+            if(accountQuestSync is not null)LocalAccountQuestRules.ValidateSyncPlan(current,actual,accountQuestSync);
             if(guildCreate is not null)LocalGuildRules.Validate(current,actual,guildCreate);
             if(weiyangMove is not null)LocalWeiyangMoveRules.Validate(current,actual,weiyangMove);
             townScene?.RequireTown(current);
@@ -716,6 +720,8 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                 {SpecialGrants=LocalSpecialReceiptRules.Materialize(receipt.SpecialGrants,nextCharacter.Gameplay,character.Gameplay)});
             var proposed=LocalAssetsRules.ProposedGameplayAccount(expected,before,character,materialized);
             if(accountStory is not null)proposed=LocalAccountStoryRules.Proposed(expected,before,character,materialized,accountStory.Quest);
+            if(accountQuest is not null)proposed=LocalAccountQuestRules.ProposedCompletion(expected,before,character,materialized,accountQuest.Quest);
+            if(accountQuestSync is not null)proposed=LocalAccountQuestRules.ProposedSync(expected,before,character,materialized,accountQuestSync.QuestIds);
             if(adventurePurchase is not null)proposed=proposed with {Adventure=adventurePurchase.State};
             if(accountFlag is not null)proposed=proposed with {Adventure=accountFlag.Adventure};
             if(arad is not null)proposed=proposed with {Adventure=arad.Adventure};
@@ -874,7 +880,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
             }
             if(mailRecipient is not null)
                 await SavePlayerMailRecipient(db,transaction,expected,playerMail?.Recipient.Revision??cargoRecipient!.Revision,mailRecipient,token);
-            if(accountStory is not null)
+            if(accountStory is not null||accountQuest is not null||accountQuestSync is not null)
                 foreach(var peer in proposed.Characters.Where(c=>c.Id!=character.Id&&c.Revision!=current.Characters.Single(old=>old.Id==c.Id).Revision))
                     await SavePlayerMailRecipient(db,transaction,expected,current.Characters.Single(old=>old.Id==peer.Id).Revision,peer,token);
             if(shared)

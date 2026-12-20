@@ -15,6 +15,9 @@ public sealed partial record LocalGameplayProfile
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LocalTitleBookState? TitleBook { get; init; }
 
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public uint CloneTitleId { get; init; }
+
     internal LocalGameplayProfile MapTitleBookItems(Func<LocalItemAsset, LocalItemAsset> map)
     {
         if (TitleBook is not { } state || state.Entries.IsDefaultOrEmpty)
@@ -28,6 +31,8 @@ public sealed partial record LocalGameplayProfile
         };
     }
 }
+
+public sealed record LocalCloneTitleCommand(uint TitleId) : SessionCommand;
 
 public sealed record LocalTitleBookPutCommand(
     uint SrcInvenType,
@@ -68,6 +73,14 @@ public static class LocalTitleBookRules
     public const ushort TitleWearSlot = 13;
     public const ushort StoredTitlePlaceholderSlot = 9;
     public const int MaxTotalEntries = 512;
+
+    public static bool OwnsAppearance(LocalCharacter c, uint id, long now)
+        => id == 0 || c.Gameplay.TitleBook is { Entries.IsDefaultOrEmpty: false } book
+            && book.Entries.Any(e => e.Item.Template.TemplateId == id && e.Item.Template.WornSlot == TitleWearSlot
+                && e.Item.Template.Kind == LocalItemKind.Equipment && !LocalFixedExpirationPolicy.IsExpired(e.Item, now));
+
+    public static uint Display(LocalCharacter c, long now)
+        => OwnsAppearance(c, c.Gameplay.CloneTitleId, now) ? c.Gameplay.CloneTitleId : 0;
 
     public static void ValidateState(LocalTitleBookState? state)
     {
@@ -246,7 +259,7 @@ public sealed class LocalTitleBookExecutor(
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
     {
-        if (command is not (LocalTitleBookPutCommand or LocalTitleBookGetCommand))
+        if (command is not (LocalTitleBookPutCommand or LocalTitleBookGetCommand or LocalCloneTitleCommand))
             return await inner.ExecuteAsync(command, context, token);
 
         var account = context.Snapshot.Get<LocalAccountSnapshot>() ?? LocalAccountSnapshot.Empty(context.SessionId);
@@ -277,8 +290,18 @@ public sealed class LocalTitleBookExecutor(
             bool bagChanged = false;
             ushort swappedBagSlot = ushort.MaxValue;
             uint resolvedDstSlot = 0;
+            long nowUnix = (clock?.Invoke() ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds();
 
-            if (command is LocalTitleBookPutCommand put)
+            if (command is LocalCloneTitleCommand clone)
+            {
+                if (!LocalTitleBookRules.OwnsAppearance(account.Selected, clone.TitleId, nowUnix))
+                    return Reject(LocalTitleBookStatus.Rejected, 2, "Choose a current title from the title book");
+                if (account.Selected.Gameplay.CloneTitleId == clone.TitleId)
+                    return new("LocalTitleBook", new LocalTitleBookOutcome(LocalTitleBookStatus.Applied, account, before));
+                nextCharacter = account.Selected with { Gameplay = account.Selected.Gameplay with { CloneTitleId = clone.TitleId } };
+                nextAssets = before;
+            }
+            else if (command is LocalTitleBookPutCommand put)
             {
                 (nextCharacter, nextAssets) = LocalTitleBookRules.PlanPut(account, before, put);
                 wornChanged = put.SrcInvenType == 3;
@@ -287,13 +310,16 @@ public sealed class LocalTitleBookExecutor(
             else
             {
                 var get = (LocalTitleBookGetCommand)command;
-                long nowUnix = (clock ?? (() => DateTimeOffset.UtcNow))().ToUnixTimeSeconds();
                 (nextCharacter, nextAssets, swappedBagSlot, resolvedDstSlot) = LocalTitleBookRules.PlanGet(account, before, get, nowUnix);
+                if (nextCharacter.Gameplay.CloneTitleId != 0 && LocalTitleBookRules.Display(nextCharacter, nowUnix) == 0)
+                    nextCharacter = nextCharacter with { Gameplay = nextCharacter.Gameplay with { CloneTitleId = 0 } };
                 wornChanged = get.DstContainerType is 3u or 0x11u;
                 bagChanged = get.DstContainerType == 0u || swappedBagSlot != ushort.MaxValue;
             }
 
-            var write = await store.PrepareGameplayChangeAsync(account, before, nextCharacter, nextAssets, token);
+            var write = townScene is not null && command is LocalCloneTitleCommand
+                ? await store.PrepareTownSceneGameplayChangeAsync(account, before, nextCharacter, nextAssets, townScene, token)
+                : await store.PrepareGameplayChangeAsync(account, before, nextCharacter, nextAssets, token);
             try
             {
                 LocalPreparedGameplayProof.Validate(write, account, before, nextCharacter, nextAssets);

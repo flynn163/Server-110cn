@@ -1,0 +1,71 @@
+{
+  "domain": "quest_adventure",
+  "functions": [
+    {
+      "rva": "0x5f8db1f",
+      "name": "CQuest::ParseAccountQuestTags",
+      "class_or_module": "PvfScript",
+      "summary_cn": "110CN CQuest 脚本解析账号任务标记：tag 0x0ab4([isAccountQuest]) 写 CQuest+0x900；tag 0x0aba([account quest]) 写 CQuest+0x901(0x5f8fdd7)；tag 0x0ac2([account collision quest]) 写 CQuest+0x908(0x5f8fd59)；tag 0x0dcf([synchronization account quest]) 将 CQuest+0xbb3 置 1(0x5f8db1f)。",
+      "related_opcodes": [
+        "C31",
+        "ACK31",
+        "N342",
+        "N21",
+        "N561"
+      ],
+      "key_offsets": "0x5f8bd01(tag 0x0ab4)->CQuest+0x900; 0x5f8bd4a(tag 0x0aba)->0x5f8fdd7->CQuest+0x901; 0x5f8bd93(tag 0x0ac2)->0x5f8fd59->CQuest+0x908; 0x5f8c817(tag 0x0dcf)->0x5f8db1f->CQuest+0xbb3=1",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B (ImageBase 0x140000000)；配对 Script.pvf (3459 条任务中 183 条 [account quest] + 183 条 [synchronization account quest]，互斥无交集)。"
+    },
+    {
+      "rva": "0x52eb2a4",
+      "name": "QuestUI::RenderAccountQuestBadge",
+      "class_or_module": "QuestUI",
+      "summary_cn": "读取 CQuest+0xbb3 为真时在任务面板渲染 <账号任务> 标签(字符串索引 0x4d57)。GrowthGuide 界面另在 0x6e2484/0x6e2492 读取 +0xbb3(字符串索引 0xa5d1)。",
+      "related_opcodes": [
+        "N21",
+        "N561",
+        "N342"
+      ],
+      "key_offsets": "0x52eb2a4(+0xbb3 -> str 0x4d57 <账号任务>); 0x6e2484/0x6e2492(+0xbb3 -> str 0xa5d1); 0x3f61682(包同步检查)",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B。"
+    },
+    {
+      "rva": "0x3f6ae34",
+      "name": "QuestAccept_HandleAck31Error4AccountToast",
+      "class_or_module": "GameCoreNetwork_CMD_Town",
+      "summary_cn": "ACK31 消费者在 error==4 时读取 CQuest+0xbb3 触发账号任务不可接取/已完成提示(字符串 0x5f7356f)。",
+      "related_opcodes": [
+        "C31",
+        "ACK31"
+      ],
+      "key_offsets": "0x3f6ae34(ACK31 err==4 读取 CQuest+0xbb3 -> str 0x5f7356f)",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B。"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "client110_account_quest_shared_completion_and_sync",
+      "title": "110CN 账号任务([account quest]/[synchronization account quest])全账号共享完成与进行中同步",
+      "sequence_summary": "1) 客户端自身按 CQuest+0xbb3 区分显示 <账号任务> 并检查 ACK31/GrowthGuide，但能否接取、是否显示进行中与是否已完成完全依赖服务端 N342(Cleared)、N21(Available) 与 N561(Active) 投影。2) 110CN 服务端(除保留 AccountStory 的 3100/3101/21304/21321 外) 将 [account quest]=1 与 [synchronization account quest]=1 解析为 AccountShared=true。3) 任意角色领取完成时，将任务ID写入 LocalAdventureState.AccountClearedQuests，并在同一资产事务内向同账号现存角色写入 Cleared=1 且清除同 ID 的 Active 进行中任务；新建角色按 LocalAccountStoryRules.Inherit 继承。4) 存量老存档进入城镇或登录刷新时(LocalDailyQuestRefreshCommand / ProjectEntryAsync / EnsureGrowthGuideSyncedAsync)，从现存角色收集已完成 AccountShared ID 写入账户集合并清除其他角色残留 Active，使 N342/N21/N561/N810 对全账号保持一致。",
+      "pitfalls": "若仅将少量故事簿ID视为账号任务而把其余 [account quest]/[synchronization account quest] 按单角色执行，多角色重复接取像 21650(冒险图鉴引导 I) 会重复发放不可删除鞋子 100261068 导致卡死背包，且成长指南 110lv growth guide 与茱莱亚等账号任务会每个角色重做。注意 Client110QuestsCommerceModule.BuildAvailableQuestIds 调用 LocalQuestsRules.AcceptanceIssue 时必须传入 accountCleared，否则像 21651 这类以后续账号任务为前置的引导任务在小号上因本地 Cleared 缺失前置而无法投影进 N21。",
+      "related_opcodes": [
+        "C31",
+        "ACK31",
+        "C34",
+        "N342",
+        "N21",
+        "N561",
+        "N810"
+      ],
+      "related_rvas": [
+        "0x5f8db1f",
+        "0x5f8fdd7",
+        "0x52eb2a4",
+        "0x6e2484",
+        "0x3f6ae34",
+        "0x3f61682"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B; Server/src/Serve100.Game/LocalQuests.cs; LocalAccountStoryQuests.cs; Server/src/Serve100.Infrastructure/Resources/LocalQuestCatalog.cs; Server/src/Serve100.Host/Client110QuestsCommerceModule.cs"
+    }
+  ]
+}

@@ -609,7 +609,7 @@ public static class Client110SkinStorageModule
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, cls, opcode, sequence, body), token);
     }
 
-    private static async ValueTask BroadcastAppearanceNowAsync(
+    internal static async ValueTask BroadcastAppearanceNowAsync(
         RouteContext source, ushort sequence, SessionSnapshot snapshot,
         Client110SocialModule.TownAudience audience, CancellationToken token)
     {

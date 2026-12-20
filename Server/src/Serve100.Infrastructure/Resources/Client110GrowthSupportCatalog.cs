@@ -31,7 +31,7 @@ public static class Client110GrowthSupportCatalog
             foreach (var m in song.Missions)
             {
                 rewardIds.Add(m.NormalReward.TemplateId);
-                rewardIds.Add(m.BufferReward.TemplateId);
+                rewardIds.Add(m.BladeReward.TemplateId);
             }
         }
         if (roadmap is not null)
@@ -113,22 +113,13 @@ public static class Client110GrowthSupportCatalog
         }
         short rewardLv = (short)Math.Clamp(ReadSingleInt(text, "limit reward level", 110), 1, 110);
 
-        var buffers = ImmutableHashSet.CreateBuilder<Client110BufferJobGrow>();
-        var bufBlock = ReadBlock(text, "buffer charac info");
-        if (!string.IsNullOrWhiteSpace(bufBlock))
+        // 国服利剑出鞘的 [buffer charac info] 是 (job, growType)，与一般活动角色分栏。
+        var bladeJobs = ImmutableHashSet.CreateBuilder<Client110BladeJobGrow>();
+        var pairs = ReadInts(ReadBlock(text, "buffer charac info"));
+        for (int i = 0; i + 1 < pairs.Length; i += 2)
         {
-            var pairs = ReadInts(bufBlock);
-            // PVF 格式: (growType, job) 或成对数值：经实测 april_specup.evt `0 1 0 2 0 3 0 4 0 5 9 0` -> (0,1)..(0,5) 与 (9,0)
-            // 同时补充标准 110CN 奶系 (Job=4,Grow=1 / Job=13,Grow=1 / Job=3,Grow=5 / Job=16,Grow=1)
-            buffers.Add(new Client110BufferJobGrow(4, 1));
-            buffers.Add(new Client110BufferJobGrow(13, 1));
-            buffers.Add(new Client110BufferJobGrow(3, 5));
-            buffers.Add(new Client110BufferJobGrow(16, 1));
-            for (int i = 0; i + 1 < pairs.Length; i += 2)
-            {
-                if (pairs[i] is >= 0 and <= 255 && pairs[i + 1] is >= 0 and <= 255)
-                    buffers.Add(new Client110BufferJobGrow((byte)pairs[i + 1], (byte)pairs[i]));
-            }
+            if (pairs[i] is >= 0 and <= 255 && pairs[i + 1] is >= 0 and <= 255)
+                bladeJobs.Add(new((byte)pairs[i], (byte)pairs[i + 1]));
         }
 
         var missions = ImmutableArray.CreateBuilder<Client110SongOfBladeMissionConfig>();
@@ -146,13 +137,13 @@ public static class Client110GrowthSupportCatalog
 
             var achBlock = ReadBlock(b, "achieve info");
             var achNums = string.IsNullOrWhiteSpace(achBlock) ? [] : ReadInts(achBlock);
-            // [achieve info]: goalCount exp normalItem normalCount [bufferItem bufferCount]
+            // [achieve info]: goalCount exp normalItem normalCount [bladeItem bladeCount]
             if (achNums.Length < 4) continue;
             int goal = Math.Max(1, achNums[0]);
             uint normalItem = (uint)Math.Max(0, achNums[2]);
             uint normalCount = (uint)Math.Max(1, achNums[3]);
-            uint bufferItem = achNums.Length >= 6 ? (uint)Math.Max(0, achNums[4]) : normalItem;
-            uint bufferCount = achNums.Length >= 6 ? (uint)Math.Max(1, achNums[5]) : normalCount;
+            uint bladeItem = achNums.Length >= 6 ? (uint)Math.Max(0, achNums[4]) : normalItem;
+            uint bladeCount = achNums.Length >= 6 ? (uint)Math.Max(1, achNums[5]) : normalCount;
             if (normalItem == 0) continue;
 
             missions.Add(new Client110SongOfBladeMissionConfig(
@@ -162,12 +153,12 @@ public static class Client110GrowthSupportCatalog
                 reqs,
                 goal,
                 new Client110GrowthRewardGrant(normalItem, normalCount),
-                new Client110GrowthRewardGrant(bufferItem == 0 ? normalItem : bufferItem, bufferCount),
+                new Client110GrowthRewardGrant(bladeItem == 0 ? normalItem : bladeItem, bladeCount),
                 title));
         }
 
         return new Client110SongOfBlade851Config(
-            maxChars, minLv, maxLv, rewardLv, buffers.ToImmutable(),
+            maxChars, minLv, maxLv, rewardLv, bladeJobs.ToImmutable(),
             missions.OrderBy(x => x.Index).ToImmutableArray());
     }
 
@@ -187,7 +178,7 @@ public static class Client110GrowthSupportCatalog
             var rewBlock = ReadBlock(b, "reward info");
             var rewNums = string.IsNullOrWhiteSpace(rewBlock) ? [] : ReadInts(rewBlock);
             if (rewNums.Length < 2 || rewNums[0] <= 0 || rewNums[1] <= 0) continue;
-            bool bufDouble = ReadSingleInt(b, "buffer double reward", 0) != 0;
+            bool bladeDouble = ReadSingleInt(b, "buffer double reward", 0) != 0;
 
             nodes.Add(new Client110Roadmap619NodeConfig(
                 index,
@@ -195,7 +186,7 @@ public static class Client110GrowthSupportCatalog
                 price,
                 prevs,
                 new Client110GrowthRewardGrant((uint)rewNums[0], (uint)rewNums[1]),
-                bufDouble));
+                bladeDouble));
         }
 
         return new Client110Roadmap619Config(payItem, nodes.OrderBy(n => n.Index).ToImmutableArray());

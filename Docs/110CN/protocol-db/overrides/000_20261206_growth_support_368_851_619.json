@@ -11,7 +11,7 @@
       "logical_len": "14+nameLen",
       "server_status": "implemented",
       "server_handler": "Client110GrowthSupportModule.ToLevelupCharacter1588",
-      "wire_layout": "U8(0) + I32(charId|-1) + I16(level) + U8(registered) + U8(flag1) + U8(flag2) + String(cap=0x80: I32 len + UTF8 bytes)",
+      "wire_layout": "U8(0) + I32(charId|-1) + I16(level) + U8(registered) + U8(flag1) + U8(flag2) + String(cap=0x80: I32 len + GB18030 bytes)",
       "notes": "slot=6 (Kasumi, bs=8B)。未指定角色时 charId=-1、registered=0、len=0(共14B)。",
       "verified_source": "DNF.exe RVA 0x21c5100 (string reader 0x145921540) + Client110GrowthSupportPackets.cs + Client110GrowthSupportTests.cs",
       "client_rvas": [
@@ -47,8 +47,8 @@
       "logical_len": "subType=3: 5+sum(10+nameLen); subType=0: 809",
       "server_status": "implemented",
       "server_handler": "Client110GrowthSupportModule.AddSongOfBlade851Notices",
-      "wire_layout": "subType=3 (0x1494c9b): I32(3) + U8(n) + n*{U8(serverGroup=1)+I32(displayIndex)+U8(isBuffer)+String(cap=0x1E: I32 len + bytes)}; subType=0 (0x1494a1e..0x1494b56): 严格809B = I32(0) + I32(exp) + 100*{I32(progress)+I8(claimedStage)+3B(0)} + U8(completedFlag)",
-      "notes": "slot=0 (Twofish128, bs=16B)。对应 live/event/chn/2023/0420_april_specup/april_specup.evt，最多指定2名角色，区分输出/4辅助职业(奶爸/奶妈/奶萝/缪斯)双轨发奖并产出490033894利剑出鞘硬币。关键实证1(0x1497240/0x1495ce7)：subType=3 第1字节 U8 与 CUser.ServerGroup([rax+0x454]=1) 比对，严禁写槽位号0/1；第2字段 I32 传给 CharacterListManager::GetByIndex(0x40f100)，必须写选角列表 0-based DisplayIndex，严禁写数据库自增 CharacterId！关键实证2(0x14977fa..0x149783c & 0x1497ab0..0x1497b30)：客户端收到 N2(Class=0,Opcode=2 角色列表) 切入选角界面瞬间会立刻检查 N2100(3) 已指定角色数是否 < MaxCharacters(2)，若 N2100(3) 晚于 N2 下发则列表尚为空(0<2)强制弹出选择活动角色 UI 0x517！RosterSyncHandler 必须捕获 C5/C6/C7/C8 响应帧并在 N2 之前插入 N108+N1588+N2100(3)。",
+      "wire_layout": "subType=3 (0x1494c9b): I32(3) + U8(n) + n*{U8(serverGroup=1)+I32(displayIndex)+U8(isBlade)+String(cap=0x1E: I32 len + GB18030 bytes)}; subType=0 (0x1494a1e..0x1494b56): 严格809B = I32(0) + I32(exp) + 100*{I32(progress)+I8(claimedStage)+3B(0)} + U8(completedFlag)",
+      "notes": "slot=0 (Twofish128, bs=16B)。对应 live/event/chn/2023/0420_april_specup/april_specup.evt，最多指定2名角色，一般活动角色和利剑出鞘角色各一名，byte[5] 取自指定类型（0 一般、1 利剑），[buffer charac info] 依次为 (job,growType)，对应男鬼剑士五转职、黑暗武士。N2100 与 N1588 都经 0x5921540 读取国服角色名，按 GB18030 编码并保留完整字符。按栏位发奖并产出490033894利剑出鞘硬币。关键实证1(0x1497240/0x1495ce7)：subType=3 第1字节 U8 与 CUser.ServerGroup([rax+0x454]=1) 比对，严禁写槽位号0/1；第2字段 I32 传给 CharacterListManager::GetByIndex(0x40f100)，必须写选角列表 0-based DisplayIndex，严禁写数据库自增 CharacterId！关键实证2(0x14977fa..0x149783c & 0x1497ab0..0x1497b30)：客户端收到 N2(Class=0,Opcode=2 角色列表) 切入选角界面瞬间会立刻检查 N2100(3) 已指定角色数是否 < MaxCharacters(2)，若 N2100(3) 晚于 N2 下发则列表尚为空(0<2)强制弹出选择活动角色 UI 0x517！RosterSyncHandler 必须捕获 C5/C6/C7/C8 响应帧并在 N2 之前插入 N108+N1588+N2100(3)。",
       "verified_source": "DNF.exe RVA 0x14949a0 / 0x1494c9b / 0x1497240 / 0x1495ce7 / 0x14977fa / 0x1497ab0 / 0x40f100 + 云服 frames.jsonl + Script.pvf april_specup.evt + Client110GrowthSupportPackets.cs + Client110GrowthSupportModule.cs",
       "client_rvas": [
         "0x14949a0",
@@ -90,7 +90,7 @@
       "server_status": "implemented",
       "server_handler": "Client110AttendanceEventsModule.EventSpecialReward681Handler / Client110GrowthSupportModule.HandleEventSpecialReward681Async",
       "wire_layout": "I32(eventId) + I32(param0) [+ I32(param1) + I32(param2) + I32(param3)]",
-      "notes": "兼容 2208 每周特别奖、368 指定角色/首登/等级奖(0x21c7740/0x21c76d0/0x21c7850)、851 选角界面指定一般/新建角色(0x9b6f53->0x1497f50 5*I32=20B->32B，param0=1, param1=0-based DisplayIndex, param2=0, param3=existingFlag，在 EntryPhase=CharacterList 无 Selected 时发出且紧随发 C4 进城)与魔法书融合页签触发(0x1497da0/0x1497e20)。注：518(NewRoadmapEvent) 仅走 C680(518, nodeIndex, coinSlot) (0xf3f920)，不发 C681；368+851 双开时(0x20c7050=true) 0x21c7740 不发 C681(368,1)，由服务端在 851 指定时联动绑定 368。非对称红线：ACK681 成功 45B / 失败 47B。",
+      "notes": "兼容 2208 每周特别奖、368 指定角色/首登/等级奖(0x21c7740/0x21c76d0/0x21c7850)、851 选角界面指定已有角色(0x9b6f53->0x1497f50 5*I32=20B->32B，param0=1, param1=0-based DisplayIndex, param2=0, param3=isBlade（0 一般、1 利剑，读取活动对象 +0x6c1），在 EntryPhase=CharacterList 无 Selected 时发出且紧随发 C4 进城)与魔法书融合页签触发(0x1497da0/0x1497e20)。注：518(NewRoadmapEvent) 仅走 C680(518, nodeIndex, coinSlot) (0xf3f920)，不发 C681；368+851 双开时(0x20c7050=true) 0x21c7740 不发 C681(368,1)，由服务端在 851 指定时联动绑定 368。C5 建角 options[9] 双开时 1 为一般，2 为利剑。非对称红线：ACK681 成功 45B / 失败 47B。",
       "verified_source": "DNF.exe RVA 0x21c7740 / 0x1497f50 / 0x1497da0 / 0xf3f920 + Client110AttendanceEventPackets.cs + Client110GrowthSupportModule.cs",
       "expects_ack": 1,
       "client_rvas": [
@@ -117,6 +117,27 @@
       "domain": "events_attendance",
       "role": "解析 N1589 成长支援368启用标记与12档等级达成礼盒状态",
       "verified_source": "DNF.exe 110CN 反汇编 + Client110GrowthSupportPackets.cs"
+    },
+    {
+      "rva": "0x1497f50",
+      "name": "SongOfBladeSpecEvent_SendDesignation",
+      "domain": "events_attendance",
+      "role": "C681 指定已有角色，写入 851、1、角色列表下标、0、利剑栏选择标记。最后一项源自 byte[this+0x6c1]，职业匹配结果仅供资格判断。",
+      "verified_source": "110CN DNF.exe 0x9b6f41..0x9b6f53 与 0x1497f50..0x1497fe0"
+    },
+    {
+      "rva": "0x1497500",
+      "name": "SongOfBladeSpecEvent_GetBladeSelection",
+      "domain": "events_attendance",
+      "role": "读取利剑栏开关 +0x6c1。选角过滤开启时用 0x1496510 核对 PVF 职业，创建角色时将活动模式从 1 切到 2。",
+      "verified_source": "110CN DNF.exe 0x4197f5..0x419815、0x6f099b..0x6f09a7、0x2eaf096..0x2eaf17e"
+    },
+    {
+      "rva": "0x1498020",
+      "name": "SongOfBladeSpecEvent_SetBladeSelection",
+      "domain": "events_attendance",
+      "role": "活动窗口切换指定类型，写入 +0x6c1。一般为 0，利剑为 1。",
+      "verified_source": "110CN DNF.exe 0x9b850c、0x9b85c6、0x2eaf57a、0x2eaf643"
     },
     {
       "rva": "0x14949a0",
@@ -173,7 +194,7 @@
       "flow_id": "client110_growth_support_368_851_619_and_event_center_entries",
       "domain": "events_attendance",
       "title": "110CN 活动中心3入口补齐(2660/10011/131)与《利剑出鞘！成长支援活动》(368/851/518)全链路实现",
-      "sequence_summary": "1) 活动中心(event/eventcenter.etc)补齐3个已有后端支持的入口：2660(回归助力 冒险重燃)、10011(土罐经典袖珍罐)、131(积分商城)，通过 festival_catalog_110.json 随 N108 下发。\n2) 三联成长支援活动：\n   - Event 368 (event/levelupandspecevent.evt)：1~110级指定角色 + 首登礼盒490033767 + 12档等级礼盒(490033771..490033794)，进城同步 N1588+N1589，操作走 C681/C680。\n   - Event 851 (live/event/chn/2023/0420_april_specup/april_specup.evt)：最多指定2名角色，24项核心/每日/每周成长任务，区分输出与4辅助职业(奶爸/奶妈/奶萝/缪斯)双轨发奖，产出490033894利剑出鞘硬币；进城同步 N2100(3)+N2100(0,809B)，并在副本通关(C39/C45/C191)、装备喂养(C2012)、每日任务领奖(C1867)、离城(C3/C7)及魔法书融合页签触发(C681)自动推进进度。\n   - Event 518 (0x206, live/event/chn/2023/0420_april_specup/april_specup_roadmap.evt)：31个路线图节点硬币商店，消耗490033894按前置节点顺序兑换并支持奶系双倍奖励节点；托盘 IconId=262 (information_button_cn.img[925])；进城同步 N2214(256B)，购买直接走 C680(518, nodeIndex, coinInventorySlot) (RVA 0xf3f920)。\n3) 持久化：复用 MySQL foundation_state 表（前缀 client110-growth-support:v1:account:），零 DDL 变更，走 PrepareGameplayChangeCore 原子事务提交，背包满时自动降级邮件发放并发送 N99 提醒。",
+      "sequence_summary": "1) 活动中心(event/eventcenter.etc)补齐3个已有后端支持的入口：2660(回归助力 冒险重燃)、10011(土罐经典袖珍罐)、131(积分商城)，通过 festival_catalog_110.json 随 N108 下发。\n2) 三联成长支援活动：\n   - Event 368 (event/levelupandspecevent.evt)：1~110级指定角色 + 首登礼盒490033767 + 12档等级礼盒(490033771..490033794)，进城同步 N1588+N1589，操作走 C681/C680。\n   - Event 851 (live/event/chn/2023/0420_april_specup/april_specup.evt)：最多指定2名角色，24项核心/每日/每周成长任务，按指定的一般/利剑栏位双轨发奖，产出490033894利剑出鞘硬币；进城同步 N2100(3)+N2100(0,809B)，并在副本通关(C39/C45/C191)、装备喂养(C2012)、每日任务领奖(C1867)、离城(C3/C7)及魔法书融合页签触发(C681)自动推进进度。\n   - Event 518 (0x206, live/event/chn/2023/0420_april_specup/april_specup_roadmap.evt)：31个路线图节点硬币商店，消耗490033894按前置节点顺序兑换并按 [buffer double reward] 配置为已指定的利剑角色提供双倍奖励；托盘 IconId=262 (information_button_cn.img[925])；进城同步 N2214(256B)，购买直接走 C680(518, nodeIndex, coinInventorySlot) (RVA 0xf3f920)。\n3) 持久化：复用 MySQL foundation_state 表（前缀 client110-growth-support:v1:account:），零 DDL 变更，走 PrepareGameplayChangeCore 原子事务提交，背包满时自动降级邮件发放并发送 N99 提醒。",
       "pitfalls": "1) ACK680(45B成/7B败)与 ACK681(45B成/47B败)为非对称红线；2) C681 851指定角色为5*I32=20B经16B块加密对齐后为32B，读取器必须放宽至8..32B，且在选角界面(EntryPhase=CharacterList, Selected=null)由 0x9b6f53->0x1497f50 发出，param1 是选角列表 0-based DisplayIndex(与 C4 一致)而非数据库 CharacterId，服务端须支持无 Selected 的账号级持久化并在 851 指定时自动联动绑定 368；3) N2100(subType=3) 每条记录 byte[0] 必须是 CUser.ServerGroup(=1) 而非槽位 0/1，I32[1] 必须是当前选角列表 0-based DisplayIndex(供 0x40f100 查找)，否则客户端 0x1497240 永远判定当前角色非活动角色导致无法领奖；4) 选角列表阶段(C5/C6/C7/C8)须通过 WrapRosterSync 捕获输出帧，将含 368/851/518 的全量 N108 及 N1588+N2100(3) 精确插在 N2(Class=0,Opcode=2 角色列表) 之前下发(保持 ACK5 等前置响应在最前)，否则客户端收到 N2 进选角界面瞬间 0x14977fa 检查列表为空(0<2)强制弹出 UI 0x517 选活动角色界面（另注：851 上限 2 人，若仅选了 1 人客户端原版机制仍会提示可选第 2 人）；5) N1589 触发的 UI 0x978 是纯前端提示窗，点确定只关窗并开邮箱 UI 0x83 不发 C680/C681，服务端须在已指定角色首次进城时自动发放 490033767 并原子置 FirstLoginClaimed=true，仅首次自动发放当次下发 0 弹一次，此后恒为 1 杜绝切频道/重选反复弹窗；6) 851 军团本/开战/巴卡尔通关任务必须对齐国服全通判定与真实副本 ID：伊斯大陆(idx=3 clear ispins)=全通4龙后由 Client110LegionPreBakalModule 按 RewardDungeonId=100003223 回调全队成员；次元回廊(idx=10 clear dimension cloister)=全通3Boss后按 RewardDungeonId=100003213 回调全队成员；机械崛起：开战(idx=5 clear bakal)=三龙全灭后按 100003219 回调全队成员；巴卡尔攻坚战(idx=5 clear bakal + idx=13 clear raid [8])=由于正殿 100003149 有 [ignore default dungeon clear] 且事件驱动结尾不走 C39/C45/C191，必须由 Client110BakalRaidCoordinator 在全部4条全团通关出口(正殿直通/最后一击C42/21s演出定时/180s超时)按 100003165 统一幂等回调全团所有在线成员，且常规 DungeonClearProgressHandler 必须跳过军团/开战/巴卡尔子图以防半途误触发；7) MySQL foundation_state 写入必须复用 WriteFoundationBucketAsync（维护 foundation_key_buckets 与 NOT NULL 的 ordinal 主键列），严禁手写 INSERT INTO foundation_state(key_hash,key,value) 否则触发 GrowthSupportPrepare SQL 报错导致全服零落库；8) april_specup.evt 的任务类型为 achieved fame value / daily login / play time(秒) / clear ispins / clear dimension cloister / clear bakal / clear raid [8] 等精确字符串；9) 518 才是路线图硬币商店真实 EventId，C680(518) 的 Parameter0 直接是 nodeIndex(0..30)、Parameter1 是硬币背包槽位；619(0x26B) 是韩服废弃在线抽签活动，切勿在 N108 下发。",
       "related_opcodes": [
         "N108",

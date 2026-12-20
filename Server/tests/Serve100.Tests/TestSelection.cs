@@ -141,7 +141,7 @@ internal static class TestSelection
         ["MainlineCommunicatorTests"]=["MainlineCommunicatorMySql"],
         ["QuestCallbackReplayTests"]=["QuestCallbackReplayMySql"],
         ["MainlineQuestionTests"]=["MainlineQuestionMySql"],
-        ["dungeon"]=["GranForestTests","DungeonCombatTests","DungeonCombatMySql","LocalDungeonSettlementTests","LocalDungeonSettlementMySql","LocalDungeonSelectionReturnTests","DungeonDropProtocolTests","DungeonDropTests","DungeonDropMySql","DungeonDropResourceTests","DungeonDropIntegrationTests","DungeonDropIntegrationMySql","LocalDungeonCardRewardCatalogTests","DungeonPassiveCombatTests","DungeonPassiveCombatMySql","RevivalMigrationTests"],
+        ["dungeon"]=["GranForestTests","DungeonCombatTests","DungeonCombatMySql","LocalDungeonSettlementTests","LocalDungeonSettlementMySql","LocalDungeonSelectionReturnTests","DungeonDropProtocolTests","DungeonDropTests","DungeonDropMySql","DungeonDropResourceTests","DungeonDropIntegrationTests","DungeonDropIntegrationMySql","LocalDungeonCardRewardCatalogTests","DungeonPassiveCombatTests","DungeonPassiveCombatMySql","RevivalMigrationTests","Client110AdventureQuestMazeTests"],
         ["DungeonCombatTests"]=["DungeonCombatMySql"],
         ["DungeonPassiveCombatTests"]=["DungeonPassiveCombatMySql"],
         ["MainlineApcTests"]=["MainlineApcMySql"],

@@ -62,6 +62,8 @@ public sealed record LocalQuestDefinition(ushort Id,LocalQuestKind Kind,int Subt
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public uint CreatureEvolutionAward {get;init;}
     public bool AccountStory {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AccountShared {get;init;}
     public byte ExpertTutorialJob {get;init;}
     public bool LegacyUpperAwakening {get;init;}
     public uint GoldAward {get;init;}
@@ -140,9 +142,10 @@ public static partial class LocalQuestsRules
         return (uint)Math.Min(requested,capacity);
     }
 
-    public static string? AcceptanceIssue(LocalCharacter c,LocalQuestDefinition q,ILocalQuestCatalog catalog)
+    public static string? AcceptanceIssue(LocalCharacter c,LocalQuestDefinition q,ILocalQuestCatalog catalog,IReadOnlySet<ushort>? accountCleared=null)
     {
         var state=c.Gameplay.Quests;
+        bool IsCleared(ushort questId)=>state.Cleared.GetValueOrDefault(questId)!=0||accountCleared?.Contains(questId)==true;
         if(!c.Gameplay.Initialized)return "Gameplay is not initialized";
         if(q.UnsupportedReason is {} unsupported)return unsupported;
         if(q.HasUnsupportedEligibility)return UnsupportedEligibilityReason;
@@ -155,7 +158,7 @@ public static partial class LocalQuestsRules
             return "Quest NPC range target has no frozen resource owner";
         if(q.Kind==LocalQuestKind.UseItemAndMeetNpc&&!LocalCommunicatorRules.Supported(q))return "Communicator resources are not frozen";
         if(q.Kind==LocalQuestKind.Question&&!LocalQuestQuestions.Supported(q))return "Question has no frozen NPC choice owner";
-        if(state.Cleared.GetValueOrDefault(q.Id)!=0)return "Quest is already cleared";
+        if(IsCleared(q.Id))return "Quest is already cleared";
         if(c.Level<q.MinimumLevel || c.Level>q.MaximumLevel || q.Job>=0&&q.Job!=c.Job
             || q.Grow>=0&&q.Grow!=(c.Gameplay.Progression.GrowType&15))return "Quest level or character branch does not match";
         if(LocalExpertJobRules.AcceptanceIssue(c,q) is {} expertIssue)return expertIssue;
@@ -172,10 +175,10 @@ public static partial class LocalQuestsRules
         if(!retiredUpper&&!q.Required.IsEmpty
             &&!(q.Client110Verified&&!anyCatalogRequired)
             &&!q.Required.Any(group=>(!q.Client110Verified||group.Any(id=>catalog.Get(id) is not null))
-                &&group.All(id=>catalog.Get(id) is null?q.Client110Verified:state.Cleared.GetValueOrDefault(id)!=0)))
+                &&group.All(id=>catalog.Get(id) is null?q.Client110Verified:IsCleared(id))))
             return "Quest prerequisite is not cleared";
         if(q.Answers.Any(a=>state.Cleared.GetValueOrDefault(a.Quest)!=a.Answer+1))return "Quest answer branch does not match";
-        if(q.Collisions.Any(id=>state.Cleared.GetValueOrDefault(id)!=0 || state.Active.ContainsKey(id)))return "Quest collision is active or cleared";
+        if(q.Collisions.Any(id=>IsCleared(id) || state.Active.ContainsKey(id)))return "Quest collision is active or cleared";
         if(q.Parent!=0)
         {
             var parent=catalog.Get(q.Parent);int at=parent?.Children.IndexOf(q.Id)??-1;
@@ -1628,6 +1631,10 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
             {
                 var profile=LocalDailyQuestRules.Refresh(dailyCharacter.Gameplay,quests,clock?.Invoke()??DateTimeOffset.UtcNow);
                 var character=ReferenceEquals(profile,dailyCharacter.Gameplay)?dailyCharacter:dailyCharacter with {Gameplay=profile};
+                var accountCleared=LocalAccountQuestRules.CollectClearedIds(account,quests);
+                bool needsAccountSync=!accountCleared.IsEmpty&&LocalAccountQuestRules.NeedsSync(account,accountCleared);
+                if(!accountCleared.IsEmpty)
+                    character=LocalAccountQuestRules.ApplyToCharacter(character,accountCleared);
                 if(quests.TolerateCrossVersionActive)
                 {
                     character=LocalQuestsRules.RebindCrossVersionActive(character,quests);
@@ -1635,10 +1642,29 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
                 }
                 if(refresh.CheckRaid&&character.Gameplay.Quests.Active.ContainsKey(8746)&&quests.Get(8746) is {Kind:LocalQuestKind.RaidPhaseClear} raidQuest)
                     character=await LocalSirocoQuestRules.Refresh(store,account,character,raidQuest,token);
-                if(ReferenceEquals(character,dailyCharacter))return Result(LocalGameplayStatus.Unchanged);
+                if(ReferenceEquals(character,dailyCharacter)&&!needsAccountSync)return Result(LocalGameplayStatus.Unchanged);
                 var candidate=old?.BelongsTo(account)==true?old:null;
                 var assets=await store.ReadAssetsAsync(account,candidate,token);
                 token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(assets,account);
+                if(needsAccountSync&&store is ILocalAccountQuestStore accountQuests)
+                {
+                    var syncPlan=new LocalAccountQuestSyncPlan(accountCleared,character,assets);
+                    LocalAccountQuestRules.ValidateSyncPlan(account,assets,syncPlan);
+                    var sharedWrite=await accountQuests.PrepareAccountQuestSyncAsync(account,assets,syncPlan,token);
+                    try
+                    {
+                        var planned=LocalBattlePassGameplayProgress.Normalize(sharedWrite,account,assets,character,assets);
+                        var expected=LocalAccountQuestRules.ProposedSync(account,assets,character,sharedWrite.ProposedAssets,accountCleared);
+                        if(!LocalAssetsRules.SameAccountFacts(expected,sharedWrite.ProposedAccount)
+                            ||!LocalAssetsRules.MatchesMaterialization(assets,planned,sharedWrite.ProposedAssets))
+                            throw new InvalidDataException("Account quest sync writer changed unrelated account or asset facts");
+                        var success=new CommandEffect("LocalQuests",new LocalGameplayOutcome(LocalGameplayStatus.Initialized,
+                            sharedWrite.ProposedAccount,sharedWrite.ProposedAssets,Apply:true));
+                        return new("LocalQuests",Prepared:new LocalDungeonPreparedEffect(sharedWrite,success,Result(LocalGameplayStatus.PersistenceFailure)));
+                    }
+                    catch{sharedWrite.Dispose();throw;}
+                }
+                if(ReferenceEquals(character,dailyCharacter))return Result(LocalGameplayStatus.Unchanged);
                 var write=await store.PrepareGameplayChangeAsync(account,assets,character,assets,token);
                 try{return new("LocalQuests",Prepared:new LocalGameplayPrepared(write,account,assets,character,assets,
                     (next,committed)=>new LocalGameplayOutcome(LocalGameplayStatus.Initialized,next,committed,Apply:true)));}
@@ -1707,6 +1733,15 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
                     ?story!.Character==account.Selected!.Id:before.Receipts.ContainsKey("quest:"+id));
                 if(!originalReplay&&(sharedClaim||account.Characters.Any(c=>c.Id!=account.Selected!.Id&&c.Gameplay.Quests.Cleared.GetValueOrDefault(id)!=0)))
                     throw new InvalidDataException("Account story is already completed by this account");
+            }
+            if(q.AccountShared&&command is not LocalQuestAbandonCommand)
+            {
+                bool sharedCleared=account.Adventure.AccountClearedQuests.Contains(id)
+                    ||account.Characters.Any(c=>c.Id!=account.Selected!.Id&&c.Gameplay.Quests.Cleared.GetValueOrDefault(id)!=0);
+                bool originalReplay=command is LocalQuestCompleteCommand
+                    &&before.Receipts.ContainsKey(LocalDailyQuestRules.CompletionKey(account.Selected!.Gameplay,q));
+                if(!originalReplay&&sharedCleared)
+                    throw new InvalidDataException("Account quest is already completed by this account");
             }
             if(q.HasUnsupportedEligibility&&command is not LocalQuestAbandonCommand)
                 throw new InvalidDataException(LocalQuestsRules.UnsupportedEligibilityReason);
@@ -2006,6 +2041,29 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
             LocalContractGrantProof? questContractGrant=null;
             if(status==LocalGameplayStatus.Completed)
                 (next,questContractGrant)=LocalContractActivation.ActivateNewInventoryContracts(before,next,clock?.Invoke()??DateTimeOffset.UtcNow);
+            if(q.AccountShared&&status==LocalGameplayStatus.Completed&&store is ILocalAccountQuestStore accountQuestStore)
+            {
+                var plan=new LocalAccountQuestCompletionPlan(q,character,next,questContractGrant);
+                LocalAccountQuestRules.ValidateCompletionPlan(account,before,plan);
+                var sharedWrite=await accountQuestStore.PrepareAccountQuestCompletionAsync(account,before,plan,token);
+                try
+                {
+                    var planned=LocalBattlePassGameplayProgress.Normalize(sharedWrite,account,before,character,next);
+                    var expected=LocalAccountQuestRules.ProposedCompletion(account,before,character,sharedWrite.ProposedAssets,q);
+                    if(!LocalAssetsRules.SameAccountFacts(expected,sharedWrite.ProposedAccount)
+                        ||!LocalAssetsRules.MatchesMaterialization(before,planned,sharedWrite.ProposedAssets))
+                        throw new InvalidDataException("Account quest writer changed unrelated account or reward facts");
+                    var success=new CommandEffect("LocalQuests",new LocalGameplayOutcome(status,sharedWrite.ProposedAccount,sharedWrite.ProposedAssets,
+                        QuestId:id,Remaining:0,ExperienceAward:experience,Apply:true)
+                    {
+                        QuestReplay=replay,
+                        QuestReply=LocalQuestReply.FullProjection,
+                        PremiumChanged=sharedWrite.ProposedAccount.Premium!=account.Premium
+                    });
+                    return new("LocalQuests",Prepared:new LocalDungeonPreparedEffect(sharedWrite,success,Result(LocalGameplayStatus.PersistenceFailure)));
+                }
+                catch{sharedWrite.Dispose();throw;}
+            }
             // Q8717 opens its [clear] illustration when the NPC objective reaches zero.
             // ACK33 updates that objective in place while the client handles the dialogue.
             bool illustratedHandIn = remaining == 0 && q is

@@ -266,6 +266,7 @@ public static class Client110PacketCodec
             408 => 6,
             375 => 8,
             410 => 3,
+            Client110TitleBookPackets.CloneOpcode => Client110TitleBookPackets.CloneRequestBytes,
             Client110TitleBookPackets.OtherUserListOpcode => Client110TitleBookPackets.OtherUserListRequestBytes,
             416 => Client110SocialPackets.TryLinkedChatLength(decryptedBody),
             417 when decryptedBody.Length >= 5 && decryptedBody[0] == 0

@@ -619,7 +619,7 @@ public static class Client110EntryPackets
             WriteEquipmentSummary35(writer, row);
 
         writer
-            .U32(0).Raw(new byte[4])                              // 0x4306704..6774 (U32 + 4xU8)
+            .U32(character.CloneTitleId).Raw(new byte[4])         // 0x4306704..6774 (U32 + 4xU8)
             .U32(character.NameTag?.TemplateId ?? 0)              // 0x4306780 -> 0x4302150 (Raw 8)
             .U32(character.NameTag?.ExpiresAt ?? 0)
             .U32(0).U32(0).U8(0)                                  // 0x430678a..67bc
@@ -698,7 +698,7 @@ public static class Client110EntryPackets
         {
             throw new ProtocolException("110CN actor jade requires unique worn slots 200..208 and complete native16 rows");
         }
-        writer.U32(0);
+        writer.U32(character.CloneTitleId); // Same appearance field in both dungeon actor modes.
         WriteActorEquippedRunes(writer, character.EquippedRunes); // 0x143fca47e..0x143fca5ad -> 0x141eb5530 -> 0x14465cff0
         WriteActorPocketCounts8(writer, character);               // 0x143fca5c4 -> 0x1448a5600 -> CUser+0x11b48
         writer.U8(checked((byte)jade.Count));                     // 0x143fca7e5
@@ -774,7 +774,7 @@ public static class Client110EntryPackets
         {
             throw new ProtocolException("110CN actor jade requires unique worn slots 200..208 and complete native16 rows");
         }
-        writer.U32(0);
+        writer.U32(character.CloneTitleId); // Same appearance field in both dungeon actor modes.
         WriteActorEquippedRunes(writer, character.EquippedRunes); // 0x143fca47e..0x143fca5ad -> 0x141eb5530 -> 0x14465cff0
         WriteActorPocketCounts8(writer, character);               // 0x143fca5c4 -> 0x1448a5600 -> CUser+0x11b48
         writer.U8(checked((byte)jade.Count));

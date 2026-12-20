@@ -81,6 +81,7 @@ public sealed record LocalCharacterView(ushort Id, string Name, byte Job, byte L
     public ulong MasteryExperience {get;init;}
     public uint Fame {get;init;}
     public uint PartyFrameId {get;init;}
+    public uint CloneTitleId {get;init;}
     public uint WeaponSkinId {get;init;}
     public LocalEquipmentSpecificityView? EquipmentSpecificity {get;init;}
     // Native 110CN N2 Mode 1/3 8B pocket counts (0x143fca5c4 -> 0x1448a5600 -> CUser+0x11b48):

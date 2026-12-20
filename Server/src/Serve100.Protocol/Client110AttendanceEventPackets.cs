@@ -171,6 +171,8 @@ public static class Client110AttendanceEventPackets
         int p0 = BinaryPrimitives.ReadInt32LittleEndian(body.Slice(4, 4));
         int p1 = body.Length >= 12 ? BinaryPrimitives.ReadInt32LittleEndian(body.Slice(8, 4)) : 0;
         int p2 = body.Length >= 16 ? BinaryPrimitives.ReadInt32LittleEndian(body.Slice(12, 4)) : 0;
+        if (eventId == Client110GrowthSupportPackets.SongOfBladeEventId && p0 == 1 && body.Length < 20)
+            throw new ProtocolException("110CN C681/851 designation requires the activity slot");
         int p3 = body.Length >= 20 ? BinaryPrimitives.ReadInt32LittleEndian(body.Slice(16, 4)) : 0;
         return new Client110EventSpecialReward681Request(eventId, p0, p1, p2, p3);
     }

@@ -487,7 +487,7 @@
       ],
       "server_status": "implemented",
       "server_handler": "Client110GrowthSupportModule.RosterSyncHandler -> LocalEntryModule.Handler.HandleAsync(op=5) + Client110EntryPackets.ReadCreateRequest",
-      "wire_layout": "Slot 5(Skipjack, bs=8B): U8(job<=16 含110CN弓箭手) + DSTR(name, 2..30B GB18030) + Options(12B标准: [0..5]=0, [6]=0xFF, [7]=0, [8]=growType 0..5, [9]=eventCreateMode 0普通/1升级支援368/2利刃出鞘851+368, [10..11]=0; 或 9B变体)",
+      "wire_layout": "Slot 5(Skipjack, bs=8B): U8(job<=16 含110CN弓箭手) + DSTR(name, 2..30B GB18030) + Options(12B标准: [0..5]=0, [6]=0xFF, [7]=0, [8]=growType 0..5, [9]=eventCreateMode 0非活动/1一般活动角色/2利剑出鞘角色（368与851双开时两栏均参与851，首位联动368）, [10..11]=0; 或 9B变体)",
       "notes": "支持 job=0..16（16 为 110CN 弓箭手）及 12B 活动建角模式 options[9]=0/1/2（0x1406f0901..0x1406f0a88 经确认弹窗 0x142eaeeb0 发送）；TryCreateCharacterLength 依序校验 12B/9B 选项并裁剪 Skipjack 8B 全零尾。DNF.exe 0x1421c7740 实证：Event 368 与 851 同时开启时，客户端收到 ACK5 后不再补发 C681(368,1,charId,0)，需由 RosterSyncHandler 在建角成功后按 options[9] 自动绑定 368/851 并在 N2 之前下发 N1588+N2100(3)。",
       "verified_source": "DNF.exe 0x1406f0901..0x1406f0a88, 0x142eaeeb0, 0x1421c7740; Client110EntryPackets.cs:868-895; Client110PacketCodec.cs:900-918; Client110GrowthSupportModule.cs:830-951"
     },

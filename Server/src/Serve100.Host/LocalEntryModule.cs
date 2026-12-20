@@ -270,6 +270,7 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
             {MasteryLevel=growth.MasteryLevel,MasteryExperience=growth.MasteryExperience,
                 ExpertJob=c.Gameplay.ExpertJob?.Job??0,ExpertExperience=c.Gameplay.ExpertJob?.Experience??0,
                 BuffSkill=c.Gameplay.BuffRegistration is {Skill:>0} buff&&c.Gameplay.Skills.Any(s=>s.Id==buff.Skill&&s.Level>0)?buff.Skill:(ushort)0,
+                CloneTitleId=LocalTitleBookRules.Display(c,DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
                 Worn=c.Worn.Select(LocalAssetsModule.EquipmentView).ToArray(),EquipmentSlotMask=(byte)(LocalEquipmentSlotRules.UnlockMask(c.Gameplay.Quests)|(c.Gameplay.AuraSkinUnlocked?8:0)|(c.Gameplay.PetSkinUnlocked?32:0)),
                 RenamePending=LocalCharacterRenameRules.State(c).Pending,PurchasedRename=LocalCharacterRenameRules.State(c).PendingSource==LocalCharacterRenameRules.PurchaseSource,
                 Guild=c.Gameplay.Guild is {} guild?new(guild.Id,guild.Name,guild.Mark):null,

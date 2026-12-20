@@ -23,7 +23,7 @@ internal static class Client110ActiveEventsFixTests
         yield return ("110CN cloud audit 2026-12-04 batch 9 opcodes: C65/C209/C316/C404/C500/C798/C1526/C1676/C1921 wire & handlers", CloudAuditBatch9Opcodes20261204);
         yield return ("110CN TrainingRoom persistent E2E: C1528 chunk merge + C1529 stopwatch -> C1526/C1527 exact wire & storage", TrainingRoomPersistentEndToEnd);
         yield return ("110CN DungeonAndLife persistent E2E: C1921 build/upgrade/move/deco + C1908 tree -> N2089/N2086/N2096", DungeonAndLifePersistentEndToEnd);
-        yield return ("110CN TitleBook persistent E2E: C404 put + N344 5-cat + C405 get/direct-equip swap N14 + 11B unlock fail", TitleBookPersistentEndToEnd);
+        yield return ("110CN TitleBook persistent E2E: C560 animation + C404 put + N344 5-cat + C405 get/direct-equip swap N14 + 11B unlock fail", TitleBookPersistentEndToEnd);
         yield return ("110CN AccountFriends persistent E2E: C1431~1435 + C1675/C1676 + N1364/N1365/N1366/N1690 full lifecycle", AccountFriendsPersistentEndToEnd);
         yield return ("110CN Tournament Shonan (100003298/100003299 mainline & 120/121 daily): multi-difficulty entry, N372/N373, C449/C450 & claim proof", TournamentMainlineAndDaily110CnEndToEnd);
         yield return ("110CN cloud audit 2026-12-05 fixes: Exile/Raid C39 trailer & C72, op18 110CN equipment/fusion materials, op19 cargo DestTemplate=0, op33 Boss clear, C332 reset, C863 silent, 100000194 awakening alias", CloudAuditFixes20261205EndToEnd);
@@ -716,6 +716,7 @@ internal static class Client110ActiveEventsFixTests
         AssertDecodedLength(Client110PreferencePackets.UdpCharacteristicOpcode, [1, 0, 0, 3, 0, 0, 0], 7);
         AssertDecodedLength(Client110PreferencePackets.OperateRidableObjectOpcode, [3, 1, 2, 3, 4, 0xFF, 0xFF], 7);
         AssertDecodedLength(Client110PreferencePackets.TitleBookPutOpcode, new byte[20], 20);
+        AssertDecodedLength(Client110TitleBookPackets.CloneOpcode, [1, 2, 3, 4], 4);
         AssertDecodedLength(Client110TitleBookPackets.GetOpcode, new byte[20], 20);
         AssertDecodedLength(Client110TitleBookPackets.OtherUserListOpcode, [10, 0], 2);
         AssertDecodedLength(LocalComboPackets.UploadOpcode, [0, 1, 0x76, 0x00, 2, 0x2E, 0x00, 0x08, 0x00, 0], 10);
@@ -1050,6 +1051,34 @@ internal static class Client110ActiveEventsFixTests
         var afterPutAssets = await store.ReadAssetsAsync(store.Account, CancellationToken.None);
         Check.Equal(1, afterPutAssets.Items.Length); // only wornTitle remains in active items
 
+        // The clone is only a display choice. It cannot mint, equip or consume a title.
+        foreach (uint requested in new uint[] { 490002, 490001, 490001, 0, 490001 })
+        {
+            sent.Clear();
+            byte[] request = new PacketWriter(4).U32(requested).Bytes();
+            var clone = await routes[560].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 560, 2, false, request, []), Ctx(), CancellationToken.None);
+            if (requested == 490002)
+            {
+                Check.Equal("Client110CloneTitleRejected", clone.Outcome);
+                Check.Equal((byte)0, sent.Single().Body[0]);
+                continue;
+            }
+            Check.Equal("Client110CloneTitleChanged", clone.Outcome);
+            Check.Equal(requested, store.Account.Selected!.Gameplay.CloneTitleId);
+            Check.Equal(requested, LocalTitleBookRules.Display(store.Account.Selected!, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+            var emptyView = LocalEntryModule.View(store.Account.Selected!) with
+                { Worn = [], Weapon = null, Pet = null, PetSkin = null };
+            const int actorOffset = 5 + 2 + 8 + 4 + LocalEntryPackets.StatsBytes + 2;
+            Check.Equal(requested, BinaryPrimitives.ReadUInt32LittleEndian(Client110EntryPackets.Mode1(emptyView).AsSpan(61 + actorOffset)));
+            Check.Equal(requested, BinaryPrimitives.ReadUInt32LittleEndian(Client110EntryPackets.Mode3(emptyView).AsSpan(67 + actorOffset)));
+            var self = sent.Single(p => p.Opcode == 2).Body;
+            int nameOffset = 5 + Client110EntryPackets.Mode0ProfileBytes + 2;
+            int countOffset = nameOffset + 4 + BitConverter.ToInt32(self, nameOffset) + 5;
+            Check.Equal(requested, BinaryPrimitives.ReadUInt32LittleEndian(self.AsSpan(countOffset + 1 + 35 * self[countOffset])));
+            Check.True(sent.Single(p => p.Opcode == 560).Body.SequenceEqual(new PacketWriter(5).U8(1).U32(requested).Bytes()));
+            Check.Equal(490002u, (await store.ReadAssetsAsync(store.Account, CancellationToken.None)).Items.Single().Template.TemplateId);
+        }
+
         // 2. ProjectEntryAsync emits 5 N344 frames; cat=2 carries 11B header + 35B compact item (extLen=4 for TitleEnchant)
         sent.Clear();
         await Client110TitleBookModule.ProjectEntryAsync(Ctx(), 2, store.Account.Selected!, CancellationToken.None);
@@ -1065,7 +1094,9 @@ internal static class Client110ActiveEventsFixTests
         byte[] c405Equip = new PacketWriter(20).U32(3).U32(13).U32(490001).U32(2).U32(5).Bytes();
         var rEquip = await routes[405].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 405, 3, false, c405Equip, []), Ctx(), CancellationToken.None);
         Check.Equal("Client110TitleBookGetApplied", rEquip.Outcome);
-        Check.Equal(2, sent.Count);
+        Check.Equal(3, sent.Count);
+        Check.Equal((ushort)2, sent[2].Opcode);
+        Check.Equal(0u, store.Account.Selected!.Gameplay.CloneTitleId);
         Check.Equal((ushort)405, sent[0].Opcode);
         Check.Equal(17, sent[0].Body.Length);
         Check.Equal((byte)1, sent[0].Body[0]);

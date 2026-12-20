@@ -427,7 +427,7 @@ internal static class Client110GameplayRoutes
         builder.AddRangeUnique(
             new Client110DungeonAndLifeModule(dnlStore110 ?? new InMemoryClient110DungeonAndLifeStore()).Routes(),
             "Client110DungeonAndLife");
-        builder.AddRangeUnique(new Client110TitleBookModule().Routes(), "Client110TitleBook");
+        builder.AddRangeUnique(new Client110TitleBookModule().Routes(skinAudience), "Client110TitleBook");
 
         var guildExt110 = services.GetService<Client110GuildStateStore>() ?? new Client110GuildStateStore();
         Client110GuildRuntimeBridge.Apply(builder, guildExt110, guilds110);

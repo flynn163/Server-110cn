@@ -379,6 +379,7 @@ public static class Client110GrowthSupportModule
             case Client110GrowthSupportPackets.SongOfBladeEventId:
                 if (catalog.SongOfBlade851 is null)
                     return await Reject681Async(context, sequence, request.EventId, "SongOfBlade 851 catalog missing", token);
+                // 0x1497f50 将活动选择开关 (+0x6c1) 写入第五个 I32。不能从职业反推玩家选择。
                 Client110GrowthSupportCommand cmd851 = request.Param0 switch
                 {
                     1 => new Client110GrowthSupportCommand(
@@ -749,8 +750,8 @@ public static class Client110GrowthSupportModule
         // DNF.exe 0x1494d00 / 0x1497240 实证：
         //   byte[0] = ServerGroup (与 CUser+0x454 比对，110CN 固定为 DefaultServerGroup=1)
         //   I32[1]  = 选角列表 0-based DisplayIndex (传入 CharacterListManager::GetByIndex 0x40f100)
-        //   byte[5] = IsBuffer (0=输出 / 1=辅助)
-        //   String  = 角色名
+        //   byte[5] = IsBlade (0=一般活动角色 / 1=利剑出鞘角色)
+        //   String  = GB18030 角色名
         var chars = state.SongOfBlade851.Normalize().Characters;
         var entries = new List<Client110SongOfBladeCharacterEntry>(chars.Length);
         byte serverGroup = checked((byte)Client110ChannelDirectoryPackets.DefaultServerGroup);
@@ -772,11 +773,11 @@ public static class Client110GrowthSupportModule
                 }
                 if (displayIndex < 0)
                     continue;
-                entries.Add(new Client110SongOfBladeCharacterEntry(serverGroup, displayIndex, c.IsBuffer, resolvedName));
+                entries.Add(new Client110SongOfBladeCharacterEntry(serverGroup, displayIndex, c.IsBlade == true, resolvedName));
             }
             else
             {
-                entries.Add(new Client110SongOfBladeCharacterEntry(serverGroup, checked((int)c.CharacterId), c.IsBuffer, c.CharacterName));
+                entries.Add(new Client110SongOfBladeCharacterEntry(serverGroup, checked((int)c.CharacterId), c.IsBlade == true, c.CharacterName));
             }
         }
         return [.. entries];
@@ -899,8 +900,8 @@ public static class Client110GrowthSupportModule
     }
 
     // DNF.exe 0x1406f0901..0x1406f0a88 / 0x142eaeeb0 / 0x1421c7740 实证：
-    // 活动建角入口经确认弹窗发出的 C5 12B options[9] 携带活动模式（1=Event368 升级支援，2=Event851 利刃出鞘+368）；
-    // 当 368 与 851 同时开启时，客户端在 ACK5 成功后不再补发 C681(368,1,charId,0)，需由服务端在建角成功后自动完成指定。
+    // 0x6f099b..0x6f09a7 根据与 C681 相同的选择开关生成 C5 options[9]。
+    // 双开时 1=一般、2=利剑。由 851 一次性联动首个 368 绑定，避免失败时只扣掉 368。
     private static async ValueTask TryDesignateCreatedEventCharacterAsync(
         WirePacket packet,
         RouteContext context,
@@ -942,11 +943,24 @@ public static class Client110GrowthSupportModule
 
         var created = account.Characters[displayIndex];
         var activeIds = festival.GetActiveEventIds();
-        if (eventMode >= 1
-            && catalog.Levelup368 is not null
-            && activeIds.Contains(Client110GrowthSupportPackets.LevelupEventId))
+        bool active851 = catalog.SongOfBlade851 is not null
+            && activeIds.Contains(Client110GrowthSupportPackets.SongOfBladeEventId);
+        bool active368 = catalog.Levelup368 is not null
+            && activeIds.Contains(Client110GrowthSupportPackets.LevelupEventId);
+
+        try
         {
-            try
+            if (active851)
+            {
+                await context.Session.SubmitAsync(
+                    new Client110GrowthSupportCommand(
+                        packet.Sequence,
+                        Client110GrowthSupportOperation.SongOfBlade851Designate,
+                        Arg0: displayIndex,
+                        Arg1: eventMode - 1),
+                    token);
+            }
+            else if (active368)
             {
                 await context.Session.SubmitAsync(
                     new Client110GrowthSupportCommand(
@@ -955,24 +969,8 @@ public static class Client110GrowthSupportModule
                         Arg0: checked((int)created.Id)),
                     token);
             }
-            catch (NotSupportedException) { }
         }
-
-        if (eventMode == 2
-            && catalog.SongOfBlade851 is not null
-            && activeIds.Contains(Client110GrowthSupportPackets.SongOfBladeEventId))
-        {
-            try
-            {
-                await context.Session.SubmitAsync(
-                    new Client110GrowthSupportCommand(
-                        packet.Sequence,
-                        Client110GrowthSupportOperation.SongOfBlade851Designate,
-                        Arg0: displayIndex),
-                    token);
-            }
-            catch (NotSupportedException) { }
-        }
+        catch (NotSupportedException) { }
     }
 
     private sealed class DepartureFlushHandler(IFrameHandler inner, Func<DateTimeOffset> clock) : IFrameHandler

@@ -34,6 +34,18 @@ public static class Client110TitleBookPackets
 {
     public const ushort PutOpcode = Client110PreferencePackets.TitleBookPutOpcode; // 404
     public const ushort GetOpcode = 405;
+    public const ushort CloneOpcode = 560;
+    public const int CloneRequestBytes = 4;
+    public static bool TryReadClone(ReadOnlySpan<byte> body, out uint titleId)
+    {
+        titleId = body.Length == CloneRequestBytes
+            ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(body) : 0;
+        return body.Length == CloneRequestBytes;
+    }
+
+    public static byte[] CloneAccepted(uint id) => new PacketWriter(5).U8(1).U32(id).Bytes();
+    public static byte[] CloneRejected() => [0, 2, 0];
+
     public const ushort OtherUserListOpcode = 415;
     public const ushort ListNoticeOpcode = 344;
 

@@ -4,14 +4,17 @@ using Serve100.Protocol;
 namespace Serve100.Host;
 
 /// <summary>
-/// Native 110CN Title Book module (C404 put, C405 get/equip, N344 5-category sync, C415 inspect peer).
+/// Native 110CN Title Book module (C404 put, C405 get/equip, N344 5-category sync, C415 inspect peer, C560 animation).
 /// </summary>
 public sealed class Client110TitleBookModule
 {
-    public IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes()
+    public IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes() => Routes(new());
+
+    internal IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes(Client110SocialModule.TownAudience audience)
     {
+        yield return Route(Client110TitleBookPackets.CloneOpcode, new CloneHandler(audience));
         yield return Route(Client110TitleBookPackets.PutOpcode, new PutHandler());
-        yield return Route(Client110TitleBookPackets.GetOpcode, new GetHandler());
+        yield return Route(Client110TitleBookPackets.GetOpcode, new GetHandler(audience));
         yield return Route(Client110TitleBookPackets.OtherUserListOpcode, new OtherUserListHandler());
     }
 
@@ -76,6 +79,33 @@ public sealed class Client110TitleBookModule
     private static KeyValuePair<RouteKey, IFrameHandler> Route(ushort opcode, IFrameHandler handler)
         => new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode), handler);
 
+    private sealed class CloneHandler(Client110SocialModule.TownAudience audience) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            LocalTitleBookOutcome? outcome = null;
+            if (context.Client110Bridge && Client110TitleBookPackets.TryReadClone(packet.Body, out var id))
+            {
+                var result = await context.Session.SubmitAsync(new LocalCloneTitleCommand(id), token);
+                outcome = result.Outcome as LocalTitleBookOutcome;
+            }
+            if (outcome?.Result == LocalTitleBookStatus.LeaseLost)
+                throw new ProtocolException("Title-book owner lease lost");
+
+            if (outcome is { Result: LocalTitleBookStatus.Applied, Account.Selected: { } character })
+            {
+                await Client110SkinStorageModule.BroadcastAppearanceNowAsync(
+                    context, packet.Sequence, context.Session.Snapshot, audience, token);
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, packet.Opcode, packet.Sequence,
+                    Client110TitleBookPackets.CloneAccepted(character.Gameplay.CloneTitleId)), token);
+                return new("Client110CloneTitleChanged");
+            }
+            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, packet.Opcode, packet.Sequence,
+                Client110TitleBookPackets.CloneRejected()), token);
+            return new("Client110CloneTitleRejected", outcome?.Reason);
+        }
+    }
+
     private sealed class PutHandler : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
@@ -114,10 +144,11 @@ public sealed class Client110TitleBookModule
         }
     }
 
-    private sealed class GetHandler : IFrameHandler
+    private sealed class GetHandler(Client110SocialModule.TownAudience audience) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
+            uint previousClone = context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Gameplay.CloneTitleId ?? 0;
             var req = Client110TitleBookPackets.ReadGet(packet.Body);
             var effect = await context.Session.SubmitAsync(
                 new LocalTitleBookGetCommand(req.DstContainerType, req.DstSlot, req.ItemId, req.TitleBookCategory, req.TitleBookSlot),
@@ -150,6 +181,9 @@ public sealed class Client110TitleBookModule
                             Client110AssetsPackets.OrdinaryBagDelta(0, [LocalAssetsModule.ItemView(displaced)])), token);
                     }
                 }
+                if (previousClone != 0 && outcome.Account.Selected?.Gameplay.CloneTitleId == 0 && context.Client110Bridge)
+                    await Client110SkinStorageModule.BroadcastAppearanceNowAsync(
+                        context, packet.Sequence, context.Session.Snapshot, audience, token);
                 string ok = $"dst={req.DstContainerType}; dstSlot={req.DstSlot}; cat={req.TitleBookCategory}; bookSlot={req.TitleBookSlot}";
                 await context.RecordResultAsync("Client110TitleBookGetApplied", ok);
                 return new("Client110TitleBookGetApplied", ok);
