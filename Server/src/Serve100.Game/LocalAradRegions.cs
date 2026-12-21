@@ -15,6 +15,18 @@ public sealed record LocalAradRegion(int Id,int Prerequisite,int NormalFirst,int
         0=>(NormalFirst,NormalLast),1=>(HardFirst,HardLast),2=>(LimitedFirst,LimitedLast),3=>(KingFirst,KingLast),
         _=>throw new InvalidDataException("Unknown Arad region difficulty")
     };
+
+    public int SanitizeProgress(int difficulty,int value)
+    {
+        var (first,last)=Range(difficulty);
+        return first>0&&value>=first&&value<=last?value:0;
+    }
+
+    public int ClearedStage(int difficulty,int value)
+    {
+        var (first,last)=Range(difficulty);
+        return first>0&&value>=first&&value<=last?value-first+1:0;
+    }
 }
 public sealed record LocalAradRegionProgress(int Normal,int Hard)
 {

@@ -76,7 +76,7 @@ internal sealed partial class MySqlStateStore : ILocalAradGabrielStore
                 checked((int)LocalProgressionRules.DayKey(now)),
                 previous.DailyOpens + 1,
                 IsOpen: true,
-                now.ToUnixTimeSeconds() + catalog.DurationSeconds,
+                ExpiresAtUnix: 0,
                 rolled);
 
             await SaveReturnValueAsync(write, AradGabrielKey(current.Account), next, token);

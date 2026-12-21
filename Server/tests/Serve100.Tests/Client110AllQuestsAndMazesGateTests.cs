@@ -426,6 +426,33 @@ public static class Client110AllQuestsAndMazesGateTests
             new("evt-dusky-2", 100003382, LocalQuestDungeonEventKind.DungeonCleared, Difficulty: 0), catalog);
         Check.Equal(0u, LocalQuestsRules.Remaining(ch, assets, qDusky, catalog));
 
+        var proof = LocalQuestCatalog.Parse(22544, duskyLegionText.Replace("4 2", "103 17 1"),
+            retainUnsupportedEligibility: true, isClient110: true);
+        var proofCatalog = new TestQuestCatalog(true, proof);
+        var fresh = LocalQuestsRules.Accept(CreateTestCharacter(), assets, proof, proofCatalog);
+        Check.Equal(1u, fresh.Gameplay.Quests.Active[22544].Remaining.Single());
+        var legacy = fresh with { Gameplay = fresh.Gameplay with { Quests = fresh.Gameplay.Quests with
+        {
+            Active = fresh.Gameplay.Quests.Active.SetItem(22544, fresh.Gameplay.Quests.Active[22544] with { Remaining = [3u] })
+        } } };
+        foreach (var original in new[] { fresh, legacy })
+        {
+            Check.Equal(1u, LocalQuestsRules.Remaining(original, assets, proof, proofCatalog));
+            foreach (var (dungeon, card) in new[] { (100003431, 15), (100003432, 16), (100003432, 17),
+                (100003433, 0), (100003433, 13), (100003434, 17), (100003382, 17) })
+            {
+                var other = new LocalQuestDungeonEvent("other", dungeon, LocalQuestDungeonEventKind.DungeonCleared)
+                    { DuskyOperation = (short)card };
+                Check.True(ReferenceEquals(original, LocalQuestsRules.AdvanceDungeon(original, assets, other, proofCatalog)));
+            }
+            var final = new LocalQuestDungeonEvent($"dungeon-clear:{Guid.NewGuid():N}", 100003433,
+                LocalQuestDungeonEventKind.DungeonCleared) { DuskyOperation = 17 };
+            var ready = LocalQuestsRules.AdvanceDungeon(original, assets, final, proofCatalog);
+            Check.Equal(0u, LocalQuestsRules.Remaining(ready, assets, proof, proofCatalog));
+            LocalQuestsRules.RequireCompletedDungeonObjective(ready, assets, proof, proofCatalog);
+            Check.True(ReferenceEquals(ready, LocalQuestsRules.AdvanceDungeon(ready, assets, final, proofCatalog)));
+        }
+
         return Task.CompletedTask;
     }
 

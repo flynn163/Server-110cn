@@ -114,6 +114,8 @@ internal static class LocalAdventureModule
                         LocalAdventurePackets.AccountName110(account.Adventure.Name),token);
                     await Client110AccountFlagModule.SynchronizeTown110Async(context,account,packet.Sequence,token,directory:directory);
                 }
+                else if(command.Operation==LocalAdventureOperation.SelectChallenge)
+                    await SendChallengeList(context,account,directory,packet.Sequence,token);
                 else if(command.Operation is LocalAdventureOperation.Register or LocalAdventureOperation.Remove && account.Selected!=null)
                 {
                     await Send(context,0,LocalAdventurePackets.ProfileNotice,packet.Sequence,
@@ -153,7 +155,7 @@ internal static class LocalAdventureModule
     private static LocalAdventureChallengeView Challenge(LocalAdventureChallenge row,int level,int maxLevelCharacters)
         =>new(row.Type,row.Id,row.Progress(level,maxLevelCharacters),row.Complete(level,maxLevelCharacters));
 
-    private static ValueTask SendChallengeList(RouteContext context,LocalAccountSnapshot account,LocalAdventureDirectory directory,
+    internal static ValueTask SendChallengeList(RouteContext context,LocalAccountSnapshot account,LocalAdventureDirectory directory,
         ushort seq,CancellationToken token)
     {
         var state=account.Adventure;

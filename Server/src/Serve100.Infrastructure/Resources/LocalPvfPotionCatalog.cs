@@ -121,6 +121,7 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
                 {Client110ClientEffect=true,Client110TownOnly=true,KeepCooldownOnRevival=townKeepOnRevival,KeepCooldownOnDungeonReturn=townKeepOnReturn};
         }
         if(isClient110&&TryParseElementAttack(template,script) is {} elementAttack)return elementAttack;
+        if(isClient110&&TryParseThrowItem(template,script) is {} throwItem)return throwItem;
         if(isClient110&&script.Section("stackable type").Trim()=="`[unlimited waste]` 0"
             &&!script.Fields.Any(f=>f.Name is "action type" or "summon apc" or "summon npc")
             // 无限药剂直售时，材料兑换仅影响商店扣款，不参与使用效果。
@@ -516,6 +517,45 @@ public sealed partial class LocalPvfPotionCatalog(Func<uint,bool>? hasApc=null) 
         uint? group=script.Fields.Any(f=>f.Name=="cooltime group")?Read("cooltime group",0):null;
         return new(template.TemplateId,template.ResourceHash,minimum,maximum,template.UsableJobs,null,null,cooldown,group)
             {Client110ClientEffect=true,Client110DungeonOnly=true};
+    }
+
+    private static LocalPotionDefinition? TryParseThrowItem(LocalItemTemplate template,GiftResourceScript script)
+    {
+        string kind=Regex.Replace(script.Section("stackable type").Trim(),@"\s+"," ");
+        if(!Regex.IsMatch(kind,@"^`\[throw\]`\s+[123]$"))
+            return null;
+        if(!LocalItemRules.ValidTemplate(template)||template.Kind!=LocalItemKind.Stackable||template.FirstBagSlot!=65)
+            throw new InvalidDataException("Throw item requires a valid ordinary consumable template");
+        if(script.Fields.Any(f=>f.Name is "action type" or "summon apc" or "summon npc"))
+            throw new InvalidDataException("Throw item has unsupported server-owned action");
+        uint Read(string name,uint fallback,uint max=uint.MaxValue)
+        {
+            var fields=script.Fields.Where(f=>f.Name==name).ToArray();
+            if(fields.Length==0)return fallback;
+            if(fields.Length>1&&name is not ("cool time" or "cooltime group"))
+                throw new InvalidDataException("Ambiguous throw item numeric field: "+name);
+            uint result=fallback;
+            foreach(var field in fields)
+                if(!uint.TryParse(field.Value.Trim(),NumberStyles.None,CultureInfo.InvariantCulture,out result)||result>max)
+                    throw new InvalidDataException("Invalid throw item numeric field: "+name);
+            return result;
+        }
+        byte minimum=checked((byte)Math.Max(1u,Read("minimum level",template.MinimumLevel,255)));
+        byte maximum=checked((byte)Read("maximum level",255,255));
+        if(maximum<minimum||minimum!=template.MinimumLevel)
+            throw new InvalidDataException("Throw item level qualification is inconsistent");
+        uint cooldown=Read("cool time",0,int.MaxValue);
+        uint? group=script.Fields.Any(f=>f.Name=="cooltime group")?Read("cooltime group",0):null;
+        bool unlimited=Read("unlimited waste",0,1)==1;
+        var (keepOnRevival,keepOnDungeonReturn)=ParseCooltimeMaintenance(script);
+        return new(template.TemplateId,template.ResourceHash,minimum,maximum,template.UsableJobs,null,null,cooldown,group)
+        {
+            Client110ClientEffect=true,
+            Client110DungeonOnly=true,
+            PreserveStack=unlimited,
+            KeepCooldownOnRevival=keepOnRevival,
+            KeepCooldownOnDungeonReturn=keepOnDungeonReturn
+        };
     }
 
     internal static (bool KeepOnRevival,bool KeepOnDungeonReturn) ParseCooltimeMaintenance(GiftResourceScript script)

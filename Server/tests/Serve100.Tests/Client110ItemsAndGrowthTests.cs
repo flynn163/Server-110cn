@@ -20,6 +20,19 @@ public static class Client110ItemsAndGrowthTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN C2053 material option change prices, locks, cargo and limit", MaterialOptionChange);
+        string? path = Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        string? profile = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if (File.Exists(path) && File.Exists(profile))
+            yield return ("110CN C2053 material option change native tables and ring", async () =>
+            {
+                using var pvf = new PvfResourceProvider(path, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
+                var catalog = new Client110GrowthCatalog(pvf);
+                foreach (uint id in new uint[] { 109010663, 100080940, 100323087, 100390670 })
+                    Check.True(catalog.FindMaterialOptionChange(id) is { Limit: 5, OptionPool.Length: 96 });
+                Check.True(catalog.FindMaterialOptionChange(100051121) is null);
+                await ExerciseMaterialChange(catalog);
+            });
         yield return ("110CN C2152 Bakal weapon effect registration", WeaponEffectRegistrationFlow);
         yield return ("110CN Phase1 weapon clone avatar box, 110 gift tags, worn quality box, 105/110 inheritance/texture & packets",
             Phase1GiftBoxesQualityAndCraftFlow);
@@ -181,13 +194,170 @@ public static class Client110ItemsAndGrowthTests
         Check.True(LocalItemRules.Same(ticket, store.CurrentAssets.Items.Single(row => row.InstanceId == ticket.InstanceId)));
     }
 
-    internal static async Task WeaponEffectRegistrationMySql()
+    private static Task MaterialOptionChange()
+        => ExerciseMaterialChange(MaterialChangeCatalog());
+
+    private static StubGrowthCatalog MaterialChangeCatalog()
+    {
+        const string prices = """
+            [option random change limit]
+            0 5
+            1 -1
+            [/option random change limit]
+            [option random change required materials]
+            0 0 3 0 4000000 10327283 500 10309021 8
+            0 1 3 0 6000000 10327283 700 10309021 14
+            0 2 3 0 8000000 10327283 900 10309021 20
+            0 3 3 0 10000000 10327283 1100 10309021 26
+            [/option random change required materials]
+            [item group]
+            100323087 0 0
+            100323085 1 0
+            [/item group]
+            """;
+        const string groups = "[random option type group] 53 40001 1000 40002 1000 40003 1000 40004 1000 40005 1000 [/random option type group]";
+        var rules = Client110GrowthCatalog.ParseMaterialChanges(prices, groups,
+            _ => string.Join("\n", Enumerable.Range(1, 4).Select(i => $"[create random option] {i} 53 -1")));
+        Check.Equal(1, rules.Count);
+        return new StubGrowthCatalog { MaterialChanges = rules };
+    }
+
+    private static async Task ExerciseMaterialChange(ILocalClient110GrowthCatalog catalog)
+    {
+        var store = new InMemoryGrowthStore();
+        await using var session = new GameSession(70, new LocalClient110GrowthExecutor(store, catalog, new SeedOnlyExecutor(),
+            clock: () => 1_750_000_000L, seedGenerator: () => 876));
+        var ring = MakeEquipment(0, 64, 100323087, 21, 105, new(8073, 46003, 40016, 40007, 55015));
+        var stone = MakeStackable(65, 10327283, 5555);
+        stone = stone with { Slot = 169, Template = stone.Template with { FirstBagSlot = 121, LastBagSlot = 176, StackLimit = 99999 } };
+        var soul = MakeStackable(66, 10309021, 77) with { Location = 12, Slot = 3 };
+        var crystal = MakeStackable(67, 3600003, 1);
+        var (account, assets) = BuildTownSessionState(session.Id, [ring, stone, soul, crystal], gold: 2_000_000);
+        assets = assets with { AccountCargoCapacity = 56, AccountCargoGold = 50_000_000 };
+        account = account with { AccountCargoGold = assets.AccountCargoGold };
+        var cmd = new LocalClient110OptionLotteryCommand(1, 0, 64, 100323087, 0);
+        void Refuse(LocalAssetsSnapshot input, byte mask = 0)
+            => Check.Throws<InvalidDataException>(() => LocalClient110GrowthRules.Plan(
+                account with { AccountCargoGold = input.AccountCargoGold }, input,
+                cmd with { LockedOptionMask = mask }, catalog, 1_750_000_000, 876));
+        Refuse(assets, 15);
+        Refuse(assets with { AccountCargoGold = 1_999_999 });
+        Refuse(assets with { Items = [ring, stone, crystal] });
+        Refuse(assets with { Items = [ring, stone, soul with { Attributes = soul.Attributes with { Locked = true } }] });
+        store.Seed(account, assets);
+        await session.SubmitAsync(new SeedCommand(account, assets), default);
+        var sent = new List<WirePacket>();
+        var ctx = new RouteContext(session,
+            (raw, _) => { sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient)); return ValueTask.CompletedTask; },
+            (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+        var handler = Client110GrowthModule.BuildCommandHandlers()[2053];
+        async Task<string> Send(ushort seq, byte mask)
+        {
+            sent.Clear();
+            var body = new PacketWriter(21).Raw(new byte[13]).U8(0).U16(64).U32(100323087).U8(mask).Bytes();
+            return (await handler.HandleAsync(new WirePacket(TransportKind.Game, PacketDirection.ClientToServer,
+                1, 2053, seq, false, body, body), ctx, default)).Outcome;
+        }
+        long total = 52_000_000;
+        uint stones = 5555, souls = 77;
+        byte[] masks = [0, 8, 5, 7, 0];
+        for (int i = 0; i < masks.Length; i++)
+        {
+            int locks = i % 4;
+            var prev = store.CurrentAssets.Items.Single(x => x.InstanceId == ring.InstanceId).Attributes.Epic110Options!;
+            Check.Equal("Client110OptionLotterySucceeded", await Send((ushort)(i+1), masks[i]));
+            total -= 4_000_000 + locks * 2_000_000;
+            stones -= (uint)(500 + locks * 200);
+            souls -= (uint)(8 + locks * 6);
+            var after = store.CurrentAssets;
+            Check.Equal(0L, after.Gold);
+            Check.Equal(total, after.AccountCargoGold);
+            Check.Equal(stones, after.Items.Single(x => x.InstanceId == stone.InstanceId).Count);
+            Check.Equal(souls, after.Items.Single(x => x.InstanceId == soul.InstanceId).Count);
+            Check.True(LocalItemRules.Same(crystal, after.Items.Single(x => x.InstanceId == crystal.InstanceId)));
+            var opt = after.Items.Single(x => x.InstanceId == ring.InstanceId).Attributes.Epic110Options!;
+            Check.Equal(8073UL, opt.OptionExp);
+            Check.Equal((byte)(i + 1), opt.UsedCount);
+            var wireRow = Client110AssetsPackets.ItemRow(LocalAssetsModule.ItemView(after.Items.Single(x => x.InstanceId == ring.InstanceId)));
+            Check.Equal((byte)(i + 1), wireRow[93]);
+            Check.Equal((byte)0, wireRow[153]);
+            Check.Equal(4, Enumerable.Range(0, 4).Select(opt.GetOption).Distinct().Count());
+            for (int j = 0; j < 4; j++)
+                if ((masks[i] & (1 << j)) != 0) Check.Equal(prev.GetOption(j), opt.GetOption(j));
+            Check.True(sent.Any(p => p.Opcode == 13 && p.Body[0] == 12));
+            Check.True(sent.Any(p => p.Opcode == 14 && p.Body[0] == 0));
+            Check.True(!sent.Any(p => p.Opcode == 2429));
+            Check.Bytes([1], sent.Single(p => p.Opcode == 2053).Body);
+        }
+        var snapshot = store.CurrentAssets;
+        Refuse(assets with { Items = [snapshot.Items.Single(x => x.InstanceId == ring.InstanceId), stone, soul, crystal] });
+        Check.Equal("Client110OptionLotteryRejected", await Send(6, 0));
+        Check.True(LocalItemRules.SameAssets(snapshot, store.CurrentAssets));
+        Check.Equal(2, sent.Count);
+        Check.Equal((ushort)2053, sent[0].Opcode);
+        Check.Equal((byte)0, sent[0].Body[0]);
+        Check.Equal(LocalServerNoticePackets.Opcode, sent[1].Opcode);
+        Check.Bytes(LocalServerNoticePackets.Announcement("这件装备的属性变更次数已用完。未扣除金币和材料。"), sent[1].Body);
+    }
+
+    internal static async Task MaterialChangeMySql()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var token = timeout.Token;
         await using var fixture = await MySqlTestDatabase.CreateAsync(token);
         await using var lease = await MySqlLocalEntryTests.Activate(fixture);
         var store = new MySqlStateStore(lease);
+        var (account, character) = await CreateGrowthCharacter(store, token);
+        await using (var db = await fixture.Factory.OpenAsync(token))
+        {
+            using var sql = db.CreateCommand();
+            sql.CommandText = "UPDATE local_entry_accounts SET cargo_capacity=56,cargo_gold=5000000 WHERE account='local'";
+            Check.Equal(1, await sql.ExecuteNonQueryAsync(token));
+        }
+        account = await store.ReadLocalEntryAsync(account.OwnerGuid, account.Epoch, token);
+        var before = await store.ReadAssetsAsync(account, token);
+        var ring = MakeEquipment(0, 9, 100323087, 21, 105, new(8073, 46003, 40016, 40007, 55015));
+        var stone = MakeStackable(65, 10327283, 555);
+        var soul = MakeStackable(66, 10309021, 77);
+        var seed = LocalAssetsRules.PlanChange(account, before, [],
+            [new(ring.Template, 1, ring.Attributes), new(stone.Template, 555, stone.Attributes), new(soul.Template, 77, soul.Attributes)],
+            new(Gold: -before.Gold), preferQuickSlots: false);
+        using (var grant = await store.PrepareGameplayChangeAsync(account, before, character, seed, token))
+        {
+            grant.Commit();
+            account = grant.ProposedAccount;
+            before = grant.ProposedAssets;
+        }
+        var moved = LocalAssetsRules.PlanContainerMove(account, before, new(1, 0, 66, 10309021, 0, 12, 3, 0, 0, uint.MaxValue, 0, 0)).Next;
+        using (var move = await store.PrepareAssetsAsync(account, before, moved, token))
+        {
+            move.Commit();
+            account = move.ProposedAccount;
+            before = move.ProposedAssets;
+        }
+        var command = new LocalClient110OptionLotteryCommand(2, 0, 9, 100323087, 0);
+        var plan = LocalClient110GrowthRules.Plan(account, before, command, MaterialChangeCatalog(), 1_750_000_000, 98);
+        using (var rollback = await store.PrepareClient110GrowthAsync(account, before, plan, token))
+            Check.Equal(1_000_000L, rollback.ProposedAccount.AccountCargoGold);
+        var cold = new MySqlStateStore(lease);
+        var original = await cold.ReadLocalEntryAsync(account.OwnerGuid, account.Epoch, token);
+        Check.True(LocalItemRules.SameAssets(before, await cold.ReadAssetsAsync(original, token)));
+        using (var write = await store.PrepareClient110GrowthAsync(account, before, plan, token))
+            write.Commit();
+        cold = new MySqlStateStore(lease);
+        var saved = await cold.ReadLocalEntryAsync(account.OwnerGuid, account.Epoch, token);
+        var after = await cold.ReadAssetsAsync(saved, token);
+        Check.Equal(before.AccountRevision + 1, saved.AssetRevision);
+        Check.Equal(1_000_000L, after.AccountCargoGold);
+        Check.Equal(55u, after.Items.Single(x => x.Template.TemplateId == 10327283).Count);
+        Check.Equal(69u, after.Items.Single(x => x.Location == 12 && x.Slot == 3).Count);
+        var result = after.Items.Single(x => x.Template.TemplateId == 100323087);
+        Check.Equal((byte)1, result.Attributes.Epic110Options!.UsedCount);
+        Check.True(LocalItemRules.Same(plan.Assets.Items.Single(x => x.InstanceId == result.InstanceId), result));
+    }
+
+    private static async Task<(LocalAccountSnapshot, LocalCharacter)> CreateGrowthCharacter(MySqlStateStore store, CancellationToken token)
+    {
         var account = await MySqlLocalEntryTests.Roster(store, Guid.NewGuid());
         var template = new LocalCharacterTemplate(0, new(ImmutableDictionary<string, long>.Empty.Add("Hp", 250)), HashA);
         account = MySqlLocalEntryTests.Commit(await store.PrepareCreateAsync(account, "纹章事务", template, 100, token));
@@ -208,6 +378,17 @@ public static class Client110ItemsAndGrowthTests
             }
         };
 
+        return (account, character);
+    }
+
+    internal static async Task WeaponEffectRegistrationMySql()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        await using var fixture = await MySqlTestDatabase.CreateAsync(token);
+        await using var lease = await MySqlLocalEntryTests.Activate(fixture);
+        var store = new MySqlStateStore(lease);
+        var (account, character) = await CreateGrowthCharacter(store, token);
         var before = await store.ReadAssetsAsync(account, token);
         const uint weaponId = 101001067;
         const uint ticketId = LocalClient110GrowthRules.BakalWeaponEffectTicketTemplate;
@@ -596,7 +777,9 @@ public static class Client110ItemsAndGrowthTests
         byte[] row188 = Client110AssetsPackets.ItemRow(view110);
         Check.Equal(188, row188.Length);
         Check.Equal((byte)0x40, (byte)(row188[119] & 0x40));
-        Check.Equal((byte)2, row188[153]);
+        Check.Equal((byte)0, row153[93]);
+        Check.Equal((byte)2, row188[93]);
+        Check.Equal((byte)0, row188[153]);
         Check.Equal((ushort)101, BinaryPrimitives.ReadUInt16LittleEndian(row188.AsSpan(154, 2)));
         Check.Equal((ushort)202, BinaryPrimitives.ReadUInt16LittleEndian(row188.AsSpan(156, 2)));
         Check.Equal((ushort)303, BinaryPrimitives.ReadUInt16LittleEndian(row188.AsSpan(158, 2)));
@@ -901,6 +1084,12 @@ public static class Client110ItemsAndGrowthTests
             var (previewAccount, previewAssets) = BuildTownSessionState(Guid.NewGuid(), [mistCoat, plainPants]);
             var baseChar = LocalEntryModule.View(previewAccount.Selected! with { Worn = previewAssets.Worn });
             byte[] mode1 = Client110EntryPackets.Mode1(baseChar);
+            var noUses = mistCoat with { Attributes = mistCoat.Attributes with
+                { Epic110Options = mistCoat.Attributes.Epic110Options! with { UsedCount = 0 } } };
+            var unrolled = Client110EntryPackets.Mode1(LocalEntryModule.View(previewAccount.Selected! with
+                { Worn = previewAssets.Worn.Select(x => x.InstanceId == mistCoat.InstanceId ? noUses : x).ToImmutableArray() }));
+            int countAt = Enumerable.Range(0, mode1.Length).Single(i => mode1[i] != unrolled[i]);
+            Check.Equal((byte)2, mode1[countAt]);
 
             byte[] expected21 = new PacketWriter(25)
                 .U32(21)
@@ -910,6 +1099,7 @@ public static class Client110ItemsAndGrowthTests
                 .Bytes();
             Check.True(mode1.AsSpan().IndexOf(expected21) >= 0,
                 "Mode1 must serialize the 21B 110CN options + OptionExp block for worn equipment");
+            Check.True(countAt < mode1.AsSpan().IndexOf(expected21) - 1);
 
             // 紧跟在 MistGear(slot=14, IsMistGear=true, ExtraFlags=0x05) 后面的 plainPants(slot=16) 必须带 2 处显式 1B 清零块 [01 00 00 00 00]
             byte[] clearBlock1 = [1, 0, 0, 0, 0];
@@ -3395,6 +3585,9 @@ public static class Client110ItemsAndGrowthTests
 
     private sealed class StubGrowthCatalog : ILocalClient110GrowthCatalog
     {
+        public ImmutableDictionary<uint, Client110OptionChangeRule> MaterialChanges { get; init; }
+            = ImmutableDictionary<uint, Client110OptionChangeRule>.Empty;
+        public Client110OptionChangeRule? FindMaterialOptionChange(uint templateId) => MaterialChanges.GetValueOrDefault(templateId);
         private readonly Client110GrowthCatalog _inner = Client110GrowthCatalog.Default;
 
         public ulong Lv75Exp => _inner.Lv75Exp;

@@ -33,14 +33,17 @@ public static class LocalAradGabrielPackets
     }
 
     // Native 110CN N1884 (0x142a88a60, slot=8 bs=8B):
-    // U32(isOpen: 1/0) + U32(remainSeconds) + U32(count) + count * (U32 itemId + U32 stock + U32 price).
-    // Note: 0x142a88ae0 reads itemId->+0x00, stock->+0x0C(ShopItem+8), price->+0x08(ShopItem+4), sets currency=3 (Points3).
-    public static byte[] Notice(bool isOpen, uint remainSeconds, IReadOnlyList<LocalAradGabrielWireOffer> items)
+    // U32(isOpen: 1/0) + U32(dailyOpens) + U32(count) + count * (U32 itemId + U32 boughtCount + U32 price).
+    // Note: 0x142a88ab4 stores field #2 into [Gabriel+0x04], which 0x1427b05ac displays alongside
+    // [AdventureMgr+0x484] (daily open count) — there is no client-side duration/expiry timer.
+    // 0x142a88ae0 reads itemId->+0x00, boughtCount->+0x0C (checked `< [AdventureMgr+0x488]` in 0x142a88180;
+    // sending 1 causes auto-close C1804), price->+0x08, sets +0x04=1 and currency(+0x10)=3 (Points3).
+    public static byte[] Notice(bool isOpen, uint dailyOpens, IReadOnlyList<LocalAradGabrielWireOffer> items)
     {
         int count = isOpen ? items.Count : 0;
         var writer = new PacketWriter(checked(12 + count * 12));
         writer.U32(isOpen ? 1u : 0u);
-        writer.U32(isOpen ? remainSeconds : 0u);
+        writer.U32(dailyOpens);
         writer.U32(checked((uint)count));
         for (int i = 0; i < count; i++)
         {

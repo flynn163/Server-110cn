@@ -53,7 +53,7 @@ public sealed class LocalQuestTicketExecutor(ILocalAssetsStore store,Func<uint,L
                 ticket=tickets(preview.TemplateId)??throw new InvalidDataException("Quest ticket resource is unavailable");
                 if(ticket.NativeAction is not (77 or 101))throw new InvalidDataException("This ticket has no native preview");
                 source=LocalItemRules.All(before).Where(i=>i.Location==0&&i.Template.TemplateId==preview.TemplateId)
-                    .OrderBy(i=>i.Slot).FirstOrDefault(i=>!i.Attributes.Locked&&!(i.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000))
+                    .OrderBy(i=>i.Slot).FirstOrDefault(i=>!i.Attributes.Locked&&!LocalFixedExpirationPolicy.IsExpired(i,now/1000))
                     ??throw new InvalidDataException("Preview requires a possessed usable ticket");
             }
             else
@@ -124,8 +124,7 @@ public sealed class LocalQuestTicketExecutor(ILocalAssetsStore store,Func<uint,L
         if(!c.Gameplay.Initialized||now<=0||ticket.UnsupportedReason is not null||ticket.ResourceHash.Length!=64
             ||!ticket.ResourceHash.All(Uri.IsHexDigit)||!LocalConsumableUse.UsableOrdinaryStack(source)||source.Location!=0
             ||source.Template.TemplateId!=ticket.TemplateId||source.Template.ResourceHash!=ticket.ResourceHash
-            ||source.Attributes.ExpiresAt is {} expiry&&expiry<=now/1000
-            ||!LocalFixedExpirationPolicy.DisableFixedExpirations&&source.Template.ResourceExpiration is {} resourceExpiry&&resourceExpiry<=now/1000
+            ||LocalFixedExpirationPolicy.IsExpired(source,now/1000)
             ||c.Level<ticket.MinimumLevel||ticket.MaximumLevel!=0&&c.Level>ticket.MaximumLevel
             ||!jobAllowed||jobImpossible
             ||ticket.UnableUseGrowTypes.Any(g=>g.Job==c.Job&&g.Grow==(c.Gameplay.Progression.GrowType&15))

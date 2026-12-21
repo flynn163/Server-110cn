@@ -218,8 +218,9 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                         }
                         catch(InvalidDataException error){return Rejected(roster,error.Message);}
                     }
-                    return previous.Run.RequestedDungeon==enter.Dungeon&&previous.Run.Definition?.Difficulty==enter.Difficulty
-                        &&previous.Run.Definition.ChallengeStage==enter.ChallengeStage
+                    return previous.Run.RequestedDungeon==enter.Dungeon
+                        &&(previous.Run.Definition?.Difficulty==enter.Difficulty||previous.Run.NextTaskOriginalDifficulty==enter.Difficulty)
+                        &&previous.Run.Definition?.ChallengeStage==enter.ChallengeStage
                         ?Replay(sender,participants,roster,LocalDungeonStatus.EntryReplay)
                         :Rejected(roster,"Conflicting entry during the current shared run");
                 }
@@ -311,6 +312,41 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                     ??throw new InvalidDataException("Shared dungeon planner omitted its outcome");
                 if(outcome.Result==LocalDungeonStatus.Rejected)return Rejected(roster,outcome.Reason??"A member failed shared admission",participant.Member.Identity,outcome);
                 plans.Add(new(participant,outcome,capture.Plan){Admission=capture.Admission});
+            }
+            if(command is LocalDungeonEnterCommand inheritedEnter&&inheritedEnter.Difficulty==0
+                &&plans.Any(p=>p.Outcome.Run.NextTaskOriginalDifficulty==0))
+            {
+                byte minPartyDifficulty=plans.Min(p=>p.Outcome.Run.Definition?.Difficulty??(byte)0);
+                if(plans.Any(p=>(p.Outcome.Run.Definition?.Difficulty??(byte)0)!=minPartyDifficulty))
+                {
+                    plans.Clear();
+                    var alignedEnter=inheritedEnter with {Difficulty=minPartyDifficulty};
+                    foreach(var participant in participants)
+                    {
+                        var capture=new LocalPartyDungeonPlanningStore(assetsStore,guildStore);
+                        var executor=new LocalDungeonExecutor(entryStore,towns,catalog,new FoundationExecutor(),capture,quests,
+                            clientDelegatedCombat:previous?.Run.Gate==LocalOperationHopeAdmission.Gate&&guildEventPlannerFactory is not null,
+                            luck:preparedLuck,planningIdentity:fixedIdentity,
+                            guildStore:guildStore is null?null:capture,guildCatalog:guildCatalog,client110Fame:client110Fame);
+                        CommandEffect effect;
+                        try {effect=await executor.ExecuteAsync(alignedEnter,new(participant.Member.Identity.Session.Id,participant.Snapshot),token);}
+                        catch(LocalEntryLeaseException)
+                        {
+                            var identity=participant.Member.Identity;identity.Session.Cancel();
+                            if(identity.Session==sender.Session)throw;
+                            await participant.Reservation.DisposeAsync();reservations.Remove(participant.Reservation);
+                            return previous is null?Rejected(roster,"Another member's durable lease changed during planning")
+                                :(await AbortReservedAsync(previous,owner,state,reservations,"PeerLeaseLost",token)) with
+                                    {Accepted=false,Reason="Another member's durable lease changed during planning"};
+                        }
+                        using var prepared=effect.Prepared;
+                        var outcome=(prepared?.Success??effect).Outcome as LocalDungeonOutcome
+                            ??throw new InvalidDataException("Shared dungeon planner omitted its outcome");
+                        if(outcome.Result==LocalDungeonStatus.Rejected)return Rejected(roster,outcome.Reason??"A member failed shared admission",participant.Member.Identity,outcome);
+                        if(minPartyDifficulty>0)outcome=outcome with {Run=outcome.Run with {NextTaskOriginalDifficulty=0}};
+                        plans.Add(new(participant,outcome,capture.Plan){Admission=capture.Admission});
+                    }
+                }
             }
             var canonical=plans.Single(p=>p.Participant.Member.Identity.Session.Id==roster.Leader).Outcome.Run;
             if(command is LocalDungeonSelectCommand selection)

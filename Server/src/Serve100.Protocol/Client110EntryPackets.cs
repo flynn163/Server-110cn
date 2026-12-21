@@ -343,7 +343,7 @@ public static class Client110EntryPackets
             .U8(raw[0x59])                                                              // 0x143fc9721
             .U16(U16(0x5a))                                                             // 0x143fc972f
             .U8(raw[0x5c])                                                              // 0x143fc9743
-            .U8(raw[0x5d])                                                              // 0x143fc9752
+            .U8(ext is { UsedCount: > 0 } ? ext.UsedCount : raw[0x5d])                   // 0x143fc9752: material option changes
             .U8(raw[0x5e])                                                              // 0x143fc9778
             .U8(raw[0x5f])                                                              // 0x143fc978c
             .U8(raw[0x60]);                                                             // 0x143fc97a0
@@ -379,7 +379,7 @@ public static class Client110EntryPackets
             writer.U32(4).U32(0);                                                       // Clear reused 4B destination
         writer
             .Block(ReadOnlySpan<byte>.Empty)                                            // 0x143fc9837 -> [rbp-0x2c]
-            .U8(ext?.UsedCount ?? 0);                                                   // 0x143fc9846 -> [rsp+0x72] -> 188B[153]
+            .U8(0);                                                                     // 0x143fc9846 -> [rsp+0x72] -> 188B[153]
 
         // 0x143fc986e -> [rbp+0x128] -> 188B[154..174] (21B: Option0..5 + TransferredMask + OptionExp; zeroed per row).
         if (ext is not null

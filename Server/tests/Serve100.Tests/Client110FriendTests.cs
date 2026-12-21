@@ -16,6 +16,7 @@ internal static partial class Client110FriendTests
         yield return ("110CN B10 social offline notice expires when the friend returns on the same connection", () => QueuedDepartureAsync(0));
         yield return ("110CN B10 social offline notice stays with the viewer's original selection", () => QueuedDepartureAsync(1));
         yield return ("110CN B10 social offline notice does not follow another character with the same friend", () => QueuedDepartureAsync(2));
+        yield return ("110CN account friend departure records last seen timestamp monotonically and notifies online friends", AccountFriendDepartureUpdatesLastSeenAsync);
     }
 
     private static async Task QueuedDepartureAsync(int change)
@@ -381,5 +382,68 @@ internal static partial class Client110FriendTests
         public LocalAssetsSnapshot ProposedAssets => inner.ProposedAssets;
         public void Commit() => throw new LocalEntryPersistenceException("test commit", new IOException("Injected storage failure"));
         public void Dispose() => inner.Dispose();
+    }
+
+    private static async Task AccountFriendDepartureUpdatesLastSeenAsync()
+    {
+        var initial = Client110AccountFriendState.Empty with { Friends = [new Client110AccountFriendEntry("cloud:301", "AdvA", 0, "", 1000)] };
+        var updated = Client110AccountFriendRules.TouchFriendLastSeen(initial, "cloud:301", 2000);
+        Check.Equal(2000L, updated.Friends[0].LastSeenUnix);
+        // Never regresses timestamp
+        var older = Client110AccountFriendRules.TouchFriendLastSeen(updated, "cloud:301", 1500);
+        Check.Equal(2000L, older.Friends[0].LastSeenUnix);
+        // Non-matching account unchanged
+        var other = Client110AccountFriendRules.TouchFriendLastSeen(updated, "cloud:399", 3000);
+        Check.Equal(2000L, other.Friends[0].LastSeenUnix);
+
+        var store = new InMemoryAccountFriendStore();
+        store.States["cloud:301"] = Client110AccountFriendState.Empty with { Friends = [new Client110AccountFriendEntry("cloud:302", "AdvB", 0, "", 1000)] };
+        store.States["cloud:302"] = Client110AccountFriendState.Empty with { Friends = [new Client110AccountFriendEntry("cloud:301", "AdvA", 0, "", 1000)] };
+
+        await using var sessionA = new GameSession(1, new SeedExecutor());
+        await using var sessionB = new GameSession(2, new SeedExecutor());
+        var charA = Character(1, "Alpha");
+        var charB = Character(2, "Beta");
+        var accA = new LocalAccountSnapshot("cloud:301", sessionA.Id, 1, LocalEntryPhase.TownReady, [charA], charA);
+        var accB = new LocalAccountSnapshot("cloud:302", sessionB.Id, 1, LocalEntryPhase.TownReady, [charB], charB);
+        await sessionA.SubmitAsync(new Seed(accA, new LocalAssetsSnapshot(sessionA.Id, 1, charA.Id, charA.Revision, [])));
+        await sessionB.SubmitAsync(new Seed(accB, new LocalAssetsSnapshot(sessionB.Id, 1, charB.Id, charB.Revision, [])));
+        var ctxB = Context(sessionB, out var framesB);
+
+        await Client110AccountFriendModule.RecordDepartureAsync(
+            store, accA, sessionA.Id, () => [ctxB], CancellationToken.None, nowUnixOverride: 5000);
+
+        var savedB = await store.ReadAsync("cloud:302", CancellationToken.None);
+        Check.Equal(5000L, savedB.Friends[0].LastSeenUnix);
+        Check.True(framesB.Any(f => f.Class == 0 && f.Opcode == Client110AccountFriendPackets.FriendInfoNoticeOpcode));
+    }
+
+    private sealed class InMemoryAccountFriendStore : IClient110AccountFriendStore
+    {
+        public Dictionary<string, Client110AccountFriendState> States { get; } = new(StringComparer.Ordinal);
+        public Task<Client110AccountFriendState> ReadAsync(string account, CancellationToken token)
+            => Task.FromResult(States.TryGetValue(account, out var s) ? s : Client110AccountFriendState.Empty);
+        public Task<(string Account, string AdventureName)?> FindByAdventureNameAsync(string adventureName, CancellationToken token)
+            => Task.FromResult<(string, string)?>(null);
+        public Task<Client110AccountFriendState> MutateSingleAsync(
+            string account, Func<Client110AccountFriendState, Client110AccountFriendState> mutate, CancellationToken token)
+        {
+            var cur = States.TryGetValue(account, out var s) ? s : Client110AccountFriendState.Empty;
+            var next = mutate(cur);
+            States[account] = next;
+            return Task.FromResult(next);
+        }
+        public Task<(Client110AccountFriendState First, Client110AccountFriendState Second)> MutatePairAsync(
+            string accountA, string accountB,
+            Func<Client110AccountFriendState, Client110AccountFriendState, (Client110AccountFriendState, Client110AccountFriendState)> mutate,
+            CancellationToken token)
+        {
+            var a = States.TryGetValue(accountA, out var sa) ? sa : Client110AccountFriendState.Empty;
+            var b = States.TryGetValue(accountB, out var sb) ? sb : Client110AccountFriendState.Empty;
+            var res = mutate(a, b);
+            States[accountA] = res.Item1;
+            States[accountB] = res.Item2;
+            return Task.FromResult(res);
+        }
     }
 }

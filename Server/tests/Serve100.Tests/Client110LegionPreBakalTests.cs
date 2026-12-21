@@ -5107,6 +5107,8 @@ public static partial class Client110LegionPreBakalTests
                 Check.Equal(1, fx.Sent[m].Count(f => f.Class == 0 && f.Opcode == 2468));
                 Check.True(ReadStageIds(fx.Sent[m][idx2468].Body).SequenceEqual(expectedStages),
                     $"Member {m} pre-N29 N2468 must preserve stageSlots [{string.Join(",", expectedStages)}]");
+                var entered = fx.Sessions[m].Snapshot.Get<LocalDungeonState>()!;
+                Check.Equal(libCard, LocalQuestDungeonEvent.Cleared(entered, entered.Room!.MapId).DuskyOperation);
             }
 
             // 加载首房 -> 切入 (1,0) Boss 房 -> 验证主 Boss ActorId % 8 == LeaderSlot (1)

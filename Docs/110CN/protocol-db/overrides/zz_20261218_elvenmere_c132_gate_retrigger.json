@@ -1,0 +1,26 @@
+{
+  "functions": [
+    {
+      "rva": "0x58b3170",
+      "name": "CNTown_SetLastMovableArea",
+      "class_or_module": "CNTown",
+      "domain": "dungeon_combat",
+      "summary_cn": "按本地玩家当前坐标查询所在 [town movable area] 门区并写入 [CNTown+0x338]（m_pLastMovableArea 防重入守卫）。在 N24 消费者 0x3ffd900 末尾调用。",
+      "related_opcodes": ["N24", "C132", "C15"],
+      "key_offsets": "[CNTown+0x338]=m_pLastMovableArea; 0x3ffd900 调用点; 0x58a7f8e 比对守卫",
+      "verified_source": "DNF.exe 110CN 静态反汇编 0x3ffd900 / 0x58b3170 / 0x58a7f8e (2026-12-18)"
+    }
+  ],
+  "flows": [
+    {
+      "id": "client110_c132_selector_return_gate_retrigger_guard",
+      "domain": "dungeon_combat",
+      "title": "110CN 选图界面 C132 返回普通城镇防二次触发选图（CNTown+0x338 守卫与门区锚定）",
+      "sequence_summary": "1) 玩家在带副本门(-1/-1)的普通城镇（如艾尔文泪湖 38/7 Elvenmere.map 左门 32..122、时空之门 12/0 左门 7..29）按住方向键走入副本门触发 C15 时，因走步 C35/C623 (grid!=5) 走 SkipTransientPersistence=true，服务端持久化坐标 character.X 仍滞留在门外旧位置；2) 若 C132 回发的 N23/N24 携带该门外旧坐标，客户端 N24 (0x3ffd900 -> 0x58b3170) 会将防重入守卫 [CNTown+0x338] 置为 NULL，随后首帧 CTownCharacter::Process (0x4775ea0) 残留移动状态将角色推至门内左墙并上报 C623，CNTown::Process (0x58a7f8e) 发现 [CNTown+0x338]!=gate 立即二次发 C15 重开选图界面；3) 修复：TownRouteCatalog.DungeonGateReturnPoint 计算副本门(-1/-1)与 [virtual movable area] 的交集并保留角色 Y 坐标，Client110DungeonModule 在 C132 返回普通城镇时下发该门内交集坐标，使 0x58b3170 将 [CNTown+0x338] 初始化为该副本门，一次按 ESC/返回即可稳定退回城镇。",
+      "pitfalls": "1) 仅叠加 LocalTownLivePosition 不足以覆盖全程直冲进门场景（最后一次 C35/C623 仍可能在门外），必须锚定至副本门(-1/-1)与 [virtual movable area] 交集内；2) 仅在 N23/N24 投影层锚定，不得在 LocalRevival.cs 篡改持久化坐标。",
+      "related_opcodes": ["C15", "C132", "N23", "N24", "C35", "C623"],
+      "related_rvas": ["0x3ffcc30", "0x3ffd900", "0x58b3170", "0x58a7f8e", "0x58b2410", "0x4775ea0", "0x477feb0"],
+      "verified_source": "DNF.exe 110CN 静态反汇编 + 实机日志 743cf479/events.jsonl (6273..6286, 6867..6922) + TownRouteCatalog.cs + Client110DungeonModule.Combat.cs (2026-12-18)"
+    }
+  ]
+}

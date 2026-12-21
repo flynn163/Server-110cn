@@ -320,6 +320,7 @@ public static partial class Client110BakalRaidModule
                     bool isSafeSupplyRoomMove = !isPalacePhase2Shift && targetX == 0 && targetY == 0 && HasSafeHubRoomAtOrigin(curDungeonId);
                     bool senderAlreadyOnTarget = currentRun.Room is { X: var sx, Y: var sy } && sx == targetX && sy == targetY;
                     bool senderAlreadyVisitedTarget = currentRun.Visited.Contains((targetX, targetY));
+                    bool hardOpening = false;
 
                     byte? selfRecipientSlot = null;
                     List<(Guid SessionId, byte? RecipientSlot)> samePartyPeers = [];
@@ -330,6 +331,12 @@ public static partial class Client110BakalRaidModule
                             && peekRaid.FindMember(context.Session.Id) is { } peekMember)
                         {
                             selfRecipientSlot = ResolvePartyRecipientSlotLocked(peekRaid, peekMember);
+                            // 仅给本次入场的成员发送开场条件，不能依赖 N27 重载前的副本变量。
+                            hardOpening = isPalacePhase2Shift && curDef.IndividualMapMovement
+                                && currentRun.Room is { X: 1, Y: 1 } && !senderAlreadyVisitedTarget
+                                && peekRaid.IsHard && peekRaid.BakalPhase == 1
+                                && peekRaid.Symbols.GetValueOrDefault(SymbolBakalPhase) == 0
+                                && peekRaid.Symbols.GetValueOrDefault(SymbolSparazziCounterWeapon) >= 1;
                             samePartyPeers = peekRaid.Members
                                 .Where(m => m.PartyIndex == peekMember.PartyIndex && m.SessionId != context.Session.Id)
                                 .Select(m => (m.SessionId, ResolvePartyRecipientSlotLocked(peekRaid, m)))
@@ -360,15 +367,12 @@ public static partial class Client110BakalRaidModule
 
                     if (!senderAlreadyOnTarget || (curDef.IndividualMapMovement && anyPeerNeedsMove))
                     {
-                        // 多人组队正殿 1->2 阶段 C2069(1,5)：
-                        // 复用已实机验证的副本内 DirectMoveKeepAllStateMask(0x3F) 首房(1,5)全状态无缝重入，
-                        // 彻底析构 (1,1) 残留的一阶段实体与 PhaseShiftScreen(109105725) 双端分裂状态，全队以 tail=0xFF 一步落入纯净 (1,5)。
+                        // 组队时必须清除上一阶段的遮屏和相机对象，不能把客户端再次请求切图当作恢复条件。
                         if (isPalacePhase2Shift && onlinePeers.Count > 0)
                         {
                             var phase2DirectMove = await TryDirectMovePartyToPalacePhase2Async(
-                                packet, context, currentRun, req, targetRoom.MapId, onlinePeers, token);
-                            if (phase2DirectMove is not null)
-                                return phase2DirectMove;
+                                packet, context, currentRun, req, targetRoom.MapId, onlinePeers, hardOpening, token);
+                            return phase2DirectMove ?? new("Client110BakalPhase2MoveRejected", "Party direct entry unavailable");
                         }
 
                         if (!isPalacePhase2Shift
@@ -409,8 +413,7 @@ public static partial class Client110BakalRaidModule
                             // 3) [individual map movement] 副本（如巴卡尔正殿 100003149 1->2 切 (1,5)、三龙/布洛娜切 (0,0)）：
                             //    CNRDMap::ChangeRoom(0x4a012dd) 在副本内会忽略 0xFF、只迁本机 1 人，导致双端互认为对方滞留 (1,1)，
                             //    引发 PhaseShiftCam(109105726) 锁死全局相机、PhaseShiftScreen(109105725) 黑屏遮蔽及 25s/31s 重复 C2069！
-                            //    必须对每名待迁入成员先发所有同队异人 N29(recipientSlot=peerSlot, 18B ext，仅首帧按需 CreateRoom=1 立即同步建房并挂 250ms 队列)，
-                            //    再发本机 N29(recipientSlot=selfSlot, 18B ext, CreateRoom=仅尚未建房时为1) + N36（由随后的 C37->N30 自然清零切房锁并淡入）。
+                            //    先发本机 N29 + N36，等本机 C37/C2072 后补发异人 N29(CreateRoom=0)，避免覆盖淡出期间的建房状态。
                             byte[] c2069RoomExtension = req.ToRoomExtension18();
                             var movedEntries = new List<(RouteContext Context, Guid SessionId, byte? Slot, bool IsSender, LocalDungeonOutcome Outcome, bool AlreadyVisited)>(1 + onlinePeers.Count);
                             var stayEntries = new List<(RouteContext Context, Guid SessionId, bool IsSender)>(1 + onlinePeers.Count);
@@ -532,6 +535,9 @@ public static partial class Client110BakalRaidModule
                                         continue;
 
                                     ushort seq = entry.IsSender ? packet.Sequence : (ushort)0;
+                                    if (hardOpening)
+                                        await SendNoticeAsync(entry.Context, Client110BakalRaidPackets.SymbolsNoticeOpcode,
+                                            seq, HardOpeningNotice(true), token);
                                     byte[][] deferredPeerFrames = BuildDeferredPeerSyncFrames();
                                     if (individualRoomParty is not null && entry.Context.TrySendBatch is not null)
                                     {
@@ -792,7 +798,7 @@ public static partial class Client110BakalRaidModule
                                 if (palaceC2069StageDiag is { Count: > 0 })
                                 {
                                     await context.RecordResultAsync("Client110BakalPalaceDiag",
-                                        $"stage=C2069Dispatched; run={primaryRunId:N}; from=({currentRun.Room?.X ?? 255},{currentRun.Room?.Y ?? 255}); to=({targetX},{targetY}); ext18={Convert.ToHexString(c2069RoomExtension)}{p1Diag}{moveDiag}; entries=[{string.Join(" || ", palaceC2069StageDiag)}]");
+                                        $"stage=C2069Dispatched; run={primaryRunId:N}; hardOpening={hardOpening}; from=({currentRun.Room?.X ?? 255},{currentRun.Room?.Y ?? 255}); to=({targetX},{targetY}); ext18={Convert.ToHexString(c2069RoomExtension)}{p1Diag}{moveDiag}; entries=[{string.Join(" || ", palaceC2069StageDiag)}]");
                                 }
                                 await context.RecordResultAsync("Client110BakalAfterMoveMap",
                                     $"dgn={curDungeonId}; target=({targetX},{targetY}); slot={selfRecipientSlot}; peers={movedPeers}; phase2={isPalacePhase2Shift}; phase2Pending={phase2Pending}; phase2Published={phase2N570 is not null}; indiv={curDef.IndividualMapMovement}{moveDiag}");

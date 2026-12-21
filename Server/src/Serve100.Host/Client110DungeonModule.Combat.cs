@@ -939,7 +939,7 @@ public static partial class Client110DungeonModule
     // 4. Player Death, Coin Revival & Dungeon/Selector Return (C40/C41/C42/C132)
     // -------------------------------------------------------------------------
 
-    private sealed class RevivalHandler : IFrameHandler
+    private sealed class RevivalHandler(ILocalTownRoutes? towns = null) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -989,7 +989,7 @@ public static partial class Client110DungeonModule
             var effect = await context.Session.SubmitAsync(command, token);
             var outcome = effect.Outcome as LocalRevivalOutcome
                 ?? throw new ProtocolException("110CN revival owner returned an unexpected result");
-            await ProjectRevivalAsync(outcome, context, packet.Sequence, packet.Opcode, token, beforeAssets);
+            await ProjectRevivalAsync(outcome, context, packet.Sequence, packet.Opcode, token, beforeAssets, towns);
             if (releaseGiveUpLock && outcome.Result == LocalRevivalStatus.Returned)
                 await SendReplyAsync(context, 42, packet.Sequence, LocalRevivalPackets.GiveUpPenaltyApplied(), token);
             if (packet.Opcode == 42 && outcome.Result == LocalRevivalStatus.Returned)
@@ -1004,7 +1004,8 @@ public static partial class Client110DungeonModule
         ushort sequence,
         ushort opcode,
         CancellationToken token,
-        LocalAssetsSnapshot? beforeAssets = null)
+        LocalAssetsSnapshot? beforeAssets = null,
+        ILocalTownRoutes? towns = null)
     {
         await context.RecordResultAsync("Client110Revival" + outcome.Result,
             $"run={outcome.Run.RunId}; cycle={outcome.Run.DeathCycle}; reason={outcome.Reason}");
@@ -1067,7 +1068,7 @@ public static partial class Client110DungeonModule
                 if (opcode == 41)
                     await SendReplyAsync(context, 41, sequence, Client110DungeonPackets.ReviveRejected(), token);
 
-                var actor = ResolveReturnedActor(character, context);
+                var actor = ResolveReturnedActor(character, context, opcode, towns);
                 await SendNoticeAsync(context, 23, sequence, Client110EntryPackets.Area(actor), token);
                 await SendNoticeAsync(context, 24, sequence, Client110EntryPackets.Town(actor), token);
                 if (outcome.Assets is { } returnedAssets)
@@ -1077,7 +1078,11 @@ public static partial class Client110DungeonModule
         }
     }
 
-    private static LocalCharacterView ResolveReturnedActor(LocalCharacter character, RouteContext context)
+    private static LocalCharacterView ResolveReturnedActor(
+        LocalCharacter character,
+        RouteContext context,
+        ushort opcode = 0,
+        ILocalTownRoutes? towns = null)
     {
         var actor = LocalEntryModule.View(character);
         if (context.Session.Snapshot.Get<LocalChannelState>() is { Position: { } point } channel
@@ -1095,6 +1100,28 @@ public static partial class Client110DungeonModule
                 Direction = point.Direction,
                 AreaState = 0
             };
+        }
+        else if (opcode == 132 && towns is not null)
+        {
+            // 110CN 选图取消(C132)回普通城镇时，若下发门外陈旧坐标（走步期间 SkipTransientPersistence 未落盘），
+            // 客户端 N24 (0x3ffd900 -> 0x58b3170) 会将防重入守卫 [CNTown+0x338] 置为 NULL，
+            // 首帧残留移动状态将角色推入副本门后立即命中 0x58a7f8e 二次触发 C15 重开选图界面。
+            // 将 N23/N24 落点锚定至副本门(-1/-1)与可行走区交集内，使 0x58b3170 正确初始化防重入守卫。
+            var reference = character;
+            if (context.Session.Snapshot.Get<LocalAccountSnapshot>() is { } account
+                && context.Session.Snapshot.Get<LocalTownLivePosition>() is { } livePos
+                && livePos.Matches(account, character))
+            {
+                reference = character with { X = livePos.X, Y = livePos.Y };
+            }
+            if (towns.DungeonGateReturnPoint(reference) is { } gatePoint)
+            {
+                actor = actor with
+                {
+                    X = gatePoint.X,
+                    Y = gatePoint.Y
+                };
+            }
         }
         return actor;
     }

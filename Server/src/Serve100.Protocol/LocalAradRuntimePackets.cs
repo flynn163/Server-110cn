@@ -9,17 +9,25 @@ public sealed record LocalAradUnitView(byte Server,uint Character,uint Mercenary
 public sealed record LocalAradRegionView(int Id,int Normal,int Hard,byte[] Attributes,int King=0);
 public static class LocalAradRuntimePackets
 {
-    public static LocalAradCombatDto Start(ReadOnlySpan<byte> body)
+    // 110CN inserts King at wire difficulty 2 and shifts Limited (每日限定地下城) to wire difficulty 3;
+    // internal catalog/combat rules keep 0=Normal, 1=Hard, 2=Limited, 3=King.
+    public static LocalAradCombatDto Start(ReadOnlySpan<byte> body,bool client110=false)
     {
         var r=new PacketReader(Payload(body,68,8));
         int region=r.I32(),dungeon=r.I32(),mode=r.I32(),difficulty=r.I32(),grade=r.I32();
+        if(client110)difficulty=difficulty switch {2=>3,3=>2,_=>difficulty};
         var members=new LocalAradMemberDto[4];
         for(int i=0;i<members.Length;i++)members[i]=new(r.U32(),r.U32(),r.U32());
         return new(region,dungeon,mode,difficulty,grade,members);
     }
     public static uint Value(ushort opcode,ReadOnlySpan<byte> body)
     {
-        if(opcode==1800)return Payload(body,1,8)[0];
+        if(opcode==1800)
+        {
+            if(body.Length is not (1 or 8))
+                throw new ProtocolException("Invalid Arad command length or padding");
+            return body[0];
+        }
         if(opcode is not (1794 or 1876))throw new ProtocolException("Unknown Arad scalar request");
         var r=new PacketReader(Payload(body,4,16));return r.U32();
     }

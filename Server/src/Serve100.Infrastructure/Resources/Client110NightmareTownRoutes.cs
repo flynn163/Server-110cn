@@ -131,6 +131,9 @@ public sealed class Client110NightmareTownRoutes(ILocalTownRoutes ordinary, bool
             ? NightmareGate
             : ordinary.DungeonGate(town, area);
 
+    public LocalTownPoint? DungeonGateReturnPoint(LocalCharacter character)
+        => ordinary.DungeonGateReturnPoint(character);
+
     public bool AllowsNpcTransition(LocalTownPoint from, LocalTownPoint to, byte level, uint npc)
     {
         if (ordinary.AllowsNpcTransition(from, to, level, npc))

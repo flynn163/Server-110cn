@@ -72,7 +72,7 @@ internal static partial class WeiyangGroundRewardTests
             select.Commit();
             var account=select.Proposed;
             if(player==leader)await SeedPartyCompass(fixture,account.Account,ticket,templates.Get(501)!,
-                LocalWeiyangCompassPlanner.Generate(dungeons,501,_=>0).State);
+                LocalWeiyangCompassPlanner.Generate(dungeons,501,_=>0).State,stalePosition:!altar&&!revival);
             var assets=await store.ReadAssetsAsync(account,token);
             var profile=account.Selected!.Gameplay;
             var qualified=account.Selected with {Level=100,Gameplay=profile with {Quests=profile.Quests with
@@ -151,6 +151,14 @@ internal static partial class WeiyangGroundRewardTests
             await member.Publish(restore.ProposedAccount,restore.ProposedAssets);
         }
         unchanged=await fixture.Facts();
+        async Task CheckCompassPositions(string expected)
+        {
+            await using var db=await fixture.Database.Factory.OpenAsync(token);
+            using var read=db.CreateCommand();
+            read.CommandText="SELECT COALESCE(GROUP_CONCAT(slot ORDER BY slot),'') FROM local_asset_position_registry WHERE account=@account AND location=48";
+            read.Parameters.AddWithValue("@account",leader.Account.Account);
+            Check.Equal(expected,Convert.ToString(await read.ExecuteScalarAsync(token)));
+        }
         await fixture.Sql($"CREATE TRIGGER refuse_member BEFORE UPDATE ON local_entry_characters FOR EACH ROW BEGIN IF OLD.id={member.Identity.Character} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='injected party rollback'; END IF; END");
         try
         {
@@ -159,9 +167,11 @@ internal static partial class WeiyangGroundRewardTests
             Check.True(coordinator.For(leader.Identity) is null);
         }
         finally{await fixture.Sql("DROP TRIGGER refuse_member");}
+        await CheckCompassPositions(!altar&&!revival?"99":"0");
         await using var host=new LocalPartyDungeonHost(world,coordinator);
         var admittedRoute=await host.HandleAsync(Request(1782,body),contexts[0],token);
         Check.True(admittedRoute is not null, "Shared native C1782 fell through to individual entry");
+        await CheckCompassPositions("");
         foreach(var p in players)
         {
             var received=frames[p.Session.Id];
@@ -369,18 +379,19 @@ internal static partial class WeiyangGroundRewardTests
     }
 
     private static async Task SeedPartyCompass(LocalPartyDungeonStoreTests.Fixture fixture,string account,Guid ticket,
-        LocalItemTemplate template,LocalWeiyangCompassState state)
+        LocalItemTemplate template,LocalWeiyangCompassState state,bool stalePosition=false)
     {
         var token=fixture.Token;
         await using var db=await fixture.Database.Factory.OpenAsync(token);
         using var insert=db.CreateCommand();
         insert.CommandText="""
             INSERT INTO local_asset_uid_registry(uid) VALUES(@uid);
-            INSERT INTO local_asset_position_registry(account,location,slot) VALUES(@account,48,0);
+            INSERT INTO local_asset_position_registry(account,location,slot) VALUES(@account,48,@position);
             INSERT INTO local_item_assets(account,character_id,instance_id,template_json,count,location,slot,attributes_json,raw119,detail)
             VALUES(@account,NULL,@instance,@template,1,48,0,@attributes,@core,X'')
             """;
         insert.Parameters.AddWithValue("@account",account);
+        insert.Parameters.AddWithValue("@position",stalePosition?99:0);
         insert.Parameters.AddWithValue("@uid",ticket.ToByteArray());
         insert.Parameters.AddWithValue("@instance",ticket.ToString("N"));
         insert.Parameters.AddWithValue("@template",JsonSerializer.SerializeToUtf8Bytes(template));

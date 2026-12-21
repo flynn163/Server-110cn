@@ -87,7 +87,7 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
         _goldTable=LocalQuestGoldTable.Parse(parameters);
         // The full directory depends only on this provider's immutable resources.
         // Explicit subsets still read just their own rows and title rewards.
-        string cacheKey=resources.BudgetPolicy.IsClient110?"character-eligibility-siroco-phase-110v16":"character-eligibility-siroco-phase";
+        string cacheKey=resources.BudgetPolicy.IsClient110?"character-eligibility-siroco-phase-110v17":"character-eligibility-siroco-phase";
         var prepared=selected is null
             ?resources.Cached("quest-catalog",cacheKey,()=>new CachedRows(PrepareRows(index,null))).Value
             :PrepareRows(index,selected);
@@ -838,10 +838,23 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
             100000374=>(40,3),
             _=>null
         };
-        var chosen=preferred is {} p
+        var chosen=TryClient110QuestNpcRangePlacement(quest,npcId,candidates)
+            ??(preferred is {} p
             ?candidates.FirstOrDefault(c=>c.Town==p.Town&&c.Area==p.Area) is {MapHash:not null} hit?hit:candidates[0]
-            :ChooseClient110NpcRangePlacement(candidates,text,townNpcs);
+            :ChooseClient110NpcRangePlacement(candidates,text,townNpcs));
         return new(npcId,chosen.Town,chosen.Area,chosen.X,chosen.Y,chosen.MapHash){Client110Dynamic=true};
+    }
+    // Quest 7978 has no [go guide], and its giver/turn-in NPCs are absent from town maps.
+    // Bind Magata pilot Kagon at the West Coast dock instead of the lowest town id.
+    private static (ushort Town,ushort Area,ushort X,ushort Y,string MapHash)? TryClient110QuestNpcRangePlacement(
+        LocalQuestDefinition quest,uint npcId,
+        List<(ushort Town,ushort Area,ushort X,ushort Y,string MapHash)> candidates)
+    {
+        if(quest.Id!=7978||npcId!=11)return null;
+        var exact=candidates.Where(c=>c.Town==40&&c.Area==1&&c.X==1557&&c.Y==149).ToArray();
+        if(exact.Length>0)return exact[0];
+        var dock=candidates.Where(c=>c.Town==40&&c.Area==1).ToArray();
+        return dock.Length>0?dock[0]:null;
     }
     // When the same NPC stands in several towns, bind the placement that matches
     // this quest's guide, giver or turn-in town instead of the lowest town id.

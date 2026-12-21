@@ -50,8 +50,13 @@ public sealed record Client110GrowthEquipmentMeta(
     public bool HasFixedOptions => FixedOption0 != 0 || FixedOption1 != 0 || FixedOption2 != 0 || FixedOption3 != 0;
 }
 
+public sealed record Client110OptionChangeCost(long Gold, ImmutableArray<Client110MaterialRequirement> Materials);
+public sealed record Client110OptionChangeRule(byte Limit, ImmutableArray<Client110OptionChangeCost> Costs,
+    ImmutableArray<ushort> OptionPool);
+
 public interface ILocalClient110GrowthCatalog
 {
+    Client110OptionChangeRule? FindMaterialOptionChange(uint templateId) => null;
     ulong Lv75Exp { get; }
     ulong ExpForLevel(int level, bool isSeon110 = false);
     int LevelForExp(ulong exp, bool isSeon110 = false);
@@ -250,6 +255,7 @@ public sealed record LocalClient110GrowthOutcome(
 
 public static partial class LocalClient110GrowthRules
 {
+    public const string OptionChangeLimitReached = "Option change limit reached";
     public const long OptionGrowthBaseGoldCost = 12_500L;
     public const long StandardGrowthGoldCost = 50_000L;
     public const long PerfectGrowthGoldCost = 200_000L;
@@ -490,7 +496,7 @@ public static partial class LocalClient110GrowthRules
         {
             throw new InvalidDataException("110CN growth plan differs from its deterministic transaction");
         }
-        ValidatePlannedAssets(account, plan.Character, plan.Assets);
+        ValidatePlannedAssets(account with { AccountCargoGold = expected.Assets.AccountCargoGold }, plan.Character, plan.Assets);
     }
 
     private static void ValidatePlannedAssets(LocalAccountSnapshot account, LocalCharacter nextCharacter, LocalAssetsSnapshot next)
@@ -988,6 +994,41 @@ public static partial class LocalClient110GrowthRules
         if (target.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment))
             throw new InvalidDataException("Option lottery requires equipment");
 
+        // 领域之主的 C2053 直接消耗材料。先根据装备确定费用，避免误扣背包中的晶体。
+        if (cmd.CrystalSlot == ushort.MaxValue && !cmd.IsLevelReroll && !cmd.IsEquipmentLottery
+            && cmd.SingleChangeSlot == byte.MaxValue && cmd.SingleChangeOptionId == 0
+            && catalog.FindMaterialOptionChange(target.Template.TemplateId) is { } rule)
+        {
+            RequireGrowthEquipment(target, cmd.TargetItemId);
+            int locks = System.Numerics.BitOperations.PopCount(cmd.LockedOptionMask);
+            if (cmd.TargetItemId == 0 || target.Attributes.Locked || target.Attributes.Binding != 0
+                || target.Raw119[13] != 0 || LocalFixedExpirationPolicy.IsExpired(target, now)
+                || locks >= 4 || locks >= rule.Costs.Length)
+                throw new InvalidDataException("Invalid material option change target or locks");
+            var options = ResolveEffectiveOptions(target, catalog)
+                ?? throw new InvalidDataException("Material option change requires growth options");
+            if (options.UsedCount >= rule.Limit)
+                throw new InvalidDataException(OptionChangeLimitReached);
+            var price = rule.Costs[locks];
+            long carried = Math.Min(price.Gold, before.Gold);
+            long cargo = price.Gold - carried;
+            if (price.Gold <= 0 || price.Materials.IsDefaultOrEmpty ||
+                cargo > 0 && (before.AccountCargoCapacity == 0 || cargo > before.AccountCargoGold))
+                throw NativeError(22, "Insufficient gold for option change");
+            var materials = ImmutableArray.CreateBuilder<LocalAssetDebit>();
+            DebitMaterials(before, rows, materials, price.Materials, now);
+            var changed = RerollOptions(options, rule.OptionPool, cmd.LockedOptionMask, seed)
+                with { UsedCount = checked((byte)(options.UsedCount + 1)) };
+            var paid = LocalAssetMutations.PlanChange(account, before, materials.ToImmutable(), [],
+                new(Gold: -carried), debitTime: DateTimeOffset.FromUnixTimeSeconds(now));
+            paid = paid with { AccountCargoGold = checked(before.AccountCargoGold - cargo) };
+            var updated = target with { Attributes = target.Attributes with { Epic110Options = changed } };
+            paid = LocalItemRules.WithItems(paid, LocalItemRules.All(paid).Select(r => r.InstanceId == target.InstanceId ? updated : r));
+            ValidatePlannedAssets(account with { AccountCargoGold = paid.AccountCargoGold }, character, paid);
+            return new(cmd, now, seed, character, paid,
+                new LocalClient110GrowthResult(ResultItemId: target.Template.TemplateId, ResultSlot: target.Slot), catalog);
+        }
+
         // 定位要消耗的次元晶体
         var requiredKind = cmd.IsEquipmentLottery
             ? Client110GrowthItemKind.EquipmentLotteryCrystal
@@ -1146,46 +1187,7 @@ public static partial class LocalClient110GrowthRules
             {
                 // C2053 / C507 324/325/342 扭曲/锁词条次元晶体洗练 4 词条
                 var validPool = catalog.ValidCustomOptions(target.Template.TemplateId, target.Template.WornSlot);
-                if (validPool.IsDefaultOrEmpty || validPool.Length < 4)
-                    throw new InvalidDataException("Target equipment has no custom random option pool");
-
-                var chosen = new ushort[4];
-                var used = new HashSet<ushort>();
-                for (int i = 0; i < 4; i++)
-                {
-                    if ((cmd.LockedOptionMask & (1 << i)) != 0)
-                    {
-                        ushort kept = currentOpt.GetOption(i);
-                        if (kept == 0)
-                            throw new InvalidDataException("Cannot lock an uninitialized option slot");
-                        chosen[i] = kept;
-                        used.Add(kept);
-                    }
-                }
-
-                var candidates = validPool.Where(id => !used.Contains(id)).ToList();
-                if (candidates.Count < 4 - used.Count)
-                    throw new InvalidDataException("Not enough distinct custom options in pool");
-
-                var rng = new Random(seed);
-                for (int i = 0; i < 4; i++)
-                {
-                    if ((cmd.LockedOptionMask & (1 << i)) != 0) continue;
-                    int pick = rng.Next(candidates.Count);
-                    chosen[i] = candidates[pick];
-                    candidates.RemoveAt(pick);
-                }
-
-                // 未锁定时清除传送标记；锁定时仅保留已锁定槽位的传送标记
-                byte nextMask = (byte)(currentOpt.TransferredMask & cmd.LockedOptionMask);
-                nextOpt = currentOpt with
-                {
-                    Option0 = chosen[0],
-                    Option1 = chosen[1],
-                    Option2 = chosen[2],
-                    Option3 = chosen[3],
-                    TransferredMask = nextMask
-                };
+                nextOpt = RerollOptions(currentOpt, validPool, cmd.LockedOptionMask, seed);
             }
 
             updatedTarget = target with { Attributes = target.Attributes with { Epic110Options = nextOpt } };
@@ -1197,6 +1199,51 @@ public static partial class LocalClient110GrowthRules
         ValidatePlannedAssets(account, character, next);
         return new LocalClient110GrowthPlan(cmd, now, seed, character, next,
             new LocalClient110GrowthResult(LotteryPityCount: 1, ResultItemId: updatedTarget.Template.TemplateId, ResultSlot: updatedTarget.Slot), catalog);
+    }
+
+    private static LocalEpic110OptionState RerollOptions(LocalEpic110OptionState currentOpt,
+        ImmutableArray<ushort> validPool, byte lockedMask, int seed)
+    {
+        if (validPool.IsDefaultOrEmpty || validPool.Length < 4)
+            throw new InvalidDataException("Target equipment has no custom random option pool");
+
+        var chosen = new ushort[4];
+        var used = new HashSet<ushort>();
+        for (int i = 0; i < 4; i++)
+        {
+            if ((lockedMask & (1 << i)) != 0)
+            {
+                ushort kept = currentOpt.GetOption(i);
+                if (kept == 0)
+                    throw new InvalidDataException("Cannot lock an uninitialized option slot");
+                chosen[i] = kept;
+                used.Add(kept);
+            }
+        }
+
+        var candidates = validPool.Where(id => !used.Contains(id)).ToList();
+        if (candidates.Count < 4 - used.Count)
+            throw new InvalidDataException("Not enough distinct custom options in pool");
+
+        var rng = new Random(seed);
+        for (int i = 0; i < 4; i++)
+        {
+            if ((lockedMask & (1 << i)) != 0) continue;
+            int pick = rng.Next(candidates.Count);
+            chosen[i] = candidates[pick];
+            candidates.RemoveAt(pick);
+        }
+
+        // 未锁定时清除传送标记；锁定时仅保留已锁定槽位的传送标记
+        byte nextMask = (byte)(currentOpt.TransferredMask & lockedMask);
+        return currentOpt with
+        {
+            Option0 = chosen[0],
+            Option1 = chosen[1],
+            Option2 = chosen[2],
+            Option3 = chosen[3],
+            TransferredMask = nextMask
+        };
     }
 
     private static LocalClient110GrowthPlan PlanMistGearExchange(

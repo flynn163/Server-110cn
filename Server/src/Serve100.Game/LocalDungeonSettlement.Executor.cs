@@ -846,8 +846,12 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                 && old.ExitBody==Convert.ToBase64String(new byte[]{1,old.ExitOption.Value,1});
             if(old.ExitBody!=body && !confirmation)return Reject("Settlement exit conflicts with its original option");
             var assets=await ReadAssetsAsync(context,account,token);
-            if(confirmation)return new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(
-                LocalDungeonSettlementStatus.ExitConfirmed,account,run,old,assets));
+            if(confirmation)
+            {
+                if(old.ExitOption==1)old.MarkNextTaskConfirmed();
+                return new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(
+                    LocalDungeonSettlementStatus.ExitConfirmed,account,run,old,assets));
+            }
             var returned=new LocalRevivalOutcome(LocalRevivalStatus.Returned,account,assets,run);
             return new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(LocalDungeonSettlementStatus.ExitReplay,account,run,old,assets){Return=returned,MenuFatigue=retryFatigue});
         }
@@ -878,7 +882,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
         if(command.Option==1&&!old.LayoutSent&&proof.Oculus is null&&run.Definition?.Abaddon!=true
             &&run.Definition?.DisableClearReward!=true&&run.Definition?.UsesOrdinaryRewards!=false)
             return Reject("Select-other exit before native card layout");
-        var state=old with {ExitOption=command.Option,ExitBody=body,ExitDungeon=run.Definition!.Id,ExitGate=run.Gate};
+        var state=old with {ExitOption=command.Option,ExitBody=body,ExitDungeon=run.Definition!.Id,ExitGate=run.Gate,ExitDifficulty=run.Definition.Difficulty};
         // Reuse the actual return transaction and town recovery barrier. No
         // reward or second transaction is introduced by the option handshake.
         // Pass only the already-read candidate to the nested return operation;
@@ -910,8 +914,12 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                 && old.ExitBody==Convert.ToBase64String(new byte[]{1,old.ExitOption.Value,1});
             if(old.ExitBody!=body&&!confirmation)return Reject("Settlement exit conflicts with its original option");
             var replayAssets=await ReadAssetsAsync(context,account,token);
-            if(confirmation)return new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(
-                LocalDungeonSettlementStatus.ExitConfirmed,account,run,old,replayAssets));
+            if(confirmation)
+            {
+                if(old.ExitOption==1)old.MarkNextTaskConfirmed();
+                return new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(
+                    LocalDungeonSettlementStatus.ExitConfirmed,account,run,old,replayAssets));
+            }
             var returned=new LocalRevivalOutcome(LocalRevivalStatus.Returned,account,replayAssets,run);
             return new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(LocalDungeonSettlementStatus.ExitReplay,account,run,old,replayAssets){Return=returned,MenuFatigue=retryFatigue});
         }
@@ -927,7 +935,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
             LocalDungeonSettlementStatus.ChoicePreview,account,run,old,before));
         // This is an exit projection, never a fabricated result/card receipt.
         var state=new LocalDungeonSettlementState(run.Owner,run.Epoch,run.CharacterId,run.RunId,boss)
-            {ExitOption=command.Option,ExitBody=body,ExitDungeon=run.Definition!.Id,ExitGate=run.Gate,
+            {ExitOption=command.Option,ExitBody=body,ExitDungeon=run.Definition!.Id,ExitGate=run.Gate,ExitDifficulty=run.Definition.Difficulty,
                 WeiyangReservedReturn=run.WeiyangEntry is not null&&command.WeiyangReservedReturn,
                 WeiyangExit=run.WeiyangEntry is not null,ResultSent=run.WeiyangEntry is not null&&old?.Current(account,run)==true&&old.ResultSent};
         // Pass only the already-read candidate to the nested return operation;

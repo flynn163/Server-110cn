@@ -137,6 +137,7 @@ public static partial class Client110BakalRaidModule
     public const uint PalaceRetryTimeGroup = 1u;         // bakal.etc [RETRY TIME GROUP] 1（正殿蚕食/侵蚀再入场冷却组，随 N578 Pairs 下发）
     public const uint SymbolBakalHpUnlockGrade = 231u;   // 0xe7 [BAKAL HP UNLOCK GRADE]（初始 3，每杀一龙减 1）
     // 原生 DNF.exe 0x141ffd6b0 实证：困难模式三龙击杀后的对策武器符号（0xf0/0xf1/0xf2）
+    internal const uint SymbolHardOpening = 256u; // 正殿客户端补丁专用，仅由服务端控制
     public const uint SymbolSparazziCounterWeapon = 240u; // 0xf0 [SPARAZZI COUNTER WEAPON]
     public const uint SymbolSkasaCounterWeapon = 241u;    // 0xf1 [SKASA COUNTER WEAPON]
     public const uint SymbolHismaCounterWeapon = 242u;    // 0xf2 [HISMA COUNTER WEAPON]

@@ -450,7 +450,8 @@ public static partial class Client110LegionPreBakalModule
                     ? "No dungeon for the requested phase or admission already in progress"
                     : await TryEnterManagedDungeonForPartyAsync(runtime, scope, context, packet.Sequence, targetDungeon,
                         AttemptIsCurrent, PublishLeader, token, BuildLegionTimerNotice(state, legionType, runtime, initialize: false),
-                        prepareFrames: prepareEntryFrames, consumableLimit: consumableLimit);
+                        prepareFrames: prepareEntryFrames, consumableLimit: consumableLimit,
+                        duskyOperation: duskyEnteringCard.OperIndex);
                 if (rejection is null)
                 {
                     lock (state.SyncRoot)

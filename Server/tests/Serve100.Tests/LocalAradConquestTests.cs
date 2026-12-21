@@ -64,6 +64,13 @@ internal static class LocalAradConquestTests
         var complete=LocalAradConquestRules.Refresh(offline,catalog,Start.AddHours(9),19,Start.AddHours(7));
         run=complete.Conquest!.Runs[30001];Check.Equal(Start.AddHours(8.5),run.ReadyAt);Check.Equal(12600d,run.OnlineSeconds);
         Check.Equal(2,run.Status);Check.Equal(1,run.Rewards[10319246]);Check.Equal(3,run.Rewards[10316361]);
+        Check.False(LocalAradConquestRules.Busy(complete,Team[0]));
+        ushort restingCode=0;
+        try {LocalAradConquestRules.Start(complete,roster,catalog,1,30002,Team,Start.AddHours(8.5),Guid.NewGuid(),0);}
+        catch(LocalAradConquestRejection ex) {restingCode=ex.Code;}
+        Check.Equal((ushort)296,restingCode);
+        var redispatched=LocalAradConquestRules.Start(complete,roster,catalog,1,30002,Team,Start.AddHours(12),Guid.NewGuid(),0);
+        Check.Equal(1,redispatched.Conquest!.Runs[30002].Status);Check.True(LocalAradConquestRules.Busy(redispatched,Team[0]));
         var frames=LocalAradConquestModule.Frames(complete,catalog,Start.AddHours(9));
         Check.Equal((ushort)1969,frames[0].Opcode);Check.Equal(8020,frames[0].Body.Length);Check.Equal(2048,frames[1].Body.Length);
         Check.Equal(1,I32(frames[0].Body,0));Check.Equal(30001,I32(frames[0].Body,20));Check.Equal(2,I32(frames[0].Body,80));
@@ -133,7 +140,7 @@ internal static class LocalAradConquestTests
             await LocalEntryTests.ReadExpected(socket,0,1970,seq);
             if(mail)await LocalEntryTests.ReadExpected(socket,0,97,seq);
             var ack=await LocalEntryTests.Read(socket);
-            if(mail&&ack.Opcode==99)ack=await LocalEntryTests.Read(socket);
+            if(mail)while(ack.Class==0&&ack.Opcode is 99 or 13)ack=await LocalEntryTests.Read(socket);
             Check.Equal((byte)1,ack.Class);Check.Equal(op,ack.Opcode);Check.Equal(seq,ack.Sequence);Check.Bytes([1],ack.Body);
         }
         await LocalEntryTests.Send(socket,1833,Body(30001,true),10);await Frames(1833,10,1);

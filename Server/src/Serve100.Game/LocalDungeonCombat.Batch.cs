@@ -503,8 +503,7 @@ public sealed partial class LocalDungeonCombatExecutor
             nextCharacter = LocalQuestsRules.AdvanceDungeon(
                 nextCharacter,
                 assets,
-                new($"dungeon-clear:{run.RunId:N}", checked((int)definition.Id), LocalQuestDungeonEventKind.DungeonCleared,
-                    MapId: room.MapId, Difficulty: definition.Difficulty),
+                LocalQuestDungeonEvent.Cleared(run, room.MapId),
                 quests);
 
         var deathResult = new LocalDungeonDeathReceiptResult(

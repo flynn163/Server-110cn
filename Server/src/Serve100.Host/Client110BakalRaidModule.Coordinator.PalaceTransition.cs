@@ -194,6 +194,10 @@ public static partial class Client110BakalRaidModule
             }, CancellationToken.None);
         }
 
+        // N570 仅投递给正在进入正殿的队员。256 是客户端补丁使用的临时开场标记，不写入全团快照。
+        private static byte[] HardOpeningNotice(bool enabled) =>
+            Client110BakalRaidPackets.Symbols([new(SymbolHardOpening, enabled ? 1u : 0u)]);
+
         private async ValueTask<RouteResult?> TryDirectMovePartyToPalacePhase2Async(
             WirePacket packet,
             RouteContext context,
@@ -201,6 +205,7 @@ public static partial class Client110BakalRaidModule
             Client110BakalDungeonSyncRequest req,
             uint targetMapId,
             List<(RouteContext Peer, byte? Slot, LocalDungeonState Run, bool AlreadyOnTarget, bool AlreadyVisited)> onlinePeers,
+            bool hardOpening,
             CancellationToken token)
         {
             BakalPartyProjectionSnapshot? partySnap = null;
@@ -332,6 +337,8 @@ public static partial class Client110BakalRaidModule
                 }
             }
             await SendNoticeAsync(ctx110, 26, packet.Sequence, LocalPartyP2pPackets.Host(hostSlot), token);
+            if (hardOpening)
+                await SendNoticeAsync(ctx110, Client110BakalRaidPackets.SymbolsNoticeOpcode, packet.Sequence, HardOpeningNotice(true), token);
             await SendNoticeAsync(ctx110, 27, packet.Sequence, Client110DungeonPackets.DirectMoveN27(senderKeepStateMask), token);
             await Client110DungeonModule.SendEntryCoreAsync(
                 enterOutcome,
@@ -383,7 +390,8 @@ public static partial class Client110BakalRaidModule
                     isBakalKeepStateTarget: true,
                     token: token,
                     reservation: null,
-                    entryRoomExtension: entryRoomExtension);
+                    entryRoomExtension: entryRoomExtension,
+                    hardOpening: hardOpening ? true : null);
 
                 if (peer.Session.Snapshot.Get<LocalDungeonState>() is { RunId: var pRunId } && pRunId == leaderRun.RunId)
                 {
@@ -464,7 +472,7 @@ public static partial class Client110BakalRaidModule
             string p1Diag = FormatRunActorDiag(currentRun, diagPartySize, activePartySlots: diagActiveSlots);
             string p2Diag = FormatRunActorDiag(leaderRun, diagPartySize, activePartySlots: diagActiveSlots);
             await context.RecordResultAsync("Client110BakalPalaceDiag",
-                $"stage=C2069Phase2DirectMove; oldRun={currentRun.RunId:N}; newRun={leaderRun.RunId:N}; from=({currentRun.Room?.X ?? 255},{currentRun.Room?.Y ?? 255}); to=(1,5); spawn=({req.Arg3},{req.Arg4}); keepMask=0x{senderKeepStateMask:X2}; admitted={admittedSessions.Count}{p1Diag}{p2Diag}");
+                $"stage=C2069Phase2DirectMove; hardOpening={hardOpening}; oldRun={currentRun.RunId:N}; newRun={leaderRun.RunId:N}; from=({currentRun.Room?.X ?? 255},{currentRun.Room?.Y ?? 255}); to=(1,5); spawn=({req.Arg3},{req.Arg4}); keepMask=0x{senderKeepStateMask:X2}; admitted={admittedSessions.Count}{p1Diag}{p2Diag}");
             await context.RecordResultAsync("Client110BakalAfterMoveMap",
                 $"dgn={BakalPalaceDungeonId}; target=(1,5); slot={selfRecipientSlot}; peers={movedPeers}; phase2=True; phase2Pending={phase2Pending}; phase2Published=False; directMove=True{p2Diag}");
             return new("Client110BakalAfterMoveMap", $"dgn={BakalPalaceDungeonId}; target=(1,5); peers={movedPeers}");

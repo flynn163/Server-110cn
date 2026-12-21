@@ -911,6 +911,12 @@ public static class Client110BakalRaidPackets
         byte raw2 = 0)
         => LocalRaidStagePackets.Result(resultKindRaw, phaseIndexRaw, clearSeconds, raw0, raw1, raw2);
 
+    // Bakal 110CN: N574 state 2 resets the result map (0x1439ad6e7 -> 0x14381074d).
+    // N588 success phase 2 skips both banner branches (0x1439aa712..71d) but writes
+    // the result at 0x1439aaf37. The reward window reads seconds at 0x1412143ee.
+    public static byte[] RewardWindowResult110(uint clearSeconds)
+        => Result110(LocalRaidStagePackets.ResultSuccess, phaseIndexRaw: 2, clearSeconds: clearSeconds);
+
     // -------------------------------------------------------------------------
     // DIFF-04: N2068 (U32+U32+4*U8, 仅当 hasItemCore188 == 1 时紧跟 188B ItemCore)
     // -------------------------------------------------------------------------

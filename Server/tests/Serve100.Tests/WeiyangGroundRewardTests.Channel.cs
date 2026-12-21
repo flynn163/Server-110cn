@@ -118,7 +118,7 @@ internal static partial class WeiyangGroundRewardTests
         var compass0=MakeCompass(0);
         var assets=new LocalAssetsSnapshot(owner,1,1,0,[]){Items=[compass0]};
         var store=new ChainEntryStore(assets);
-        var executor=new LocalWeiyangEntryExecutor(store,new ChannelTowns(),dungeons,new Runtime(),new Odd(),templates,new FoundationExecutor(),true,random:_=>0,clock:()=>now);
+        var executor=new LocalPartyDungeonGuardExecutor(new LocalWeiyangEntryExecutor(store,new ChannelTowns(),dungeons,new Runtime(),new Odd(),templates,new FoundationExecutor(),true,random:_=>0,clock:()=>now));
         var channel=new LocalChannelState(LocalChannelKind.SpecialLobby,true,new(126,2,600,300,5)){SpecialChannelId=69};
         var body=ImmutableArray.Create(new byte[18]);
 
@@ -175,6 +175,31 @@ internal static partial class WeiyangGroundRewardTests
         Check.Equal(assetsWithNext,bossPreview.Assets!);
         var cancel=await SendAsync(acc1,assetsWithNext,channel,clearedRun,1,0,preview);
         Check.Equal(Guid.Empty,cancel.StateChanges.OfType<LocalWeiyangCompassPreview>().Single().RunId);
+
+        // The party guard runs before the personal entry executor in production.
+        var party=new LocalWeiyangPartyProof(Guid.NewGuid(),1,[1,2,3],[0,1,2]);
+        var shared=clearedRun with
+        {
+            SharedPartyGeneration=party.Generation,PartyMemberCount=3,
+            PartyCombatMembers=party.Characters,PartyCombatSlots=party.Slots,
+            WeiyangEntry=clearedRun.WeiyangEntry! with {Party=party}
+        };
+        var next=await SendAsync(acc1,assetsWithNext,channel,shared,0,0);
+        Check.Equal(LocalWeiyangDungeonStatus.Previewed,next.Result);
+        Check.Equal(shared.RunId,next.PreviewChange!.RunId);
+        Check.Equal(compassNext.InstanceId,next.Compass!.InstanceId);
+        Check.True(next.StateChanges.All(state=>state is LocalAssetsSnapshot or LocalWeiyangCompassPreview));
+        var remove=await SendAsync(acc1,assetsWithNext,channel,shared,1,0,next.PreviewChange);
+        Check.Equal(LocalWeiyangDungeonStatus.Cancelled,remove.Result);
+        Check.Equal(Guid.Empty,remove.PreviewChange!.RunId);
+        var follower=shared with {WeiyangEntry=shared.WeiyangEntry! with {Party=party with {Leader=2}}};
+        foreach(var blocked in new[]{shared with {DungeonCleared=false},follower,shared with {SharedPartyGeneration=Guid.NewGuid()}})
+        {
+            var denied=await SendAsync(acc1,assetsWithNext,channel,blocked,0,0);
+            Check.True(denied.Result==LocalWeiyangDungeonStatus.Rejected&&denied.StateChanges.IsEmpty);
+        }
+        Check.Equal(LocalWeiyangDungeonStatus.Rejected,(await SendAsync(acc1,assetsWithNext,channel,shared,2,0)).Result);
+        Check.Equal(assetsWithNext,store.Current);
 
         // A committed reservation prepares the selector exactly once. Only the client's following op2 admits.
         var exit=new LocalDungeonSettlementState(owner,acc1.Epoch,acc1.Selected!.Id,clearedRun.RunId,1)

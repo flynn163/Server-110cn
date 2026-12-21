@@ -10,6 +10,7 @@ internal static partial class MySqlLocalAssetsTests
     internal const string SnapshotCommandsCase="MySQL gameplay snapshot batching preserves complete rollback and reduces projection commands";
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("MySQL C2053 material change cargo rollback and cold read", Client110ItemsAndGrowthTests.MaterialChangeMySql);
         yield return ("MySQL C2152 Bakal weapon effect rollback and cold read", Client110ItemsAndGrowthTests.WeaponEffectRegistrationMySql);
         yield return ("MySQL scoped death fences progression luck versions and skips bag carry reads", DeathFences);
         yield return ("MySQL scoped pickup fences current capacity wallet health versions and complete bag readback", PickupFences);

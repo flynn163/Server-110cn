@@ -17,7 +17,16 @@ public sealed partial record LocalAdventureState
     public ImmutableDictionary<Guid,LocalStage2023Operation>? SummerStage2023Operations {get;init;}
     public string? Name {get;init;}
     public uint CreatedDate {get;init;}
+    public int LastLoginDay {get;init;}
+    public uint ConsecutiveLoginDays {get;init;}
     public ImmutableDictionary<ushort,ushort> Representatives {get;init;}=ImmutableDictionary<ushort,ushort>.Empty;
+    public LocalAdventureState WithLoginObserved(DateTimeOffset now)
+    {
+        int today=LocalAradDailyRules.Day(now);
+        if(LastLoginDay==today)return this;
+        uint streak=LastLoginDay==today-1?checked(ConsecutiveLoginDays+1):1u;
+        return this with {LastLoginDay=today,ConsecutiveLoginDays=streak};
+    }
     private bool SameSummerStageOperations(LocalAdventureState other)
     {
         var left=SummerStage2023Operations;
@@ -27,7 +36,7 @@ public sealed partial record LocalAdventureState
     }
 
     public bool Same(LocalAdventureState other)=>ReferenceEquals(this,other)||
-        SummerStage2023==other.SummerStage2023 && SameSummerStageOperations(other) && Name==other.Name && CreatedDate==other.CreatedDate && SelectedChallengeCategory==other.SelectedChallengeCategory && Arad.Same(other.Arad) && SameEconomy(other) && SameStories(other) && SameAccountFlag(other) &&
+        SummerStage2023==other.SummerStage2023 && SameSummerStageOperations(other) && Name==other.Name && CreatedDate==other.CreatedDate && LastLoginDay==other.LastLoginDay && ConsecutiveLoginDays==other.ConsecutiveLoginDays && SelectedChallengeCategory==other.SelectedChallengeCategory && Arad.Same(other.Arad) && SameEconomy(other) && SameStories(other) && SameAccountFlag(other) &&
         (StormWrathWeek is null?other.StormWrathWeek is null:StormWrathWeek.Same(other.StormWrathWeek)) &&
         Representatives.Count==other.Representatives.Count &&
         Representatives.All(pair=>other.Representatives.TryGetValue(pair.Key,out ushort id)&&id==pair.Value);
@@ -83,6 +92,38 @@ public interface ILocalAdventureStore
     Task<bool> AdventureNameAvailableAsync(LocalAccountSnapshot account,string name,CancellationToken token);
     ValueTask<IPreparedLocalEntryWrite> PrepareAdventureAsync(LocalAccountSnapshot account,LocalAdventureState next,
         LocalAdventureCandidate? candidate,LocalAdventureDirectory directory,CancellationToken token,ushort? removeProfession=null);
+}
+public interface ILocalAdventureLoginStore
+{
+    ValueTask<IPreparedLocalEntryWrite> PrepareLoginStreakAsync(LocalAccountSnapshot account,DateTimeOffset now,CancellationToken token);
+}
+public sealed record LocalAdventureLoginCommand(DateTimeOffset Now):SessionCommand;
+public static class LocalAdventureLoginRules
+{
+    public static async ValueTask<CommandEffect> ExecuteAsync(ILocalEntryStore store,LocalAdventureLoginCommand command,
+        CommandContext context,CancellationToken token)
+    {
+        var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
+        if(!LocalEntryRules.Owns(account,context.SessionId))throw new LocalEntryLeaseException();
+        CommandEffect Reply(ushort error)=>new("LocalAdventureLogin",new LocalAdventureOutcome(error,account));
+        if(store is not ILocalAdventureLoginStore login)return Reply(0);
+        var next=account.Adventure.WithLoginObserved(command.Now);
+        if(ReferenceEquals(next,account.Adventure))return Reply(0);
+        try
+        {
+            var write=await login.PrepareLoginStreakAsync(account,command.Now,token);
+            var success=new CommandEffect("LocalAdventureLogin",new LocalAdventureOutcome(0,write.Proposed,PublishAccount:true));
+            return new("LocalAdventureLogin",Prepared:new Prepared(write,success));
+        }
+        catch(LocalEntryPersistenceException){return Reply(3);}
+    }
+
+    private sealed class Prepared(IPreparedLocalEntryWrite write,CommandEffect success):IPreparedCommandEffect
+    {
+        public CommandEffect Success=>success;
+        public CommandEffect? Commit(){write.Commit();return null;}
+        public void Dispose()=>write.Dispose();
+    }
 }
 
 public static class LocalAdventureRules

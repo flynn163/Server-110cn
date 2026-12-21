@@ -270,7 +270,8 @@ internal static class Client110GameplayRoutes
         }
         Client110AvatarAutoPickup.PartyCoordinator = services.GetService<LocalPartyDungeonCoordinator>();
         var dungeonEntryReplaced = new HashSet<ushort>(Client110DungeonModule.EntryReplacedOpcodes);
-        foreach (var route in Client110DungeonModule.CommandRoutes(quests110, monsterCollectionStore110 is not null ? monsterCollectionLoader110 : null))
+        var towns110 = services.GetService<ILocalTownRoutes>();
+        foreach (var route in Client110DungeonModule.CommandRoutes(quests110, monsterCollectionStore110 is not null ? monsterCollectionLoader110 : null, towns110))
         {
             if (dungeonEntryReplaced.Contains(route.Key.Opcode))
                 builder.Replace(route.Key, route.Value, "Client110Dungeon", expectedPreviousOwner: "LocalEntry");

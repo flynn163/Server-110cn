@@ -19,6 +19,7 @@ internal static class QuestTicketRuleTests
         yield return("Quest ticket item candidates qualify the owned source and skip cascades",OwnedCandidates);
         yield return("DPL upper coupon restores only the retired upper-stage endpoint and functional scroll",DplUpper);
         yield return("Verified all-quest ticket clears chained chapters whose prerequisites it also clears",AllTicketsSweepOwnPrerequisites);
+        yield return("Quest ticket source qualification delegates expiry checks to LocalFixedExpirationPolicy",ExpirationPolicyDelegation);
     }
 
     private static LocalCharacter Character(byte level=100,byte packed=1)=>new(1,0,"TICKET",0,level,1,0,
@@ -33,6 +34,35 @@ internal static class QuestTicketRuleTests
 
     private sealed class VisibilityCatalog(params LocalQuestTicketQuestDefinition[] rows):ILocalQuestTicketCatalog
     {public ImmutableArray<LocalQuestTicketQuestDefinition> TicketQuests=>rows.ToImmutableArray();}
+    private static Task ExpirationPolicyDelegation()
+    {
+        var ticket=Ticket(LocalQuestTicketKind.AnyQuest,5000);
+        var character=Character();
+        var template=new LocalItemTemplate(ticket.TemplateId,LocalItemKind.Stackable,65,120,ushort.MaxValue,1,0,1,ushort.MaxValue,Hash)
+            {PvfGiftItem=true,ResourceExpiration=1000};
+        var raw=new byte[119];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(56,4),1000);
+        var expiredSource=new LocalItemAsset(Guid.NewGuid(),template,1,0,65,new(0,0){ExpiresAt=1000},raw.ToImmutableArray(),[]);
+        const long nowMs=2_000_000;
+        bool prevFixed=LocalFixedExpirationPolicy.DisableFixedExpirations;
+        bool prevAll=LocalFixedExpirationPolicy.DisableAllItemExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=false;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=false;
+            Check.Throws<InvalidDataException>(()=>LocalQuestTicketExecutor.QualifySource(character,expiredSource,ticket,nowMs));
+
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=true;
+            LocalQuestTicketExecutor.QualifySource(character,expiredSource,ticket,nowMs);
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=prevFixed;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=prevAll;
+        }
+        return Task.CompletedTask;
+    }
+
     private static Task OwnedCandidates()
     {
         var ticket=Ticket(LocalQuestTicketKind.AnyQuest,5000) with {MinimumLevel=90};

@@ -1,0 +1,26 @@
+{
+  "domain": "bakal_legion",
+  "functions": [
+    {
+      "rva": "0x11f82c0",
+      "name": "BakalReadCurrentRaidDifficulty",
+      "domain": "bakal_legion",
+      "summary_cn": "通过 0x39a3670 取当前攻坚队，空队返回 0，有队时读取 +0x146 的难度索引。0x11f8fe0 同时检查 +0x13A 非零和 +0x146 大于零。",
+      "related_opcodes": ["N577", "N578", "N743"],
+      "key_offsets": "0x11f82da 0fb68046010000",
+      "verified_source": "110CN DNF.exe, x86-64 Capstone 5.0.7, ImageBase 0x140000000"
+    }
+  ],
+  "flows": [
+    {
+      "flow_id": "bakal_raid_difficulty_balance_table",
+      "domain": "bakal_legion",
+      "title": "巴卡尔攻坚难度与建房时的怪物平衡表",
+      "sequence_summary": "C656 的困难标志与尾字节由巴卡尔模式选择生成（0x3d9fe1f），C662 可更新难度。N577、N578 的完整元数据和 N743 共用 12 字节标志区。0x39a3830 依次将第 2 和第 12 字节读入 +0x13A 和 +0x146。巴卡尔普通两者为 0，困难两者为 1。建房时 0x46be5b5 以 +0x146 为下标选择地下城 +0x1BA0 的表项。正殿资源的 [dungeon balance table by raid difficulty] 第 1 号表为 hard_Diff.tbl，其中 109014482 和 109014483 的 MAX_HP 系数均为 4.265。",
+      "pitfalls": "仅写 +0x13A 会使困难攻坚队继续选择第 0 号表。正殿的 [designate dungeon difficulty] 和 [difficulty] 均为 0。C2061 的副本难度、N570 的血量万分比均不承担攻坚难度选表。",
+      "related_opcodes": ["C656", "C662", "N577", "N578", "N743", "C2061"],
+      "related_rvas": ["0x3d9fdf0", "0x39a3830", "0x11f82c0", "0x11f8fe0", "0x46be050"],
+      "verified_source": "110CN DNF.exe SHA256 42A8E87C6015A8BCFBC2AB844A95D6611498A833E0B22AD593690272AADDE6EE，Capstone 5.0.7 x86-64，RVA 0x39a39a3 488d8b46010000，0x46be5b5 0fb69046010000，0x46be5d4 488d0cd1。Script.pvf Contents/2022/BakalRaid/Dungeon/100003149_bakal/100003149_bakal.dgn 和 Table/hard_Diff.tbl。"
+    }
+  ]
+}

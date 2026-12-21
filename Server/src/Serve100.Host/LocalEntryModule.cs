@@ -876,6 +876,13 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                 await module.RestoreSavedSettingsAsync(context,state,packet.Sequence,token);
                 if(context.Client110Bridge)
                 {
+                    var now110=DateTimeOffset.UtcNow;
+                    if(state.Adventure.LastLoginDay!=LocalAradDailyRules.Day(now110))
+                    {
+                        var loginEffect=await context.Session.SubmitAsync(new LocalAdventureLoginCommand(now110),token);
+                        if(loginEffect.Outcome is LocalAdventureOutcome {Error:0} loginOutcome)
+                            state=loginOutcome.Account;
+                    }
                     if(module._adventureDirectory!=null)
                         await Notice(LocalAdventurePackets.NameNotice,LocalAdventurePackets.AccountName110(state.Adventure.Name));
                     await Client110AccountFlagModule.SynchronizeTown110Async(context,state,packet.Sequence,token,directory:module._adventureDirectory);

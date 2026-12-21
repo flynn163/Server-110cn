@@ -324,4 +324,21 @@ public static class Client110AccountFriendRules
         }
         return state with { Groups = [.. arr] };
     }
+
+    public static Client110AccountFriendState TouchFriendLastSeen(
+        Client110AccountFriendState state,
+        string targetAccount,
+        long lastSeenUnix)
+    {
+        for (int i = 0; i < state.Friends.Length; i++)
+        {
+            var entry = state.Friends[i];
+            if (!string.Equals(entry.TargetAccount, targetAccount, StringComparison.Ordinal))
+                continue;
+            if (entry.LastSeenUnix >= lastSeenUnix)
+                return state;
+            return state with { Friends = state.Friends.SetItem(i, entry with { LastSeenUnix = lastSeenUnix }) };
+        }
+        return state;
+    }
 }

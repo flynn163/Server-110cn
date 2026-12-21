@@ -577,7 +577,8 @@ public static partial class Program
                 ?sp.GetRequiredService<LocalRaidRecruitDelivery>():sp.GetRequiredService<LocalDeathLifecycle>(),
                 sp.GetRequiredService<LocalPlayerTradeModule>(),()=>sp.GetRequiredService<TcpServer>().OnlineGameContexts(),
                 sp.GetRequiredService<LocalGuildCreationModule>(),id=>sp.GetRequiredService<TcpServer>().FindOnlineGameContext(id),
-                bakalRaid:sp.GetService<Client110BakalRaidModule.Client110BakalRaidCoordinator>()));
+                bakalRaid:sp.GetService<Client110BakalRaidModule.Client110BakalRaidCoordinator>(),
+                accountFriendStore:sp.GetService<IClient110AccountFriendStore>()));
         }
         string frameCapture=builder.Configuration["Diagnostics:FrameCapture"] ?? "Full";
         bool errorsOnly=frameCapture switch

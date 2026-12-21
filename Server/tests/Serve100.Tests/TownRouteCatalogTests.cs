@@ -33,6 +33,7 @@ internal static partial class TownRouteCatalogTests
         yield return ("Town transport dock phases and board variants enforce destination level quest and source permissions", TransportQualifications);
         yield return ("Town transport malformed missing and unknown menu conditions close only the affected menu", TransportInvalidResources);
         yield return ("Town catalog dungeon selectors follow readable PVF areas while area levels and quest permissions remain enforced", DungeonSelectors);
+        yield return ("Town catalog dungeon gate return points anchor inside gate and walk-region intersection for C132", DungeonGateReturnPoints);
         yield return ("Special lobby accepts native bare gate and CommonMap root without relaxing qualifications", SpecialLobbyResources);
         yield return ("Town routes and merchant scenes preserve rooted Live event maps and permissions", LiveEventResources);
         yield return ("110CN mixed town NPC blocks keep explicit placements and deny quest-visible actors in routes and shops", MixedNpcPlacements);
@@ -582,6 +583,43 @@ internal static partial class TownRouteCatalogTests
         }
         foreach (var (town, area) in new (ushort, ushort)[] { (38, 0), (120, 4), (120, 5), (120, 6), (121, 0) })
             Check.True(routes.DungeonGate(town, area) is null);
+        return Task.CompletedTask;
+    }
+
+    private static Task DungeonGateReturnPoints()
+    {
+        var f = new CatalogFixture();
+        // 艾尔文泪湖 (Town 38 Area 7, Gate 163)：左门 32..122 x 183..349 + 双可行走区
+        f.Add(38, 7, "elvenmere",
+            "[town movable area]\n32 183 90 166 -1 -1 1023 229 90 120 38 3\n[/town movable area]\n"
+            + "[virtual movable area]\n33 229 1080 120 32 183 400 60\n[/virtual movable area]\n",
+            Permission("[need level]\n17\n"),
+            "`[dungeon gate]` 163");
+        // 时空之门 (Town 12 Area 0, Gate 17)：窄左门 7..29 x 200..363 + 可行走区 12..1012 x 206..354
+        f.Add(12, 0, "timegate",
+            "[town movable area]\n7 200 22 163 -1 -1 615 174 95 19 11 0\n[/town movable area]\n"
+            + "[virtual movable area]\n12 206 1000 148\n[/virtual movable area]\n",
+            Permission("[need level]\n67\n"),
+            "`[dungeon gate]` 17");
+        var routes = f.Parse();
+
+        var elvenTop = routes.DungeonGateReturnPoint(Character(72) with { Town = 38, Area = 7, X = 601, Y = 229, Direction = 5 });
+        Check.True(elvenTop is not null, "Elvenmere should resolve a dungeon gate return point");
+        Check.True(elvenTop!.X is >= 32 and < 122, $"Elvenmere X={elvenTop.X} must lie inside left dungeon gate [32,122)");
+        Check.Equal((ushort)229, elvenTop.Y);
+
+        var elvenBottom = routes.DungeonGateReturnPoint(Character(72) with { Town = 38, Area = 7, X = 326, Y = 283, Direction = 5 });
+        Check.True(elvenBottom is not null);
+        Check.True(elvenBottom!.X is >= 33 and < 122, $"Elvenmere lower walk region X={elvenBottom.X} must lie inside [33,122)");
+        Check.Equal((ushort)283, elvenBottom.Y);
+
+        var timeGate = routes.DungeonGateReturnPoint(Character(72) with { Town = 12, Area = 0, X = 539, Y = 304, Direction = 5 });
+        Check.True(timeGate is not null, "TimeGate should resolve a dungeon gate return point");
+        Check.True(timeGate!.X is >= 12 and < 29, $"TimeGate X={timeGate.X} must lie inside intersection [12,29)");
+        Check.Equal((ushort)304, timeGate.Y);
+
+        // 非副本门区域（如 38/0）返回 null
+        Check.True(routes.DungeonGateReturnPoint(Character(72) with { Town = 38, Area = 0, X = 500, Y = 250 }) is null);
         return Task.CompletedTask;
     }
 

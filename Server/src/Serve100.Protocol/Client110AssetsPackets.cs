@@ -49,7 +49,10 @@ public static class Client110AssetsPackets
         {
             if (ext.IsMistGear)
                 row188[119] |= 0x40; // CD+0x99 bit6 (0x14447adc0)
-            row188[153] = ext.UsedCount;
+            // 0x1444794dd: ItemRow+0x5d -> CreateData+0xdf -> equipment+0x880.
+            // 0x140deb340 subtracts this byte from the material option change limit.
+            if (ext.UsedCount != 0)
+                row188[0x5d] = ext.UsedCount;
             BinaryPrimitives.WriteUInt16LittleEndian(row188.AsSpan(154, 2), ext.Option0);
             BinaryPrimitives.WriteUInt16LittleEndian(row188.AsSpan(156, 2), ext.Option1);
             BinaryPrimitives.WriteUInt16LittleEndian(row188.AsSpan(158, 2), ext.Option2);

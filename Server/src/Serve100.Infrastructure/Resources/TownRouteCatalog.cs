@@ -64,6 +64,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         ImmutableArray<TownNpcPlacements.Placement> Npcs, bool AirshipRoomMenu, bool DockMenu)
     {
         public ImmutableArray<RoomDoor> RoomDoors { get; init; }=[];
+        public ImmutableArray<RoomDoor> DungeonGateDoors { get; init; }=[];
         public ImmutableArray<RoomDoor> WalkRegions { get; init; }=[];
         public ImmutableArray<RoomDoor> StreetGates { get; init; }=[];
         public bool HasWalkGeometry { get; init; }
@@ -548,6 +549,7 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         var issues = new List<string>();
         var routes = new Dictionary<AreaKey, Permission>();
         var roomDoors = new List<RoomDoor>();
+        var dungeonGateDoors = new List<RoomDoor>();
         var roadGeometry = new List<(int[] Row,Permission Permission)>();
         bool ordinaryOutdoorDoor = false, marriageRoomDoor = false;
         var conflicts = new HashSet<AreaKey>();
@@ -587,7 +589,12 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
             foreach(var (row,permission) in MapGeometryRows(body,6,"Ordinary road",issues.Add))
             {
                 if (row[4] == -1 && row[5] == -1)
-                { issues.Add("Dungeon selector destination -1/-1 requires its own owner and does not authorize town36"); continue; }
+                {
+                    if (row[2] > 0 && row[3] > 0)
+                        dungeonGateDoors.Add(new(row[0], row[1], row[2], row[3], permission, dungeonGateDoors.Count));
+                    issues.Add("Dungeon selector destination -1/-1 requires its own owner and does not authorize town36");
+                    continue;
+                }
                 if (row[4] == -2 && row[5] == -2)
                 { issues.Add("Reserved destination -2/-2 has no confirmed town36 target and stays closed"); continue; }
                 if (row[2] < 0 || row[3] < 0)
@@ -643,13 +650,16 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
         // Other town maps keep their existing road/metadata contract. Only a
         // street with a room entrance needs retained collision/arrival geometry.
         bool roomStreet=!room&&roomDoors.Count!=0;
-        ImmutableArray<RoomDoor> walkRegions=roomStreet?ReadWalkRegions(text,issues.Add):[];
+        ImmutableArray<RoomDoor> walkRegions=roomStreet
+            ?ReadWalkRegions(text,issues.Add)
+            :dungeonGateDoors.Count!=0?ReadWalkRegions(text,_=>{}):[];
         ImmutableArray<RoomDoor> streetGates=roomStreet?roadGeometry.Select((row,index)=>new RoomDoor(
             row.Row[0],row.Row[1],row.Row[2],row.Row[3],row.Permission,index)).ToImmutableArray():[];
         return new(routes.ToImmutableDictionary(), issues.Distinct().ToImmutableArray(),
             metadataTags.ToImmutableArray(), declared, TownNpcPlacements.Read(text, isClient110), HasAirshipRoomMenu(text),HasDockMenu(text))
         {
-            RoomDoors=roomDoors.ToImmutableArray(),StreetGates=streetGates,WalkRegions=walkRegions,
+            RoomDoors=roomDoors.ToImmutableArray(),DungeonGateDoors=dungeonGateDoors.ToImmutableArray(),
+            StreetGates=streetGates,WalkRegions=walkRegions,
             HasWalkGeometry=roomStreet&&BareTagCount(text,"virtual movable area")>0,
             HasOrdinaryOutdoorDoor = ordinaryOutdoorDoor, HasMarriageRoomDoor=marriageRoomDoor,
             UsesImportedRoomExit = isClient110 && room && BareTagCount(text, "import script") > 0
@@ -943,6 +953,78 @@ internal sealed partial class TownRouteCatalog : ILocalTownRoutes
     {
         if(!Current().Areas.TryGetValue(new(town,area),out var value))return null;
         return value.DungeonGate is >=0 ? value.DungeonGate : null;
+    }
+
+    public LocalTownPoint? DungeonGateReturnPoint(LocalCharacter character)
+    {
+        var snapshot = Current();
+        var key = new AreaKey(character.Town, character.Area);
+        if (!snapshot.Areas.TryGetValue(key, out var area) || area.DungeonGate is not >= 0)
+            return null;
+
+        Map? map = null;
+        foreach (string path in EffectiveMaps(snapshot, area, character, includeEventVariants: false))
+        {
+            if (snapshot.Maps.TryGetValue(path, out var candidate) && !candidate.DungeonGateDoors.IsEmpty)
+            {
+                map = candidate;
+                break;
+            }
+        }
+        if (map is null)
+            return null;
+
+        (ushort X, ushort Y, bool ContainsY, long DistSq)? best = null;
+        void ConsiderRect(int x0, int y0, int x1, int y1)
+        {
+            int cx0 = Math.Max(0, x0);
+            int cx1 = Math.Min(short.MaxValue + 1, x1);
+            int cy0 = Math.Max(0, y0);
+            int cy1 = Math.Min(short.MaxValue + 1, y1);
+            if (cx1 <= cx0 || cy1 <= cy0)
+                return;
+
+            ushort rx = (ushort)((cx0 + cx1 - 1) / 2);
+            ushort ry = (ushort)Math.Clamp(character.Y, cy0, cy1 - 1);
+            bool containsY = character.Y >= cy0 && character.Y < cy1;
+            long dx = rx - character.X;
+            long dy = ry - character.Y;
+            long distSq = dx * dx + dy * dy;
+            if (best is null
+                || (containsY && !best.Value.ContainsY)
+                || (containsY == best.Value.ContainsY && distSq < best.Value.DistSq))
+            {
+                best = (rx, ry, containsY, distSq);
+            }
+        }
+
+        foreach (var door in map.DungeonGateDoors)
+        {
+            if (!door.Allows(character.Level, character, RelaxedClient110QuestGates))
+                continue;
+            int dx0 = door.X, dy0 = door.Y, dx1 = door.X + door.Width, dy1 = door.Y + door.Height;
+            bool intersected = false;
+            foreach (var walk in map.WalkRegions)
+            {
+                if (!walk.Allows(character.Level, character, RelaxedClient110QuestGates))
+                    continue;
+                int ix0 = Math.Max(dx0, walk.X);
+                int iy0 = Math.Max(dy0, walk.Y);
+                int ix1 = Math.Min(dx1, walk.X + walk.Width);
+                int iy1 = Math.Min(dy1, walk.Y + walk.Height);
+                if (ix1 > ix0 && iy1 > iy0)
+                {
+                    intersected = true;
+                    ConsiderRect(ix0, iy0, ix1, iy1);
+                }
+            }
+            if (!intersected)
+                ConsiderRect(dx0, dy0, dx1, dy1);
+        }
+
+        return best is { } picked
+            ? new LocalTownPoint(character.Town, character.Area, picked.X, picked.Y, character.Direction)
+            : null;
     }
 
     private static Dictionary<string, List<string>> Fields(string text)

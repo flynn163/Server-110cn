@@ -12,6 +12,7 @@ internal static class Client110AdventureFullTests
     public static IEnumerable<(string Name, Func<Task> Run)> Cases()
     {
         yield return ("110CN Arad Adventure C2S padding trim & 3-zone N1969 wire layout", AradAdventureWireAndPadding);
+        yield return ("110CN Arad Conquest completed-unclaimed run releases Busy and allows redispatch after rest", AradConquestCompletedRunReleasesBusy);
         yield return ("110CN N1331 mode=0/1/2 character collection, capsule charge/preview & ACK1469 layout", ProfileCollectionCapsuleAndAck1469);
         yield return ("110CN C1395 mode=2 opens adventure collection UI 0x1b8 (self & other) while mode=0 keeps adventure team UI 0x1d7", AdventureProfileMode2CollectionRouting);
         yield return ("110CN N2177 other-achievements & N2178 category level-up wire layout", AchievementOtherAndLevelUpNotices);
@@ -80,6 +81,58 @@ internal static class Client110AdventureFullTests
         return Task.CompletedTask;
     }
 
+    private static Task AradConquestCompletedRunReleasesBusy()
+    {
+        var s30015 = new LocalAradConquestStage(30015, 3600, 1, 1, 1001, 1, 1002, 1, 1003, 1000, 2000, [100, 200, 300], 1);
+        var s30018 = new LocalAradConquestStage(30018, 3600, 1, 1, 1001, 1, 1002, 1, 1003, 1000, 2000, [100, 200, 300], 2);
+        var zone = new LocalAradConquestZone(3, [s30015, s30018], MaxParallel: 2, HiddenRate: 0, HiddenItem: 0);
+        var catalog = new LocalAradConquestCatalog(
+            Zones: new Dictionary<int, LocalAradConquestZone> { [3] = zone }.ToImmutableSortedDictionary(),
+            Limits: new Dictionary<int, int> { [1] = 2, [2] = 2 }.ToImmutableSortedDictionary(),
+            RestSeconds: [1800],
+            Attributes: [1, 2, 3, 4, 5],
+            CharacterAttributes: new Dictionary<(byte Job, byte Grow), ImmutableArray<byte>> { [(1, 1)] = [1, 2] }.ToImmutableDictionary(),
+            AttributeScore: 10,
+            PowerScore: 100,
+            MaxOnlineScore: 100,
+            ScorePerMinute: 1);
+
+        ImmutableArray<LocalAradMember> team =
+            [new(1, 0, 8), new(1, 0, 13), new(1, 0, 14), new(1, 0, 17), default, default, default, default];
+        var roster = new LocalAradRoster([], team.Where(m => m != default)
+            .Select(m => new LocalAradUnit(m, "", 3, 1, 1, 50, 0, 8000, 0, 0)).ToImmutableArray());
+        var start = new DateTimeOffset(2026, 12, 20, 10, 0, 0, TimeSpan.FromHours(8));
+
+        var ready = LocalAradConquestRules.Refresh(new(TutorialCompleted: true), catalog, start, 17);
+        var running = LocalAradConquestRules.Start(ready, roster, catalog, 3, 30018, team, start, Guid.NewGuid(), 0);
+        Check.Equal(1, running.Conquest!.Runs[30018].Status);
+        Check.True(LocalAradConquestRules.Busy(running, team[0]));
+
+        ushort busyCode = 0;
+        try { LocalAradConquestRules.Start(running, roster, catalog, 3, 30015, team, start.AddMinutes(5), Guid.NewGuid(), 0); }
+        catch (LocalAradConquestRejection ex) { busyCode = ex.Code; }
+        Check.Equal((ushort)276, busyCode);
+
+        // Complete 30018 (Status=2, unclaimed); members enter 30-minute Rest at start+1h
+        var completed = LocalAradConquestRules.Refresh(running, catalog, start.AddMinutes(70), 17);
+        Check.Equal(2, completed.Conquest!.Runs[30018].Status);
+        Check.False(completed.Conquest.Runs[30018].Claimed);
+        Check.False(LocalAradConquestRules.Busy(completed, team[0]));
+
+        // During rest cooldown: rejects with 296 (resting), NOT 276 (busy)
+        ushort restCode = 0;
+        try { LocalAradConquestRules.Start(completed, roster, catalog, 3, 30015, team, start.AddMinutes(70), Guid.NewGuid(), 0); }
+        catch (LocalAradConquestRejection ex) { restCode = ex.Code; }
+        Check.Equal((ushort)296, restCode);
+
+        // After rest expires (start+2h): dispatching 30015 succeeds even before claiming 30018
+        var redispatched = LocalAradConquestRules.Start(completed, roster, catalog, 3, 30015, team, start.AddHours(2), Guid.NewGuid(), 0);
+        Check.Equal(1, redispatched.Conquest!.Runs[30015].Status);
+        Check.Equal(2, redispatched.Conquest.Runs[30018].Status);
+        Check.True(LocalAradConquestRules.Busy(redispatched, team[0]));
+        return Task.CompletedTask;
+    }
+
     private static Task ProfileCollectionCapsuleAndAck1469()
     {
         // N1331 mode=1 with capsule charge & preview
@@ -95,7 +148,9 @@ internal static class Client110AdventureFullTests
             ack: false,
             charge: 123456789ul,
             preview: 5000000u,
-            mode: 1);
+            mode: 1,
+            characterCount: 12,
+            loginStreak: 7);
 
         var r = new PacketReader(profileMode1);
         Check.Equal(1, r.I32()); // mode=1 preserves collection tree
@@ -107,8 +162,24 @@ internal static class Client110AdventureFullTests
         Check.Equal((byte)0, r.U8());
         var info = r.Block(LocalAdventurePackets.InfoBlob110Bytes);
         Check.Equal(LocalAdventurePackets.InfoBlob110Bytes, info.Length);
+        Check.Equal(7u, BinaryPrimitives.ReadUInt32LittleEndian(info.Slice(LocalAdventurePackets.InfoBlob110LoginStreakOffset, 4)));
+        Check.Equal((ushort)12, BinaryPrimitives.ReadUInt16LittleEndian(info.Slice(LocalAdventurePackets.InfoBlob110CharacterCountOffset, 2)));
         Check.Equal(123456789ul, BinaryPrimitives.ReadUInt64LittleEndian(info.Slice(LocalAdventurePackets.InfoBlob110CapsuleChargeOffset, 8)));
         Check.Equal(5000000u, BinaryPrimitives.ReadUInt32LittleEndian(info.Slice(LocalAdventurePackets.InfoBlob110CapsulePreviewOffset, 4)));
+
+        // Login streak transitions respect the UTC+8 06:00 operational day boundary
+        var day1 = new DateTimeOffset(2026, 12, 18, 7, 0, 0, TimeSpan.FromHours(8));
+        var s1 = LocalAdventureState.Empty.WithLoginObserved(day1);
+        Check.Equal(1u, s1.ConsecutiveLoginDays);
+        var sameDayBeforeReset = new DateTimeOffset(2026, 12, 19, 5, 59, 0, TimeSpan.FromHours(8));
+        var sSame = s1.WithLoginObserved(sameDayBeforeReset);
+        Check.Equal(1u, sSame.ConsecutiveLoginDays);
+        var nextDayAfterReset = new DateTimeOffset(2026, 12, 19, 6, 0, 0, TimeSpan.FromHours(8));
+        var s2 = sSame.WithLoginObserved(nextDayAfterReset);
+        Check.Equal(2u, s2.ConsecutiveLoginDays);
+        var afterGap = new DateTimeOffset(2026, 12, 21, 8, 0, 0, TimeSpan.FromHours(8));
+        var sReset = s2.WithLoginObserved(afterGap);
+        Check.Equal(1u, sReset.ConsecutiveLoginDays);
 
         // N1331 mode=2 character collection (0x157C = 5500B), skips leading (Id=0, Count=0) sentinel
         LocalAdventureMemberView[] members =
@@ -330,10 +401,11 @@ internal static class Client110AdventureFullTests
 
         var t0 = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeSpan.Zero);
         var openState = new LocalAradGabrielState(20261201, 2, true, t0.ToUnixTimeSeconds() + 600, rolled);
-        Check.Equal(600u, openState.RemainingSeconds(t0));
-        var expired = openState.Normalize(t0.AddSeconds(700));
-        Check.False(expired.IsOpen);
-        Check.Equal(0u, expired.RemainingSeconds(t0.AddSeconds(700)));
+        // Same-day shop stays open even after 30+ minutes (client has no intra-day expiry timer).
+        var laterSameDay = openState.Normalize(t0.AddHours(2));
+        Check.True(laterSameDay.IsOpen);
+        Check.Equal(2, laterSameDay.DailyOpens);
+        Check.Equal(1, laterSameDay.SafeItems.Length);
         var nextDay = openState.Normalize(t0.AddDays(1));
         Check.Equal(0, nextDay.DailyOpens);
         Check.False(nextDay.IsOpen);

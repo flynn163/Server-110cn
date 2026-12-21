@@ -112,6 +112,7 @@ internal static partial class DungeonDropResourceTests
         yield return ("First hunt keeps character monster difficulty history and excludes unsupported actors",FirstHuntHistory);
         yield return ("First hunt legacy facts require unique difficulty and preserve unknown modern classification",FirstHuntLegacyHistory);
         yield return ("First hunt rejects missing tampered or detached committed history",FirstHuntIntegrity);
+        yield return ("First hunt accepts a settled party boss before solo repeats and requires personal proof",FirstHuntAfterParty);
         yield return ("First hunt warm history lookup stays bounded by target monster code",FirstHuntTargetedHistory);
         yield return ("First hunt scales only main equipment and consumes qualification despite extra or restrictions",FirstHuntSampling);
         yield return ("Native monster drop channels independently produce gold stackables and equipment",NativeChannels);

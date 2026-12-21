@@ -77,6 +77,7 @@ public sealed class LocalFateTownRoutes(ILocalTownRoutes ordinary,ILocalFateCata
     public int? DungeonGate(ushort town,ushort area)=>fate.Definition is {} definition
         && town==definition.Town.Camp.Town && area==definition.Town.Camp.Area
         ?definition.Town.Gate:ordinary.DungeonGate(town,area);
+    public LocalTownPoint? DungeonGateReturnPoint(LocalCharacter character)=>ordinary.DungeonGateReturnPoint(character);
     public bool AllowsPosition(ushort town,ushort area,byte level,ushort x,ushort y)=>ordinary.AllowsPosition(town,area,level,x,y)
         || fate.Definition is {} definition && town==definition.Town.Camp.Town && area==definition.Town.Camp.Area
             && level>=definition.MinimumLevel && x<=short.MaxValue && y<=short.MaxValue;

@@ -39,7 +39,7 @@ public static class LocalAradConquestRules
 {
     private static string Key(LocalAradMember member)=>$"{member.Server}/{member.Character}/{member.Mercenary}";
     public static bool Busy(LocalAradAccountState state,LocalAradMember member)=>member!=default&&
-        state.Conquest?.Runs.Values.Any(r=>r.Status!=0&&r.Members.Contains(member))==true;
+        state.Conquest?.Runs.Values.Any(r=>r.Status==1&&r.Members.Contains(member))==true;
     public static uint ReadyAt(LocalAradAccountState state,LocalAradMember member)=>
         state.Conquest?.Rest.GetValueOrDefault(Key(member)) is {} rest?checked((uint)rest.Until.ToUnixTimeSeconds()):0;
 

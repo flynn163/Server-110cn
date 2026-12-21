@@ -97,9 +97,7 @@ public sealed class LocalDungeonExperienceCatalog(PvfResourceProvider resources,
     /// story bonus, so drop the profile instead of indexing a missing rate.
     /// Multiplier itself stays strict for the frozen resource validation.</summary>
     internal static LocalDungeonDefinition ScopeStoryExperience(LocalDungeonDefinition dungeon)
-        =>dungeon.StoryExperience is {} profile
-            &&(profile.BonusPercents.IsDefault||dungeon.Difficulty>=profile.BonusPercents.Length)
-                ?dungeon with {StoryExperience=null}:dungeon;
+        =>dungeon.ScopeStoryExperience();
     public uint Reward(LocalDungeonDefinition dungeon,LocalDungeonMonster monster,uint playerLevel)
         =>Reward(dungeon,monster.Level,playerLevel,LocalDungeonNamedExperienceRules.IsNamed(dungeon,monster)?2U:monster.Type);
     internal static LocalDungeonRankExperienceRate ParseRank(string parameters,string rankText)

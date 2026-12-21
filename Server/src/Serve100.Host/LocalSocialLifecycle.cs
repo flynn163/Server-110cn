@@ -7,7 +7,8 @@ namespace Serve100.Host;
 /// <summary>Joins independent trade and guild-certification cleanup before releasing account admission.</summary>
 public sealed class LocalSocialLifecycle(IConnectionLifecycle inner,LocalPlayerTradeModule trades,
     Func<IReadOnlyList<RouteContext>> peers,LocalGuildCreationModule? guildCreation=null,Func<Guid,RouteContext?>? findPeer=null,
-    Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null) : IConnectionLifecycle
+    Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null,
+    IClient110AccountFriendStore? accountFriendStore=null) : IConnectionLifecycle
 {
     public ValueTask OpenedAsync(TransportKind transport,RouteContext context,CancellationToken token)
         =>inner.OpenedAsync(transport,context,token);
@@ -48,6 +49,13 @@ public sealed class LocalSocialLifecycle(IConnectionLifecycle inner,LocalPlayerT
                 try{await Client110FriendModule.PublishDepartureAsync(closingAccount,session.Id,peers,friendDeadline.Token);}
                 catch(OperationCanceledException) when(friendDeadline.IsCancellationRequested){ }
                 catch(Exception error){failure??=ExceptionDispatchInfo.Capture(error);}
+                if(accountFriendStore is not null)
+                {
+                    using var acctFriendDeadline=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    try{await Client110AccountFriendModule.RecordDepartureAsync(accountFriendStore,closingAccount,session.Id,peers,acctFriendDeadline.Token);}
+                    catch(OperationCanceledException) when(acctFriendDeadline.IsCancellationRequested){ }
+                    catch(Exception error){failure??=ExceptionDispatchInfo.Capture(error);}
+                }
             }
         }
         failure?.Throw();

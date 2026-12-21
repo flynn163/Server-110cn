@@ -18,6 +18,7 @@ internal static class LocalAradRuntimeTests
     {
         yield return ("Arad real region catalog, map gates, daily limits and settlement replays",Regions);
         yield return ("Arad native battle packets use the revision-specific layouts",Packets);
+        yield return ("Arad non-limited battle ignores stale limited grade and keeps uncleared progress at zero",NonLimitedGradeAndZeroProgress);
         yield return ("Arad background settlement and auto-continue succeed during active solo and party dungeons",()=>DungeonBackgroundRuntimeAndPartyGuard());
         if(Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is not null)
         {
@@ -66,11 +67,18 @@ internal static class LocalAradRuntimeTests
     {
         byte[] start=Start(18);Check.Equal(68,start.Length);
         Check.Equal(18u,LocalAradRuntimePackets.Start([..start,0,0,0,0]).Members[0].Character);
+        Check.Equal(2,LocalAradRuntimePackets.Start(Start(18,20001,0,2,0),client110:false).Difficulty);
+        Check.Equal(2,LocalAradRuntimePackets.Start(Start(18,20001,0,3,0),client110:true).Difficulty);
+        Check.Equal(3,LocalAradRuntimePackets.Start(Start(18,100001,0,2,0),client110:true).Difficulty);
+        Check.Equal(0,LocalAradRuntimePackets.Start(Start(18,1,0,0,0),client110:true).Difficulty);
+        Check.Equal(1,LocalAradRuntimePackets.Start(Start(18,10001,0,1,0),client110:true).Difficulty);
         Check.Throws<ProtocolException>(()=>LocalAradRuntimePackets.Start([..start,0,0,0,1]));
         Check.Throws<ProtocolException>(()=>LocalAradRuntimePackets.Start(new byte[80]));
         Check.Equal(1u,LocalAradRuntimePackets.Value(1794,[1,0,0,0,..new byte[12]]));
         Check.Throws<ProtocolException>(()=>LocalAradRuntimePackets.Value(1876,new byte[8]));
         Check.Equal(1u,LocalAradRuntimePackets.Value(1800,[1,0,0,0,0,0,0,0]));
+        Check.Equal(0u,LocalAradRuntimePackets.Value(1800,[0,0x5A,0,0,0x12,0,0,0xFF]));
+        Check.Throws<ProtocolException>(()=>LocalAradRuntimePackets.Value(1800,new byte[4]));
         Check.Equal(77,LocalAradRuntimePackets.Units([new(1,18,0,"冒险",4,0,1,1,0,1500,0,0)],0).Length);
         Check.Equal(19,LocalAradRuntimePackets.End(true,10,1,10,0).Length);
         return Task.CompletedTask;
@@ -497,5 +505,100 @@ internal static class LocalAradRuntimeTests
         var partyOpen = (LocalAradRuntimeOutcome)(await partySession.SubmitAsync(new LocalAradRuntimeCommand(new(1800, 0), 22, true, now), default)).Outcome!;
         Check.Equal((ushort)3, partyOpen.Error);
         Check.Equal(3, probe.Passed.Count);
+    }
+
+    private static Task NonLimitedGradeAndZeroProgress()
+    {
+        var region1 = new LocalAradRegion(1, -1, 1, 50, 10001, 10050, 20001, 20040)
+        {
+            KingFirst = 100001,
+            KingLast = 100050,
+            LimitedMaps = [20001, 20002, 20003, 20004, 20040]
+        };
+        var region2 = new LocalAradRegion(2, 1, 51, 100, 10051, 10100, 20005, 20041)
+        {
+            KingFirst = 100051,
+            KingLast = 100100,
+            LimitedMaps = [20005, 20006, 20007, 20008, 20041]
+        };
+        var exp = ImmutableDictionary.CreateBuilder<int, int>();
+        foreach (int id in new[] { 1, 50, 51, 10001, 10051 }) exp.Add(id, 1000);
+        var catalog = new LocalAradRuntimeCatalog(
+            ImmutableDictionary<int, LocalAradRegion>.Empty.Add(1, region1).Add(2, region2),
+            InitialRegion: 1,
+            Attributes: [1, 2, 3, 4],
+            CharacterAttributes: ImmutableDictionary<(byte, byte), ImmutableArray<byte>>.Empty.Add((0, 0), [1]),
+            DungeonExperience: exp.ToImmutable(),
+            RegionWeights: ImmutableDictionary<int, (decimal, decimal)>.Empty.Add(1, (1m, 2m)).Add(2, (1m, 2m)),
+            StageWeight: 0.1m,
+            AttributeWeights: [1.1m, 1.2m, 1.3m, 1.4m],
+            StageBonus: ImmutableDictionary<int, int>.Empty,
+            LimitedTokens: [100, 150, 200, 250, 300],
+            LimitedItems: [1, 2, 3, 4, 5],
+            LimitedRewardItem: 10316385u,
+            DailyLimitedClears: 1,
+            GradePower: [100, 200, 300, 400, 500],
+            LevelPower: 10,
+            AvatarPower: 10)
+        {
+            KingWeights = ImmutableDictionary<int, decimal>.Empty.Add(1, 3m).Add(2, 3m)
+        };
+        var economy = new LocalAradEconomyCatalog(
+            ExperienceTables: [[1000u], [1000u]],
+            GradeWeights: [100],
+            DuplicateCapsules: [1u],
+            Normal: [],
+            Special: [],
+            Choices: [],
+            WeeklyGoldPicks: 1u,
+            CapsuleMaximum: 1000u,
+            CapsuleExperience: 100u,
+            Rewards: []);
+
+        var (baseAcc, _) = AvatarServiceTestSeed.Empty();
+        var character = baseAcc.Selected!;
+        var member = new LocalAradMember(LocalAdventureRules.CandidateGroup, character.Id, 0);
+        var unit = new LocalAradUnit(member, character.Name, 5, 0, 0, 1, 0, 1000, 0, 0);
+        var roster = new LocalAradRoster([unit], []);
+        var now = new DateTimeOffset(2026, 12, 20, 3, 0, 0, TimeSpan.Zero);
+
+        // Existing corrupted progress (Hard=10000 sentinel) should sanitize to 0 and still allow Hard 10001 and Region 2 Normal 51
+        var arad = catalog.Refresh(new LocalAradAccountState(TutorialCompleted: true), now, 9);
+        arad = arad with { Regions = arad.Regions with { Progress = arad.Regions.Progress.Add(1, new(50, 10000)) } };
+        Check.Equal(50, region1.SanitizeProgress(0, arad.Regions.Progress[1].Normal));
+        Check.Equal(0, region1.SanitizeProgress(1, arad.Regions.Progress[1].Hard));
+        Check.Equal(0, region1.SanitizeProgress(3, arad.Regions.Progress[1].King));
+        Check.Equal(50, region1.ClearedStage(0, arad.Regions.Progress[1].Normal));
+        Check.Equal(0, region1.ClearedStage(1, arad.Regions.Progress[1].Hard));
+        Check.Equal(0, region1.ClearedStage(3, arad.Regions.Progress[1].King));
+        Check.Equal(11, region2.ClearedStage(0, 61));
+        Check.Equal(50, region2.ClearedStage(0, 100));
+        Check.Equal(1, region1.ClearedStage(1, 10001));
+        Check.Equal(1, region1.ClearedStage(3, 100001));
+
+        var adventure = baseAcc.Adventure with { Name = "TestTeam", CreatedDate = 20261220, Arad = arad };
+        var account = baseAcc with { Adventure = adventure };
+        ImmutableArray<LocalAradMember> team = [member, default, default, default];
+
+        // Client carries stale LimitedGrade=1 from prior Limited run into Region 2 Normal (51)
+        var startR2 = LocalAradCombat.Apply(account, adventure,
+            new(1793, Region: 2, Dungeon: 51, Mode: 0, Difficulty: 0, LimitedGrade: 1, Members: team),
+            roster, catalog, economy, now);
+        Check.Equal(0, startR2.Adventure.Arad.Battle!.LimitedGrade);
+        var endR2 = LocalAradCombat.Apply(account, startR2.Adventure,
+            new(1794, Value: 1), roster, catalog, economy, now.AddSeconds(10));
+        Check.Equal(51, endR2.Adventure.Arad.Regions.Progress[2].Normal);
+        Check.Equal(0, endR2.Adventure.Arad.Regions.Progress[2].Hard);
+        Check.Equal(0, endR2.Adventure.Arad.Regions.Progress[2].King);
+
+        // Region 1 Hard stage 1 (10001) with stale LimitedGrade=1 also succeeds and records 10001
+        var startR1Hard = LocalAradCombat.Apply(account, endR2.Adventure,
+            new(1793, Region: 1, Dungeon: 10001, Mode: 0, Difficulty: 1, LimitedGrade: 1, Members: team),
+            roster, catalog, economy, now.AddSeconds(20));
+        var endR1Hard = LocalAradCombat.Apply(account, startR1Hard.Adventure,
+            new(1794, Value: 1), roster, catalog, economy, now.AddSeconds(30));
+        Check.Equal(10001, endR1Hard.Adventure.Arad.Regions.Progress[1].Hard);
+        Check.Equal(0, endR1Hard.Adventure.Arad.Regions.Progress[1].King);
+        return Task.CompletedTask;
     }
 }

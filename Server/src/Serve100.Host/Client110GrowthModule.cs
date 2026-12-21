@@ -327,15 +327,27 @@ public static partial class Client110GrowthModule
 
             if (outcome.StatusKind != LocalClient110GrowthStatus.Succeeded || outcome.Assets is not { } assets || outcome.BeforeAssets is not { } before)
             {
-                await Client110FestivalItemsModule.SendAckAsync(context, Client110GrowthPackets.OptionLotteryOpcode, packet.Sequence,
-                    Client110GrowthPackets.Rejected3B(outcome.ErrorCode), token);
+                var failure = Client110GrowthPackets.Rejected3B(outcome.ErrorCode);
+                if (outcome.Reason == LocalClient110GrowthRules.OptionChangeLimitReached)
+                {
+                    // ACK2053 的默认错误码没有客户端提示，旧界面或重复确认仍可能提交。
+                    await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence,
+                        [(1, Client110GrowthPackets.OptionLotteryOpcode, failure),
+                         (0, LocalServerNoticePackets.Opcode, LocalServerNoticePackets.Announcement(
+                             "这件装备的属性变更次数已用完。未扣除金币和材料。"))], token);
+                }
+                else
+                    await Client110FestivalItemsModule.SendAckAsync(context, Client110GrowthPackets.OptionLotteryOpcode,
+                        packet.Sequence, failure, token);
                 return new("Client110OptionLotteryRejected", outcome.Reason);
             }
 
             var bodies = BuildEquipmentGrowthProjection(
                 context, outcome.Account.Selected, before, assets, req.TargetList, req.TargetSlot);
-            bodies.Add((0, Client110GrowthPackets.OptionLotteryCountNoticeOpcode,
-                Client110GrowthPackets.OptionLotteryCountNotice4(outcome.Applied?.LotteryPityCount ?? 1)));
+            // 材料变更次数保存在装备自身的 UsedCount，不改动次元晶体保底计数。
+            if (outcome.Applied is { LotteryPityCount: > 0 } lottery)
+                bodies.Add((0, Client110GrowthPackets.OptionLotteryCountNoticeOpcode,
+                    Client110GrowthPackets.OptionLotteryCountNotice4(lottery.LotteryPityCount)));
             bodies.Add((1, Client110GrowthPackets.OptionLotteryOpcode, Client110GrowthPackets.OptionLotteryAccepted1()));
 
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);

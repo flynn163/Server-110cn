@@ -1133,7 +1133,7 @@ public sealed class TcpServer : IAsyncDisposable
                                     ||priorAdventure.Adventure.CapsuleCharge!=afterAdventure.Adventure.CapsuleCharge)
                                     await LocalAdventureEconomyModule.SendProgressAsync(context,afterAdventure,packet.Sequence,_closed.Token);
                             }
-                            if(!_server._options.Client110BridgeEnabled&&_server.AdventureDirectory is {} challenges)
+                            if(_server.AdventureDirectory is {} challenges)
                                 await LocalAdventureModule.SendChallengeLevelChangesAsync(context,priorAdventure,afterAdventure,challenges,packet.Sequence,_closed.Token);
                         }
                         _appearance.CheckScene(context);

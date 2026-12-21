@@ -61,6 +61,7 @@ public sealed class LocalTownRoutes : ILocalTownRoutes
     public LocalTownPoint? RoomEntry(LocalCharacter character) => _routes.RoomEntry(character);
     public LocalTownPoint? LoginRoomReturnPoint(LocalCharacter character) => _routes.LoginRoomReturnPoint(character);
     public int? DungeonGate(ushort town, ushort area) => _routes.DungeonGate(town, area);
+    public LocalTownPoint? DungeonGateReturnPoint(LocalCharacter character) => _routes.DungeonGateReturnPoint(character);
     /// <summary>Synthetic texts exercise the same catalog parser as production.</summary>
     public static LocalTownRoutes ParseCatalog(IReadOnlyDictionary<ushort, string> townDefinitions,
         IReadOnlyDictionary<string, string> maps, string? xui = null,IReadOnlyDictionary<uint,string>? npcDefinitions=null,

@@ -91,6 +91,8 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 =>new LocalSpecialAssetsOutcome(LocalSpecialAssetsStatus.Rejected,account,assets,Reason:reason),
             LocalAuraEmblemMoveCommand=>new LocalAuraEmblemMoveOutcome(LocalAuraEmblemMoveStatus.Rejected,account,assets,reason),
             LocalEquipmentDurabilityCommand wear=>new LocalEquipmentDurabilityOutcome(LocalEquipmentDurabilityStatus.Rejected,account,assets,wear.Slot,reason),
+            // Return the native C1782 failure ACK so the client can submit another compass.
+            LocalWeiyangDungeonCommand=>new LocalWeiyangDungeonOutcome(LocalWeiyangDungeonStatus.Rejected,account,assets,run,Reason:reason),
             LocalOperationHopeSelectCommand or LocalDungeonSelectCommand or LocalDungeonEnterCommand or LocalDungeonLoadedCommand or LocalDungeonMoveCommand
                 or LocalDungeonSceneControlCommand or LocalDungeonDrainWisdomLayerCommand or LocalDungeonSyncClearedRoomsCommand
                 =>new LocalDungeonOutcome(LocalDungeonStatus.Rejected,account,run,Reason:reason),
@@ -126,6 +128,9 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 &&account.Selected?.Id==run.CharacterId&&snapshot.Get<LocalChannelState>() is {Ready:true,PendingPlacement:false};
         return currentScene&&command switch
         {
+            // Only the leader's preview/cancel is personal. Confirmation and consumption stay with the party coordinator.
+            LocalWeiyangDungeonCommand {Operation:0 or 1}=>LocalWeiyangEntryScene.IsClearedWeiyangRun(account,run)
+                &&run.WeiyangEntry?.Party?.Leader==run.CharacterId,
             // 流放者和黑鸦各成员的材料和击杀凭据归个人。拾取执行器仍按房间和凭据验收。
             LocalDungeonPickupCommand or LocalDungeonPickupBatchCommand =>
                 run.Phase == LocalDungeonPhase.Ready

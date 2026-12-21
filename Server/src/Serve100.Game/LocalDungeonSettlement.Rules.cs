@@ -56,7 +56,9 @@ public static class LocalDungeonSettlementRules
             && run is {DungeonCleared:true,Phase:LocalDungeonPhase.Ready} && state.RunId==run.RunId
             && time.GetTimestamp()>=opened && time.GetElapsedTime(opened,time.GetTimestamp())>=FreeCardSelectionTime;
     public const string Version="local100-settlement-v1-no-generated-card-awards";
-    public static string EntryKey(LocalDungeonState run)=>$"dungeon-settlement:v1:{run.FactOwner:N}:{run.FactEpoch}:{run.CharacterId}:{run.RunId:N}:entry";
+    public static string EntryKey(LocalDungeonState run)=>EntryKey(run.FactOwner,run.FactEpoch,run.CharacterId,run.RunId);
+    internal static string EntryKey(Guid owner,long epoch,ushort character,Guid runId)
+        =>$"dungeon-settlement:v1:{owner:N}:{epoch}:{character}:{runId:N}:entry";
     public static string ResultKey(LocalDungeonState run)=>$"dungeon-settlement:v1:{run.FactOwner:N}:{run.FactEpoch}:{run.CharacterId}:{run.RunId:N}:result";
     public static string FreeCardKey(LocalDungeonState run)=>$"dungeon-free-card:v1:{run.FactOwner:N}:{run.FactEpoch}:{run.CharacterId}:{run.RunId:N}";
     public static string PaidCardKey(LocalDungeonState run)=>$"dungeon-empty-paid-card:v1:{run.FactOwner:N}:{run.FactEpoch}:{run.CharacterId}:{run.RunId:N}";

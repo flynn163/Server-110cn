@@ -57,7 +57,8 @@ public static partial class Client110LegionPreBakalModule
         CancellationToken token,
         byte[]? legionTimerN1474 = null,
         Action<ManagedDungeonEntry>? prepareFrames = null,
-        ushort consumableLimit = Client110DungeonPackets.DefaultConsumableUseLimit)
+        ushort consumableLimit = Client110DungeonPackets.DefaultConsumableUseLimit,
+        short duskyOperation = 0)
     {
         if (!IsManagedEntryRosterCurrent(runtime, scope, leaderContext))
             return "Party roster changed or a member is offline";
@@ -137,6 +138,7 @@ public static partial class Client110LegionPreBakalModule
                 var admit = await entry.Context.Session.SubmitAsync(
                     new LocalDungeonEnterCommand(targetDungeon, NormalOptions: true, QuestHint: 0)
                     {
+                        DuskyOperation = duskyOperation,
                         DirectMoveReplaceActive = true,
                         ExpectedPriorRun = selection.Run,
                         SharedIdentity = sharedIdentity,

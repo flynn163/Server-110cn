@@ -234,6 +234,8 @@ public static partial class Client110BakalRaidModule
                 lock (_gate)
                 {
                     completion.MovieRecipients.Add(peer.Session.Id);
+                    // 回营后直接播放影片的路径没有 N574(2,2)，初次 N588 仍保留在奖励窗口的数据中。
+                    completion.ResultRecipients.Add(peer.Session.Id);
                     completion.MovieDueUnixSec ??= _clock.GetUtcNow().ToUnixTimeSeconds() + Math.Max(1u, _options.EndingMovieSeconds);
                     due = completion.MovieDueUnixSec.Value;
                 }
@@ -428,13 +430,25 @@ public static partial class Client110BakalRaidModule
                 try
                 {
                     bool closeMovie;
+                    bool restoreResult;
                     lock (_gate)
+                    {
                         closeMovie = completion.MovieRecipients.Contains(peer.Session.Id) && !completion.MovieCloseRecipients.Contains(peer.Session.Id);
+                        restoreResult = !completion.ResultRecipients.Contains(peer.Session.Id);
+                    }
                     if (closeMovie)
                     {
                         await SendEndingNoticeAsync(peer, Client110BakalRaidPackets.StateNoticeOpcode, 0,
                             Client110BakalRaidPackets.State(RaidStateCleared, 0), CancellationToken.None);
                         lock (_gate) completion.MovieCloseRecipients.Add(peer.Session.Id);
+                    }
+                    // 房内横幅 N574(2,2) 清空 N588 结果，影片结束后重连的成员也没有该记录。
+                    // 只补发通关时冻结的秒数，不重启影片、重算奖励或重复发送成功横幅。
+                    if (restoreResult)
+                    {
+                        await SendEndingNoticeAsync(peer, Client110BakalRaidPackets.ResultNoticeOpcode, 0,
+                            Client110BakalRaidPackets.RewardWindowResult110(completion.ClearSeconds), CancellationToken.None);
+                        lock (_gate) completion.ResultRecipients.Add(peer.Session.Id);
                     }
                     foreach (byte[] cardsNotice in completion.CardNotices)
                         await SendEndingNoticeAsync(peer, Client110BakalRaidPackets.RewardCardsNoticeOpcode, 0, cardsNotice, CancellationToken.None);

@@ -13,6 +13,13 @@ public sealed record LocalDungeonSettlementState(Guid Owner,long Epoch,ushort Ch
     public string? ExitBody { get; init; }
     public uint ExitDungeon { get; init; }
     public int ExitGate { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public byte ExitDifficulty { get; init; }
+    // 结算界面按空格(Next-Task)会在 C72(1,1,1) 后紧跟发送外层确认 C72(1,3,1)；
+    // 使用进程内一次性标记记录，既不改变 ExitConfirmed 的只读 StateChanges 契约，又能准确区分空格进图与 F11 手动选图。
+    [JsonIgnore] private int _nextTaskConfirmed;
+    internal void MarkNextTaskConfirmed() => Interlocked.Exchange(ref _nextTaskConfirmed, 1);
+    internal bool ConsumeNextTaskConfirmed() => Interlocked.Exchange(ref _nextTaskConfirmed, 0) == 1;
     public bool PaidCardRevealed { get; init; }
     public bool TournamentExit {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]

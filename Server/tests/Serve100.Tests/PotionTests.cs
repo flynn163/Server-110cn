@@ -55,6 +55,7 @@ internal static class PotionTests
         yield return("Potion committed revival resets ordinary cooldown preserves maintained groups and fences duplicate revival",RevivalCooldown);
         yield return("Potion dungeon return clears non-maintained combat cooldowns while preserving 1/1/1 and town cooldowns",DungeonReturnCooldownMaintenance);
         yield return("110CN element attack flasks consume only in a loaded dungeon",ElementAttackPotion);
+        yield return("110CN throw consumables parse types 1-3 with dungeon scope unlimited flag and reject unsupported actions",ThrowConsumablePotion);
         yield return("Potion scene source identity expiry cancellation and SQL rollback keep all facts",Guards);
         yield return("Potion dungeon permission rejects town other mode unloaded scene and preserves cooldown through SQLite rollback and reconnect",DungeonScope);
         yield return("Oculus six exact native stat potions preserve raw values self duration and closed acquisition permissions",OculusStatResources);
@@ -361,6 +362,24 @@ internal static class PotionTests
         await f.F.Reconnect(Guid.NewGuid());f.Run=null;f.Replay=null;
         await f.Apply(LocalPotionStatus.Rejected,f.Request(10,323));
     }
+    private static Task ThrowConsumablePotion()
+    {
+        var bomb=Template(10002001);
+        string script="[name]\n`Synthetic throw bomb`\n[usable job]\n`[all]`\n[/usable job]\n[minimum level]\n1\n[attach type]\n`[free]`\n"
+            +"[stackable type]\n`[throw]` 2\n[cool time]\n5000\n[cooltime group]\n12\n[cooltime maintenance]\n1 1\n";
+        var parsed=LocalPvfPotionCatalog.Parse(bomb,script,isClient110:true);
+        Check.True(parsed is {Client110ClientEffect:true,Client110DungeonOnly:true,Client110TownOnly:false,
+            PreserveStack:false,CooldownMilliseconds:5000,CooldownGroup:12u,KeepCooldownOnRevival:true,KeepCooldownOnDungeonReturn:true});
+
+        var unlimited=LocalPvfPotionCatalog.Parse(Template(10002002),script.Replace("`[throw]` 2","`[throw]` 3")+"[unlimited waste]\n1\n",isClient110:true);
+        Check.True(unlimited is {Client110ClientEffect:true,Client110DungeonOnly:true,PreserveStack:true});
+
+        Check.Throws<InvalidDataException>(()=>LocalPvfPotionCatalog.Parse(bomb,script,isClient110:false));
+        Check.Throws<InvalidDataException>(()=>LocalPvfPotionCatalog.Parse(bomb,script+"[summon apc]\n100\n",isClient110:true));
+        Check.Throws<InvalidDataException>(()=>LocalPvfPotionCatalog.Parse(bomb,script.Replace("`[throw]` 2","`[throw]` 4"),isClient110:true));
+        return Task.CompletedTask;
+    }
+
     private static Task ElementAttackPotion()
     {
         const long now=1_800_000_000_000L;

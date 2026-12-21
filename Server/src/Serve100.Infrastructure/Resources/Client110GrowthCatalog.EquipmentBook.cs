@@ -381,10 +381,6 @@ public sealed partial class Client110GrowthCatalog
             }
 
             var (gold, rawMats) = ParseGoldAndMaterials(ExtractBlock(blk, "need item"), replaceMap);
-            string refusionRaw = ExtractBlock(blk, "refusion need item");
-            var (sepGold, sepMats) = string.IsNullOrWhiteSpace(refusionRaw)
-                ? (gold, rawMats)
-                : ParseGoldAndMaterials(refusionRaw, replaceMap);
 
             uint[] rarities = ParseUInts(ExtractBlock(blk, "designate item rarity"));
             uint[] levels = ParseUInts(ExtractBlock(blk, "designate item level"));
@@ -422,8 +418,10 @@ public sealed partial class Client110GrowthCatalog
                 isMistGear,
                 gold,
                 rawMats,
-                sepGold,
-                sepMats,
+                // 普通贴膜分离免费。[need item] 和 [refusion need item] 属于融合与再融合。
+                // 星辰提炼共用 C1739，保留其独立费用和部件返还。
+                isMistGear ? gold : 0,
+                isMistGear ? rawMats : [],
                 divReturnId);
         }
 

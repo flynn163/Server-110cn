@@ -1449,11 +1449,27 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                     string layerText=readMap(value);
                     hash.AppendData(BitConverter.GetBytes(value));hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(layerText)));
                     var parsedLayerActors=TryParseCombatLayerActors(layerText,knownMonster,objectTypes,basis);
+                    var parsedLayerCompanions=ImmutableArray<LocalDungeonCompanion>.Empty;
+                    // 分层战斗图可能只有敌对 AIC、没有 [monster] 行。王的书库冒险任务
+                    // 7903 的秘密房间 655567 就是这种形状：Boss 是 [ai character]
+                    // 6111 `[monster]` `[boss]`。只读 [monster] 会把战斗层当成空演出层，
+                    // 加载后既不生成 6111，也不写入 655567 清房事实。
+                    // 已有 [monster] 真 Boss 的层保持原解析，避免改写其他副本的演员表。
+                    if(mainline&&knownAic is not null
+                        &&!parsedLayerActors.Any(actor=>actor is {Type:3,BlocksRoom:true,Dummy:false})
+                        &&Match(layerText,@"^\[ai character\]").Success)
+                    {
+                        var layerActorBuilder=parsedLayerActors.ToBuilder();
+                        parsedLayerCompanions=MainlineCompanions(layerText,basis,layerActorBuilder,knownAic,isClient110);
+                        parsedLayerActors=layerActorBuilder.ToImmutable();
+                    }
                     bool baseHasRealBoss=actors.Any(actor=>actor is {Type:3,BlocksRoom:true,Dummy:false});
                     bool layerHasRealBoss=parsedLayerActors.Any(actor=>actor is {Type:3,BlocksRoom:true,Dummy:false});
-                    var layerActors=(!baseHasRealBoss&&layerHasRealBoss)?parsedLayerActors:ImmutableArray<LocalDungeonMonster>.Empty;
+                    bool promoteCombatLayer=!baseHasRealBoss&&layerHasRealBoss;
+                    var layerActors=promoteCombatLayer?parsedLayerActors:ImmutableArray<LocalDungeonMonster>.Empty;
                     cinematic=new(Width(x),Width(y),value,layerActors,0)
-                        {PassiveObjectCodes=PassiveObjects(layerText,allowZero:mainline),NpcTemplates=UnconditionalNpcs(layerText)};
+                        {Companions=promoteCombatLayer?parsedLayerCompanions:[],
+                            PassiveObjectCodes=PassiveObjects(layerText,allowZero:mainline),NpcTemplates=UnconditionalNpcs(layerText)};
                     aliases=aliases.Remove(value);
                     startIdx=1;
                 }

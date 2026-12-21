@@ -28,6 +28,7 @@ public static class Client110EquipmentBookTests
             FusionExchange1561Routing);
         yield return ("110CN C1738/C1739 fusion & separation (Group 6 cross-texture, Group 7 Bakal 3-option roundtrip, Group 19 MistGear, 4B failure ACK)",
             FusionAndSeparation1738_1739Flow);
+        yield return ("110CN C1739 ordinary separation ignores fusion and refusion materials", OrdinarySeparation);
         yield return ("110CN MistGear anti-dupe: Group 19 transfer clears source IsMistGear, blocks C1561/fused disassembly & yields exactly 1x 10344903 for pure MistGear",
             MistGearDisassemblyAndTransferAntiDupeGuards);
         yield return ("110CN Bakal fusion weapon full suite: C2074 craft, C2075 option change, C2091/C2092 flame roll/apply & C1903 auto-roll (7B/9B)",
@@ -526,6 +527,60 @@ public static class Client110EquipmentBookTests
         return Task.CompletedTask;
     }
 
+    private static Task OrdinarySeparation()
+    {
+        const string rules = """
+            [amalgamation group]
+            [index] 18
+            [need item] 10327283 50 10309021 10 [/need item]
+            [refusion need item] 10327283 50 10309021 10 [/refusion need item]
+            [/amalgamation group]
+            [amalgamation group]
+            [index] 1
+            [need item] 10312876 50 10309021 10 [/need item]
+            [/amalgamation group]
+            [amalgamation group]
+            [index] 19
+            [need item] 0 250000 [/need item]
+            [division reward item] 10344903
+            [/amalgamation group]
+            [amalgamation item list] 100323347 18 100000001 1 10344903 19 [/amalgamation item list]
+            """;
+        var parsed = Client110GrowthCatalog.ParseEquipmentUpgradeSystem(rules);
+        var catalog = new FakeGrowthCatalog();
+        catalog.FusionRecipes[100323347] = parsed.Recipes[100323347];
+        catalog.Templates[100323347] = EquipTemplate(100323347, LocalItemKind.Equipment, 21, 110);
+        CheckRingSeparation(catalog);
+        Check.True(parsed.Recipes[100000001].SeparateMaterials.IsEmpty);
+        Check.Equal(250_000L, parsed.Recipes[10344903].SeparateGoldCost);
+        return Task.CompletedTask;
+    }
+
+    private static void CheckRingSeparation(ILocalClient110GrowthCatalog catalog)
+    {
+        var ring = MakeEquip(100323164, 0, 57, LocalItemKind.Equipment, 21, 105, reinforce: 12,
+            fusion: new LocalAmalgamationState(100323347) { Group = 18 },
+            epic110: new LocalEpic110OptionState(755039, 1, 2, 3, 4));
+        var account = ReadyAccount();
+        var request = new LocalClient110SeparationCommand(1, 57, 100323164, 0, 0);
+        var assets = MakeAssets(account, 0, ring) with { BagExpansion = 24 };
+        var plan = LocalClient110GrowthRules.Plan(account, assets, request, catalog, 1_700_000_000, 7);
+        LocalClient110GrowthRules.ValidatePlan(account, assets, plan);
+        Check.Equal(0L, plan.Assets.Gold);
+        Check.Equal(2, plan.Assets.Items.Length);
+        var updated = plan.Assets.Items.Single(r => r.InstanceId == ring.InstanceId);
+        Check.True(LocalItemRules.Same(ring with { Attributes = ring.Attributes with { Amalgamation = null } }, updated));
+        Check.Equal(100323347u, plan.Assets.Items.Single(r => r.Slot == plan.Result.ReturnSlot).Template.TemplateId);
+        var recipe = catalog.FindFusionRecipe(100323347)!;
+        Check.True(recipe.Materials.Any(m => m.MaterialId == 10327283 && m.Count == 50));
+        Check.True(recipe.Materials.Any(m => m.MaterialId == 10309021 && m.Count == 10));
+        Check.Throws<InvalidDataException>(() => LocalClient110GrowthRules.Plan(account, plan.Assets, request, catalog, 1_700_000_000, 7));
+        var stocked = assets with { Items = [ring, MakeStack(10327283, 121, 50), MakeStack(10309021, 122, 10)] };
+        var result = LocalClient110GrowthRules.Plan(account, stocked, request, catalog, 1_700_000_000, 7);
+        foreach (var item in stocked.Items.Where(r => r.Template.Kind == LocalItemKind.Stackable))
+            Check.True(LocalItemRules.Same(item, result.Assets.Items.Single(r => r.InstanceId == item.InstanceId)));
+    }
+
     // ======================== Case 5: C1738 / C1739 融合与分离全链路 ========================
 
     private static Task FusionAndSeparation1738_1739Flow()
@@ -555,7 +610,7 @@ public static class Client110EquipmentBookTests
             new Client110MaterialRequirement(10327283u, 50, [10334795u]),
             new Client110MaterialRequirement(10309021u, 10));
         catalog.FusionSources.Add(101001067u);
-        catalog.FusionRecipes[101001067u] = new Client110FusionRecipe(7, 101001067u, 105, 110, [4, 6], false, true, false, 0, fusionMats, 0, fusionMats);
+        catalog.FusionRecipes[101001067u] = new Client110FusionRecipe(7, 101001067u, 105, 110, [4, 6], false, true, false, 0, fusionMats, 0, []);
         catalog.FusionRecipes[10344903u] = new Client110FusionRecipe(19, 10344903u, 105, 110, [4, 6], false, false, true, 250_000, [], 250_000, [], SeparateReturnItemId: 10344903u);
 
         // 1) 巴卡尔融合武器贴到已穿戴主武器：优先扣完 30 个无法交易金绿柱石 + 补扣 20 个普通金绿柱石 + 10 灵魂之源；3 条属性完整迁移！
@@ -586,6 +641,8 @@ public static class Client110EquipmentBookTests
         Check.Equal((byte)15, returnedBakal.Raw119[0x72]);
         Check.Equal((byte)42, returnedBakal.Raw119[0x73]);
         Check.Equal((byte)120, returnedBakal.Raw119[0x74]);
+        Check.Equal(180u, sepPlan.Assets.Items.Single(r => r.Slot == 122).Count);
+        Check.Equal(40u, sepPlan.Assets.Items.Single(r => r.Slot == 123).Count);
 
         // 3) Group 19 星辰赋予 (flag=1) 与提炼返还 10344903
         var mistFuse = LocalClient110GrowthRules.Plan(
@@ -604,6 +661,7 @@ public static class Client110EquipmentBookTests
             catalog, 1_700_000_000, 1);
         Check.True(LocalItemRules.All(mistSep.Assets).Single(r => r.Location == 3 && r.Slot == 14).Attributes.Amalgamation is null);
         Check.Equal(10344903u, mistSep.Result.ReturnItemId);
+        Check.Equal(mistFuse.Assets.Gold - 250_000, mistSep.Assets.Gold);
         return Task.CompletedTask;
     }
 
@@ -898,12 +956,12 @@ public static class Client110EquipmentBookTests
 
     private static Task RealPvfEquipmentBookVerification()
     {
-        const string pvfPath = @"C:\Games\110CN\110CN\Script.pvf";
+        string pvfPath = Environment.GetEnvironmentVariable("DNF110_PVF_PATH") ?? @"C:\Games\110CN\110CN\Script.pvf";
         const string recoveryRoot = @"C:\Games\110CN\analysis-20261123\startup-recovery";
-        if (!File.Exists(pvfPath) || !Directory.Exists(recoveryRoot))
-            return Task.CompletedTask;
-        string? profilePath = Directory.GetFiles(recoveryRoot, "*profile*.json", SearchOption.AllDirectories).FirstOrDefault();
-        if (profilePath is null)
+        string? profilePath = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if (profilePath is null && Directory.Exists(recoveryRoot))
+            profilePath = Directory.GetFiles(recoveryRoot, "*profile*.json", SearchOption.AllDirectories).FirstOrDefault();
+        if (!File.Exists(pvfPath) || !File.Exists(profilePath))
             return Task.CompletedTask;
 
         string cacheDir = Path.Combine(recoveryRoot, "server-runtime-110", "runtime", "cache");
@@ -914,7 +972,8 @@ public static class Client110EquipmentBookTests
             sourceSha256: null,
             stableSource: true,
             budgetPolicy: ResourceBudgetPolicy.Client110);
-        var growthCatalog = new Client110GrowthCatalog(provider);
+        var growthCatalog = new Client110GrowthCatalog(provider, new LocalPvfItemTemplates(provider));
+        CheckRingSeparation(growthCatalog);
 
         // 1) 105→110 仙界升神：100051198 (海湾侠踪衬衫) -> 100051204 (神 : 海湾侠踪衬衫)
         var seon = growthCatalog.FindSeonUpgrade(100051198u);

@@ -79,6 +79,47 @@ internal static partial class DungeonDropResourceTests
                 [Candidate()],[context.Run.Definition!]));
         return Task.CompletedTask;
     }
+    private static Task FirstHuntAfterParty()
+    {
+        var context=HuntFixture(code:109015745,type:3);
+        var catalog=FirstHuntCatalog(context.Run.Definition!,2,3);
+        var history=HuntCommit(context,null,out var death);
+        var input=JsonSerializer.Deserialize<LocalDungeonDeathReceiptInput>(death.Input)!;
+        var result=JsonSerializer.Deserialize<LocalDungeonDeathReceiptResult>(death.Result)! with
+            {DungeonCleared=true,ClearElapsedMilliseconds=79197};
+        var peer=LocalDungeonSettlementTests.Report(402,2,0,(0x0111,1,50,1,0),(0x0111,2,100,2,0));
+        input=input with {Body=Convert.ToBase64String(peer.CompleteBody.AsSpan())};
+        death=death with {Input=JsonSerializer.Serialize(input),Result=JsonSerializer.Serialize(result)};
+        var entry=new LocalDungeonSettlementReceiptInput(LocalDungeonSettlementRules.Version,input.OwnerGuid,input.Epoch,
+            input.Character,input.RunId,input.Dungeon,input.MazeIndex,input.MapId,input.Actor,input.ResourceHash,
+            result.ClearElapsedMilliseconds,result.Totals,Convert.ToBase64String(new byte[39]));
+        string key=LocalDungeonSettlementRules.EntryKey(context.Run);
+        HuntContext After(LocalDungeonSettlementReceiptInput? proof,LocalRewardReceipt prior)
+        {
+            var receipts=history.Assets.Receipts.SetItem(prior.Key,prior);
+            if(proof is not null)
+                receipts=receipts.Add(key,new(key,JsonSerializer.Serialize(proof),
+                    JsonSerializer.Serialize(new LocalDungeonSettlementReceiptResult(entry.ElapsedMilliseconds,0,entry.MonsterExperienceTotals)),2));
+            var character=history.Account.Selected! with {Revision=2};
+            return (history with {Assets=history.Assets with {Revision=2,Receipts=receipts},
+                Account=history.Account with {Selected=character,Characters=[character]}}).Next();
+        }
+        Check.Throws<InvalidDataException>(()=>After(null,death).Plan(catalog));
+        Check.Throws<InvalidDataException>(()=>After(entry with {RunId=Guid.NewGuid()},death).Plan(catalog));
+        Check.Throws<InvalidDataException>(()=>After(entry with {CharacterId=2},death).Plan(catalog));
+        var other=LocalDungeonSettlementTests.Report(402,2,0,(0x0111,1,50,1,0));
+        Check.Throws<InvalidDataException>(()=>After(entry,death with {Input=JsonSerializer.Serialize(input with
+            {Body=Convert.ToBase64String(other.CompleteBody.AsSpan())})}).Plan(catalog));
+        var solo=After(entry,death);
+        for(int i=0;i<4;i++)
+        {
+            var proof=solo.Plan(catalog)!;
+            Check.Equal(LocalDungeonHuntHistory.Seen,proof.History);
+            Check.Equal(1u,proof.Multiplier);
+            solo=HuntCommit(solo,proof,out _).Next();
+        }
+        return Task.CompletedTask;
+    }
     private static Task FirstHuntHistory()
     {
         foreach(byte type in new byte[]{0,3})

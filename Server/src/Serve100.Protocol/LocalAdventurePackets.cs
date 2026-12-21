@@ -15,6 +15,8 @@ public static partial class LocalAdventurePackets
     public const ushort AccountFlagUpgradeOpcode=2101;
     public const ushort NameNotice=1363,ProfileNotice=1331,ProgressNotice=1337;
     public const int InfoBlob110Bytes=0x20C4;
+    public const int InfoBlob110LoginStreakOffset=0x14;
+    public const int InfoBlob110CharacterCountOffset=0x44;
     public const int InfoBlob110PointsOffset=0x48;
     public const int InfoBlob110PurchasesOffset=0x70;
     public const int InfoBlob110CapsuleChargeOffset=0x2080;
@@ -77,17 +79,22 @@ public static partial class LocalAdventurePackets
     // mode=2: character collection blob (0x157C = 100*52B MemberRow + 100*3B GroupRow) -> 0x142a89ea0.
     // infoBlob (base [rbp+0x120]):
     //   +0x0000 U32(level), +0x0008 U64(experience)
+    //   +0x0014 U32(consecutiveLoginDays) -> [r13+0xf4] -> 0x1427abfb6
+    //   +0x0044 U16(totalCharacterCount)  -> [r13+0x90] -> 0x1427abe68
     //   +0x0048 5*U64(shopPoints[0..4])
     //   +0x0070 1024*(U32 itemId + U32 count) shop purchase ledger
     //   +0x2080 U64(capsuleCharge), +0x208C U32(capsulePreview) -> [r13+0x12c/+0x130/+0x134]
     //   +0x209C 40B AccountFlag: U32(flagItemId)+U8(upgradeLv)+3B + 4*(U32(gemItemId)+4B) -> 0x1401e4730.
     public static byte[] Profile110(ushort actor,string? name,uint date,int level,ulong experience,
         IReadOnlyList<uint>? points=null,IReadOnlyDictionary<uint,uint>? purchases=null,
-        LocalAccountFlagView? accountFlag=null,bool ack=true,ulong charge=0,uint preview=0,int mode=0)
+        LocalAccountFlagView? accountFlag=null,bool ack=true,ulong charge=0,uint preview=0,int mode=0,
+        ushort characterCount=0,uint loginStreak=0)
     {
         var info=new byte[InfoBlob110Bytes];
         U32(info,0,checked((uint)Math.Max(level,1)));
         U64(info,8,experience);
+        U32(info,InfoBlob110LoginStreakOffset,loginStreak);
+        BinaryPrimitives.WriteUInt16LittleEndian(info.AsSpan(InfoBlob110CharacterCountOffset,2),characterCount);
         if(points is not null)
         {
             int count=Math.Min(points.Count,5);
@@ -133,8 +140,9 @@ public static partial class LocalAdventurePackets
     }
     public static byte[] ProfileNotice110(ushort actor,string? name,uint date,int level,ulong experience,
         IReadOnlyList<uint>? points=null,IReadOnlyDictionary<uint,uint>? purchases=null,
-        LocalAccountFlagView? accountFlag=null,ulong charge=0,uint preview=0,int mode=0)
-        =>Profile110(actor,name,date,level,experience,points,purchases,accountFlag,ack:false,charge:charge,preview:preview,mode:mode);
+        LocalAccountFlagView? accountFlag=null,ulong charge=0,uint preview=0,int mode=0,
+        ushort characterCount=0,uint loginStreak=0)
+        =>Profile110(actor,name,date,level,experience,points,purchases,accountFlag,ack:false,charge:charge,preview:preview,mode:mode,characterCount:characterCount,loginStreak:loginStreak);
     public static byte[] ProfileEmpty110(ushort actor)=>Profile110(actor,"",20260101u,1,0);
 
     // Native 110CN N1331/ACK1395 mode=2 (0x142a887b7 / 0x142a80d97 -> 0x142a89ea0):

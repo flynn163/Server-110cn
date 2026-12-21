@@ -19,7 +19,7 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
 
     public IFrameHandler WrapEntry(IFrameHandler inner) => new EntryHandler(this, inner);
 
-    public IFrameHandler WrapDeparture(IFrameHandler inner) => new DepartureHandler(inner);
+    public IFrameHandler WrapDeparture(IFrameHandler inner) => new DepartureHandler(accountFriends, inner);
 
     public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
     {
@@ -174,7 +174,7 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
         public (long Epoch, ushort Character, long Selection)? Identity { get; set; }
     }
 
-    private sealed class DepartureHandler(IFrameHandler inner) : IFrameHandler
+    private sealed class DepartureHandler(Client110AccountFriendModule? accountFriends, IFrameHandler inner) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -197,6 +197,9 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
                     try
                     {
                         await PublishDepartureAsync(prior, context.Session.Id, peers, deadline.Token);
+                        if (accountFriends is not null && (after is null || after.Phase == LocalEntryPhase.Exited
+                            || after.OwnerGuid != prior.OwnerGuid || after.Selected is null))
+                            await accountFriends.RecordDepartureAsync(prior, context.Session.Id, peers, deadline.Token);
                     }
                     catch (Exception) when (!completed)
                     {

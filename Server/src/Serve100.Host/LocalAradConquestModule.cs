@@ -32,6 +32,11 @@ internal static class LocalAradConquestModule
         if(context.Session.Snapshot.Get<LocalAccountSnapshot>() is {Selected:{} character} account)
             InitializedSessions.AddOrUpdate(context.Session,new(account.Epoch,character.Id));
     }
+    internal static bool IsInitialized(RouteContext context,LocalAccountSnapshot account)
+        =>account.Selected is {} character
+            &&InitializedSessions.TryGetValue(context.Session,out var initialized)
+            &&initialized.Epoch==account.Epoch
+            &&initialized.Character==character.Id;
 
     internal static (ushort Opcode,byte[] Body)[] Frames(LocalAradAccountState state,LocalAradConquestCatalog catalog,DateTimeOffset now,bool client110=false)
     {
@@ -73,7 +78,13 @@ internal static class LocalAradConquestModule
             {
                 await LocalAradRuntimeModule.SendRosterAsync(context,outcome.Roster!,1,packet.Sequence,token);
                 await SendStateAsync(context,outcome,catalog,packet.Sequence,token);
-                if(packet.Opcode==1835)await LocalCommerceModule.ProjectMailboxAsync(context,packet.Sequence,outcome.Account,token);
+                if(packet.Opcode==1835)
+                {
+                    await LocalCommerceModule.ProjectMailboxAsync(context,packet.Sequence,outcome.Account,token);
+                    if(outcome.Assets is {} assets)
+                        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,13,packet.Sequence,
+                            LocalFateModule.CollectionPacket(assets,outcome.Account.Adventure.Arad,context.Client110Bridge)),token);
+                }
                 await Ack([1]);
             }
             return new("LocalAradConquest",outcome.Status);

@@ -158,9 +158,27 @@ public sealed record LocalDungeonDefinition(uint Id, byte MinimumLevel, byte Maz
         =>SelectDifficulty(difficulty) is {} selected?selected
             :(Id==7123||Tournament is not null)&&!SelectableDifficulties.IsEmpty&&SelectableDifficulties.Contains(difficulty)
                 ?this with {Difficulty=difficulty}
+            // 110CN 剧情冒险重做后，带 [quest connection] 且 PVF 声明了 [difficulty level] 的剧情图
+            // 允许在 SelectableDifficulties 范围内切换难度（如 巡礼者的安息处 100000006 等）。
+            // 若 StoryExperience 覆盖该难度则保留，否则置空避免结算阶段越界。
+            :Client110RelaxedStory&&!QuestConnections.IsEmpty&&SelectableDifficulties.Contains(difficulty)
+                ?this with
+                {
+                    Difficulty=difficulty,
+                    StoryExperience=StoryExperience is {} story&&!story.BonusPercents.IsDefault&&difficulty<story.BonusPercents.Length
+                        ?story:null
+                }
             :difficulty==0&&!QuestConnections.IsEmpty&&SelectableDifficulties.IsEmpty
                 &&hint is >0 and <=ushort.MaxValue&&QuestConnections.Contains((ushort)hint)
                 ?this:null;
+    // Story-mode [difficulty size] tables only declare the slots they cover.
+    // A freely selected native difficulty beyond those slots has no story
+    // bonus, so the runtime definition drops the profile instead of indexing
+    // a missing rate. Prepared catalog rows keep the original table.
+    public LocalDungeonDefinition ScopeStoryExperience()
+        =>StoryExperience is {} profile
+            &&(profile.BonusPercents.IsDefault||Difficulty>=profile.BonusPercents.Length)
+                ?this with {StoryExperience=null}:this;
     public bool MatchesPreparedVariant(LocalDungeonDefinition candidate)=>candidate==this
         ||OperationHope is {} hope&&Rooms.Any(room=>room.X==candidate.BossX&&room.Y==candidate.BossY&&hope.IsTerminal(room))
             &&(candidate with {BossX=BossX,BossY=BossY})==this
@@ -168,7 +186,8 @@ public sealed record LocalDungeonDefinition(uint Id, byte MinimumLevel, byte Maz
         ||Watcher is not null&&LocalWatcherRules.MatchesPrepared(this,candidate)
         ||SelectableDifficulties.Contains(candidate.Difficulty)
             &&(ChallengeStages.IsEmpty?candidate.ChallengeStage==ChallengeStage:ChallengeStages.Contains(candidate.ChallengeStage))
-            &&(candidate with {Difficulty=Difficulty,ChallengeStage=ChallengeStage,
+            &&candidate.StoryExperience==(this with {Difficulty=candidate.Difficulty}).ScopeStoryExperience().StoryExperience
+            &&(candidate with {Difficulty=Difficulty,ChallengeStage=ChallengeStage,StoryExperience=StoryExperience,
                 WisdomReward=Id==LocalWisdomRules.Dungeon?WisdomReward:candidate.WisdomReward})==this;
 }
 public sealed record LocalDungeonStoryExperience(ImmutableArray<uint> BonusPercents)
@@ -239,6 +258,9 @@ public sealed record LocalDungeonState(Guid Owner, long Epoch, ushort CharacterI
     int Gate, ImmutableArray<uint> Permissions, LocalDungeonDefinition? Definition=null, uint Seed=0) : IModuleState
 {
     public static LocalDungeonState Empty { get; } = new(Guid.Empty,0,0,LocalDungeonPhase.Idle,-1,[]);
+    // Freeze the operation projected in N2468 for this run, before the party selects its next card.
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public short DuskyOperation { get; init; }
     // Keep legacy wire/storage property names. One committed world is shared by every
     // member view. Changing a fact while planning forks only that immutable value.
     internal LocalDungeonProgress Progress { get; init; } = LocalDungeonProgress.Empty;
@@ -263,6 +285,12 @@ public sealed record LocalDungeonState(Guid Owner, long Epoch, ushort CharacterI
     [JsonPropertyName("OperationHopePartySlots")]
     public ImmutableArray<byte> PartyCombatSlots {get;init;}=[];
     public uint RequestedDungeon {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public byte? NextTaskPreferredDifficulty {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public uint NextTaskTargetDungeon {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public byte? NextTaskOriginalDifficulty {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public long StormWrathWeek {get;init;}
     public LocalDungeonSummonState? NativeSummon { get; init; }
@@ -587,6 +615,7 @@ public sealed record LocalDungeonSelectCommand(uint Target) : SessionCommand
 public sealed record LocalOperationHopeSelectCommand : SessionCommand;
 public sealed record LocalDungeonEnterCommand(uint Dungeon, bool NormalOptions, uint QuestHint, bool TrainingOptions=false) : SessionCommand
 {
+    public short DuskyOperation { get; init; }
     public byte Difficulty { get; init; }
     public ushort ChallengeStage { get; init; }
     public bool DirectMoveReplaceActive { get; init; }
@@ -1220,8 +1249,17 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     return select.Target==LocalWisdomRules.Dungeon
                         ?await Selector(LocalDungeonStatus.SelectorAcknowledged,run)
                         :Result(LocalDungeonStatus.SelectorAcknowledged,run);
+                var exitSettlement=context.Snapshot.Get<LocalDungeonSettlementState>();
+                bool nextTaskQuickSelect=run.Phase==LocalDungeonPhase.Idle
+                    &&exitSettlement is {ExitOption:1,WeiyangReservedReturn:false,ExitDifficulty:>0}
+                    &&exitSettlement.Exited(account,run)
+                    &&exitSettlement.ConsumeNextTaskConfirmed();
                 var selector=new LocalDungeonState(context.SessionId,account.Epoch,character.Id,LocalDungeonPhase.Selecting,gate.Value,permissions)
-                    {Client110SpecialLobbyEntry=client110LobbyReady};
+                    {
+                        Client110SpecialLobbyEntry=client110LobbyReady,
+                        NextTaskPreferredDifficulty=nextTaskQuickSelect?exitSettlement!.ExitDifficulty:null,
+                        NextTaskTargetDungeon=nextTaskQuickSelect?select.Target:0
+                    };
                 if(gate==LocalRubyCurse.Gate&&assetsStore is not null)
                 {
                     var rubyView=await ReadAssets();
@@ -1253,8 +1291,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 {
                     bool conflicting=run.Phase!=LocalDungeonPhase.Loading
                         ||(run.RequestedDungeon==0?run.Definition?.Id:run.RequestedDungeon)!=enter.Dungeon
-                        ||run.Definition?.Difficulty!=enter.Difficulty
-                        ||run.Definition.ChallengeStage!=enter.ChallengeStage;
+                        ||(run.Definition?.Difficulty!=enter.Difficulty&&run.NextTaskOriginalDifficulty!=enter.Difficulty)
+                        ||run.Definition?.ChallengeStage!=enter.ChallengeStage;
                     if(conflicting)
                         return Result(LocalDungeonStatus.Rejected,run,reason:"Conflicting entry during an active run");
                     if(enter.Dungeon==LocalOperationHopeLayout.Dungeon&&character.Gameplay.OperationHopeEntries?.LastRun!=run.RunId)
@@ -1362,6 +1400,16 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 var wisdomAdmissionAt=DateTimeOffset.UtcNow;
                 bool wisdomSolo=effectiveIdentity is null&&run.PartyMemberCount==1&&run.SharedPartyGeneration==Guid.Empty;
                 bool wisdomPotion=false;
+                byte effectiveDifficulty=enter.Difficulty;
+                bool inheritedDifficultyApplied=false;
+                bool inheritNextTaskDifficulty=enter.Difficulty==0
+                    &&enter.ChallengeStage==0
+                    &&run.Phase==LocalDungeonPhase.Selecting
+                    &&run.NextTaskPreferredDifficulty is >0
+                    &&(run.NextTaskTargetDungeon==0||run.NextTaskTargetDungeon==enter.Dungeon)
+                    &&!LocalRubyCurse.Supported(enter.Dungeon)
+                    &&!LocalStormLaneRules.Supported(enter.Dungeon)
+                    &&!(LocalWisdomRules.SupportedGate(run.Gate)&&selectedDungeon==LocalWisdomRules.Dungeon);
                 try
                 {
                     wisdomPotion=selectedDungeon==LocalWisdomRules.Dungeon&&wisdomSolo
@@ -1370,7 +1418,39 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         definition=enter.ChallengeStage==0?catalog.GetPartyWisdomForCharacter(run.Gate,character,enter.Difficulty,seed):null;
                     else if(wisdomPotion&&LocalWisdomRules.SupportedGate(run.Gate))
                         definition=enter.ChallengeStage==0?catalog.GetWisdomForCharacter(run.Gate,character,enter.Difficulty,seed,true):null;
-                    else definition=catalog.GetForCharacter(run.Gate,selectedDungeon,resourceCharacter,hint,eligible,enter.Difficulty,seed,enter.ChallengeStage);
+                    else
+                    {
+                        definition=null;
+                        if(inheritNextTaskDifficulty)
+                        {
+                            uint? cachedFame=null;
+                            for(int candidate=run.NextTaskPreferredDifficulty!.Value;candidate>=1;candidate--)
+                            {
+                                byte candidateDifficulty=(byte)candidate;
+                                var candidateDef=catalog.GetForCharacter(run.Gate,selectedDungeon,resourceCharacter,hint,eligible,candidateDifficulty,seed,enter.ChallengeStage);
+                                if(candidateDef is null)continue;
+                                if(candidateDef.SelectEnterDifficulty(hint,candidateDifficulty) is not {} resolvedCandidate)continue;
+                                if(!LocalDungeonDifficultyRules.CanEnterDifficulty(character,resolvedCandidate.Id,resolvedCandidate.Difficulty,out _))continue;
+                                if(!resolvedCandidate.Client110FameByDifficulty.IsDefaultOrEmpty
+                                    &&resolvedCandidate.Difficulty<resolvedCandidate.Client110FameByDifficulty.Length
+                                    &&resolvedCandidate.Client110FameByDifficulty[resolvedCandidate.Difficulty] is >0 and uint candidateRequiredFame)
+                                {
+                                    if(client110Fame is null)continue;
+                                    if(cachedFame is null)
+                                    {
+                                        var fameAssets=assetsStore is null?receiptCandidate:await ReadAssets();
+                                        cachedFame=client110Fame(account,character,fameAssets);
+                                    }
+                                    if(cachedFame.Value<candidateRequiredFame)continue;
+                                }
+                                definition=resolvedCandidate;
+                                effectiveDifficulty=candidateDifficulty;
+                                inheritedDifficultyApplied=true;
+                                break;
+                            }
+                        }
+                        definition??=catalog.GetForCharacter(run.Gate,selectedDungeon,resourceCharacter,hint,eligible,enter.Difficulty,seed,enter.ChallengeStage);
+                    }
                 }
                 catch(InvalidDataException ex){return Result(LocalDungeonStatus.Rejected,run,reason:ex.Message);}
                 if(definition is null)return Result(LocalDungeonStatus.Rejected,run,reason:"No ordinary PVF maze is available");
@@ -1383,7 +1463,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 if(LocalAbaddonRules.Supported(enter.Dungeon)
                     &&(assetsStore is null||!definition.Abaddon||!LocalAbaddonRules.Allowed(character,enter.Dungeon,isClient110Rules)))
                     return Result(LocalDungeonStatus.Rejected,run,reason:"Abaddon requires its durable qualified solo entrance");
-                if(definition.SelectEnterDifficulty(hint,enter.Difficulty) is not {} difficultyDefinition)
+                if(definition.SelectEnterDifficulty(hint,effectiveDifficulty) is not {} difficultyDefinition)
                     return Result(LocalDungeonStatus.Rejected,run,reason:"Requested difficulty differs from the frozen PVF dungeon");
                 definition=difficultyDefinition;
                 if(!LocalDungeonDifficultyRules.CanEnterDifficulty(character,definition.Id,definition.Difficulty,out string? difficultyLockReason))
@@ -1484,12 +1564,15 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     }
                     :run;
                 var started=destinationState with {Phase=LocalDungeonPhase.Loading,Definition=definition,RunId=effectiveIdentity?.RunId??Guid.NewGuid(),Damage=null,ActorFirst=allocation.First,
+                    DuskyOperation=enter.DuskyOperation,
                     RewardLevel=character.Level,StartedAtTimestamp=effectiveIdentity?.StartedAtTimestamp??Stopwatch.GetTimestamp(),DeadActors=ImmutableHashSet<ushort>.Empty,
                     DeadPassiveObjects=ImmutableHashSet<(byte,byte,uint)>.Empty,
                     ClearedRooms=ImmutableHashSet<(byte,byte)>.Empty,DungeonCleared=false,ClearElapsedMilliseconds=0,MonsterExperienceTotals=[0,0,0,0],
                     Room=definition.Start,Visited=ImmutableHashSet.Create((definition.Start.X,definition.Start.Y)),InitializedRooms=ImmutableHashSet<(byte,byte)>.Empty,
                     InCinematicLayer=false,TransitionMode=0,LastLayerSequence=null,PendingWisdomLayer=null,InitializedLayers=ImmutableHashSet<(byte,byte)>.Empty,
-                    Seed=seed,RequestedDungeon=enter.Dungeon,VillageElevator=null,StormWrathWeek=0,RubyEntry=null,AbaddonEntry=null,AbaddonClock=null,AbaddonSymbols=0,WeiyangEntry=null,
+                    Seed=seed,RequestedDungeon=enter.Dungeon,NextTaskPreferredDifficulty=null,NextTaskTargetDungeon=0,
+                    NextTaskOriginalDifficulty=inheritedDifficultyApplied?enter.Difficulty:null,
+                    VillageElevator=null,StormWrathWeek=0,RubyEntry=null,AbaddonEntry=null,AbaddonClock=null,AbaddonSymbols=0,WeiyangEntry=null,
                     WeiyangAltarObservations=ImmutableDictionary<ushort,LocalWeiyangAltarObservation>.Empty,DisableCheckpoint=disableOrdinaryCheckpoints};
                 if(rubyAssetsEntry is not null)started=started with {RubyEntry=LocalRubyCurse.CreateEntry(rubyAssetsEntry,started)};
                 bool weeklyStorm=LocalStormWrathWeeklyRules.Supports(definition.Id);
@@ -1982,8 +2065,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                             :(uint)Math.Min(uint.MaxValue,(clearedAt-run.StartedAtTimestamp)*1000d/System.Diagnostics.Stopwatch.Frequency);
                         ready=ready with {DungeonCleared=true,ClearElapsedMilliseconds=elapsed};
                         nextCharacter=LocalQuestsRules.AdvanceDungeon(nextCharacter,assets,
-                            new($"dungeon-clear:{run.RunId:N}",checked((int)run.Definition.Id),LocalQuestDungeonEventKind.DungeonCleared,
-                                MapId:loadedRoom.MapId,Difficulty:run.Definition.Difficulty),quests);
+                            LocalQuestDungeonEvent.Cleared(run,loadedRoom.MapId),quests);
                     }
                     nextCharacter=LocalDungeonCheckpoint.Capture(nextCharacter,ready);
                     IPreparedLocalAssetsWrite write;

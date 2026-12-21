@@ -13,7 +13,7 @@ public sealed record LocalAdventureChallenge(ushort Id,ushort Category,byte Type
 
 public sealed partial record LocalAccountSnapshot
 {
-    public int MaxLevelCharacterCount=>Characters.Count(character=>character.Level==LocalProgressionRules.MaximumLevel);
+    public int MaxLevelCharacterCount=>Characters.Count(character=>character.Level>=LocalProgressionRules.MaximumLevel);
 }
 
 public sealed partial record LocalAdventureState

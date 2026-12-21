@@ -52,7 +52,7 @@ public sealed class LocalAradConquestService(LocalAradConquestCatalog catalog,IL
                     _=>throw new LocalAradConquestRejection(3,"Unknown dispatch command")
                 };
             }
-            if(payout!=null)recipient=Deliver(recipient,payout,now,seed);
+            if(payout!=null)(next,recipient)=Deliver(actual.AdventureEconomy,next,recipient,payout,now,seed);
             return(actual.Adventure with {Arad=next},recipient);
         }
         var plan=Plan(account);
@@ -87,14 +87,26 @@ public sealed class LocalAradConquestService(LocalAradConquestCatalog catalog,IL
         }catch{write.Dispose();throw;}
     }
 
-    private LocalCharacter Deliver(LocalCharacter character,LocalAradConquestRun run,DateTimeOffset at,int seed)
+    private (LocalAradAccountState Arad,LocalCharacter Character) Deliver(LocalAdventureEconomyCatalog? economy,LocalAradAccountState arad,
+        LocalCharacter character,LocalAradConquestRun run,DateTimeOffset at,int seed)
     {
         var attachments=new List<LocalAssetGrant>();
         var qualities=new Random(seed);
+        int directRewards=0;
         foreach(var (id,quantity) in run.Rewards)
         {
-            var template=items.Get(checked((uint)id))??throw new InvalidDataException("Conquest reward template is missing");
-            if(template.StackLimit==0||quantity<=0)throw new InvalidDataException("Invalid conquest reward quantity or stack limit");
+            uint itemId=checked((uint)id);
+            if(quantity<=0)throw new InvalidDataException("Invalid conquest reward quantity or stack limit");
+            if(economy?.AccountRubies.Contains(itemId)==true)
+            {
+                ulong updated=(ulong)arad.Items.GetValueOrDefault(itemId)+checked((uint)quantity);
+                if(updated>int.MaxValue)throw new InvalidDataException("Conquest account reward overflow");
+                arad=arad with {Items=arad.Items.SetItem(itemId,(uint)updated)};
+                directRewards++;
+                continue;
+            }
+            var template=items.Get(itemId)??throw new InvalidDataException("Conquest reward template is missing");
+            if(template.StackLimit==0)throw new InvalidDataException("Invalid conquest reward quantity or stack limit");
             for(uint remaining=checked((uint)quantity);remaining>0;)
             {
                 uint count=Math.Min(remaining,template.StackLimit);
@@ -102,7 +114,7 @@ public sealed class LocalAradConquestService(LocalAradConquestCatalog catalog,IL
                 remaining-=count;
             }
         }
-        if(attachments.Count==0)throw new InvalidDataException("Completed conquest has no reward");
+        if(attachments.Count==0&&directRewards==0)throw new InvalidDataException("Completed conquest has no reward");
         var mailbox=character.Gameplay.Mailbox;int batch=0;
         foreach(var page in attachments.Chunk(10))
         {
@@ -110,7 +122,7 @@ public sealed class LocalAradConquestService(LocalAradConquestCatalog catalog,IL
             mailbox=LocalMailboxRules.Deliver(character.Id,mailbox,key,new("冒险团","讨伐战奖励","冒险团讨伐完成，请查收奖励。",0,[..page]),
                 checked((uint)at.ToUnixTimeSeconds())).Next;
         }
-        return character with {Gameplay=character.Gameplay with {Mailbox=mailbox}};
+        return (arad,attachments.Count==0?character:character with {Gameplay=character.Gameplay with {Mailbox=mailbox}});
     }
 
     // The serial owner has retired. Its database lease is still held until the lifecycle releases it.

@@ -48,6 +48,7 @@ public interface ILocalTownRoutes
     LocalTownPoint? LoginRoomReturnPoint(LocalCharacter character) => IsRoom(character.Town,character.Area)
         ||!RecordsRoomReturnFrom(character.Town,character.Area)?character.RoomReturnPoint:LocalTownRules.Point(character);
     int? DungeonGate(ushort town, ushort area) => null;
+    LocalTownPoint? DungeonGateReturnPoint(LocalCharacter character) => null;
 }
 
 public sealed record LocalTownChangeCommand(uint Town, byte Area, ushort X, ushort Y, byte Direction,

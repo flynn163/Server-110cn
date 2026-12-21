@@ -57,7 +57,8 @@ public static partial class Client110DungeonModule
 
     internal static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> CommandRoutes(
         ILocalQuestCatalog? quests = null,
-        Serve100.Infrastructure.Resources.Client110MonsterCollectionResourceLoader? monsterCollection = null)
+        Serve100.Infrastructure.Resources.Client110MonsterCollectionResourceLoader? monsterCollection = null,
+        ILocalTownRoutes? towns = null)
     {
         IFrameHandler flow = LocalSessionProjectionGate.Serialize(new DungeonFlowHandler(quests));
         foreach (ushort op in new ushort[] { 15, 16, 37, 45, LocalDungeonPackets.OperationHopeSelectOpcode })
@@ -66,7 +67,7 @@ public static partial class Client110DungeonModule
         yield return Route(39, LocalSessionProjectionGate.Serialize(new CombatHandler(quests, monsterCollection)));
         yield return Route(43, LocalSessionProjectionGate.Serialize(new PickupHandler()));
 
-        IFrameHandler revival = LocalSessionProjectionGate.Serialize(new RevivalHandler());
+        IFrameHandler revival = LocalSessionProjectionGate.Serialize(new RevivalHandler(towns));
         foreach (ushort op in new ushort[] { 40, 41, 42, 132 })
             yield return Route(op, revival);
 
@@ -86,7 +87,8 @@ public static partial class Client110DungeonModule
 
     public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes(
         IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> entryRoutes,
-        ILocalQuestCatalog? quests = null)
+        ILocalQuestCatalog? quests = null,
+        ILocalTownRoutes? towns = null)
     {
         ArgumentNullException.ThrowIfNull(entryRoutes);
 
@@ -116,7 +118,7 @@ public static partial class Client110DungeonModule
             yield return route;
         }
 
-        foreach (var route in CommandRoutes(quests))
+        foreach (var route in CommandRoutes(quests, towns: towns))
             yield return route;
     }
 

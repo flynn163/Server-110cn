@@ -36,6 +36,7 @@ public static partial class Client110BakalRaidModule
             if (targetDungeonId == BakalFinalStrikeDungeonId)
                 startRoomOverride = LastBlowPresentationRoom;
             bool allowUnreachableStartRoom = false;
+            bool resetHardOpening = false;
 
             bool isBakalTarget = _dungeonsById.ContainsKey(targetDungeonId);
             using var reservation = isBakalTarget ? new BakalDirectMoveReservation(this, context.Session.Id, targetDungeonId) : null;
@@ -178,6 +179,7 @@ public static partial class Client110BakalRaidModule
                                         // 2 阶段：直接从下半区 (1,5) 室王座进入对战 109014483
                                         startRoomOverride = ((byte)1, (byte)5);
                                         replaceBossCode = BakalPalacePhase2MonsterCode;
+                                        resetHardOpening = raid.IsHard;
                                         if (raid.Symbols.GetValueOrDefault(SymbolBakalPhase) == 0u)
                                             raid.Symbols[SymbolBakalPhase] = 1u;
                                     }
@@ -467,6 +469,8 @@ public static partial class Client110BakalRaidModule
                 }
                 if (inRaidParty)
                     await SendNoticeAsync(ctx110, 26, packet.Sequence, LocalPartyP2pPackets.Host(partySnap!.LeaderSlot), token);
+                if (resetHardOpening)
+                    await SendNoticeAsync(ctx110, Client110BakalRaidPackets.SymbolsNoticeOpcode, packet.Sequence, HardOpeningNotice(false), token);
                 await SendNoticeAsync(ctx110, 27, packet.Sequence, Client110DungeonPackets.DirectMoveN27(leaderDirectMoveKeepStateMask), token);
                 await Client110DungeonModule.SendEntryCoreAsync(
                     enterOutcome,
@@ -525,7 +529,8 @@ public static partial class Client110BakalRaidModule
                         isBakalKeepStateTarget,
                         token,
                         reservation,
-                        entryRoomExtension);
+                        entryRoomExtension,
+                        hardOpening: resetHardOpening ? false : null);
                 }
             }
 
@@ -603,7 +608,8 @@ public static partial class Client110BakalRaidModule
             bool isBakalKeepStateTarget,
             CancellationToken token,
             BakalDirectMoveReservation? reservation = null,
-            ReadOnlyMemory<byte> entryRoomExtension = default)
+            ReadOnlyMemory<byte> entryRoomExtension = default,
+            bool? hardOpening = null)
         {
             var captured = new List<byte[]>();
             var captureCtx = Client110DungeonModule.WithBridgeFlag(peer) with
@@ -773,6 +779,8 @@ public static partial class Client110BakalRaidModule
             }
 
             captured.Add(EncodeNotice(26, 0, LocalPartyP2pPackets.Host(hostSlot)));
+            if (hardOpening is { } opening)
+                captured.Add(EncodeNotice(Client110BakalRaidPackets.SymbolsNoticeOpcode, 0, HardOpeningNotice(opening)));
             captured.Add(EncodeNotice(27, 0, Client110DungeonPackets.DirectMoveN27(peerDirectMoveKeepStateMask)));
             await Client110DungeonModule.SendEntryCoreAsync(
                 peerOutcome,

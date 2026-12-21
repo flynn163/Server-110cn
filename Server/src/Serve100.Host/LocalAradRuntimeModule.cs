@@ -24,7 +24,7 @@ internal static class LocalAradRuntimeModule
             {
                 if(opcode==1793)
                 {
-                    var dto=LocalAradRuntimePackets.Start(packet.Body);
+                    var dto=LocalAradRuntimePackets.Start(packet.Body,context.Client110Bridge);
                     request=new(opcode,Region:dto.Region,Dungeon:dto.Dungeon,Mode:dto.Mode,Difficulty:dto.Difficulty,LimitedGrade:dto.LimitedGrade,
                         Members:dto.Members.Select(row=>new LocalAradMember(row.Server,row.Character,row.Mercenary)).ToImmutableArray());
                 }
@@ -35,16 +35,29 @@ internal static class LocalAradRuntimeModule
                 await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,opcode,packet.Sequence,LocalAdventurePackets.Rejected(3)),token);
                 return new("LocalAradRuntimeRejected","3");
             }
+            ValueTask Send(byte kind,ushort op,byte[] body)=>context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,
+                kind,op,packet.Sequence,body),token);
+            // Short-circuit repeated op=1800 BEFORE SubmitAsync so dungeon/party guards never reject
+            // client refresh echoes with error 3 ("player does not exist") and no N1969/N1970 loop can restart.
+            if(opcode==1800
+                &&(request.Value==0||request.Value==LocalAdventureRules.CandidateGroup)
+                &&context.Session.Snapshot.Get<LocalAccountSnapshot>() is {} currentAccount
+                &&LocalAradConquestModule.IsInitialized(context,currentAccount))
+            {
+                await Send(1,opcode,[1]);
+                return new("LocalAradRuntimeAccepted","0");
+            }
             var effect=await context.Session.SubmitAsync(new LocalAradRuntimeCommand(request,
                 context.NativeRequestPosition??packet.Sequence,context.NativeRequestIsNew??true,context.AradOnlineSince),token);
             var outcome=effect.Outcome as LocalAradRuntimeOutcome??throw new ProtocolException("Missing Arad runtime result");
-            ValueTask Send(byte kind,ushort op,byte[] body)=>context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,
-                kind,op,packet.Sequence,body),token);
             if(outcome.Error!=0)await Send(1,opcode,LocalAdventurePackets.Rejected(outcome.Error));
             else
             {
                 bool opening=opcode==1800;
-                if(opening||opcode==1794)
+                // Avoid N1969/N1970 <-> C1800 ping-pong loops on an already-initialized (Epoch, Character) session:
+                // still reply ACK [1], without re-broadcasting the full opening notice burst.
+                bool firstOpening=opening&&!LocalAradConquestModule.IsInitialized(context,outcome.Account);
+                if(firstOpening||opcode==1794)
                 {
                     var adventure=outcome.Account.Adventure;var state=adventure.Arad;
                     var regions=state.Regions;
@@ -57,12 +70,16 @@ internal static class LocalAradRuntimeModule
                     var rows=definitions.Select(row=>
                     {
                         var progress=regions.Progress.GetValueOrDefault(row.Id);
-                        return new LocalAradRegionView(row.Id,progress?.Normal??0,progress?.Hard??0,regions.Attributes[row.Id].ToArray(),progress?.King??0);
+                        return new LocalAradRegionView(row.Id,
+                            progress is null?0:row.ClearedStage(0,progress.Normal),
+                            progress is null?0:row.ClearedStage(1,progress.Hard),
+                            regions.Attributes[row.Id].ToArray(),
+                            progress is null?0:row.ClearedStage(3,progress.King));
                     }).ToArray();
                     await Send(0,1881,LocalAradRuntimePackets.Regions(regions.LimitedRegion,regions.LimitedClears,normal,hard,rows,king));
-                    await SendRosterAsync(context,outcome.Roster!,opening?0u:1u,packet.Sequence,token);
+                    await SendRosterAsync(context,outcome.Roster!,firstOpening?0u:1u,packet.Sequence,token);
                     var now=DateTimeOffset.UtcNow;
-                    if(opening)
+                    if(firstOpening)
                     {
                         foreach(var frame in LocalAradConquestModule.Frames(state,conquest,now,context.Client110Bridge))await Send(0,frame.Opcode,frame.Body);
                         await Send(0,1879,LocalAradPresetPackets.Presets(state));
@@ -78,11 +95,11 @@ internal static class LocalAradRuntimeModule
                 byte[] ack=end==null?[1]:LocalAradRuntimePackets.End(end.NewRecord,end.Seconds,end.Battle.TourTokens,end.Balance,end.Battle.TourBonus);
                 if(gabrielEnabled&&context.Client110Bridge)
                 {
-                    if(opening)await LocalAradGabrielModule.SyncAfterOpenAsync(context,packet.Sequence,token);
+                    if(firstOpening)await LocalAradGabrielModule.SyncAfterOpenAsync(context,packet.Sequence,token);
                     else if(outcome.SettledBattle&&end is {Reason:1})await LocalAradGabrielModule.TryTriggerAfterClearAsync(context,packet.Sequence,token);
                 }
                 await Send(1,opcode,ack);
-                if(opening)LocalAradConquestModule.MarkInitialized(context);
+                if(firstOpening)LocalAradConquestModule.MarkInitialized(context);
             }
             return new("LocalAradRuntime"+outcome.Status,outcome.Error.ToString());
         }

@@ -11,6 +11,48 @@ internal static class Client110QuestDungeonRouteTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return ("110CN Oculus Siroco and Arbitrator use their connected quest route and clear map", ActualResources);
+        yield return ("Client110 relaxed story quest dungeon allows PVF SelectableDifficulties and scopes StoryExperience safely",
+            Client110StoryQuestAllowsSelectableDifficultiesAndScopesExp);
+    }
+
+    private static Task Client110StoryQuestAllowsSelectableDifficultiesAndScopesExp()
+    {
+        var room = new LocalDungeonRoom(0, 0, 292106887, []);
+        var storyExp4 = new LocalDungeonStoryExperience([100u, 70u, 60u, 52u]);
+        var relaxedWithExp = new LocalDungeonDefinition(100000006, 95, 0, 0, 0, room)
+        {
+            ResourceHash = new string('a', 64),
+            QuestConnections = [12158],
+            SelectableDifficulties = [0, 1, 2, 3],
+            StoryExperience = storyExp4,
+            Client110RelaxedStory = true
+        };
+
+        var enteredKing = relaxedWithExp.SelectEnterDifficulty(0, 3);
+        Check.True(enteredKing is not null);
+        Check.Equal((byte)3, enteredKing!.Difficulty);
+        Check.True(enteredKing.StoryExperience is not null);
+        Check.Equal(52u, enteredKing.StoryExperience!.BonusPercents[3]);
+        Check.True(relaxedWithExp.SelectEnterDifficulty(0, 4) is null);
+
+        // Maze 4..7 (e.g. 21083..21087) without matching StoryExperience still allows King difficulty
+        var relaxedNoExp = relaxedWithExp with { QuestConnections = [21083], StoryExperience = null };
+        var enteredNoExp = relaxedNoExp.SelectEnterDifficulty(0, 3);
+        Check.True(enteredNoExp is not null);
+        Check.Equal((byte)3, enteredNoExp!.Difficulty);
+        Check.True(enteredNoExp.StoryExperience is null);
+
+        // Short StoryExperience table clears cleanly instead of throwing during settlement
+        var relaxedShortExp = relaxedWithExp with { StoryExperience = new LocalDungeonStoryExperience([100u, 70u]) };
+        var enteredShortExp = relaxedShortExp.SelectEnterDifficulty(0, 3);
+        Check.True(enteredShortExp is not null);
+        Check.Equal((byte)3, enteredShortExp!.Difficulty);
+        Check.True(enteredShortExp.StoryExperience is null);
+
+        // Legacy non-110 frozen quest dungeon remains locked to its declared difficulty
+        var legacyFrozen = relaxedWithExp with { Client110RelaxedStory = false };
+        Check.True(legacyFrozen.SelectEnterDifficulty(0, 3) is null);
+        return Task.CompletedTask;
     }
 
     private static async Task ActualResources()

@@ -26,6 +26,8 @@ public static partial class Client110BakalRaidTests
             CodecTrimsBakalC2SPadding);
         yield return ("110CN Bakal 5 shared raid diffs and 11 exclusive S2C notices match exact wire layouts",
             BakalWireLayoutsMatchExactSpecs);
+        yield return ("110CN Bakal raid difficulty selects the normal or hard balance table on creation, update and start",
+            BakalRaidDifficultySelectsBalanceTable);
         yield return ("110CN Bakal Raid (ch83, RaidType=8) solo end-to-end create->start->map->buff->camp->vote->clear->cards->auction",
             () => BakalSoloEndToEndFullLoop());
         string pvf = Environment.GetEnvironmentVariable("DNF110_PVF_PATH") ?? @"C:\Games\110CN\110CN\Script.pvf";
@@ -88,8 +90,14 @@ public static partial class Client110BakalRaidTests
             BakalFourBugsRetreatTownRecoveryPhase2RoomExtIceDragonDirectAndC822Regression);
         yield return ("110CN Bakal Raid Plan-B revive: no 10s C41 lock in Bakal (normal dungeon unchanged), per-party coin pools, targeted RaidBuffAddCoin & guarantee 2 coins on camp/safe-hub",
             BakalPlanBReviveNo10sLockPerPartyCoinsAndGuaranteeCoinRegression);
-        yield return ("110CN Bakal Raid C2069 individual-movement ordering: 3-player peer-before-self N29 (single CreateRoom=1), solo self N29, straggler recovery without re-fading stayer & non-indiv 0xFF",
-            BakalPalacePhase2IndividualMovePeerBeforeSelfSoloAndNonIndivRegression);
+        yield return ("110CN Bakal Raid C2069 normal direct entry, solo self N29, straggler recovery & non-indiv 0xFF",
+            () => BakalPalacePhase2MoveRegression(false));
+        yield return ("110CN Bakal Raid hard phase 2 direct entry clears overlay and sends the opening only on first shift",
+            () => BakalPalacePhase2MoveRegression(true));
+        yield return ("110CN Bakal Raid hard phase 2 ignores late duplicate movement after combat resumes",
+            () => BakalPalacePhase2MoveRegression(true, resumedCombat: true));
+        yield return ("110CN Bakal Raid hard phase 2 without the counter weapon does not signal the opening",
+            () => BakalPalacePhase2MoveRegression(true, counterWeapon: false));
         yield return ("110CN Bakal Raid 4-player Boss host alignment (LeaderSlot=0/2 for ice dragon & palace P1/P2), first-room N29 0xFF wildcard, skip 100007529 & leader-C37 deferred N570(Symbol 230=1)",
             BakalFourPlayerBossHostAlignmentFirstRoomWildcardAndDeferredPhase2Regression);
         yield return ("110CN Bakal Raid C2061 door spawn coordinates (leader+follower & redirect fallback) and C45 18B RoomExtension passthrough",
@@ -386,6 +394,35 @@ public static partial class Client110BakalRaidTests
         Check.Equal(0u, buffs.Duration(15));
         await BakalSoloEndToEndFullLoop(buffs);
         await BakalMonsterBuffSlotsAndClearRewardMatch(buffs);
+    }
+
+    private static async Task BakalRaidDifficultySelectsBalanceTable()
+    {
+        static void AssertDifficulty(WirePacket notice, int metadataOffset, byte expected)
+        {
+            // RaidId + title block + type/state/substate + Raw40, followed by 12 flag bytes.
+            int titleLength = BinaryPrimitives.ReadInt32LittleEndian(notice.Body.AsSpan(metadataOffset + 4));
+            var flags = notice.Body.AsSpan(metadataOffset + 8 + titleLength + 7, 12);
+            Check.Equal(expected, flags[1]);  // raid + 0x13A
+            Check.Equal(expected, flags[11]); // raid + 0x146, dungeon balance table index
+        }
+
+        var options = new Client110BakalRaidOptions(StrictGates: false);
+        var coordinator = new Client110BakalRaidModule.Client110BakalRaidCoordinator(options);
+        await using var harness = await CreateHarnessAsync(82, 152, 1, options, coordinator);
+        var frames = await harness.SendAsync(656, BuildC656(8, "Hard", hard: 1, modeRadio: 1), 1);
+        AssertDifficulty(frames.Single(f => f.Class == 0 && f.Opcode == 578), 8, 1);
+        AssertDifficulty(frames.Single(f => f.Class == 0 && f.Opcode == 577), 4, 1);
+
+        frames = await harness.SendAsync(662, BuildC662(8, "Normal", modeRadio: 0), 2);
+        AssertDifficulty(frames.Single(f => f.Class == 0 && f.Opcode == 578), 8, 0);
+        AssertDifficulty(frames.Single(f => f.Class == 0 && f.Opcode == 577), 4, 0);
+
+        frames = await harness.SendAsync(662, BuildC662(8, "Hard again", modeRadio: 1), 3);
+        AssertDifficulty(frames.Single(f => f.Class == 0 && f.Opcode == 578), 8, 1);
+        await harness.SendAsync(661, new PacketWriter(12).U32(0).U32(1001).U32(1).Bytes(), 4);
+        frames = await harness.SendAsync(658, [], 5);
+        AssertDifficulty(frames.Single(f => f.Class == 0 && f.Opcode == 578), 8, 1);
     }
 
     private static async Task BakalSoloEndToEndFullLoop(Client110BakalMonsterBuffCatalog? buffCatalog = null, Client110BakalFlipCatalog? flips = null)
@@ -8043,7 +8080,7 @@ public static partial class Client110BakalRaidTests
         }
     }
 
-    private static async Task BakalPalacePhase2IndividualMovePeerBeforeSelfSoloAndNonIndivRegression()
+    private static async Task BakalPalacePhase2MoveRegression(bool hard, bool resumedCombat = false, bool counterWeapon = true)
     {
         var clock = new ManualTimeProvider(new DateTimeOffset(2026, 11, 29, 14, 0, 0, TimeSpan.Zero));
         var itemCatalog = new BakalRewardTemplates();
@@ -8219,7 +8256,8 @@ public static partial class Client110BakalRaidTests
             var g0 = await SpawnAsync(9705, "Grn0", 0x7705u, 27705);
             var g1 = await SpawnAsync(9706, "Grn1", 0x7706u, 27706);
 
-            await SendAsync(r0, 656, BuildC656(8, "IndivC2069Order"), 1);
+            byte difficulty = hard ? (byte)1 : (byte)0;
+            await SendAsync(r0, 656, BuildC656(8, "IndivC2069Order", hard: difficulty, modeRadio: difficulty), 1);
             foreach (var (m, s) in new[] { (r1, (ushort)2), (r2, (ushort)3), (y0, (ushort)4), (g0, (ushort)5), (g1, (ushort)6) })
             {
                 await SendAsync(m, 10, BuildC10Apply(9701), s);
@@ -8233,6 +8271,8 @@ public static partial class Client110BakalRaidTests
             await SendAsync(r0, 661, BuildC661(0, 9705, 3), 25);
             await SendAsync(r0, 661, BuildC661(0, 9706, 3), 26);
             await SendAsync(r0, 658, new byte[4], 27);
+            if (hard && counterWeapon)
+                await SendAsync(r0, 654, new PacketWriter(9).U32(240).U32(1).U8(0).Bytes(), 27);
 
             // 1) 红队 3 人进正殿 100003149 -> 全团必收正殿作战限时 N583(28, 24, 600s)；随后 C2069(1,5) 两阶段建房时序
             framesBySession[r0.Session.Id].Clear();
@@ -8258,8 +8298,85 @@ public static partial class Client110BakalRaidTests
             byte[] p2Req = BuildC2069(1, 5, 380, 450);
             byte[] p2Ext = p2Req.AsSpan(21, 18).ToArray();
             byte[] p2SpawnExt = Client110DungeonPackets.BuildRoomExtensionForSpawn(380, 450, 50, 50);
+            var firstRun = r0.Session.Snapshot.Get<LocalDungeonState>()!.RunId;
             var rShift = await SendAsync(r0, 2069, p2Req, 32);
             Check.Equal("Client110BakalAfterMoveMap", rShift.Outcome);
+
+            bool ReceivedOpening(RouteContext member) => framesBySession[member.Session.Id]
+                .Any(f => f.Class == 0 && f.Opcode == 570 && ParseSymbolsN570(f.Body).ContainsKey(256));
+            Check.True(!new[] { y0, g0, g1 }.Any(ReceivedOpening));
+            if (!hard || !counterWeapon)
+                Check.True(!new[] { r0, r1, r2 }.Any(ReceivedOpening));
+
+            if (hard && counterWeapon)
+            {
+                RouteContext[] red = [r0, r1, r2];
+                Guid nextRun = r0.Session.Snapshot.Get<LocalDungeonState>()!.RunId;
+                Check.True(nextRun != firstRun);
+                foreach (var ctx in red)
+                {
+                    var run = ctx.Session.Snapshot.Get<LocalDungeonState>()!;
+                    Check.Equal(nextRun, run.RunId);
+                    Check.Equal(100007763u, run.Room!.MapId);
+                    Check.Equal(Client110BakalRaidModule.BakalPalacePhase2MonsterCode, run.Room.Monsters.Single().Code);
+                    var frames = framesBySession[ctx.Session.Id];
+                    var opening = frames.Single(f => f.Class == 0 && f.Opcode == 570);
+                    Check.Bytes([1,0,1,0,0,1,0,0,0], opening.Body);
+                    var direct = frames.Single(f => f.Class == 0 && f.Opcode == 27);
+                    Check.True(frames.IndexOf(opening) < frames.IndexOf(direct));
+                    Check.Equal((byte)0x3F, direct.Body[1]);
+                    var room = frames.Single(f => f.Class == 0 && f.Opcode == 29).Body;
+                    Check.Equal((byte)0xFF, room[^1]);
+                    Check.Equal((byte)1, room[31]);
+                    Check.True(room.AsSpan(13, 18).SequenceEqual(p2SpawnExt));
+                    frames.Clear();
+                }
+                // 乱序加载，最后一名成员就绪时才向全团发布阶段，不依赖第二次 C2069。
+                foreach (var ctx in new[] { r2, r0, r1 })
+                {
+                    await SendAsync(ctx, 37, new byte[8], 33);
+                    var frames = framesBySession[ctx.Session.Id];
+                    Check.True(!frames.Any(f => f.Class == 0 && f.Opcode == 29));
+                    Check.Equal(ctx == r1, frames.Any(f => f.Class == 0 && f.Opcode == 570));
+                }
+                foreach (var member in red)
+                {
+                    var frames = framesBySession[member.Session.Id];
+                    Check.Equal(1u, ParseSymbolsN570(frames.Single(f => f.Class == 0 && f.Opcode == 570).Body)[230]);
+                    frames.Clear();
+                }
+                await SendAsync(r1, 2069, p2Req, 36);
+                Check.True(red.All(c => framesBySession[c.Session.Id].Count == 0));
+                if (resumedCombat)
+                {
+                    await SendAsync(r0, 654, new PacketWriter(9).U32(217).U32(5028).U8(0).Bytes(), 36);
+                    foreach (var member in red)
+                        framesBySession[member.Session.Id].Clear();
+                }
+                clock.AdvanceSeconds(26);
+                await SendAsync(r0, 2069, p2Req, 37);
+                Check.Equal(nextRun, r0.Session.Snapshot.Get<LocalDungeonState>()!.RunId);
+                Check.True(red.All(c => framesBySession[c.Session.Id].Count == 0));
+                var spoof = await SendAsync(r1, 654, new PacketWriter(9).U32(256).U32(1).U8(0).Bytes(), 38);
+                Check.Equal("Client110BakalSymbolIgnored", spoof.Outcome);
+                await SendAsync(r0, 72, [1,2,0], 39);
+                foreach (var member in red)
+                {
+                    await SendAsync(member, 35, new PacketWriter(7).U16(480).U16(240).U8(5).U16(100).Bytes(), 40);
+                    framesBySession[member.Session.Id].Clear();
+                }
+                clock.AdvanceSeconds(481);
+                await SendAsync(r0, 2061, BuildC2061(100003149u, 1, 1), 41);
+                foreach (var member in red)
+                {
+                    var frames = framesBySession[member.Session.Id];
+                    var reset = frames.Single(f => f.Class == 0 && f.Opcode == 570 && ParseSymbolsN570(f.Body).ContainsKey(256));
+                    Check.Bytes([1,0,1,0,0,0,0,0,0], reset.Body);
+                    Check.True(frames.IndexOf(reset) < frames.FindIndex(f => f.Class == 0 && f.Opcode == 27));
+                    Check.Equal(100007763u, member.Session.Snapshot.Get<LocalDungeonState>()!.Room!.MapId);
+                }
+                return;
+            }
 
             // 多人正殿 C2069(1,5)：3 名红队成员全部收到 DirectMoveN27(0x3F) + 1 帧首房 N29(1,5, CreateRoom=1, tail=0xFF, spawn=380,450)
             foreach (var (ctx, selfSlot) in new[]
@@ -8281,6 +8398,9 @@ public static partial class Client110BakalRaidTests
                     "Moving members must not receive premature N30 before C37");
                 Check.Equal((byte)5, ctx.Session.Snapshot.Get<LocalDungeonState>()!.Room!.Y);
             }
+
+            if (hard && !counterWeapon)
+                return;
 
             // 3 名成员依次完成 (1,5) 首房加载上报 C37 -> 各自收到 N30 解锁，最后 1 人 C37 触发全团 N570(Symbol 230=1) 且无额外异人 N29 或 N488 弹窗
             foreach (var (ctx, selfSlot) in new[]

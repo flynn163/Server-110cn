@@ -8,10 +8,13 @@ namespace Serve100.Tests;
 
 internal static class Client110AdventureQuestNpcRangeTests
 {
-    private const ushort Quest7978=7978,Quest7979=7979;
-    private const uint PilotNpc=11,GiverNpc=100000115,TurnInNpc=100000129,OtherNpc=77;
+    private const ushort Quest7978=7978,Quest7979=7979,QuestBoard=8662;
+    private const uint PilotNpc=11,GiverNpc=100000115,TurnInNpc=100000129,OtherNpc=77,BoardNpc=15;
+    private const uint OtherGiverNpc=200,OtherTurnInNpc=201;
     private const ushort WestTown=40,WestArea=1,WestX=1557,WestY=149;
+    private const ushort WestAltArea=4,WestAltX=885,WestAltY=238,WestFarArea=6;
     private const ushort BehemothTown=4,BehemothArea=1,BehemothX=449,BehemothY=205;
+    private const ushort BoardTown=39,BoardArea=0,BoardX=838,BoardY=156;
 
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
@@ -48,29 +51,41 @@ internal static class Client110AdventureQuestNpcRangeTests
 
     private static Task SyntheticWestCoastArrival()
     {
+        // Real 110CN PVF: quest 7978 has no [go guide], and giver 100000115 /
+        // turn-in 100000129 are absent from every town [NPC] section. Kagon 11
+        // still appears in Behemoth town 4 and three West Coast areas.
         string source=ResourceCacheTests.Write("adventure-quest-7978-npc-range",
-            Entry("list/quest.lst",$"{Quest7978} `n_quest/adventure_7978.qst`\n{Quest7979} `n_quest/adventure_7979.qst`\n"),
+            Entry("list/quest.lst",$"{Quest7978} `n_quest/adventure_7978.qst`\n{Quest7979} `n_quest/adventure_7979.qst`\n{QuestBoard} `n_quest/board_8662.qst`\n"),
             Entry("n_quest/adventure_7978.qst",ReachQuest(Quest7978,PilotNpc,GiverNpc,TurnInNpc,goGuide:false)),
-            Entry("n_quest/adventure_7979.qst",ReachQuest(Quest7979,OtherNpc,GiverNpc,TurnInNpc,goGuide:false)),
+            Entry("n_quest/adventure_7979.qst",ReachQuest(Quest7979,OtherNpc,OtherGiverNpc,OtherTurnInNpc,goGuide:false)),
+            Entry("n_quest/board_8662.qst",ReachQuest(QuestBoard,BoardNpc,GiverNpc,TurnInNpc,goGuide:false)),
             Entry("n_quest/questparameter.etc",ExperienceTable()),
-            Entry("list/town.lst",$"{BehemothTown} `town/behemoth.twn`\n{WestTown} `town/westcoast.twn`\n"),
+            Entry("list/town.lst",$"{BehemothTown} `town/behemoth.twn`\n{BoardTown} `town/hendon.twn`\n{WestTown} `town/westcoast.twn`\n"),
             Entry("town/behemoth.twn",TownArea(BehemothArea,"behemoth.map")),
-            Entry("town/westcoast.twn",TownArea(WestArea,"westcoast_post.map")),
-            Entry("map/behemoth.map",NpcMap((PilotNpc,BehemothX,BehemothY),(OtherNpc,500,210))),
-            Entry("map/westcoast_post.map",NpcMap((PilotNpc,WestX,WestY),(GiverNpc,1400,160),(TurnInNpc,1420,160),(OtherNpc,1500,180))));
+            Entry("town/hendon.twn",TownArea(BoardArea,"hendon.map")),
+            Entry("town/westcoast.twn",TownAreas((WestArea,"westcoast_dock.map"),(WestAltArea,"westcoast_alt.map"),(WestFarArea,"westcoast_far.map"))),
+            Entry("map/behemoth.map",NpcMap((PilotNpc,BehemothX,BehemothY),(OtherNpc,500,210),(BoardNpc,400,200))),
+            Entry("map/hendon.map",NpcMap((BoardNpc,BoardX,BoardY))),
+            Entry("map/westcoast_dock.map",NpcMap((PilotNpc,WestX,WestY),(OtherNpc,1500,180),(OtherGiverNpc,1400,160),(OtherTurnInNpc,1420,160))),
+            Entry("map/westcoast_alt.map",NpcMap((PilotNpc,WestAltX,WestAltY))),
+            Entry("map/westcoast_far.map",NpcMap((PilotNpc,WestX,WestY))));
         using var provider=new PvfResourceProvider(source,budgetPolicy:ResourceBudgetPolicy.Client110);
         var catalog=new LocalQuestCatalog(provider);
-        Check.Equal(2,catalog.Prepare([Quest7978,Quest7979]));
+        Check.Equal(3,catalog.Prepare([Quest7978,Quest7979,QuestBoard]));
 
         var quest=catalog.Get(Quest7978)!;
         Check.True(quest is {UnsupportedReason:null,Kind:LocalQuestKind.ReachRange,Subtype:0,Client110Verified:true});
         Check.True(quest.Data.SequenceEqual(new[]{11,50,50}));
         Check.True(quest.NpcRangeTarget is {NpcId:PilotNpc,Town:WestTown,Area:WestArea,X:WestX,Y:WestY,Client110Dynamic:true},
-            "Quest 7978 must bind Kagon at West Coast rather than the lower town id placement");
+            "Quest 7978 must bind Kagon at West Coast dock 1557,149 even when giver and turn-in NPCs are absent from town maps");
 
         var other=catalog.Get(Quest7979)!;
         Check.True(other.NpcRangeTarget is {NpcId:OtherNpc,Town:WestTown,Area:WestArea,X:1500,Y:180,Client110Dynamic:true},
-            "A second multi-town NPC must follow the same giver/turn-in town");
+            "A second multi-town NPC must still follow the giver/turn-in town when those NPCs are on the map");
+
+        var board=catalog.Get(QuestBoard)!;
+        Check.True(board.NpcRangeTarget is {NpcId:BoardNpc,Town:BoardTown,Area:BoardArea,X:BoardX,Y:BoardY,Client110Dynamic:true},
+            "Confirmed NPC 15 town preference must stay on HendonMyre");
 
         var assets=new LocalAssetsSnapshot(Guid.NewGuid(),1,1,0,[]);
         var routes=new AllowTownRoutes();
@@ -241,8 +256,10 @@ internal static class Client110AdventureQuestNpcRangeTests
         return table+"[gold reward table]\n"+string.Join(' ',Enumerable.Repeat(100,200))+"\n";
     }
 
-    private static string TownArea(ushort area,string map)=>
-        $"[area]\n{area} `{map}`\n[permission]\n[need level]\n1\n[/permission]\n`[normal]`\n[/area]\n";
+    private static string TownArea(ushort area,string map)=>TownAreas((area,map));
+
+    private static string TownAreas(params (ushort Area,string Map)[] areas)=>
+        string.Concat(areas.Select(a=>$"[area]\n{a.Area} `{a.Map}`\n[permission]\n[need level]\n1\n[/permission]\n`[normal]`\n[/area]\n"));
 
     private static string NpcMap(params (uint Id,ushort X,ushort Y)[] npcs)=>
         "[NPC]\n"+string.Join('\n',npcs.Select(n=>$"{n.Id} `[right]` {n.X} {n.Y} 0"))+"\n[/NPC]\n[town movable area]\n0 0 2000 400 40 1\n[/town movable area]\n";

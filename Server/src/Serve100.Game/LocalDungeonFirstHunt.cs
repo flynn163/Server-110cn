@@ -206,6 +206,39 @@ public static class LocalDungeonFirstHuntRules
     private static bool Credited(LocalDungeonDeathReceiptInput input)=>LocalDungeonCombatRules.SupportedDeathSource(input)
         &&input.BlocksRoom&&!input.Dummy&&input.AiScriptIndex is null&&input.CleanupBossActor==0
         &&input.ScriptTerminal is null&&input.Version!=LocalDungeonCombatRules.UnattributedVersion;
+    // Shared combat stores the party's killing blow in each member's history.
+    // Only an already committed personal settlement can corroborate a peer kill.
+    // This path never authorizes a live report or a solo first-hunt proof.
+    private static bool SettledPartyBoss(LocalAssetsSnapshot assets,LocalRewardReceipt death,
+        LocalDungeonDeathReceiptInput input,LocalDungeonDeathReceiptResult result,LocalDungeonDeathCommand report)
+    {
+        if(input.Source!=LocalDungeonCombatRules.Source||input.Version!=LocalDungeonCombatRules.Version
+            ||input.Type!=3||result.FirstHunt is not null||!result.DungeonCleared||!result.RoomCleared
+            ||report.ReportedOwnerKey is 0 or ushort.MaxValue)return false;
+        string key=LocalDungeonSettlementRules.EntryKey(input.OwnerGuid,input.Epoch,input.Character,input.RunId);
+        if(!assets.Receipts.TryGetValue(key,out var receipt)||receipt.Key!=key||receipt.Revision<death.Revision
+            ||receipt.Revision>assets.Revision||!receipt.Grants.IsEmpty||!receipt.SpecialGrants.IsDefaultOrEmpty)return false;
+        var entry=JsonSerializer.Deserialize<LocalDungeonSettlementReceiptInput>(receipt.Input);
+        if(entry is null||entry.Version!=LocalDungeonSettlementRules.Version||entry.Owner!=input.OwnerGuid
+            ||entry.Epoch!=input.Epoch||entry.CharacterId!=input.Character||entry.RunId!=input.RunId
+            ||entry.Dungeon!=input.Dungeon||entry.Maze!=input.MazeIndex||entry.BossMap!=input.MapId
+            ||entry.BossActor!=input.Actor||entry.ResourceHash!=input.ResourceHash
+            ||entry.ElapsedMilliseconds!=result.ClearElapsedMilliseconds||entry.MonsterExperienceTotals.IsDefault
+            ||!entry.MonsterExperienceTotals.SequenceEqual(result.Totals)||string.IsNullOrEmpty(entry.Body)
+            ||receipt.Input!=JsonSerializer.Serialize(entry)
+            ||receipt.Result!=JsonSerializer.Serialize(new LocalDungeonSettlementReceiptResult(entry.ElapsedMilliseconds,0,entry.MonsterExperienceTotals)))
+            return false;
+        var body=report.CompleteBody.AsSpan();
+        for(int i=0;i<body[30];i++)
+        {
+            var row=body.Slice(31+14*i,14);
+            if(BinaryPrimitives.ReadUInt16LittleEndian(row)==0x0111
+                &&BinaryPrimitives.ReadUInt16LittleEndian(row[2..])==report.ReportedOwnerKey
+                &&BinaryPrimitives.ReadUInt64LittleEndian(row[4..])>0&&BinaryPrimitives.ReadUInt16LittleEndian(row[12..])>0)
+                return true;
+        }
+        return false;
+    }
     private static Fact ReadFact(LocalAssetsSnapshot assets,string account,ushort character,
         LocalRewardReceipt receipt,LocalDungeonDeathReceiptInput input)
     {
@@ -228,6 +261,7 @@ public static class LocalDungeonFirstHuntRules
                     &&report.ReportedOwnerKey!=character
                     &&!(input.Version==LocalDungeonCombatRules.Version
                         &&LocalDungeonCombatRules.PlayerAssistedKill(report,input.Type,input.Dummy,character))
+                    &&!SettledPartyBoss(assets,receipt,input,result,report)
                 ||input.CompanionActor!=0&&!LocalDungeonCombatRules.HasCompanionParticipation(report,input.CompanionActor))
                 throw new InvalidDataException("First-hunt historical death attribution is invalid");
             if(input.SummonedActor is not null)LocalDungeonSummonRules.ValidateCommitted(input,assets,receipt.Revision);

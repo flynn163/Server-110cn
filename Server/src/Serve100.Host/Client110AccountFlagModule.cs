@@ -35,6 +35,8 @@ internal static class Client110AccountFlagModule
         ulong charge = publicView ? 0ul : state.CapsuleCharge;
         uint preview = publicView ? 0u : (account.AdventureEconomy?.CapsulePreview(state.CapsuleCharge) ?? 0u);
         var flagView = ResolveView(state, catalog);
+        ushort characterCount = (ushort)Math.Min(account.Characters.Count(), ushort.MaxValue);
+        uint loginStreak = state.ConsecutiveLoginDays;
         return LocalAdventurePackets.Profile110(
             actor,
             state.Name,
@@ -47,7 +49,9 @@ internal static class Client110AccountFlagModule
             ack: ack,
             charge: charge,
             preview: preview,
-            mode: mode);
+            mode: mode,
+            characterCount: characterCount,
+            loginStreak: loginStreak);
     }
 
     public static byte[] BuildCollection110(
@@ -92,6 +96,8 @@ internal static class Client110AccountFlagModule
                 token);
         }
         await LocalAdventureEconomyModule.SendProgressAsync(context, account, sequence, token);
+        if (directory is not null && account.Adventure.Name is not null && account.Phase == LocalEntryPhase.TownReady && !directory.Challenges.IsEmpty)
+            await LocalAdventureModule.SendChallengeList(context, account, directory, sequence, token);
     }
 
     public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes(Client110AccountFlagCatalog? catalog = null)

@@ -1084,12 +1084,12 @@ public static partial class Client110BakalRaidModule
             raid.ChargedTicketMembers.Clear();
             ClearAllRetreatPenaltiesLocked(raid);
             raid.StateRaw = RaidStateCleared;
-            var completion = waitForEndingMovie && _options.EventDrivenEndingEnabled
-                ? new BakalCardCompletion()
-                : null;
-            raid.CardCompletion = completion;
             long nowSec = _clock.GetUtcNow().ToUnixTimeSeconds();
             uint clearSeconds = (uint)Math.Clamp(nowSec - raid.StartedAtUnixSec, 1, _options.RaidDurationSeconds);
+            var completion = waitForEndingMovie && _options.EventDrivenEndingEnabled
+                ? new BakalCardCompletion { ClearSeconds = clearSeconds }
+                : null;
+            raid.CardCompletion = completion;
 
             if (raid.Members.Count > 0)
             {

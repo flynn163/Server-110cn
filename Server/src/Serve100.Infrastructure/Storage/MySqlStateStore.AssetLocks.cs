@@ -99,6 +99,37 @@ internal sealed partial class MySqlStateStore
         if (original.SetEquals(final))
             return;
 
+        const byte compass = LocalWeiyangAssetRules.CompassInventory;
+        if (original.Any(p => p.Location == compass && !final.Contains(p))
+            || final.Any(p => p.Location == compass && !original.Contains(p)))
+        {
+            // Some imported compasses lack position rows, or left a position after removal.
+            // Verify the complete locked inventory before reconciling this account's derived index.
+            var expected = before.Items.Where(row => row.Location == compass)
+                .ToDictionary(row => row.Slot, row => row.InstanceId);
+            using var read = LocalCommand(write, """
+                SELECT slot,instance_id FROM local_item_assets
+                WHERE account=@account AND location=@compass AND character_id IS NULL FOR UPDATE;
+                SELECT slot FROM local_asset_position_registry
+                WHERE account=@account AND location=@compass FOR UPDATE
+                """);
+            read.Parameters.AddWithValue("@account", accountName);
+            read.Parameters.AddWithValue("@compass", compass);
+            await using var reader = await read.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
+            {
+                if (!expected.Remove(checked((ushort)reader.GetInt64(0)), out var uid)
+                    || reader.GetValue(1) is not byte[] key
+                    || !Guid.TryParseExact(StrictUtf8.GetString(key), "N", out var actual) || actual != uid)
+                    throw new LocalEntryLeaseException();
+            }
+            if (expected.Count != 0 || !await reader.NextResultAsync(token))
+                throw new LocalEntryLeaseException();
+            original.RemoveWhere(p => p.Location == compass);
+            while (await reader.ReadAsync(token))
+                original.Add((compass, checked((ushort)reader.GetInt64(0))));
+        }
+
         using var command = LocalCommand(write, "");
         using var batch = new LocalWriteBatch(write.Connection, write.Transaction);
         command.Parameters.AddWithValue("@account", accountName);

@@ -5,7 +5,7 @@ using Serve100.Game;
 
 namespace Serve100.Infrastructure.Storage;
 
-internal sealed partial class MySqlStateStore:ILocalAdventureStore,ILocalAradDailyStore
+internal sealed partial class MySqlStateStore:ILocalAdventureStore,ILocalAdventureLoginStore,ILocalAradDailyStore
 {
     private LocalAdventureEconomyCatalog? _adventureEconomy;
     public void BindAdventureEconomy(LocalAdventureEconomyCatalog catalog)
@@ -20,6 +20,7 @@ internal sealed partial class MySqlStateStore:ILocalAdventureStore,ILocalAradDai
         if(state.Arad==null || state.Arad.Claim is {} claim&&(claim.Day<=0||claim.Day>DateOnly.MaxValue.DayNumber||claim.Owner==Guid.Empty||
             claim.Epoch<=0||claim.Character==0||claim.Position<0||claim.Award==0) ||
             (state.Name==null)!=(state.CreatedDate==0) || state.Name!=null&&!LocalAdventureRules.ValidName(state.Name) ||
+            state.LastLoginDay<0 || state.LastLoginDay>DateOnly.MaxValue.DayNumber || (state.LastLoginDay==0)!=(state.ConsecutiveLoginDays==0) ||
             state.Representatives==null||state.Representatives.Count>100||state.Representatives.Values.Any(id=>id==0))
             throw new InvalidDataException("Invalid saved adventure account");
         LocalAccountStoryRules.Validate(state);
@@ -73,6 +74,17 @@ internal sealed partial class MySqlStateStore:ILocalAdventureStore,ILocalAradDai
                 !confirmed.State.Same(plan.State)||confirmed.Award!=plan.Award)throw new LocalEntryLeaseException();
             await SaveAdventureAsync(write,account.Account,confirmed.State,token);
             return account with {Adventure=confirmed.State};
+        },token,account.Account);
+
+    public ValueTask<IPreparedLocalEntryWrite> PrepareLoginStreakAsync(LocalAccountSnapshot account,DateTimeOffset now,CancellationToken token)
+        =>PrepareLocalWriteAsync(async write=>
+        {
+            var actual=await ReadLocalSnapshot(write.Connection,write.Transaction,token,account.Account,false);
+            Fence(actual,account);
+            var next=actual.Adventure.WithLoginObserved(now);
+            if(ReferenceEquals(next,actual.Adventure))return account with {Adventure=next};
+            await SaveAdventureAsync(write,account.Account,next,token);
+            return account with {Adventure=next};
         },token,account.Account);
 
     public ValueTask<IPreparedLocalEntryWrite> PrepareChallengeSelectionAsync(LocalAccountSnapshot account,ushort category,

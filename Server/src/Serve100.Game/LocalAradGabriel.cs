@@ -63,16 +63,18 @@ public sealed record LocalAradGabrielState(
     public LocalAradGabrielState Normalize(DateTimeOffset now)
     {
         int today = checked((int)LocalProgressionRules.DayKey(now));
-        int dailyOpens = DayKey == today ? DailyOpens : 0;
-        long nowUnix = now.ToUnixTimeSeconds();
+        bool sameDay = DayKey == today;
+        int dailyOpens = sameDay ? DailyOpens : 0;
         var activeItems = SafeItems.Where(s => s.Stock > 0).ToImmutableArray();
-        bool open = IsOpen && ExpiresAtUnix > nowUnix && !activeItems.IsEmpty;
-        return new(today, dailyOpens, open, open ? ExpiresAtUnix : 0, open ? activeItems : []);
+        // Native 110CN Arad Gabriel shop has no intra-day countdown timer; it stays open until bought,
+        // closed (C1804), or reset on the next day.
+        bool open = sameDay && IsOpen && !activeItems.IsEmpty;
+        return new(today, dailyOpens, open, 0, open ? activeItems : []);
     }
 
     public uint RemainingSeconds(DateTimeOffset now)
     {
-        if (!IsOpen) return 0;
+        if (!IsOpen || ExpiresAtUnix <= 0) return 0;
         long diff = ExpiresAtUnix - now.ToUnixTimeSeconds();
         return diff > 0 ? checked((uint)Math.Min(diff, uint.MaxValue)) : 0;
     }
