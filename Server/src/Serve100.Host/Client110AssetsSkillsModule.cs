@@ -71,6 +71,7 @@ public static class Client110AssetsSkillsModule
         yield return Route(260, skillHandler);
         yield return Route(483, skillHandler);
         yield return Route(Client110SkillsMailPackets.CommandLockSaveOpcode, new CommandLocksHandler());
+        yield return Route(Client110SkillsMailPackets.SkillAdditionalDataOpcode, new SkillAdditionalDataHandler());
         yield return Route(Client110SkillsMailPackets.ManualCommandSaveOpcode, new CommandSaveHandler());
         yield return Route(Client110SkillsMailPackets.ManualCommandAllDefaultOpcode, new CommandAllDefaultHandler());
         yield return Route(LocalComboPackets.UploadOpcode, new ComboChainHandler());
@@ -128,6 +129,11 @@ public static class Client110AssetsSkillsModule
         await NoticeAsync(context, seq, Client110SkillsMailPackets.CommandLockNoticeOpcode,
             Client110SkillsMailPackets.CommandLockNoticeFromStored(storedLocks), token);
         await LocalSkillsModule.ProjectAsync(context, seq, character, token, rebuildCombos: true);
+        // N2079 replaces the client's cached skill additional-data vector (On/Off flags).
+        // Always emit after N19 so skill objects exist and character switching clears prior entries.
+        byte[] additionalData = displayed.Gameplay.SkillAdditionalData?.ToArray() ?? new byte[Client110SkillsMailPackets.SkillAdditionalDataBytes];
+        await NoticeAsync(context, seq, Client110SkillsMailPackets.SkillAdditionalDataNoticeOpcode,
+            Client110SkillsMailPackets.SkillAdditionalDataNotice(additionalData), token);
     }
 
     internal static async ValueTask ProjectEntryAsync(
@@ -487,6 +493,7 @@ public static class Client110AssetsSkillsModule
             .GroupBy(x => x.List);
 
             bool twoWaySwap = command.SourceTemplate != 0 && command.DestinationTemplate != 0;
+            bool isEquipSwap = (move.SourceList, move.DestinationList) is (0, 3) or (3, 0);
             foreach (var group in slotsByList)
             {
                 byte list = group.Key;
@@ -504,7 +511,10 @@ public static class Client110AssetsSkillsModule
                     .ToArray();
                 ushort[] cleared = slots.Except(present.Select(row => row.Slot)).ToArray();
 
-                if (twoWaySwap && present.Length > 0)
+                // On 0 <-> 3 equipment swaps, ACK19 already swapped the slot on the client.
+                // Sending a delete N14 before re-inserting into list=0 makes the client treat
+                // the swapped-out item as newly acquired ("获得[xxx]1个").
+                if (twoWaySwap && present.Length > 0 && !(isEquipSwap && list == 0))
                 {
                     await NoticeAsync(context, sequence, 14,
                         Client110AssetsPackets.OrdinaryBagDelta(list, [], present.Select(row => row.Slot).ToArray()), token);
@@ -1300,6 +1310,30 @@ public static class Client110AssetsSkillsModule
             }
 
             return new("Client110SkillCommandLocks" + outcome.Result, outcome.Reason);
+        }
+    }
+
+    private sealed class SkillAdditionalDataHandler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            byte[] data20 = Client110SkillsMailPackets.ReadSkillAdditionalData(packet.Body);
+            var result = await context.Session.SubmitAsync(new LocalSkillAdditionalDataCommand(ImmutableArray.Create(data20)), token);
+            var outcome = result.Outcome as LocalGameplayOutcome
+                ?? throw new ProtocolException("Skill additional data executor returned an unexpected result");
+            await context.RecordResultAsync("Client110SkillAdditionalData" + outcome.Result, JsonSerializer.Serialize(new
+            {
+                outcome.Reason,
+                Character = outcome.Account.Selected?.Id,
+                Revision = outcome.Account.Selected?.Revision,
+                ClientUI = "NOT_OBSERVED"
+            }));
+
+            if (outcome.Result == LocalGameplayStatus.LeaseLost)
+                throw new ProtocolException("Skill account lease lost");
+
+            // Native C1904 has expects_ack == 0; do not send a synthetic ACK.
+            return new("Client110SkillAdditionalData" + outcome.Result, outcome.Reason);
         }
     }
 

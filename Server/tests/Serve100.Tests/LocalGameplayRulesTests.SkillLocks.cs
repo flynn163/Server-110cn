@@ -105,4 +105,30 @@ internal static partial class LocalGameplayRulesTests
         Check.Throws<InvalidDataException>(()=>LocalSkillBuilds.Validate(both with {DuelSkills=both.DuelSkills! with {CommandLocks=[1]}}));
         return Task.CompletedTask;
     }
+    private static Task SkillAdditionalDataRules()
+    {
+        var original=SlotProfile();
+        var data=new byte[Client110SkillsMailPackets.SkillAdditionalDataBytes];
+        data[0]=0x2A;data[1]=0x00;data[2]=1;data[3]=0;
+        data[4]=0x3B;data[5]=0x01;data[6]=0;data[7]=0;
+        Check.Bytes(data,Client110SkillsMailPackets.ReadSkillAdditionalData(data));
+        Check.Bytes(data,Client110SkillsMailPackets.SkillAdditionalDataNotice(data));
+        foreach(int length in new[]{0,19,21})
+        {
+            Check.Throws<ProtocolException>(()=>Client110SkillsMailPackets.ReadSkillAdditionalData(new byte[length]));
+            Check.Throws<ProtocolException>(()=>Client110SkillsMailPackets.SkillAdditionalDataNotice(new byte[length]));
+        }
+        var saved=LocalSkillAdditionalData.Save(original,[..data]);
+        Check.True(original.SkillAdditionalData is null);
+        Check.Bytes(data,saved.SkillAdditionalData!.Value.ToArray());
+        Check.True(ReferenceEquals(saved,LocalSkillAdditionalData.Save(saved,[..data])));
+        foreach(var invalid in new ImmutableArray<byte>[]{default,[],[1,2]})
+            Check.Throws<InvalidDataException>(()=>LocalSkillAdditionalData.Save(saved,invalid));
+        Check.Throws<LocalSkillRuleException>(()=>LocalSkillAdditionalData.Save(saved with {Initialized=false},[..data]));
+        var roundtrip=JsonSerializer.Deserialize<LocalGameplayProfile>(JsonSerializer.Serialize(saved))!;
+        Check.Bytes(data,roundtrip.SkillAdditionalData!.Value.ToArray());
+        LocalSkillBuilds.Validate(roundtrip);
+        Check.True(!JsonSerializer.Serialize(original).Contains("SkillAdditionalData",StringComparison.Ordinal));
+        return Task.CompletedTask;
+    }
 }

@@ -31,6 +31,7 @@ public static class Client110PreferencePackets
     public const ushort GuildAllMembersOpcode = 140;     // Native 0x4a662bb / ACK 0x3f5bf70 -> 0x3f84d00
     public const ushort GameOptionsNoticeOpcode = 173;   // Native 0x3fd9a90 -> 0x4288fe0 + 0x4289df0
     public const ushort GameOptionsSaveOpcode = 197;     // Native 0x4289677 / 0x428a416
+    public const ushort GrowthEffectNoticeOpcode = 343;   // 0x3ff9e62 -> 0x3fd1830: U16 actor, U8 flags
     public const ushort HotkeySaveOpcode = 198;          // Native 0x428a746..0x428a78b
     public const ushort UdpCharacteristicOpcode = 209;   // Native 0x59af360 (7B, one-way)
     public const ushort OperateRidableObjectOpcode = 316;// Native 0x4e20460/0x4e223a0/0x4e2b790 (7B, one-way)
@@ -80,6 +81,33 @@ public static class Client110PreferencePackets
     public const int GrowthGuideUiInfoBytes = 2;         // U8(weaponIdx+1) + U8(reserved/autoOpenFlag)
     public const int DungeonAndLifeTutorialBytes = 5;    // U32(tutorialId) + U8(step)
     public const ushort QuestNotificationMaxIdExclusive = ushort.MaxValue;
+
+    // Control 109 saves option 1 (0xaef7ba), but reopens from actor+0x74.
+    // N2 Mode0 (0x4306f21) and N343 share the stage bits. Keep the other
+    // Mode0 flags from 0x07. The native setter limits the stage to the actor.
+    public static byte GrowthEffectFlags(ReadOnlySpan<byte> options, byte growType)
+    {
+        const byte baseline = 0x05;
+        if (options.Length != GameOptionBytes || options.IndexOfAnyExcept((byte)0) < 0)
+            return 0x07; // No saved preference. Preserve the original Mode0 default.
+        int stage = BinaryPrimitives.ReadUInt16LittleEndian(options[2..]);
+        int maximum = (growType >> 4 & 7) switch
+        {
+            3 => 3, 2 => 2, _ => (growType & 15) != 0 ? 1 : 0
+        };
+        // 4 selects the highest available effect (0x4a4de54).
+        if (stage > 4) stage = 1;
+        return Math.Min(stage, maximum) switch
+        {
+            3 => baseline | 0x40,
+            2 => baseline | 0x20,
+            1 => baseline | 0x02,
+            _ => baseline
+        };
+    }
+
+    public static byte[] GrowthEffectNotice(ushort actor, byte flags)
+        => new PacketWriter(3).U16(actor).U8(flags).Bytes();
 
     // Native C197 (0x4289677 / 0x428a416): U32(506) + Raw(506) = 510B.
     public static byte[] ReadGameOptionsSave(ReadOnlySpan<byte> body)

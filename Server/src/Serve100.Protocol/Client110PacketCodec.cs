@@ -485,6 +485,7 @@ public static class Client110PacketCodec
             1901 => Client110BakalRaidPackets.TryResolveC2SPaddingLength(opcode, decryptedBody),
             1902 => 25,
             1903 => Client110EquipmentBookPackets.BakalAutoRollRequestBytes,
+            Client110SkillsMailPackets.SkillAdditionalDataOpcode => Client110SkillsMailPackets.SkillAdditionalDataBytes,
             Client110PreferencePackets.DungeonAndLifeTutorialOpcode => Client110PreferencePackets.DungeonAndLifeTutorialBytes,
             Client110DungeonAndLifePackets.RemoveTreeOpcode => Client110DungeonAndLifePackets.RemoveTreeRequestBytes,
             Client110PreferencePackets.DungeonAndLifeBuildOpcode => Client110PreferencePackets.DungeonAndLifeBuildBytes,

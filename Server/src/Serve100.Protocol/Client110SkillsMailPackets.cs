@@ -23,6 +23,8 @@ public static class Client110SkillsMailPackets
     public const int CommandLockBytes = 1024;
     public const int LegacyCommandLockBytes = 512;
     public const int CommandLockPacketBytes = 1028;
+    public const int SkillAdditionalDataSlots = 5;
+    public const int SkillAdditionalDataBytes = 20;
     public const int MaximumMailClaimCount = 100;
 
     public const ushort ReceiveMailOpcode = 95;
@@ -36,6 +38,8 @@ public static class Client110SkillsMailPackets
     public const ushort ManualCommandAllDefaultOpcode = 332;
     public const ushort CommandLockNoticeOpcode = 376;
     public const ushort CommandLockSaveOpcode = 439;
+    public const ushort SkillAdditionalDataOpcode = 1904;
+    public const ushort SkillAdditionalDataNoticeOpcode = 2079;
 
     private static readonly Encoding MailTextEncoding = CreateEncoding(54936);
     private static readonly Encoding RecipientTextEncoding = CreateEncoding(54936);
@@ -79,6 +83,24 @@ public static class Client110SkillsMailPackets
             || BinaryPrimitives.ReadUInt32LittleEndian(body) != CommandLockBytes)
             throw new ProtocolException("110CN skill command lock save requires a 1024-byte length-prefixed block");
         return body[4..].ToArray();
+    }
+
+    // Native C1904 (ENUM_CMDPACKET_SKILL_ADDITIONAL_DATA, DNF.exe 0x144a3c002..0x144a3c065):
+    // Fixed 20B payload = 5 * [U16 skillId, U8 enabled, U8 pad]. Expects no ACK.
+    public static byte[] ReadSkillAdditionalData(ReadOnlySpan<byte> body)
+    {
+        if (body.Length != SkillAdditionalDataBytes)
+            throw new ProtocolException($"110CN skill additional data must be {SkillAdditionalDataBytes} bytes");
+        return body.ToArray();
+    }
+
+    // Native N2079 (ENUM_NOTIPACKET_SKILL_ADDITIONAL_DATA, DNF.exe 0x143feb890..0x143febad5):
+    // Fixed 20B payload = 5 * [U16 skillId, U8 enabled, U8 pad]. Replaces the client vector.
+    public static byte[] SkillAdditionalDataNotice(ReadOnlySpan<byte> data20)
+    {
+        if (data20.Length != SkillAdditionalDataBytes)
+            throw new ProtocolException($"110CN skill additional data notice must be {SkillAdditionalDataBytes} bytes");
+        return data20.ToArray();
     }
 
     // Native ACK 331 (0x143f9e560): 0 stream reads; success is [1], failure uses dispatcher [0, errLo, errHi].

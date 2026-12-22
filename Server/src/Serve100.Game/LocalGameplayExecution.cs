@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 
 namespace Serve100.Game;
 
-public enum LocalGameplayStatus { Initialized, Unchanged, Learned, Slotted, Accepted, Abandoned, Progressed, Completed, Rejected, LeaseLost, PersistenceFailure, ClassChanged, SkillsReset, SkillCommandLocked, SkillStyleSwitched, SkillCommandsSaved, ClientPreferenceSaved, ComboChainsSaved }
+public enum LocalGameplayStatus { Initialized, Unchanged, Learned, Slotted, Accepted, Abandoned, Progressed, Completed, Rejected, LeaseLost, PersistenceFailure, ClassChanged, SkillsReset, SkillCommandLocked, SkillStyleSwitched, SkillCommandsSaved, ClientPreferenceSaved, ComboChainsSaved, SkillAdditionalDataSaved }
 public sealed record LocalGameplayOutcome(LocalGameplayStatus Result,LocalAccountSnapshot Account,LocalAssetsSnapshot? Assets,
     LocalSkillTrainingPlan? Training=null,ushort QuestId=0,uint Remaining=0,uint ExperienceAward=0,ushort Error=7,string? Reason=null,bool Apply=false) : IModuleOutcome
 {
@@ -25,6 +25,7 @@ public sealed record LocalSkillResetCommand(byte Tree,byte Action) : SessionComm
 public sealed record LocalSkillStyleSwitchCommand(byte Current) : SessionCommand;
 public sealed record LocalSkillSlotCommand(byte Tree,byte Source,byte Destination,int ContextIndex=-1,byte Mode=0) : SessionCommand;
 public sealed record LocalSkillCommandLockCommand(ImmutableArray<byte> Configuration) : SessionCommand;
+public sealed record LocalSkillAdditionalDataCommand(ImmutableArray<byte> Data) : SessionCommand;
 public sealed record LocalSkillCommandSaveCommand(ImmutableArray<LocalSkillCommandUpdate> Entries) : SessionCommand;
 /// <summary>
 /// C2S class1/500: the dark knight uploading the six combination chains it
@@ -88,7 +89,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
-        if(command is not (LocalGameplayInitializeCommand or LocalAutomaticAwakeningRecoverCommand or LocalSkillTrainCommand or LocalSkillSlotCommand or LocalSkillQuickSlotSortCommand or LocalSkillResetCommand or LocalSkillCommandLockCommand or LocalSkillStyleSwitchCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalTrainingRoomDamageSaveCommand or LocalTrainingRoomStopwatchSaveCommand or LocalComboChainSaveCommand))return await inner.ExecuteAsync(command,context,token);
+        if(command is not (LocalGameplayInitializeCommand or LocalAutomaticAwakeningRecoverCommand or LocalSkillTrainCommand or LocalSkillSlotCommand or LocalSkillQuickSlotSortCommand or LocalSkillResetCommand or LocalSkillCommandLockCommand or LocalSkillAdditionalDataCommand or LocalSkillStyleSwitchCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalTrainingRoomDamageSaveCommand or LocalTrainingRoomStopwatchSaveCommand or LocalComboChainSaveCommand))return await inner.ExecuteAsync(command,context,token);
         var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
         var assets=context.Snapshot.Get<LocalAssetsSnapshot>();
         CommandEffect Reject(LocalGameplayStatus result,string? reason=null,ushort error=7)=>new("LocalSkills",new LocalGameplayOutcome(result,account,assets,Error:error,Reason:reason));
@@ -96,6 +97,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
         if(account.Selected is not {} selected)return Reject(LocalGameplayStatus.Rejected,"No selected character");
         bool initialize=command is LocalGameplayInitializeCommand or LocalAutomaticAwakeningRecoverCommand;
         bool commandLocks=command is LocalSkillCommandLockCommand;
+        bool additionalData=command is LocalSkillAdditionalDataCommand;
         bool commandSave=command is LocalSkillCommandSaveCommand;
         bool quickSlotSync=command is LocalSkillQuickSlotSortCommand {Parameter:0,Context:1 or 3};
         bool preference=command is LocalCinematicSkipCommand or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalTrainingRoomDamageSaveCommand or LocalTrainingRoomStopwatchSaveCommand;
@@ -113,7 +115,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
             ? CanMoveSlotsInDungeon(account,dungeon,recovery)
             : duelLobby||LocalAssetsRules.CanMove(account,dungeon,recovery,townScene);
         if(initialize ? account.Phase is not (LocalEntryPhase.Selected or LocalEntryPhase.TownLoading or LocalEntryPhase.TownReady)
-            : commandLocks||commandSave||preference||quickSlotSync ? !selected.Gameplay.Initialized || account.Phase is not (LocalEntryPhase.Selected or LocalEntryPhase.TownLoading or LocalEntryPhase.TownReady)
+            : commandLocks||additionalData||commandSave||preference||quickSlotSync ? !selected.Gameplay.Initialized || account.Phase is not (LocalEntryPhase.Selected or LocalEntryPhase.TownLoading or LocalEntryPhase.TownReady)
             : !canEdit)
             return Reject(LocalGameplayStatus.Rejected,"Gameplay change requires a ready town, an idle duel lobby or a loaded dungeon shortcut move");
         try
@@ -201,6 +203,12 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
                 if(ReferenceEquals(updated,profile))return new("LocalSkills",new LocalGameplayOutcome(LocalGameplayStatus.Unchanged,account,before));
                 profile=updated;status=LocalGameplayStatus.SkillCommandLocked;
             }
+            else if(command is LocalSkillAdditionalDataCommand saveAdditional)
+            {
+                var updated=LocalSkillAdditionalData.Save(profile,saveAdditional.Data);
+                if(ReferenceEquals(updated,profile))return new("LocalSkills",new LocalGameplayOutcome(LocalGameplayStatus.Unchanged,account,before));
+                profile=updated;status=LocalGameplayStatus.SkillAdditionalDataSaved;
+            }
             else if(command is LocalSkillCommandSaveCommand saveCommands)
             {
                 if(duel)return Reject(LocalGameplayStatus.Rejected,"Ordinary skill commands are unavailable in duel channels",19);
@@ -283,7 +291,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
                 :await store.PrepareGameplayChangeAsync(account,before,character,before,token);
             try{return new("LocalSkills",Prepared:new LocalGameplayPrepared(write,account,before,character,before,
                 (next,items)=>new LocalGameplayOutcome(status,next,items,training,QuestId:trainingQuest,Apply:true)
-                    {TrainingSkills=commandLocks||commandSave||preference?null:LocalDuelTrainingSkills.Empty,AutoAllocation=commandLocks||commandSave||preference?null:Automatic(next),
+                    {TrainingSkills=commandLocks||additionalData||commandSave||preference?null:LocalDuelTrainingSkills.Empty,AutoAllocation=commandLocks||additionalData||commandSave||preference?null:Automatic(next),
                         CommerceReplay=command is LocalAutomaticAwakeningRecoverCommand {PreserveCommerceReplay:true}
                             ?LocalCommerceReplay.AfterAutomaticAwakening(context.Snapshot.Get<LocalCommerceReplay>(),account,before,next,items):null}));}
             catch{write.Dispose();throw;}
@@ -297,7 +305,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
 
     private bool SettingsUnchanged(SessionCommand command,LocalCharacter character,bool duel)
     {
-        if(command is not (LocalSkillCommandLockCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand
+        if(command is not (LocalSkillCommandLockCommand or LocalSkillAdditionalDataCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand
             or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalComboChainSaveCommand))return false;
         var original=character.Gameplay;
         if(duel&&original.DuelSkills is null)return false;
@@ -307,6 +315,7 @@ public sealed class LocalSkillsExecutor(ILocalAssetsStore store,ILocalSkillCatal
             return command switch
             {
                 LocalSkillCommandLockCommand locks=>ReferenceEquals(profile,LocalSkillCommandLocks.Save(profile,locks.Configuration)),
+                LocalSkillAdditionalDataCommand additional=>ReferenceEquals(profile,LocalSkillAdditionalData.Save(profile,additional.Data)),
                 LocalSkillCommandSaveCommand save when !duel=>ReferenceEquals(profile,LocalSkillCommands.Save(profile,save.Entries)),
                 LocalCinematicSkipCommand skip=>ReferenceEquals(original,LocalClientPreferences.Skip(original,skip.Movie)),
                 LocalQuestNotificationsCommand notify=>ReferenceEquals(original,LocalClientPreferences.Track(original,notify.Quests)),

@@ -71,7 +71,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
             LocalCrystalSelectionCommand=>new LocalCrystalSelectionOutcome(LocalCrystalSelectionStatus.Rejected,account,assets,Reason:reason),
             LocalCrystalCycleTickCommand=>new LocalCrystalCycleOutcome("Stopped",LocalCrystalCycleClock.Empty),
             LocalBuffRegistrationCommand or LocalSkillTrainCommand or LocalSkillSlotCommand or LocalSkillResetCommand or LocalSkillStyleSwitchCommand
-                or LocalSkillQuickSlotSortCommand or LocalSkillCommandSaveCommand or LocalSkillCommandLockCommand
+                or LocalSkillQuickSlotSortCommand or LocalSkillCommandSaveCommand or LocalSkillCommandLockCommand or LocalSkillAdditionalDataCommand
                 or LocalComboChainSaveCommand or LocalCinematicSkipCommand or LocalQuestNotificationsCommand
                 or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand
                 or LocalClassChangeCommand or LocalClassReplacementCommand or LocalClassTicketCommand
@@ -120,7 +120,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
         bool currentScene=CurrentSharedScene(snapshot,account,run);
         // The selector exists before the room admission proof. Role preferences
         // and personal queries need only the current member's bound selection.
-        if(command is LocalSkillCommandLockCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand
+        if(command is LocalSkillCommandLockCommand or LocalSkillAdditionalDataCommand or LocalSkillCommandSaveCommand or LocalCinematicSkipCommand
             or LocalQuestNotificationsCommand or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand or LocalRejectQuestCommand or LocalBattlePassSocialReadCommand {QueryOnly:true}
             or LocalWeaponRentalReadCommand or LocalAbaddonViewCommand or LocalDuelChannelInfoCommand)
             return currentScene||run.Phase==LocalDungeonPhase.Selecting&&run.Owner==context.SessionId

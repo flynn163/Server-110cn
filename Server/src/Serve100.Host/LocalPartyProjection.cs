@@ -380,6 +380,8 @@ public sealed partial class LocalPartyModule
         // N2/N6/N23/N24 visibility; never emit 100-cap 13B PeerArea (N23) or legacy Mode1 here.
         if(context.Client110Bridge)
         {
+            if(!Client110SocialModule.HandlesVisibilityOpcode(opcode))
+                Client110SocialModule.NotifyTownDepartureIfNeeded(before,context,world,bakalRaid,raids:null);
             RefreshClient110CrossAreaPartyPeers(before,context,opcode);
             return;
         }

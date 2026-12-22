@@ -412,8 +412,9 @@ public static class Client110HostM2Tests
         var ackSwap = h.Sent.Single(p => p.Class == 1 && p.Opcode == 19);
         Check.Bytes(LocalAssetsPackets.MoveAccepted(0, 9, 1, 3, 12), ackSwap.Body);
 
-        // The old weapon replaces the bag item. Clear the stale slot before its absolute update.
-        var wornAfterSwap = CheckWeaponMove(h, 9, uint.MaxValue, WornWeaponTemplate.TemplateId);
+        // On 0 <-> 3 equipment swaps, ACK19 already swapped the slot on the client;
+        // send the replacement N14 directly without a preceding delete N14 so the client does not pop an acquire toast.
+        var wornAfterSwap = CheckWeaponMove(h, 9, WornWeaponTemplate.TemplateId);
         Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornAfterSwap.Body.Length);
         Check.Equal((ushort)12, BinaryPrimitives.ReadUInt16LittleEndian(wornAfterSwap.Body.AsSpan(3)));
         Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(wornAfterSwap.Body.AsSpan(3 + 2)));
@@ -421,7 +422,7 @@ public static class Client110HostM2Tests
         long revision = h.Session.Snapshot.Get<LocalAssetsSnapshot>()!.Revision;
         h.Sent.Clear();
         await h.DispatchWithSeqAsync(19, swap, sequence);
-        Check.Bytes(wornAfterSwap.Body, CheckWeaponMove(h, 9, uint.MaxValue, WornWeaponTemplate.TemplateId).Body);
+        Check.Bytes(wornAfterSwap.Body, CheckWeaponMove(h, 9, WornWeaponTemplate.TemplateId).Body);
         Check.Equal(revision, h.Session.Snapshot.Get<LocalAssetsSnapshot>()!.Revision);
 
         // Strict source template validation must remain enforced (wrong SourceTemplate is still rejected).

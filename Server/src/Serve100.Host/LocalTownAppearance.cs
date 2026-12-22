@@ -118,6 +118,16 @@ internal sealed class LocalTownAppearance(TimeProvider clock)
     private static void PublishPeers(RouteContext source,Scene scene,LocalCharacterView view)
     {
         var snapshot=source.Session.Snapshot;
+        PublishPeers(source,scene,peer=>Frame(0,LocalActorProjection.Mode0(peer,snapshot,view)));
+    }
+    internal static void PublishGrowthEffect(RouteContext source,ushort actor,byte[] notice)
+    {
+        if(Capture(source) is not {} scene||scene.Identity.Character!=actor)return;
+        PublishPeers(source,scene,_=>PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,
+            Client110PreferencePackets.GrowthEffectNoticeOpcode,0,notice));
+    }
+    private static void PublishPeers(RouteContext source,Scene scene,Func<RouteContext,byte[]> buildFrame)
+    {
         byte[]? body=null;
         foreach(var peer in source.OnlinePeers?.Invoke()??[])
         {
@@ -125,7 +135,7 @@ internal sealed class LocalTownAppearance(TimeProvider clock)
             var target=Capture(peer);
             if(target is null||!LocalTownVisibility.SharedArea(scene.Town,scene.Area,target.Town,target.Area))continue;
             // All connections on a listener use the same native channel/header profile.
-            body??=Frame(0,LocalActorProjection.Mode0(peer,snapshot,view));
+            body??=buildFrame(peer);
             peer.TrySendBatch([body],()=>Current(source,scene)&&Current(peer,target));
         }
     }

@@ -491,6 +491,8 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                     command=new LocalRejectQuestCommand(LocalEntryPackets.ReadQuestAcceptRequest(packet.Body).QuestId);break;
                 default:throw new ProtocolException("Unregistered local entry opcode");
             }
+            var previousOptions=context.Client110Bridge && command is LocalSaveClient110GameOptionsCommand
+                ? context.Session.Snapshot.Get<LocalAccountSnapshot>() : null;
             bool deferredQuickChat=(command is LocalSaveGameOptionsCommand
                 &&context.Session.Snapshot.Get<LocalAccountSnapshot>() is {GameOptions.IsDefaultOrEmpty:true,QuickChat.HasSavedBlock:true})
                 ||(command is LocalSaveClient110GameOptionsCommand
@@ -656,6 +658,17 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                         &&state.Client110GameOptions.AsSpan().IndexOfAnyExcept((byte)0)>=0)
                         await Notice(Client110PreferencePackets.GameOptionsNoticeOpcode,Client110PreferencePackets.RestoreGameOptions(
                             state.Client110GameOptions.AsSpan(),state.QuickChat.First.AsSpan(),state.QuickChat.Second.AsSpan()));
+                    if(previousOptions?.Selected is {} prior && state.Selected is {} actor && prior.Id==actor.Id)
+                    {
+                        byte grow=actor.Gameplay.Progression.GrowType;
+                        byte flags=Client110PreferencePackets.GrowthEffectFlags(state.Client110GameOptions.AsSpan(),grow);
+                        if(flags!=Client110PreferencePackets.GrowthEffectFlags(previousOptions.Client110GameOptions.AsSpan(),grow))
+                        {
+                            byte[] body=Client110PreferencePackets.GrowthEffectNotice(actor.Id,flags);
+                            await Notice(Client110PreferencePackets.GrowthEffectNoticeOpcode,body);
+                            LocalTownAppearance.PublishGrowthEffect(context,actor.Id,body);
+                        }
+                    }
                     break;
                 case LocalEntryStatus.List:
                     await Roster();

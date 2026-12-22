@@ -583,6 +583,9 @@ public static class Client110EntryPackets
 
     // Native N2 Mode 0 (0x42ff296 + 0x43063e0..0x4307b66).
     public static byte[] Mode0(LocalCharacterView character)
+        => Mode0(character, default);
+
+    public static byte[] Mode0(LocalCharacterView character, ReadOnlySpan<byte> gameOptions)
     {
         ArgumentNullException.ThrowIfNull(character);
         if (character.Id == 0 || character.Job > MaximumJob || character.Level == 0
@@ -649,7 +652,8 @@ public static class Client110EntryPackets
             .U8(character.Disguise?.Kind ?? 0).U32(character.Disguise?.TemplateId ?? 0) // 0x4306953..695d
             .U32(0).U16(0)                                        // 0x430698e..69a8
             .U32(character.MasteryLevel).U64(character.MasteryExperience) // 0x43069c0 -> 0x4301eb0
-            .U8(7).U32(0).U8(character.Stats[84]).U16(0).U8(character.ServerGroup) // 0x4306f21..73ed -> 0x43073fa Set4b4 (CUser::GetServerGroup)
+            .U8(Client110PreferencePackets.GrowthEffectFlags(gameOptions, character.GrowType)) // 0x4306f21
+            .U32(0).U8(character.Stats[84]).U16(0).U8(character.ServerGroup) // 0x43073fa Set4b4 (CUser::GetServerGroup)
             .U16(0).U8(0)                                         // 0x4307474 -> 0x4303c30
             .U16(0)                                               // 0x430747c -> 0x4301620
             .U8(character.SkillStyle)                             // 0x4307485 -> 0x4302040

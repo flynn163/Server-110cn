@@ -26,6 +26,7 @@ internal static partial class LocalGameplayRulesTests
         yield return("Gameplay advancement skills use native branch stage caps and preserve free grants",AdvancementSkills);
         yield return("Gameplay learned active skill slots move through display trees without changing levels or SP",SkillSlots);
         yield return("Gameplay skill command lock preserves ranks slots resets and independent duel builds",SkillCommandLockRules);
+        yield return("Gameplay skill additional data C1904/N2079 validates persists and round-trips 20-byte toggle payload",SkillAdditionalDataRules);
         yield return("Gameplay accumulated EXP awards per-level SP and fatigue UTC8 six oclock boundary",Progression);
         yield return("Gameplay experience event validates rates and preserves zero final rounding and native caps",ExperienceEvent);
         yield return("Gameplay independent skill and quest native wire boundaries and clearflag compression",Wire);

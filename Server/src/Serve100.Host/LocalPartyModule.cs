@@ -119,11 +119,12 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
             async ValueTask<RouteResult?> HandleSharedDungeonAsync(WirePacket request,RouteContext source,CancellationToken cancellationToken)
             {
                 var current=LocalPartyIdentity.CaptureSelection(source.Session,source.ChannelId);
-                var peers=request.Opcode is 15 or LocalWeiyangPackets.DungeonCommand&&current is not null&&world.For(current) is {} party
-                    ?party.Members.Select(member=>Find(source,member.Identity)).Where(peer=>peer is not null)
+                var partyBefore=request.Opcode is 15 or 16 or LocalWeiyangPackets.DungeonCommand&&current is not null?world.For(current):null;
+                var peers=partyBefore is not null
+                    ?partyBefore.Members.Select(member=>Find(source,member.Identity)).Where(peer=>peer is not null)
                         .Select(peer=>(Context:peer!,Before:peer!.Session.Snapshot)).ToArray():[];
                 var result=await partyDungeons.HandleAsync(request,source,cancellationToken,Publish);
-                if(result is not null)foreach(var peer in peers)RefreshTownPeers(peer.Before,peer.Context);
+                if(result is not null)foreach(var peer in peers)RefreshTownPeers(peer.Before,peer.Context,request.Opcode);
                 return result;
             }
             if(ShouldDelegateToClient110AdvancedHandler(packet,context)&&inner is not null)
@@ -197,7 +198,22 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
     {
         _townPeers.Remove(context.Session);
         var snapshot=context.Session.Snapshot;
-        if(snapshot.Get<LocalChannelState>() is {} scene&&LocalRaidLobbyRules.TryGetType(scene.Kind,out _))return;
+        Guid? beforeLegacyRaidId=context.Client110Bridge
+            &&snapshot.Get<LocalAccountSnapshot>() is {Selected:not null} closingAccount
+            &&snapshot.Get<LocalChannelState>() is {} closingChannel
+            &&snapshot.Get<LocalRaidState>() is {} closingRaid
+            &&closingRaid.RaidId!=Guid.Empty
+            &&closingRaid.Current(closingAccount,closingChannel)
+            &&closingRaid.Members.Contains(closingAccount.Selected.Id)
+            ?closingRaid.RaidId:null;
+        uint? beforeBakalRaidId=context.Client110Bridge?bakalRaid?.TryGetRaidId(context.Session.Id):null;
+        if(snapshot.Get<LocalChannelState>() is {} scene&&LocalRaidLobbyRules.TryGetType(scene.Kind,out _))
+        {
+            if(context.Client110Bridge)
+                Client110SocialModule.NotifyDisconnected(context,snapshot,world,bakalRaid,raids:null,
+                    beforePartyId:null,beforeBakalRaidId:beforeBakalRaidId,beforeLegacyRaidId:beforeLegacyRaidId);
+            return;
+        }
         LocalPartyRoster? beforeRoster=null;
         if(context.Client110Bridge)
         {
@@ -240,6 +256,9 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
         await EvictRemovedLegionWaitingMembersAsync(closed,context,CancellationToken.None);
         if(beforeRoster is not null)
             await Client110AdvancedDungeonModule.NotifyPartyRosterChangedAsync(beforeRoster,context,CancellationToken.None);
+        if(context.Client110Bridge)
+            Client110SocialModule.NotifyDisconnected(context,snapshot,world,bakalRaid,raids:null,
+                beforePartyId:beforeRoster?.Id,beforeBakalRaidId:beforeBakalRaidId,beforeLegacyRaidId:beforeLegacyRaidId);
         if(context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected is {} character)
             Depart(character.Id,context);
     }

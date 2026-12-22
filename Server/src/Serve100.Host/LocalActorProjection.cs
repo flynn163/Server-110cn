@@ -117,7 +117,7 @@ public static class LocalActorProjection
         var decorated = Bind(recipient, LocalUniqueAvatarActionModule.Decorate(recipient,subject,
             LocalDisguiseModule.Decorate(subject, character)));
         return recipient.Client110Bridge
-            ? Client110EntryPackets.Mode0(decorated)
+            ? ProjectClient110Mode0(subject, decorated)
             : LocalEntryPackets.Mode0(decorated, recipient.NativeTownProfile140);
     }
     public static byte[] Mode1(RouteContext context,LocalCharacterView character,bool full=false,LocalAssetsSnapshot? assets=null)
@@ -131,7 +131,14 @@ public static class LocalActorProjection
     internal static byte[] Client110Mode0(RouteContext recipient,SessionSnapshot subject,LocalCharacterView character,byte? channelOverride=null)
     {
         var decorated=DecorateClient110Actor(recipient,subject,character,includeDetails:false,owner:Guid.Empty,channelOverride);
-        return Client110EntryPackets.Mode0(decorated);
+        return ProjectClient110Mode0(subject, decorated);
+    }
+    private static byte[] ProjectClient110Mode0(SessionSnapshot subject, LocalCharacterView actor)
+    {
+        var account = subject.Get<LocalAccountSnapshot>();
+        return account?.Selected?.Id == actor.Id
+            ? Client110EntryPackets.Mode0(actor, account.Client110GameOptions.AsSpan())
+            : Client110EntryPackets.Mode0(actor);
     }
     internal static byte[] Client110Mode3(RouteContext recipient,SessionSnapshot subject,Guid owner,LocalCharacterView character,byte? channelOverride=null)
     {

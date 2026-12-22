@@ -17,6 +17,7 @@ public static class Client110RuntimeFixesTests
             CodecTrimsLiveCapturedC283C469C684AndPreservesInvalidShapes);
         yield return ("110CN bridge routes observe C283/C469 silently and handle C684 name check while keeping 100-cap C692",
             BridgeRoutesObserveC283C469AndHandleC684NameCheckWhileKeeping100CapC692);
+        yield return ("110CN C197 growth effects update N343 and actor Mode0 for self, peers and relog", GrowthEffectAsync);
         yield return ("110CN C197 506B game options persist across restart, ignore all-zero, defer quick-chat restore and stay isolated from 100-cap 372B",
             Client110GameOptions506BPersistAcrossRestartAndStayIsolatedFrom100Cap372B);
         yield return ("110CN options schema defines isolated 506B table under format version 10 without changing 100-cap 372B column",
@@ -249,6 +250,85 @@ public static class Client110RuntimeFixesTests
             Check.Equal((ushort)692, freeReply692.Opcode);
             Check.Bytes([1], freeReply692.Body);
         }
+    }
+
+    private static async Task GrowthEffectAsync()
+    {
+        var store = new InMemoryRuntimeStore();
+        // Use the public town. Area 38/1 is a private room and must not broadcast.
+        var actor = new LocalCharacter(14, 0, "Effect", 0, 110, 1, 1, MinimalFullStats(), 38, 0, 561, 234, 5, 0, "")
+        {
+            Gameplay = LocalGameplayProfile.Empty with
+            {
+                Initialized = true,
+                Progression = LocalProgressionState.Empty with { GrowType = 0x33, Hp = 10000, Mp = 5000 }
+            }
+        };
+        store.SeedCharacter(actor);
+        var view = LocalEntryModule.View(actor);
+        byte[] options = new byte[506];
+        Check.Equal((byte)7, Client110PreferencePackets.GrowthEffectFlags(options, 0x33));
+        options[0] = 1;
+        options[2] = 3;
+        Check.Equal((byte)0x25, Client110PreferencePackets.GrowthEffectFlags(options, 0x23));
+        Check.Equal((byte)7, Client110PreferencePackets.GrowthEffectFlags(options, 0x13));
+        Check.Equal((byte)5, Client110PreferencePackets.GrowthEffectFlags(options, 0));
+        options[3] = 1;
+        Check.Equal((byte)7, Client110PreferencePackets.GrowthEffectFlags(options, 0x33));
+        options[3] = 0;
+        byte[] Save() => new PacketWriter(510).U32(506).Raw(options).Bytes();
+        var other = new InMemoryRuntimeStore();
+        other.SeedCharacter(actor with { Id = 15, Name = "Viewer" });
+        await using var viewer = new EntryHarness(other, client110Bridge: true);
+        async Task EnterTown(EntryHarness harness)
+        {
+            await harness.LoginAndOpenRosterAsync();
+            await harness.DispatchAsync(4, [0, 0]);
+            await harness.Session.SubmitAsync(new LocalTownSyncCommand(), CancellationToken.None);
+            await harness.Session.SubmitAsync(new LocalTownSyncCommand(), CancellationToken.None);
+            Check.True(LocalPartyIdentity.Capture(harness.Session, 19) != null);
+        }
+        await EnterTown(viewer);
+        var received = new List<WirePacket>();
+        var peer = viewer.Context with { TrySendBatch = (frames, current) =>
+        {
+            Check.True(current());
+            received.Add(PacketCodec.Decode(frames.Single(), TransportKind.Game, PacketDirection.ServerToClient));
+            return true;
+        }};
+        await using (var h = new EntryHarness(store, client110Bridge: true))
+        {
+            await EnterTown(h);
+            var context = h.Context with { OnlinePeers = () => [peer, peer with { ChannelId = 18 }] };
+            Check.True(h.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id == 14);
+            var initial = LocalActorProjection.Mode0(h.Context, view);
+            Check.Equal((byte)7, initial[^34]);
+            foreach ((byte stage, byte flags) in new (byte,byte)[] { (3,0x45), (0,5), (1,7), (2,0x25), (3,0x45), (0,5) })
+            {
+                options[2] = stage;
+                h.Sent.Clear();
+                received.Clear();
+                Check.Equal("LocalEntryOptionsSaved", (await h.DispatchAsync(197, Save(), context)).Outcome);
+                Check.Bytes([14, 0, flags], h.Sent.Single(p => p.Class == 0 && p.Opcode == 343).Body);
+                Check.Bytes([14, 0, flags], received.Single(p => p.Class == 0 && p.Opcode == 343).Body);
+                Check.Bytes(options, store.Account.Client110GameOptions.ToArray());
+                initial[^34] = flags;
+                Check.Bytes(initial, LocalActorProjection.Mode0(h.Context, view));
+                Check.Equal(flags, LocalActorProjection.Mode0(viewer.Context, h.Session.Snapshot, view)[^34]);
+                Check.Equal(flags, LocalActorProjection.Client110Mode0(viewer.Context, h.Session.Snapshot, view)[^34]);
+                Check.Equal((byte)7, LocalActorProjection.Mode0(h.Context, view with { Id = 15 })[^34]);
+            }
+            h.Sent.Clear();
+            options[10] = 1;
+            await h.DispatchAsync(197, Save());
+            Array.Clear(options);
+            await h.DispatchAsync(197, Save());
+            Check.True(!h.Sent.Any(p => p.Opcode == 343));
+        }
+        await using var again = new EntryHarness(store, client110Bridge: true);
+        await again.LoginAndOpenRosterAsync();
+        await again.DispatchAsync(4, [0, 0]);
+        Check.Equal((byte)5, LocalActorProjection.Mode0(again.Context, view)[^34]);
     }
 
     private static async Task Client110GameOptions506BPersistAcrossRestartAndStayIsolatedFrom100Cap372B()
@@ -1729,13 +1809,13 @@ public static class Client110RuntimeFixesTests
             await DispatchAsync(8, [255, 255, 2]);
         }
 
-        public async Task<RouteResult> DispatchAsync(ushort opcode, byte[] body)
+        public async Task<RouteResult> DispatchAsync(ushort opcode, byte[] body, RouteContext? context = null)
         {
             var key = new RouteKey(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode);
             Check.True(_registry.TryGet(key, out var handler), $"Route op={opcode} must be registered");
             byte[] raw = PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, opcode, _seq++, body);
             var packet = PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ClientToServer);
-            return await handler.HandleAsync(packet, Context, CancellationToken.None);
+            return await handler.HandleAsync(packet, context ?? Context, CancellationToken.None);
         }
 
         public async ValueTask DisposeAsync()
@@ -7082,8 +7162,10 @@ public static class Client110RuntimeFixesTests
         Check.True(selfSent.Any(f => f.Class == 1 && f.Opcode == 462 && f.Body.Length == 1 && f.Body[0] == 1));
         Check.True(selfSent.Any(f => f.Class == 0 && f.Opcode == 2), "Arriving player must receive target town peer N2 Mode0");
         Check.True(oldPeer.Queued.Any(f => f.Class == 0 && f.Opcode == 23), "Old town peer must receive N23 area departure");
-        Check.True(targetPeer.Queued.Any(f => f.Class == 0 && f.Opcode == 2) && targetPeer.Queued.Any(f => f.Class == 0 && f.Opcode == 24),
-            "Target town peer must receive arriving player N2 Mode0 + N24 Town");
+        Check.True(targetPeer.Queued.Any(f => f.Class == 0 && f.Opcode == 2)
+            && targetPeer.Queued.Any(f => f.Class == 0 && f.Opcode == 23)
+            && targetPeer.Queued.All(f => f.Class != 0 || f.Opcode != 24),
+            "Target town peer must receive arriving player N2 Mode0 + N23 Area without N24 Town");
 
         // 3) 真实 110CN PVF 验证：异性职业 /at_avatar/aura/ 与全职业个人移动光环全部加载，群体召唤光环不误授个人移动
         string pvf110 = @"C:\Games\110CN\110CN\Script.pvf";

@@ -706,7 +706,7 @@ public static class Client110HostM5Tests
         Check.Equal(0, fixture.Frames[otherTown.Session].Count);
         Check.Equal(0, fixture.Frames[otherChannel.Session].Count);
 
-        // Player B (job 16 Archer) enters (38,0) via C120 -> A and B mutually receive full 110CN N2 Mode 0 and N24
+        // Player B (job 16 Archer) enters (38,0) via C120 -> B receives N2 Mode 0 + N24 snapshot, existing peer A receives N2 Mode 0 + N23 (never N24, which resets UI windows)
         await fixture.DispatchAsync(playerB, LocalEntryPackets.SyncOpcode, [], sequence: 11);
 
         var viewA = ExpectedView(playerA, playerA.Session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!);
@@ -727,8 +727,8 @@ public static class Client110HostM5Tests
         Check.Equal((byte)0, framesForA[0].Body[0]);
         Check.Bytes(LocalActorProjection.Client110Mode0(playerA, playerB.Session.Snapshot, viewB), framesForA[0].Body);
 
-        Check.Equal(LocalEntryPackets.TownOpcode, framesForA[1].Opcode);
-        Check.Bytes(Client110EntryPackets.Town(viewB), framesForA[1].Body);
+        Check.Equal(LocalEntryPackets.AreaOpcode, framesForA[1].Opcode);
+        Check.Bytes(Client110EntryPackets.Area(viewB), framesForA[1].Body);
 
         Check.Equal(0, fixture.Frames[playerC.Session].Count);
         Check.Equal(0, fixture.Frames[otherTown.Session].Count);
@@ -755,7 +755,8 @@ public static class Client110HostM5Tests
             var received = fixture.Frames[peer.Session];
             Check.Equal(2, received.Count);
             Check.Bytes(LocalActorProjection.Client110Mode0(peer, playerC.Session.Snapshot, viewC), received[0].Body);
-            Check.Bytes(Client110EntryPackets.Town(viewC), received[1].Body);
+            Check.Equal(LocalEntryPackets.AreaOpcode, received[1].Opcode);
+            Check.Bytes(Client110EntryPackets.Area(viewC), received[1].Body);
         }
         Check.Equal(0, fixture.Frames[otherTown.Session].Count);
         Check.Equal(0, fixture.Frames[otherChannel.Session].Count);
@@ -1226,7 +1227,7 @@ public static class Client110HostM5Tests
     private static async Task SelectorReturnTownRecoveryRestoresMutualVisibilityAndSkipsTransientMotionPersistence()
     {
         // 1) 组队打开选图后不进图直接退出(C132 -> LocalTownRecovery SelectorOnly=true)，客户端落地发首条 C35 解除屏障时，
-        // 必须双向补发同场景队友的 N2 Mode0 + N24 TownSnapshot，不能只发一条 N22 导致队友在城镇消失。
+        // 必须双向补发同场景队友的 N2 Mode0 + N23 (Area) 增量入场，既避免只发 N22 导致队友消失，也不发 N24 误关窗口。
         await using var fixture = new HostM5Fixture();
         var leader = await fixture.AddPeerAsync(91, "队长A", town: 38, area: 0, x: 500, y: 220, direction: 5);
         var follower = await fixture.AddPeerAsync(92, "队员B", town: 38, area: 0, x: 540, y: 220, direction: 5);
@@ -1246,22 +1247,22 @@ public static class Client110HostM5Tests
         var leaderFrames = fixture.Frames[leader.Session];
         Check.Equal(2, leaderFrames.Count);
         Check.Equal(LocalEntryPackets.RosterOpcode, leaderFrames[0].Opcode);
-        Check.Equal(LocalEntryPackets.TownOpcode, leaderFrames[1].Opcode);
+        Check.Equal(LocalEntryPackets.AreaOpcode, leaderFrames[1].Opcode);
         var expectedFollowerView = ExpectedView(follower, follower.Session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!);
-        Check.Bytes(Client110SocialPackets.TownSnapshot(38, 0, [expectedFollowerView]), leaderFrames[1].Body);
+        Check.Bytes(Client110EntryPackets.Area(expectedFollowerView), leaderFrames[1].Body);
 
         var followerFrames = fixture.Frames[follower.Session];
         Check.Equal(2, followerFrames.Count);
         Check.Equal(LocalEntryPackets.RosterOpcode, followerFrames[0].Opcode);
-        Check.Equal(LocalEntryPackets.TownOpcode, followerFrames[1].Opcode);
+        Check.Equal(LocalEntryPackets.AreaOpcode, followerFrames[1].Opcode);
 
-        // 2) 队员随后落地发首条 C35 解除自身屏障时，同样为队员补发队长的 N2 Mode0 + N24，确保先后落地均互见。
+        // 2) 队员随后落地发首条 C35 解除自身屏障时，同样为队员补发队长的 N2 Mode0 + N23，确保先后落地均互见且不关窗。
         fixture.ClearFrames();
         await fixture.DispatchAsync(follower, 35, C35Body(545, 220, gridDirection: 5, speed: 320), sequence: 51);
         var followerOwnFrames = fixture.Frames[follower.Session];
         Check.Equal(2, followerOwnFrames.Count);
         Check.Equal(LocalEntryPackets.RosterOpcode, followerOwnFrames[0].Opcode);
-        Check.Equal(LocalEntryPackets.TownOpcode, followerOwnFrames[1].Opcode);
+        Check.Equal(LocalEntryPackets.AreaOpcode, followerOwnFrames[1].Opcode);
 
         // 3) 110CN 普通城镇中途连续走步 (SkipTransientPersistence=true, grid=6) 不触发存储落盘、不递增 Revision，
         // 仅更新纯内存 LocalTownLivePosition；停步 (SkipTransientPersistence=false, grid=5) 正常落盘并清除 LivePosition。

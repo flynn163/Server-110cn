@@ -16,6 +16,12 @@ public sealed partial record LocalGameplayProfile
     public LocalSkillBuild? DuelSkills { get; init; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableArray<byte>? CommandLocks {get;init;}
+    /// <summary>
+    /// Raw 20-byte (5 * [U16 skillId, U8 enabled, U8 pad]) per-skill additional
+    /// On/Off settings uploaded by C1904 and replayed via N2079 on login.
+    /// </summary>
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableArray<byte>? SkillAdditionalData {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableDictionary<ushort,ImmutableArray<byte>>? SkillCommands {get;init;}
     /// <summary>
@@ -82,6 +88,7 @@ public static class LocalSkillBuilds
         if(profile.Progression is {} progression)LocalDungeonLuckRules.Validate(progression);
         else if(profile.Initialized)throw new InvalidDataException("Initialized gameplay profile is missing progression");
         LocalSkillCommandLocks.Validate(profile.CommandLocks);
+        LocalSkillAdditionalData.Validate(profile.SkillAdditionalData);
         LocalSkillCommands.Validate(profile.SkillCommands);
         if(profile.DuelSkills is {} duel){LocalSkillsRules.Validate(duel.Skills);LocalSkillCommandLocks.Validate(duel.CommandLocks);}
     }
@@ -132,5 +139,21 @@ public static class LocalSkillCommandLocks
         Validate(value);
         if(!profile.Initialized)throw new LocalSkillRuleException("Skill profile is not initialized",7);
         return profile.CommandLocks is {} before && before.AsSpan().SequenceEqual(value.AsSpan())?profile:profile with {CommandLocks=value};
+    }
+}
+
+public static class LocalSkillAdditionalData
+{
+    public const int Length=20;
+    public static void Validate(ImmutableArray<byte>? value)
+    {
+        if(value is {} bytes && (bytes.IsDefault || bytes.Length!=Length))
+            throw new InvalidDataException("Invalid native skill additional data configuration");
+    }
+    public static LocalGameplayProfile Save(LocalGameplayProfile profile,ImmutableArray<byte> value)
+    {
+        Validate(value);
+        if(!profile.Initialized)throw new LocalSkillRuleException("Skill profile is not initialized",7);
+        return profile.SkillAdditionalData is {} before && before.AsSpan().SequenceEqual(value.AsSpan())?profile:profile with {SkillAdditionalData=value};
     }
 }

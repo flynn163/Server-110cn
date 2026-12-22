@@ -365,7 +365,8 @@ public static partial class Client110AdvancedDungeonModule
                 }
 
                 token.ThrowIfCancellationRequested();
-                var beforeSelect = entry.Context.Session.Snapshot.Get<LocalDungeonState>() ?? LocalDungeonState.Empty;
+                var beforeTownSnapshot = entry.Context.Session.Snapshot;
+                var beforeSelect = beforeTownSnapshot.Get<LocalDungeonState>() ?? LocalDungeonState.Empty;
                 if (beforeSelect.Phase is LocalDungeonPhase.Loading or LocalDungeonPhase.Ready)
                     return "A party member entered another dungeon during admission";
 
@@ -399,6 +400,7 @@ public static partial class Client110AdvancedDungeonModule
                     return $"Character {entry.Context.Session.Id} entry rejected: {(admit.Outcome as LocalDungeonOutcome)?.Reason ?? admit.Outcome?.Status}";
 
                 entry.Entered = entered;
+                Client110SocialModule.NotifyTownDepartureIfNeeded(beforeTownSnapshot, entry.Context, runtime.Parties);
                 token.ThrowIfCancellationRequested();
                 var run = entered.Run;
                 if (run.RunId == Guid.Empty || run.Definition?.Id != targetDungeon
