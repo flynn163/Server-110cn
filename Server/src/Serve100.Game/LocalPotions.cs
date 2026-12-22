@@ -127,16 +127,25 @@ public static class LocalDungeonOwlSummons
             throw new InvalidDataException("Owl potion requires its complete native cooldown-group-70 resource");
     }
 
+    // The 110CN result screen retains a loaded room until C72. Only bag <-> personal
+    // cargo C19 may use an existing owl there. C44, sorting and gold transfers stay closed.
+    internal static bool IsResultCargoMove(LocalAccountSnapshot account,LocalDungeonState run,
+        LocalDungeonSettlementState? settlement,LocalAssetMove? move)
+        =>move is {Client110WearMove:true}
+            && (move.SourceList==0 && move.DestinationList is 2 or LocalItemRules.ExtendedPersonalCargoLocation
+                || move.DestinationList==0 && move.SourceList is 2 or LocalItemRules.ExtendedPersonalCargoLocation)
+            && run.DungeonCleared && settlement is {ResultSent:true,ExitOption:null} && settlement.Current(account,run);
+
     internal static LocalDungeonRoom? EligibleRoom(LocalAccountSnapshot account,LocalDungeonState? run,
-        LocalTownRecovery? recovery,LocalDungeonSettlementState? settlement)
+        LocalTownRecovery? recovery,LocalDungeonSettlementState? settlement,LocalAssetMove? move=null)
     {
         if(account.Selected is not {Gameplay.Initialized:true} character
             ||!LocalEntryRules.Owns(account,account.OwnerGuid)
             ||character.Gameplay.Progression.Hp==0
             ||recovery?.Current(account)==true
             ||run is null||!run.Current(account)||run.Phase!=LocalDungeonPhase.Ready
-            ||run.RunId==Guid.Empty||run.InCinematicLayer||run.Death is not null||run.DungeonCleared
-            ||settlement?.Current(account,run)==true
+            ||run.RunId==Guid.Empty||run.InCinematicLayer||run.Death is not null
+            ||(run.DungeonCleared||settlement?.Current(account,run)==true)&&!IsResultCargoMove(account,run,settlement,move)
             ||run.Definition is not {} definition||string.IsNullOrWhiteSpace(definition.ResourceHash)
             ||run.Room is not {} room||!run.InitializedRooms.Contains((room.X,room.Y)))
             return null;
@@ -172,29 +181,24 @@ public static class LocalDungeonOwlSummons
     }
 
     internal static LocalDungeonRoom? AuthorizedRoom(SessionSnapshot snapshot,LocalAccountSnapshot account,
-        LocalDungeonState? run,LocalAssetsSnapshot? assets,long nowUnixSeconds)
-    {
-        var room=EligibleRoom(account,run,snapshot.Get<LocalTownRecovery>(),snapshot.Get<LocalDungeonSettlementState>());
-        if(room is null)return null;
-        if(run!.SharedPartyGeneration!=Guid.Empty&&!run.CurrentSharedRoom(account,snapshot))
-            return null;
-        if(snapshot.Get<LocalDungeonOwlSummonState>() is {} summon&&summon.Matches(account,run,room))
-            return room;
-        if(IsClient110Session(snapshot,run)&&HasValidUnlimitedOwl(assets,nowUnixSeconds))
-            return room;
-        return null;
-    }
+        LocalDungeonState? run,LocalAssetsSnapshot? assets,long nowUnixSeconds,LocalAssetMove? move=null)
+        =>CheckRoom(snapshot,account,run,assets,nowUnixSeconds,move,allowPendingRead:false);
 
     internal static LocalDungeonRoom? PreAuthorizedRoom(SessionSnapshot snapshot,LocalAccountSnapshot account,
-        LocalDungeonState? run,LocalAssetsSnapshot? cachedAssets,long nowUnixSeconds)
+        LocalDungeonState? run,LocalAssetsSnapshot? cachedAssets,long nowUnixSeconds,LocalAssetMove? move=null)
+        =>CheckRoom(snapshot,account,run,cachedAssets,nowUnixSeconds,move,allowPendingRead:true);
+
+    private static LocalDungeonRoom? CheckRoom(SessionSnapshot snapshot,LocalAccountSnapshot account,
+        LocalDungeonState? run,LocalAssetsSnapshot? assets,long nowUnixSeconds,LocalAssetMove? move,bool allowPendingRead)
     {
-        var room=EligibleRoom(account,run,snapshot.Get<LocalTownRecovery>(),snapshot.Get<LocalDungeonSettlementState>());
+        var room=EligibleRoom(account,run,snapshot.Get<LocalTownRecovery>(),snapshot.Get<LocalDungeonSettlementState>(),move);
         if(room is null)return null;
         if(run!.SharedPartyGeneration!=Guid.Empty&&!run.CurrentSharedRoom(account,snapshot))
             return null;
         if(snapshot.Get<LocalDungeonOwlSummonState>() is {} summon&&summon.Matches(account,run,room))
             return room;
-        if(IsClient110Session(snapshot,run)&&(cachedAssets is null||HasValidUnlimitedOwl(cachedAssets,nowUnixSeconds)))
+        if((IsClient110Session(snapshot,run)||run.DungeonCleared&&move?.Client110WearMove==true)
+            &&(allowPendingRead&&assets is null||HasValidUnlimitedOwl(assets,nowUnixSeconds)))
             return room;
         return null;
     }

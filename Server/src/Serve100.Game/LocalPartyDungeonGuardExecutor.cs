@@ -25,6 +25,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 or LocalMotionCommand or LocalAccountInfoCommand or LocalCharacterInfoCommand or LocalAssetsReadCommand or LocalFateExchangeQueryCommand
                 or LocalDungeonSpecialRewardCountCommand or LocalPartyAuthorityCommand or LocalPartyPeerRegisterCommand
                 or LocalSaveGameOptionsCommand or LocalSaveClient110GameOptionsCommand or LocalSaveHotkeysCommand or LocalSaveQuickChatCommand
+                or LocalSaveCooldownLayoutCommand
                 or LocalCommunityStatusCommand or LocalTownRecoveryConfirmedCommand or LocalInventoryExpiryCommand
                 or LocalClient110ItemLockExpireCommand or LocalClient110BagSortLockCommand
                 or LocalClient110FriendCommand {Action:LocalClient110FriendAction.List}
@@ -147,7 +148,11 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 or LocalCrystalCycleTickCommand or LocalInventoryDiscardCommand
                 or LocalAutomaticRepairCommand or LocalSevenBuffCommand or LocalHpMpRecoveryCommand or LocalCrystalSelectionCommand=>true,
             LocalAssetsMoveCommand move=>run.Phase==LocalDungeonPhase.Ready
-                &&LocalAssetsRules.CanMoveEquipment(account,run,move.Move,snapshot.Get<LocalTownRecovery>()),
+                &&LocalAssetsRules.CanMoveEquipment(account,run,move.Move,snapshot.Get<LocalTownRecovery>(),
+                    allowDungeonCargo:LocalDungeonOwlSummons.IsResultCargoMove(account,run,snapshot.Get<LocalDungeonSettlementState>(),move.Move)
+                        &&LocalDungeonOwlSummons.PreAuthorizedRoom(snapshot,account,run,snapshot.Get<LocalAssetsSnapshot>(),
+                            DateTimeOffset.UtcNow.ToUnixTimeSeconds(),move.Move) is not null,
+                    settlement:snapshot.Get<LocalDungeonSettlementState>()),
             LocalNpcBuyCommand or LocalSellCommand or LocalDisassembleCommand=>
                 LocalDungeonCommerceRules.LoadedRoom(account,run,snapshot.Get<LocalTownRecovery>()) is not null,
             LocalCashBuyCommand {AllowLivingDungeonPurchase:true}=>

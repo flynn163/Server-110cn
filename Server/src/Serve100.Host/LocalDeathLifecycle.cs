@@ -9,7 +9,8 @@ namespace Serve100.Host;
 public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusCatalog? oculus=null,TimeProvider? timeProvider=null,
     ILocalDungeonDropCatalog? dropSource=null,int maximumConnections=2,LocalBlackExileModule? raids=null,
     LocalEvildomWarHost? evildomWar=null,LocalEvildomChallengeHost? evildomChallenge=null,LocalGuildDungeonModule? guildDungeons=null,
-    LocalPartyWorld? parties=null,Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null) : IConnectionLifecycle
+    LocalPartyWorld? parties=null,Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null,
+    ILocalCommerceCatalog? commerce=null) : IConnectionLifecycle
 {
     private readonly int _maximumConnections=maximumConnections is >=1 and <=128?maximumConnections
         :throw new ArgumentOutOfRangeException(nameof(maximumConnections));
@@ -58,13 +59,28 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
     {
         var projectionGate=LocalSessionProjectionGate.For(context.Session);
         Client110VillageElevator? village=null;
-        long fatigueDay=LocalProgressionRules.DayKey(_time.GetUtcNow());
+        var opened=_time.GetUtcNow();
+        long fatigueDay=LocalProgressionRules.DayKey(opened);
+        long nextTraceCheck=context.Client110Bridge?NextTraceReset(opened):long.MaxValue;
+        static long NextTraceReset(DateTimeOffset now)=>LocalCashPurchaseLimits.Resolve(
+            LocalCashPurchasePeriod.Weekly,now,null,LocalValorTraceTrade.WeeklyResetDay).Reset;
         using var timer=new PeriodicTimer(TimeSpan.FromMilliseconds(250));
         try
         {
             while(await timer.WaitForNextTickAsync(token))
             {
-                long currentDay=LocalProgressionRules.DayKey(_time.GetUtcNow());
+                var now=_time.GetUtcNow();
+                long currentDay=LocalProgressionRules.DayKey(now);
+                if(now.ToUnixTimeSeconds()>=nextTraceCheck)
+                {
+                    await projectionGate.WaitAsync(token);
+                    try
+                    {
+                        bool refreshed=await Client110AssetsSkillsModule.RefreshValorTracesAsync(context,0,now,commerce?.ValorTraceTrade,token);
+                        nextTraceCheck=refreshed?NextTraceReset(now):now.ToUnixTimeSeconds()+5;
+                    }
+                    finally{projectionGate.Release();}
+                }
                 if(!context.Client110Bridge&&currentDay>fatigueDay)
                 {
                     fatigueDay=currentDay;

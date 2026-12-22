@@ -274,7 +274,12 @@ public static class LocalExpertJobModule
     {
         var character=outcome.Account.Selected!;var assets=outcome.Assets!;
         if(context.Client110Bridge)
+        {
             await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(context,sequence,before,assets,token);
+            foreach(byte list in new byte[]{2,LocalItemRules.ExtendedPersonalCargoLocation,12})
+                if(Client110AssetsSkillsModule.BuildCargoChangePacket110(before,assets,list) is {} cargoBody)
+                    await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110EntryPackets.CargoNoticeOpcode,sequence,cargoBody),token);
+        }
         else
             await LocalAssetsModule.ProjectGameplayAsync(context,sequence,outcome.Account,assets,token);
         if(context.Session.Snapshot.Get<LocalDungeonState>()?.Current(outcome.Account)!=true)

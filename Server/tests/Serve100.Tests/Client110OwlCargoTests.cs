@@ -55,8 +55,14 @@ internal static class Client110OwlCargoTests
     {
         yield return ("110CN Owl O-1: template admission and C44 use in town/dungeon emit ACK44 + 188B N14 preserving stack, enforce cooldown and reject death/settlement/cleared",
             OwlTemplateAndC44TownAndDungeonUsePreservesStackAndRejectsCooldownDeathSettlement);
-        yield return ("110CN Owl O-2: dungeon C19 cargo transfers (0 <-> 2 / 0x31 / 12) and C20 cargo sort (2 / 12) require owl authorization and reject death/settlement/cleared",
+        yield return ("110CN Owl O-2: dungeon C19 transfers and C20 sort require owl authorization and reject death or pending settlement",
             DungeonCargoMoveC19AndSortC20RequireOwlAuthorizationAndRejectDeathOrSettlement);
+        yield return ("110CN Owl O-4: post-clear C19 stores gear in personal cargo only after the current result and before exit",
+            () => PostClearCargoMove(specialLobby: false));
+        yield return ("110CN Owl O-5: selected special-lobby run verifies post-clear cargo access before and after asset read",
+            () => PostClearCargoMove(specialLobby: true));
+        yield return ("110CN vault 2 first quote opens at 24 and C64 upgrades to 40 once with no item loss",
+            ExtendedCargoFirstQuote);
         yield return ("110CN Owl O-3: dungeon C307/C308 account cargo gold transfer requires owl authorization, conserves gold and binds replay scene to run+room",
             DungeonAccountCargoGoldC307C308RequiresOwlAuthorizationAndConservesGold);
         yield return ("110CN M-2: cash buy C64 with purchase mileage and direct system mail (PreferDirectBag=true) auto-activate registered contracts and extend Premium",
@@ -272,6 +278,105 @@ internal static class Client110OwlCargoTests
         var rejSettling = (LocalAssetsOutcome)(await session.SubmitAsync(
             new LocalInventorySortCommand(20, 0) { List = 2 })).Outcome!;
         Check.Equal(LocalAssetsStatus.Rejected, rejSettling.Result);
+    }
+
+    private static async Task ExtendedCargoFirstQuote()
+    {
+        var first = LocalCashCargoRules.ExtendedStages[0];
+        Check.Equal((ushort)8, LocalCashCargoRules.ExtendedCapacityFromStorage(8, false));
+        foreach (var stage in LocalCashCargoRules.ExtendedStages)
+            Check.Equal(stage.Capacity, LocalCashCargoRules.ExtendedCapacityFromStorage(stage.Capacity, true));
+        var capacity = LocalCashCargoRules.ExtendedCapacityFromStorage(8, true);
+        Check.Equal((ushort)24, capacity);
+        Check.Equal(first.PreviousCapacity, capacity);
+        var offer = new LocalCashOffer(first.Commodity, first.TemplateId, 1, 9000) { TargetExtendedPersonalCargoCapacity = 40 };
+        var store = new InMemoryOwlStore();
+        var catalog = new SimpleCommerceCatalog(offer, mileagePerPurchase: 90);
+        await using var session = new GameSession(16, new LocalCommerceExecutor(store, catalog, new SimpleTemplateCatalog(),
+            new SeedableExecutor(), clock: () => FixedNow));
+        var account = MakeAccount(session.Id, LocalEntryPhase.TownReady, cera: 20000);
+        var item = MakeItem(MakeStackableTemplate(100001), 49, 7, 3);
+        var assets = MakeAssets(session.Id, account.Selected!.Id, [item], cera: account.Cera, personalCargoCapacity: 264)
+            with { ExtendedPersonalCargoCapacity = capacity };
+        store.Seed(assets);
+        await session.SubmitAsync(new SeedStatesCommand(account, assets));
+        var initial = Client110AssetsSkillsModule.BuildCargoChangePacket110(null, assets, 49, force: true)!;
+        Check.Equal((byte)49, initial[0]);
+        Check.Equal((ushort)24, BinaryPrimitives.ReadUInt16LittleEndian(initial.AsSpan(1)));
+        var buy = new LocalCashBuyCommand(13, first.Commodity);
+        var bought = (LocalCommerceOutcome)(await session.SubmitAsync(buy)).Outcome!;
+        Check.True(bought.Result == LocalCommerceStatus.CashBought, $"Vault 2 C64 failed: {bought.Reason}");
+        Check.True(bought.RefreshExtendedPersonalCargo && !bought.RefreshPersonalCargo);
+        var next = bought.Assets!;
+        Check.Equal(11000L, next.Cera);
+        Check.Equal((ushort)264, next.PersonalCargoCapacity);
+        Check.Equal((ushort)40, next.ExtendedPersonalCargoCapacity);
+        Check.Equal(item.InstanceId, next.Items.Single().InstanceId);
+        var updated = Client110AssetsSkillsModule.BuildCargoChangePacket110(assets, next, 49)!;
+        Check.Equal((ushort)40, BinaryPrimitives.ReadUInt16LittleEndian(updated.AsSpan(1)));
+        Check.True(!LocalAssetsRules.MatchesMaterialization(assets, next, next with { ExtendedPersonalCargoCapacity = 24 }));
+        var replay = (LocalCommerceOutcome)(await session.SubmitAsync(buy)).Outcome!;
+        Check.Equal(LocalCommerceStatus.Replayed, replay.Result);
+        Check.Equal(11000L, replay.Assets!.Cera);
+        var repeated = (LocalCommerceOutcome)(await session.SubmitAsync(new LocalCashBuyCommand(14, first.Commodity))).Outcome!;
+        Check.Equal(LocalCommerceStatus.Rejected, repeated.Result);
+        Check.Equal(11000L, session.Snapshot.Get<LocalAssetsSnapshot>()!.Cera);
+    }
+
+    private static async Task PostClearCargoMove(bool specialLobby)
+    {
+        var store = new InMemoryOwlStore();
+        await using var session = new GameSession(16,
+            new LocalPartyDungeonGuardExecutor(new LocalAssetsExecutor(store, new SeedableExecutor())));
+        var account = MakeAccount(session.Id, specialLobby ? LocalEntryPhase.Selected : LocalEntryPhase.TownReady);
+        ushort id = account.Selected!.Id;
+        var gear = MakeItem(new LocalItemTemplate(100323280, LocalItemKind.Equipment, 9, 64, 16, 1, 35, 1, ushort.MaxValue, SampleHash)
+            { WornSlotIsNative = true }, 0, 56, 1) with { Attributes = new LocalItemAttributes(12345, 35) };
+        var owl = LocalPvfItemTemplates.Parse(51, false, OwlDefinition,
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(OwlDefinition))));
+        var assets = MakeAssets(session.Id, id, [gear], personalCargoCapacity: 264, accountCargoCapacity: 24)
+            with { ExtendedPersonalCargoCapacity = 24 };
+        var run = MakeLoadedRun(session.Id, id) with { DungeonCleared = true, Client110SpecialLobbyEntry = specialLobby };
+        LocalAssetsRules.Validate(assets, account);
+        var result = new LocalDungeonSettlementState(session.Id, 1, id, run.RunId, 402, ResultSent: true, LayoutSent: true);
+        var move = new LocalAssetMove(41, 0, 56, gear.Template.TemplateId, 1, 2, 155, 0, 0, uint.MaxValue, 0, 0)
+            { Client110WearMove = true };
+        async Task<LocalAssetsOutcome> Move(LocalAssetMove request)
+            => (LocalAssetsOutcome)(await session.SubmitAsync(new LocalAssetsMoveCommand(request))).Outcome!;
+        store.Seed(assets);
+        var channel = specialLobby
+            ? new LocalChannelState(LocalChannelKind.SpecialLobby, true) { SpecialChannelId = 69, RelaxedClient110Admission = true }
+            : new LocalChannelState(LocalChannelKind.Town, true);
+        await session.SubmitAsync(new SeedStatesCommand(account, assets, run, result, channel));
+        Check.Equal(LocalAssetsStatus.Rejected, (await Move(move)).Result);
+        assets = assets with { Items = assets.Items.Add(MakeItem(owl, 0, 3, 1)) };
+        store.Seed(assets);
+        await session.SubmitAsync(new SeedStatesCommand(assets));
+        foreach (var invalid in new[] { result with { ResultSent = false }, result with { RunId = Guid.NewGuid() },
+                     result with { ExitOption = 1 }, result with { Epoch = 2 } })
+        {
+            await session.SubmitAsync(new SeedStatesCommand(invalid));
+            Check.Equal(LocalAssetsStatus.Rejected, (await Move(move)).Result);
+        }
+        await session.SubmitAsync(new SeedStatesCommand(result, run with { Death = new LocalPlayerDeath(10, 10, 1, 1, "{}") }));
+        Check.Equal(LocalAssetsStatus.Rejected, (await Move(move)).Result);
+        await session.SubmitAsync(new SeedStatesCommand(run));
+        Check.Equal(LocalAssetsStatus.Rejected, (await Move(move with { Client110WearMove = false })).Result);
+        Check.Equal(LocalAssetsStatus.Rejected, (await Move(move with { DestinationList = 12, DestinationSlot = 0 })).Result);
+        Check.Equal(LocalAssetsStatus.Rejected, (await Move(move with { DestinationSlot = 264 })).Result);
+        Check.Equal(LocalAssetsStatus.Rejected, (await Move(move with { DestinationList = 49, DestinationSlot = 24 })).Result);
+        var saved = await Move(move);
+        Check.True(saved.Result == LocalAssetsStatus.Moved, $"Post-clear C19 failed: {saved.Reason}");
+        Check.True(saved.Assets!.Items.Any(i => i.Location == 2 && i.Slot == 155 && i.InstanceId == gear.InstanceId));
+        Check.Equal(LocalAssetsStatus.Replayed, (await Move(move)).Result);
+        var back = move with { Sequence = 42, SourceList = 2, SourceSlot = 155, DestinationList = 0, DestinationSlot = 56 };
+        Check.Equal(LocalAssetsStatus.Moved, (await Move(back)).Result);
+        if (!specialLobby)
+            await session.SubmitAsync(new SeedStatesCommand(run with { SharedPartyGeneration = Guid.NewGuid() }));
+        var second = await Move(move with { Sequence = 43, DestinationList = 49, DestinationSlot = 23 });
+        Check.Equal(LocalAssetsStatus.Moved, second.Result);
+        Check.True(second.Assets!.Items.Any(i => i.Location == 49 && i.Slot == 23 && i.InstanceId == gear.InstanceId));
+        Check.Equal(result, session.Snapshot.Get<LocalDungeonSettlementState>()!);
     }
 
     private static async Task DungeonAccountCargoGoldC307C308RequiresOwlAuthorizationAndConservesGold()

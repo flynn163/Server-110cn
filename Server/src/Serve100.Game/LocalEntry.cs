@@ -153,10 +153,19 @@ public sealed record LocalSaveHotkeysCommand(ImmutableArray<byte> Keys) : Sessio
     public byte? Layout110 { get; init; }
 }
 public sealed record Client110KeyBinding(byte Layout, ImmutableArray<byte> Keys);
+public sealed record LocalSaveCooldownLayoutCommand(bool AccountWide, ImmutableArray<byte> Layout) : SessionCommand;
 public sealed record Client110KeyProfiles(byte Layout, ImmutableDictionary<ushort,Client110KeyBinding> Characters)
 {
     public static Client110KeyProfiles Empty {get;}=new(0,ImmutableDictionary<ushort,Client110KeyBinding>.Empty);
+    // C2077 is independent of C198. Keep both in the existing account/character preference JSON.
+    public ImmutableArray<byte> AccountCooldown { get; init; } = [];
+    public ImmutableDictionary<ushort,ImmutableArray<byte>> CharacterCooldowns { get; init; }
+        = ImmutableDictionary<ushort,ImmutableArray<byte>>.Empty;
     public bool Same(Client110KeyProfiles other)=>ReferenceEquals(this,other) || (Layout==other.Layout
+        && AccountCooldown.AsSpan().SequenceEqual(other.AccountCooldown.AsSpan())
+        && CharacterCooldowns.Count==other.CharacterCooldowns.Count
+        && CharacterCooldowns.All(pair=>other.CharacterCooldowns.TryGetValue(pair.Key,out var layout)
+            && layout.AsSpan().SequenceEqual(pair.Value.AsSpan()))
         && Characters.Count==other.Characters.Count && Characters.All(pair=>other.Characters.TryGetValue(pair.Key,out var binding)
             && binding.Layout==pair.Value.Layout && binding.Keys.AsSpan().SequenceEqual(pair.Value.Keys.AsSpan())));
     public void Validate()
@@ -164,11 +173,15 @@ public sealed record Client110KeyProfiles(byte Layout, ImmutableDictionary<ushor
         if(Characters is null || Characters.Count>256 || Characters.Any(p=>p.Key==0 || p.Value is null
             || p.Value.Keys.IsDefaultOrEmpty || p.Value.Keys.Length>=1400))
             throw new InvalidDataException("Invalid 110 character hotkey profile");
+        if(AccountCooldown.IsDefault || AccountCooldown.Length is not (0 or 14) || CharacterCooldowns is null
+            || CharacterCooldowns.Count>256 || CharacterCooldowns.Any(p=>p.Key==0 || p.Value.IsDefault || p.Value.Length!=14))
+            throw new InvalidDataException("Invalid 110 cooldown layout profile");
     }
     public static LocalAccountSnapshot Apply(LocalAccountSnapshot current, LocalSaveHotkeysCommand command)
     {
         if(command.Layout110 is not byte layout)return current with {Hotkeys=command.Keys};
-        if(!command.PerCharacter)return current with {Hotkeys=command.Keys,KeyProfiles110=Empty with {Layout=layout}};
+        if(!command.PerCharacter)return current with {Hotkeys=command.Keys,
+            KeyProfiles110=current.KeyProfiles110 with {Layout=layout,Characters=Empty.Characters}};
         ushort id=current.Selected?.Id??throw new InvalidDataException("Character hotkeys require a selected character");
         var profiles=current.KeyProfiles110;
         var overrides=profiles.Characters.SetItem(id,new(layout,command.Keys));
@@ -407,6 +420,17 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     if(before.Cera!=current.Cera || before.AssetRevision!=current.AssetRevision || before.Premium!=current.Premium
                         || !LocalFateExchangeRules.Same(before.Exchange,current.Exchange))return Result(LocalEntryStatus.LeaseLost);
                     return Result(LocalEntryStatus.AccountInfo);
+                case LocalSaveCooldownLayoutCommand cooldown:
+                    if(current.Selected is not { } hero || before.Selected?.Id!=hero.Id || current.Phase==LocalEntryPhase.Exited)
+                        return Result(LocalEntryStatus.InvalidPhase);
+                    if(cooldown.Layout.IsDefault || cooldown.Layout.Length!=14)return Result(LocalEntryStatus.Invalid);
+                    var profiles=current.KeyProfiles110;
+                    var updated=cooldown.AccountWide
+                        ? profiles with {AccountCooldown=cooldown.Layout,CharacterCooldowns=profiles.CharacterCooldowns.Remove(hero.Id)}
+                        : profiles with {CharacterCooldowns=profiles.CharacterCooldowns.SetItem(hero.Id,cooldown.Layout)};
+                    if(profiles.Same(updated))return Result(LocalEntryStatus.OptionsSaved);
+                    return Prepared(await store.PrepareSaveAsync(before,current with {KeyProfiles110=updated},false,token),
+                        before,LocalEntryStatus.OptionsSaved);
                 case LocalSaveHotkeysCommand hotkeys:
                     if(hotkeys.Keys.IsDefaultOrEmpty || hotkeys.Keys.Length>=1400)return Result(LocalEntryStatus.Invalid);
                     if(hotkeys.PerCharacter && (hotkeys.Layout110 is null || current.Selected is null))return Result(LocalEntryStatus.InvalidPhase);

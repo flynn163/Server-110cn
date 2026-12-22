@@ -3036,8 +3036,8 @@
       "name": "OnN376_SkillCommandLockNotice",
       "class_or_module": "SkillConfig",
       "domain": "skill",
-      "summary_cn": "消费N376(U32(1024)+1024B)：前512B含技能命令锁(0x4284870)，后512B含110CN扩展角色选项Word 0x100..0x106(0x4284b40映射Option 0xe7..0xee)及Word 0x109..0x10a自动初始化检查(0x4288ed0，若为0会触发客户端重发C439)",
-      "key_offsets": "Word 0x100..0x106(byte 512..525)=Option 0xe7..0xee;Word 0x109..0x10a(byte 530..533)=110CN init flags",
+      "summary_cn": "消费 N376 的 U32(1024) 和 1024 字节配置，调用 0x4284870 恢复命令锁，调用 0x4284d70 恢复冷却提示技能列表。0x4288ece 检查扩展选项初始化标记。提示框布局由 N2315 触发 0x4284ac0 应用。",
+      "key_offsets": "WORD 0x100..0x106 对应选项 0xe8..0xee，选项 0xe7 来自范围选择。WORD 0x109..0x10a 位于字节 530..533。",
       "verified_source": "DNF.exe-0x140000000.mapped.bin disassembly (2026-12-08)",
       "related_opcodes": [
         "N376",
@@ -4569,7 +4569,7 @@
       "flow_id": "skill_command_matching_and_lock_110cn",
       "domain": "skill",
       "title": "110CN 技能手搓指令匹配、N19注册排序铁律与 N376/C439 配置块",
-      "sequence_summary": "N19(0x3feaeb0)按包内顺序调SetSkill(0x4a3e2e0->0x4a3e330)注册CCommand -> 结尾0x4a35b80以r8b=0重注册自定义指令 -> N376(0x4288b20)应用命令锁(0x4284870)与后512B扩展选项(0x4284b40/0x4288ed0) -> 战斗帧CCommandChecker::Update(0x59486a0)按链表顺序命中首个指令并清零后续",
+      "sequence_summary": "N376(0x4288b20) 加载 1024B 配置。N19(0x3feaeb0) 按包内顺序调 SetSkill(0x4a3e2e0->0x4a3e330) 注册 CCommand，结尾 0x4a35b80 以 r8b=0 重注册自定义指令并重建提示技能列表。战斗帧 CCommandChecker::Update(0x59486a0) 按链表顺序命中首个指令并清零后续。",
       "pitfalls": "1) 铁律：N19与ACK29必须按无'&'单步(Tier0)->带'&'单步(Tier1)->多步/被动(Tier2)顺序发送！否则后注册的单命令技能(r8b=1)遇异键单步指令返回0被0x59478d0强行改1插队，直接压死三段斩/鬼斩/连环斩/后跳等全17职业'&'技能；2) 快捷栏(Slot 0..13)独立于CCommandChecker；3) N376/C439须完整保存并回放1024B，不可截断后512B填0",
       "verified_source": "DNF.exe-0x140000000.mapped.bin disassembly & live repro (2026-12-08)",
       "related_opcodes": [

@@ -15,6 +15,8 @@ namespace Serve100.Host;
 /// </summary>
 public static partial class Client110GrowthModule
 {
+    internal const string OptionGrowthSucceeded = "Client110OptionGrowthSucceeded";
+
     public static Dictionary<ushort, IFrameHandler> BuildCommandHandlers(
         Func<LocalBattlePassDefinition?>? battlePass = null)
     {
@@ -199,7 +201,7 @@ public static partial class Client110GrowthModule
             {
                 await Client110MallGiftModule.ProjectBattlePass110Async(context, packet.Sequence, outcome.Account, passDefinition, token);
             }
-            return new("Client110OptionGrowthSucceeded");
+            return new(OptionGrowthSucceeded);
         }
     }
 

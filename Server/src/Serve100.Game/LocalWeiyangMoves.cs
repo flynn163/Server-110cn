@@ -7,6 +7,9 @@ public sealed record LocalWeiyangMovePlan(LocalAssetMove Request,LocalAssetsSnap
 }
 public partial interface ILocalAssetsStore
 {
+    ValueTask<IPreparedLocalAssetsWrite> PrepareWeiyangSortAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,
+        LocalAssetsSnapshot next,SessionCommand command,LocalChannelTownScene? scene,CancellationToken token)
+        =>throw new NotSupportedException("Weiyang sorting requires its own permutation proof");
     ValueTask<IPreparedLocalAssetsWrite> PrepareWeiyangMoveAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,
         LocalWeiyangMovePlan plan,CancellationToken token)
         =>throw new NotSupportedException("Weiyang channel moves require their frozen native scene proof");
@@ -14,6 +17,20 @@ public partial interface ILocalAssetsStore
 
 public static class LocalWeiyangMoveRules
 {
+    // Re-run the bounded operation against the locked rows before allowing a list 47/48 mutation.
+    public static void ValidateSort(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAssetsSnapshot next,
+        SessionCommand command)
+    {
+        var expected=command switch
+        {
+            LocalClient110PermutationSortCommand {List:47} sort=>LocalInventorySortRules.PlanClient110Permutation(account,before,sort),
+            LocalClient110BagSortLockCommand {List:47 or 48} pin=>LocalInventorySortRules.PlanClient110BagSortLock(before,pin),
+            _=>throw new InvalidDataException("Unsupported Weiyang sort operation")
+        };
+        if(expected.Revision!=next.Revision||expected.LastMove!=next.LastMove||!LocalItemRules.SameAssets(expected,next))
+            throw new InvalidDataException("Weiyang sort differs from the locked inventory");
+    }
+
     public static bool Handles(LocalAssetMove request)=>request.SourceList is 47 or 48||request.DestinationList is 47 or 48;
     public static LocalWeiyangMovePlan Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalAssetMove request,
         LocalWeiyangAssetScene? scene=null)
@@ -26,13 +43,22 @@ public static class LocalWeiyangMoveRules
             throw new InvalidDataException("Unsupported Weiyang whole-instance move");
         var rows=LocalItemRules.All(before).ToList();
         var source=rows.SingleOrDefault(r=>r.Location==request.SourceList&&r.Slot==request.SourceSlot);
-        var target=rows.SingleOrDefault(r=>r.Location==request.DestinationList&&r.Slot==request.DestinationSlot);
+        ushort destination=request.DestinationSlot;
+        if(destination==ushort.MaxValue&&request.Client110WearMove&&source is not null
+            &&LocalWeiyangAssetRules.Worn(source)&&request.DestinationTemplate==0&&request.DestinationStack==0)
+        {
+            // Auto-return chooses only a free slot of the same subtype. Keep the wire request for replay.
+            for(ushort slot=source.Template.FirstBagSlot;slot<=source.Template.LastBagSlot;slot++)
+                if(!rows.Any(r=>r.Location==source.Location&&r.Slot==slot)){destination=slot;break;}
+            if(destination==ushort.MaxValue)throw new InvalidDataException("No free odd inventory slot");
+        }
+        var target=rows.SingleOrDefault(r=>r.Location==request.DestinationList&&r.Slot==destination);
         if((source?.Template.TemplateId??0)!=request.SourceTemplate||(target?.Template.TemplateId??0)!=request.DestinationTemplate
             ||source is null&&target is null||request.DestinationStack!=0&&target is null)
             throw new InvalidDataException("Weiyang move does not match the complete source and target");
-        Move(source,request.DestinationSlot);Move(target,request.SourceSlot);
+        Move(source,destination);Move(target,request.SourceSlot);
         long revision=checked(before.Revision+1);
-        var result=new LocalAssetMoveResult(request.SourceList,request.SourceSlot,request.Count,request.DestinationList,request.DestinationSlot);
+        var result=new LocalAssetMoveResult(request.SourceList,request.SourceSlot,request.Count,request.DestinationList,destination);
         var next=LocalItemRules.WithItems(before,rows) with {Revision=revision,LastMove=new(request,result,revision)};
         return new(request,next,result){Scene=scene};
 

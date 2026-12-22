@@ -1,0 +1,36 @@
+{
+  "domain": "inventory_assets",
+  "packets": [
+    {
+      "direction": "NOTI",
+      "opcode": 1361,
+      "name_cn": "BUFF 换装技能选择及全套部位同步",
+      "logical_len": "193",
+      "wire_layout": "U16(skill) + N1360 原生部位表。本服发送 U8(38) + 38 × [U8(enabled) + U8(part) + U8(list) + U16(slot)]。空部位 list=50、slot=65535。",
+      "client_rvas": [
+        "0x24e00f0",
+        "0x24df7a0"
+      ],
+      "server_status": "implemented",
+      "server_handler": "LocalBuffRegistrationModule.Restore",
+      "expects_ack": 0,
+      "notes": "技能号与当前选择相等会取消。恢复时先发 0，再发已保存且仍已学的技能。110CN 路由内已登记来源收到 N13 整表或 N14 对应行刷新时，待该请求最后一帧物品更新结束再恢复一次。C907 背包装备路径在 ACK 前后各发一帧 N13。该时序为本服同步策略。",
+      "verified_source": "110CN DNF.exe SHA256 1027C97E80AA5E7BD46554E9D097BE67A35D8975BEE3DB7B48E7D61E18A6813A，ImageBase 0x140000000，Capstone 5.0.7 x64 静态核对，实际加成未验收。"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x24e00f0",
+      "name": "NOTIFUNC_ENUM_NOTIPACKET_SKILL_SWITCH_INVENTORY_ALLDATA",
+      "class_or_module": "SkillSwitchInventory",
+      "summary_cn": "接收 N1361，按相同技能取消、不同技能选中处理，再读取 N1360 部位表。",
+      "key_offsets": "0x24e014a 调用 0x24e25a0，0x24e0154 读取 U16，0x24e01b7 取技能号。0x24e01e2 的 41 8b d7 3b de 0f 45 d6 89 10 以 0 为初值，比较后仅在技能不同时写入传入值。0x24e01f6 的 e8 a5 f5 ff ff 调用 0x24df7a0，0x24e0232 再调用 0x24e2e30。",
+      "related_opcodes": [
+        "N1360",
+        "N1361",
+        "C1421"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027C97E80AA5E7BD46554E9D097BE67A35D8975BEE3DB7B48E7D61E18A6813A，ImageBase 0x140000000，Capstone 5.0.7 x64 静态核对，实际加成未验收。"
+    }
+  ]
+}

@@ -9,9 +9,9 @@ namespace Serve100.Tests;
 
 internal static class CargoStageGiftTests
 {
-    private sealed class Catalog:ILocalCargoStageGiftCatalog
+    private sealed class Catalog(uint id=LocalCargoStageGiftRules.SourceId):ILocalCargoStageGiftCatalog
     {
-        public LocalItemTemplate? Source {get;}=new(LocalCargoStageGiftRules.SourceId,LocalItemKind.Stackable,65,120,
+        public LocalItemTemplate? Source {get;}=new(id,LocalItemKind.Stackable,65,120,
             ushort.MaxValue,1000,0,1,ushort.MaxValue,new string('A',64));
     }
     private sealed class Towns:ILocalTownRoutes
@@ -68,6 +68,21 @@ internal static class CargoStageGiftTests
         var planned=LocalAssetsRules.PlanGrant(account,empty,LocalGiftBoxRules.Grant(c.Source!,2,time));
         var assets=LocalItemRules.WithItems(planned,planned.Items.Select(item=>item with {InstanceId=Guid.NewGuid()}));
         var request=Request(assets);
+        var silver=new Catalog(LocalCargoStageGiftRules.RefinedSilverSourceId);
+        var silverAssets=LocalItemRules.WithItems(assets,assets.Items.Select(x=>x with {Template=silver.Source!}));
+        foreach(ushort capacity in new ushort[]{8,24,40})
+        {
+            var before=silverAssets with {PersonalCargoCapacity=capacity};
+            var plan=LocalCargoStageGiftRules.Plan(account,before,request,silver,now);
+            Check.Equal((ushort)56,plan.Assets.PersonalCargoCapacity);
+            Check.Equal(1u,LocalItemRules.All(plan.Assets).Single().Count);
+            Check.Equal(before.ExtendedPersonalCargoCapacity,plan.Assets.ExtendedPersonalCargoCapacity);
+            LocalCargoStageGiftRules.ValidatePlan(account,before,plan);
+            Check.Throws<InvalidDataException>(()=>LocalCargoStageGiftRules.ValidatePlan(account,before,
+                plan with {Assets=plan.Assets with {PersonalCargoCapacity=104}}));
+        }
+        foreach(ushort cap in new ushort[]{9,56,72,104,264})
+            Check.Throws<InvalidDataException>(()=>LocalCargoStageGiftRules.Plan(account,silverAssets with {PersonalCargoCapacity=cap},request,silver,now));
         var body=LocalCommercePackets.CargoStageGiftOpened(request.Slot);
         Check.Equal(18,body.Length);var r=new PacketReader(body);Check.Equal((byte)1,r.U8());Check.Equal((byte)0,r.U8());
         Check.Equal(LocalCargoStageGiftRules.SourceId,r.U32());Check.Equal(request.Slot,r.U16());Check.Equal(1u,r.U32());Check.Equal(0u,r.U32());Check.Equal((ushort)0,r.U16());r.End();

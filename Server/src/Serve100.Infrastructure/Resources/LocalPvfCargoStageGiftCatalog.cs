@@ -18,15 +18,29 @@ public sealed class LocalPvfCargoStageGiftCatalog(PvfResourceProvider provider):
         {
             _sources[LocalCargoStageGiftRules.Client110SourceId]=ParseClient110(_resources.Text(path110),_resources.Hash(path110));
         }
+        if(_resources.BudgetPolicy.IsClient110&&_resources.TryResolve("stackable",LocalCargoStageGiftRules.RefinedSilverSourceId) is {} silver)
+        {
+            _sources[LocalCargoStageGiftRules.RefinedSilverSourceId]=ParseClient110(_resources.Text(silver),_resources.Hash(silver),
+                LocalCargoStageGiftRules.RefinedSilverSourceId);
+        }
     }
     public static LocalItemTemplate ParseClient110(string text,string hash)
+        =>ParseClient110(text,hash,LocalCargoStageGiftRules.Client110SourceId);
+
+    internal static LocalItemTemplate ParseClient110(string text,string hash,uint source)
     {
+        string service=source switch
+        {
+            LocalCargoStageGiftRules.Client110SourceId=>$"1 {LocalCargoStageGiftRules.Client110ServiceId} 30000 1",
+            LocalCargoStageGiftRules.RefinedSilverSourceId=>$"1 {LocalCargoStageGiftRules.RefinedSilverServiceId} 10000 1",
+            _=>throw new InvalidDataException("Unsupported 110CN cargo stage gift")
+        };
         var script=new GiftResourceScript(text);
         if(script.Section("stackable type")!="`[booster]` 0"
-            ||script.Section("etc")!=$"1 {LocalCargoStageGiftRules.Client110ServiceId} 30000 1"
+            ||script.Section("etc")!=service
             ||script.Section("hide booster info")!="1")
             throw new InvalidDataException("110CN cargo stage gift definition differs");
-        var template=LocalPvfGiftItemTemplates.Parse(LocalCargoStageGiftRules.Client110SourceId,false,text,hash);
+        var template=LocalPvfGiftItemTemplates.Parse(source,false,text,hash);
         if(template.Kind!=LocalItemKind.Stackable||template.FirstBagSlot!=65||template.LastBagSlot!=120)
             throw new InvalidDataException("110CN cargo stage gift source metadata is incomplete");
         return template;

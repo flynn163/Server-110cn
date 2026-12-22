@@ -1,0 +1,61 @@
+{
+  "domain": "bakal_legion",
+  "packets": [
+    {
+      "direction": "NOTI",
+      "opcode": 2322,
+      "logical_len": "107 (0x6b)",
+      "client_rvas": [
+        "0xe50840",
+        "0xe49a10",
+        "0xe4ae30",
+        "0xe493a0",
+        "0xe32940",
+        "0xe51e80"
+      ],
+      "notes": "前 3 个 boss_slots 按本周轮换顺序排列。每张卡槽从 0x3f + 10*i 开始，+6 处为小端 I16，值 1 才读取该卡 [allow coin]。明晰知觉 (ID 1) 的 +4 传 37、+6 传 1，BossId 1 卡隆取 0，其他 Boss 用 -1 缺省值 2。+6 不传次数。其余当前启用卡片维持 0。",
+      "verified_source": "110CN DNF.exe SHA256 1027C97E80AA5E7BD46554E9D097BE67A35D8975BEE3DB7B48E7D61E18A6813A，ImageBase 0x140000000，静态核对 Capstone 5.0.7。Script.pvf 2026.12.16-live.6，contents/2022/dimensioncloister/etc/myresdimensioncloister.etc。"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0xe493a0",
+      "name": "ApplySelectedOperationCoinLimit",
+      "class_or_module": "DimensionCloister",
+      "summary_cn": "入图读取选中卡片的复活开关，按本阶段 BossId 查额度。",
+      "key_offsets": "0xe49a81 将 N2322+0x3f 拷至管理器+0x67，0xe4af28 再拷至作战对象+0xf8。0xe4941c (66 83 b9 fe 00 00 00 01) 比较作战对象 WORD +0xfe 和 1。相等走 0xe4942a 按 +0x33 阶段从 +0x3f 取 BossId 调 0xe32940，否则 0xe49437 清零。0xe4943c 调 0x46dc070 写副本对象 +0x868，等于 0xecbf80 返回的 +0x320 子对象的 +0x548，0x428d93c 读取。",
+      "related_opcodes": [
+        "N2322",
+        "C2079",
+        "C41"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027C97E80AA5E7BD46554E9D097BE67A35D8975BEE3DB7B48E7D61E18A6813A，ImageBase 0x140000000，静态核对 Capstone 5.0.7。Script.pvf 2026.12.16-live.6，contents/2022/dimensioncloister/etc/myresdimensioncloister.etc。"
+    },
+    {
+      "rva": "0xe32940",
+      "name": "GetOperationCoinLimitByBoss",
+      "class_or_module": "DimensionCloister",
+      "summary_cn": "按 BossId 找到 [allow coin] 的匹配项，未找到再取 -1 项，无缺省则为 0。",
+      "key_offsets": "0xe32960 比较节点 +0x1c 与 BossId，命中在 0xe32989 读 +0x20。0xe32996 比较键 -1，0xe329c1 取缺省。",
+      "related_opcodes": [
+        "N2322",
+        "C2079",
+        "C41"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027C97E80AA5E7BD46554E9D097BE67A35D8975BEE3DB7B48E7D61E18A6813A，ImageBase 0x140000000，静态核对 Capstone 5.0.7。Script.pvf 2026.12.16-live.6，contents/2022/dimensioncloister/etc/myresdimensioncloister.etc。"
+    },
+    {
+      "rva": "0xe51e80",
+      "name": "UpdateOperationCoinDisplay",
+      "class_or_module": "DimensionCloister",
+      "summary_cn": "回廊复活次数显示同时参考作战卡与副本剩余量。",
+      "key_offsets": "0xe51f1a 同样要求 WORD +0xfe 等于 1。0xe51f4d 按 BossId 调用 0xe32940，0xe51f8c 取已用数，0xe51fc6 比较副本剩余量和卡片额度。",
+      "related_opcodes": [
+        "N2322",
+        "C2079",
+        "C41"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027C97E80AA5E7BD46554E9D097BE67A35D8975BEE3DB7B48E7D61E18A6813A，ImageBase 0x140000000，静态核对 Capstone 5.0.7。Script.pvf 2026.12.16-live.6，contents/2022/dimensioncloister/etc/myresdimensioncloister.etc。"
+    }
+  ]
+}

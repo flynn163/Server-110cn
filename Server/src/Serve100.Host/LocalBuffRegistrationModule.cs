@@ -35,18 +35,18 @@ public static class LocalBuffRegistrationModule
             new OtherUserSwitchInvenHandler(time));
     }
     private static byte NoList(bool client110)=>client110?LocalBuffRegistrationPackets.Client110NoList:LocalBuffRegistrationPackets.DefaultNoList;
-    private static byte[] Equipment(LocalCharacter character,LocalAssetsSnapshot assets,long now,bool client110=false)=>LocalBuffRegistrationPackets.Equipment(
-        LocalBuffRegistrationRules.Slots(character,assets,now).Select(s=>new LocalBuffRegistrationWireSlot(s.Part,s.List,s.Slot)).ToArray(),NoList(client110));
+    private static byte[] Equipment(ImmutableArray<LocalBuffRegistrationSlot> slots,bool client110)=>LocalBuffRegistrationPackets.Equipment(
+        slots.Select(s=>new LocalBuffRegistrationWireSlot(s.Part,s.List,s.Slot)).ToArray(),NoList(client110));
     internal static byte[]? EntryEquipment(LocalAccountSnapshot account,GameSession session,LocalAssetsSnapshot? assets=null,bool client110=false)
     {
         if(account.Selected is not {Gameplay.BuffRegistration.Items.Count:>0} selected||!LocalEntryRules.Owns(account,session.Id))return null;
         assets??=session.Snapshot.Get<LocalAssetsSnapshot>();
-        return assets?.BelongsTo(account)==true?Equipment(selected,assets,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),client110):null;
+        return assets?.BelongsTo(account)==true?Equipment(LocalBuffRegistrationRules.Slots(selected,assets,DateTimeOffset.UtcNow.ToUnixTimeSeconds()),client110):null;
     }
-    private static async ValueTask Restore(RouteContext context,ushort sequence,LocalCharacter character,LocalAssetsSnapshot assets,long now,CancellationToken token)
+    private static async ValueTask Restore(RouteContext context,ushort sequence,LocalCharacter character,ImmutableArray<LocalBuffRegistrationSlot> slots,CancellationToken token)
     {
         // Reset only the selection first: N1361 is a toggle, not an absolute setter.
-        var equipment=Equipment(character,assets,now,context.Client110Bridge);
+        var equipment=Equipment(slots,context.Client110Bridge);
         await Send(context,1361,sequence,LocalBuffRegistrationPackets.Selection(0,equipment),token);
         ushort skill=character.Gameplay.BuffRegistration?.Skill??0;
         if(skill!=0&&character.Gameplay.Skills.Any(s=>s.Id==skill&&s.Level>0))
@@ -72,11 +72,11 @@ public static class LocalBuffRegistrationModule
                 accepted?LocalBuffRegistrationPackets.Accepted():LocalBuffRegistrationPackets.Rejected()),token);
             if(outcome.Account.Selected is {} character&&outcome.Assets is {} assets&&assets.Current(outcome.Account))
             {
-                long now=clock().ToUnixTimeSeconds();
-                await Restore(context,packet.Sequence,character,assets,now,token);
+                var slots=LocalBuffRegistrationRules.Slots(character,assets,clock().ToUnixTimeSeconds());
+                await Restore(context,packet.Sequence,character,slots,token);
                 var proj=sent.GetOrCreateValue(context.Session);
                 proj.Last=new(outcome.Account.OwnerGuid,outcome.Account.Epoch,character.Id,assets.Revision);
-                proj.LastSlots=LocalBuffRegistrationRules.Slots(character,assets,now);
+                proj.LastSlots=slots;
             }
             if(!accepted)await Send(context,488,packet.Sequence,LocalServerNoticePackets.Announcement(Failure(outcome.Result,outcome.Reason)),token);
             return new("LocalBuffRegistration"+outcome.Result,outcome.Reason);
@@ -96,8 +96,8 @@ public static class LocalBuffRegistrationModule
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
         {
-            bool actorRebuilt=false;
-            var result=await inner.HandleAsync(packet,context with {SendAsync=ObserveActor},token);
+            bool actorRebuilt=false,sourceRefreshed=false;
+            var result=await inner.HandleAsync(packet,context with {SendAsync=ObserveProjection},token);
             var account=context.Session.Snapshot.Get<LocalAccountSnapshot>();
             if(account?.Selected is not {} character||!LocalEntryRules.Owns(account,context.Session.Id))
             {sent.Remove(context.Session);return result;}
@@ -115,34 +115,43 @@ public static class LocalBuffRegistrationModule
             var stamp=new Stamp(account.OwnerGuid,account.Epoch,character.Id,assets.Revision);
             if(last is null||last.Owner!=stamp.Owner||last.Epoch!=stamp.Epoch||last.Character!=stamp.Character)
             {
-                long now=clock().ToUnixTimeSeconds();
-                await Restore(context,packet.Sequence,character,assets,now,token);
-                projection.LastSlots=LocalBuffRegistrationRules.Slots(character,assets,now);
+                var slots=LocalBuffRegistrationRules.Slots(character,assets,clock().ToUnixTimeSeconds());
+                await Restore(context,packet.Sequence,character,slots,token);
+                projection.LastSlots=slots;
             }
-            else if(character.Gameplay.BuffRegistration is {Items.Count:>0}
-                &&(actorRebuilt||last.Revision!=stamp.Revision||packet.Opcode is 19 or 20 or 37))
+            else if(character.Gameplay.BuffRegistration is {Items.Count:>0} registration
+                &&(sourceRefreshed||actorRebuilt||last.Revision!=stamp.Revision||packet.Opcode is 19 or 20 or 37))
             {
                 long now=clock().ToUnixTimeSeconds();
                 var currentSlots=LocalBuffRegistrationRules.Slots(character,assets,now);
-                // 110CN 下仅在角色重建(N2 Mode1)或 38 部位换装槽位实际变化（或整理/进图）时推送 191B N1360，
-                // 避免移动普通非换装物品时反复触发客户端重扫 BUFF 换装栏并重绘 UI。
-                bool needSync=!context.Client110Bridge||actorRebuilt||packet.Opcode is 20 or 37||!SameSlots(projection.LastSlots,currentSlots);
-                if(needSync)
-                {
-                    var wire=LocalBuffRegistrationPackets.Equipment(
-                        currentSlots.Select(s=>new LocalBuffRegistrationWireSlot(s.Part,s.List,s.Slot)).ToArray(),
-                        NoList(context.Client110Bridge));
-                    await Send(context,1360,packet.Sequence,wire,token);
-                }
+                // N13 全量重建或 N14 原地更新后，即使位置相同也需要重新关联技能。
+                // 等最后一帧物品发完再恢复一次，N1361 自带完整部位，无需再发 N1360。
+                if(sourceRefreshed&&registration.Skill!=0)
+                    await Restore(context,packet.Sequence,character,currentSlots,token);
+                else if(!context.Client110Bridge||actorRebuilt||packet.Opcode is 20 or 37||!SameSlots(projection.LastSlots,currentSlots))
+                    await Send(context,1360,packet.Sequence,Equipment(currentSlots,context.Client110Bridge),token);
                 projection.LastSlots=currentSlots;
             }
             projection.Last=stamp;
             return result;
-            async ValueTask ObserveActor(byte[] frame,CancellationToken cancellation)
+            async ValueTask ObserveProjection(byte[] frame,CancellationToken cancellation)
             {
                 await context.SendAsync(frame,cancellation);
-                // Only inspect actor notifications, not complete inventory frames.
-                if(frame.Length<3||frame[0]!=0||frame[1]!=2||frame[2]!=0)return;
+                if(frame.Length<3||frame[0]!=0||frame[2]!=0)return;
+                if(context.Client110Bridge&&frame[1] is 13 or 14)
+                {
+                    if(sourceRefreshed||!sent.TryGetValue(context.Session,out var prior)||prior.LastSlots.IsDefaultOrEmpty)return;
+                    int header=WireRules.HeaderSize(TransportKind.Game,PacketDirection.ServerToClient);
+                    if(frame.Length<=header||frame[header-1]==1)return;
+                    foreach(var slot in prior.LastSlots)
+                        if(Client110AssetsPackets.RefreshesSlot(frame[1],frame.AsSpan(header),slot.List,slot.Slot))
+                        {
+                            sourceRefreshed=true;
+                            break;
+                        }
+                    return;
+                }
+                if(frame[1]!=2)return;
                 var wire=PacketCodec.Decode(frame,TransportKind.Game,PacketDirection.ServerToClient);
                 int idOffset=context.Client110Bridge?5+Client110EntryPackets.Mode1HeaderBytes:21;
                 if(!wire.Compressed&&wire.Body.Length>=idOffset+2&&wire.Body[0]==1

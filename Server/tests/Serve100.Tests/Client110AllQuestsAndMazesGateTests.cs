@@ -645,7 +645,8 @@ public static class Client110AllQuestsAndMazesGateTests
     {
         // C212 now belongs to the disguise cancellation handler, never the silent observer.
         Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains((ushort)212));
-        foreach (ushort op in new ushort[] { 782, 1462, 2068, 2077 })
+        Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains(Client110PreferencePackets.UiLayoutSaveOpcode));
+        foreach (ushort op in new ushort[] { 782, 1462, 2068 })
             Check.True(Client110BridgeModule.ObservedNoReplyOpcodes.Contains(op), $"ObservedNoReplyOpcodes must contain {op}");
 
         // 2. AES 零填充剥离对账：C744(848B 保留、752B->744B)、C735(全零单块->0B)、C782(48B->32B)

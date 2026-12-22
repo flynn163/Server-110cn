@@ -166,7 +166,7 @@
                 <StackPanel Grid.Row="4" Orientation="Horizontal">
                     <CheckBox x:Name="AutoUpdateCheck" Content="自动检查更新" FontSize="12" IsChecked="True" Margin="0,0,14,0" />
                     <CheckBox x:Name="CloseAfterLaunchCheck" Content="启动后关闭" FontSize="12" Margin="0,0,14,0" />
-                    <CheckBox x:Name="ShowDpsCheck" Content="DPS 统计" FontSize="12" ToolTip="窗口模式下按击杀更新队伍伤害，关闭登录器后仍显示" />
+                    <CheckBox x:Name="ShowDpsCheck" Content="DPS 统计" FontSize="12" ToolTip="窗口模式下实时显示队伍伤害，通关后以服务端结算为准" />
                 </StackPanel>
             </Grid>
 

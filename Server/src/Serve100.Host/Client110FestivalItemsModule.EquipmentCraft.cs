@@ -161,7 +161,7 @@ public static partial class Client110FestivalItemsModule
 
     // ======================== C26 装备分解 ========================
 
-    private sealed class DisassembleHandler(Func<LocalBattlePassDefinition?>? battlePass = null) : IFrameHandler
+    private sealed class DisassembleHandler(Func<LocalBattlePassDefinition?>? battlePass, ILocalQuestCatalog? quests, bool unlockSpecialChannelQuests) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -177,11 +177,15 @@ public static partial class Client110FestivalItemsModule
                 return new("Client110DisassembleRejected", ex.Message);
             }
 
+            if (dis.List == LocalWeiyangAssetRules.OddInventory && context.Client110Bridge)
+                await Client110DungeonModule.EnsureTownRecoveryConfirmedAsync(context, packet.Sequence, quests, token, "Town C26", unlockSpecialChannelQuests);
             var beforeAssets = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
             var beforeGameplay = context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Gameplay;
             var command = new LocalDisassembleCommand(packet.Sequence, dis.List, dis.ToolSlot, dis.Npc, dis.Slots.ToImmutableArray())
             {
-                Body = ImmutableArray.Create(packet.Body.ToArray()),
+                Body = dis.List == LocalWeiyangAssetRules.OddInventory
+                    ? ImmutableArray.Create(packet.Body[..(8 + 2 * dis.Slots.Length)])
+                    : ImmutableArray.Create(packet.Body.ToArray()),
                 AllowClient110PetArtifacts = dis.List == 7
             };
             var effect = await context.Session.SubmitAsync(command, token);

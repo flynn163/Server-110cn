@@ -46,6 +46,11 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         yield return ("Ordinary party combat shares deaths drops and settlement without special dungeon identity",()=>OrdinaryCombat(2));
         yield return ("Grandine gate 19 admits a pair and shares ordinary combat through settlement",()=>OrdinaryCombat(2,grandine:true));
         yield return ("Grandine four-player party shares the ordinary boss and retains separate card claims",()=>OrdinaryCombat(4,grandine:true));
+        yield return ("Arbitrator party validates each mist payment and settles both pillar phases once",()=>ArbitratorParty(350,2));
+        yield return ("Arbitrator four-player party keeps each gauge independent",()=>ArbitratorParty(351,4));
+        if(Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is {Length:>0} path
+            &&Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") is {Length:>0} profile)
+            yield return ("Arbitrator actual PVF party selectors, material cost and shared entry",()=>ArbitratorPartyResources(path,profile));
         yield return ("Party dungeon Storm Wrath normal variants preserve member fame costs and shared loading",StormWrathParty);
         yield return ("Party dungeon Storm Wrath early peer score waits for boss confirmation without notice or duplicate settlement",()=>OrdinaryCombat(2,storm:true));
         yield return ("Ordinary party combat captain disconnect releases loading and survivor keeps card and loot rights",()=>OrdinaryCombat(2,departure:true));

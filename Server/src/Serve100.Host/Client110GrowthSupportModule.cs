@@ -1102,8 +1102,10 @@ public static class Client110GrowthSupportModule
                 return result;
 
             Client110GrowthProgressKind kind = Client110GrowthProgressKind.None;
+            // C2012 also handles level transfers. Only a committed feed (normal or perfect) counts for 851.
             if (packet.Opcode == Client110GrowthPackets.OptionGrowthOpcode
-                && result.Outcome.Contains("Applied", StringComparison.OrdinalIgnoreCase))
+                && result.Outcome == Client110GrowthModule.OptionGrowthSucceeded
+                && Client110GrowthPackets.ReadOptionGrowth110(packet.Body).GrowType == 0)
             {
                 kind = Client110GrowthProgressKind.EquipmentGrowth;
             }

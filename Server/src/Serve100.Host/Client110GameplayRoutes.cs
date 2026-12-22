@@ -559,6 +559,7 @@ internal static class Client110GameplayRoutes
                 Client110DumplingHouseModule.BuildNativeInfo, clock110,
                 (packet, context, token) => Client110DumplingMissionModule.HandleAsync(packet, context, token,
                     Client110DumplingHouseModule.BuildNativeInfo)), "Client110DumplingHouse");
+        builder.WrapManyGame([680, 681], inner => new Client110DuskyEventModule(inner));
         IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> finalRoutes = quests110 is not null && commerceConcrete110 is not null
             ? Client110QuestTicketProjection.Routes(builder.Build(), quests110, commerceConcrete110.FindPreparedQuestTicket)
             : builder.Build();

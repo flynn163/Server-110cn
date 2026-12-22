@@ -9,6 +9,11 @@ public sealed record LocalAmalgamationState(uint SourceTemplateId)
     // 0 = 100-cap legacy (Siroco Group 1/2, Ozma Group 4); 110CN stores native PVF amalgamation group (5/6/7/8/15/16/18/19).
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public byte Group {get;init;}
+    // 单独赋予仍用原来的 Group 19。与普通贴膜共存时，由贴膜记录携带这一个部件。
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasMistGearPart {get;init;}
+
+    internal static bool SupportsMistGearPart(byte group) => group is 5 or 6 or 8 or 15 or 16 or 18;
 }
 
 public sealed partial record LocalItemAttributes
@@ -88,6 +93,10 @@ public static class LocalAmalgamationCore
     public static void Validate(LocalItemAsset row)
     {
         if(row.Attributes.Amalgamation is not {} state)return;
+        if(state.HasMistGearPart && (!LocalAmalgamationState.SupportsMistGearPart(state.Group)
+            || state.SourceTemplateId==LocalMistGearRules.MistGearPartTemplateId
+            || row.Attributes.Epic110Options is not { IsMistGear:true }))
+            throw new InvalidDataException("Invalid equipment film with MistGear part");
         bool weapon=row.Template.Kind==LocalItemKind.Weapon;
         if(state.SourceTemplateId is 0 or >int.MaxValue || row.Raw119.IsDefault || row.Raw119.Length!=119
             ||row.Template.TemplateId==state.SourceTemplateId || row.Attributes.Mythology is not null)

@@ -777,7 +777,7 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                     if(context.Client110Bridge)
                     {
                         await Notice(Client110EntryPackets.CargoNoticeOpcode,Client110EntryPackets.EmptyCargo(2,8));
-                        await Notice(Client110EntryPackets.CargoNoticeOpcode,Client110EntryPackets.EmptyCargo(0x31,8));
+                        await Notice(Client110EntryPackets.CargoNoticeOpcode,Client110EntryPackets.EmptyCargo(0x31,LocalCashCargoRules.Client110ExtendedOpeningCapacity));
                         // 必须在 N124 (SceneCompleteOpcode, 客户端 0x144001550 -> 0x144002251) 之前送达，
                         // 否则客户端收到 N124 时 StoryDigestMgr[+0x8c] 仍为 0，必弹出「前情回顾」窗口并重发 C1438。
                         var selectedGameplay=state.Selected!.Gameplay;

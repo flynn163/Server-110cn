@@ -35,7 +35,7 @@ internal static class Client110CloudAuditBatch5Tests
             DontUseAssultAndFixedExpirationAsync);
         yield return ("F6: Default ServerOptions.SendWriteTimeoutMilliseconds is 30000ms and validates cleanly",
             DefaultSendWriteTimeoutAsync);
-        yield return ("F7: Plan B DisableAllItemExpirations suppresses all non-rental expiries (relative/daily/weekly/special) and extends wire timestamps to 2037-12-31 while preserving RentalWeapon and 100-cap defaults",
+        yield return ("F7: Plan B DisableAllItemExpirations suppresses ordinary relative, weekly and special expiries while preserving RentalWeapon and 100-cap defaults",
             PlanBDisableAllExpirationsAsync);
         yield return ("F8: 110CN BattlePass CeraConsumptionExpPercentage=10 awards 10% Cera spent as level-up XP without consuming weekly mission cap, works before mission refresh, skips Deluxe jump, and keeps 100-cap untouched",
             BattlePassCeraConsumptionExpAsync);
@@ -343,7 +343,7 @@ internal static class Client110CloudAuditBatch5Tests
             Check.True(LocalFixedExpirationPolicy.HasActiveLifetimeRestriction(relativeTpl));
             Check.True(LocalFixedExpirationPolicy.HasActiveLifetimeRestriction(weeklyTpl));
 
-            // 110CN 方案 B 开启：非租借道具全部免过期，且发包层统一延展至 2037-12-31 23:59:59 UTC+8
+            // 110CN 方案 B 开启：普通相对期限和非光迹周删道具仍免过期。
             LocalFixedExpirationPolicy.DisableFixedExpirations = true;
             LocalFixedExpirationPolicy.DisableAllItemExpirations = true;
             LocalFixedExpirationPolicy.ExtendFixedExpirationsOnWire = true;

@@ -733,7 +733,7 @@ internal static class Client110TransportTests
                 var m0 = await ReadDecAsync();     Check.Equal((byte)0, m0.Class);     Check.Equal((ushort)2, m0.Opcode); Check.Equal((byte)0, m0.Plain[0]); Check.Equal((byte)1, m0.Plain[3]);
                 var m1 = await ReadDecAsync();     Check.Equal((byte)0, m1.Class);     Check.Equal((ushort)2, m1.Opcode); Check.Equal((byte)1, m1.Plain[0]); Check.Equal((byte)1, m1.Plain[3]);
                 var n13a = await ReadDecAsync();   Check.Equal((byte)0, n13a.Class);   Check.Equal((ushort)13, n13a.Opcode); Check.Bytes([2, 8, 0, 0, 0, 0], n13a.Plain.AsSpan(0, 6).ToArray());
-                var n13b = await ReadDecAsync();   Check.Equal((byte)0, n13b.Class);   Check.Equal((ushort)13, n13b.Opcode); Check.Bytes([0x31, 8, 0, 0, 0], n13b.Plain.AsSpan(0, 5).ToArray());
+                var n13b = await ReadDecAsync();   Check.Equal((byte)0, n13b.Class);   Check.Equal((ushort)13, n13b.Opcode); Check.Bytes([0x31, 24, 0, 0, 0], n13b.Plain.AsSpan(0, 5).ToArray());
                 var n1352 = await ReadDecAsync();  Check.Equal((byte)0, n1352.Class);  Check.Equal((ushort)1352, n1352.Opcode);
                 var n1370b = await ReadDecAsync(); Check.Equal((byte)0, n1370b.Class); Check.Equal((ushort)1370, n1370b.Opcode);
                 var n2318b = await ReadDecAsync(); Check.Equal((byte)0, n2318b.Class); Check.Equal((ushort)2318, n2318b.Opcode);

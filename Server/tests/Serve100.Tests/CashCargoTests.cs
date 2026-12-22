@@ -31,6 +31,21 @@ internal static class CashCargoTests
     private static Task ResourcesAndWire()
     {
         Check.Equal(15,Offers.Length);Check.Equal((ushort)40,Offers[0].TargetPersonalCargoCapacity);
+        const string initial="[item etc]\n100063 50 1 0 0 1 `display` 0 0\n[/item etc]\n";
+        var firstDefinition=new Dictionary<uint,string>{{50,Definition}};
+        Check.Equal(0,LocalCashCargoCatalog.Parse(initial,firstDefinition).Length);
+        var first=LocalCashCargoCatalog.Parse(initial,firstDefinition,includeExtendedStages:true).Single();
+        var (owner,seed)=AvatarServiceTestSeed.Empty();
+        owner=owner with {Cera=1};
+        var original=seed with {PersonalCargoCapacity=8,Cera=1};
+        var expanded=LocalCashCargoRules.PlanPurchase(owner,original,first);
+        Check.Equal((ushort)24,expanded.PersonalCargoCapacity);
+        Check.Equal(0L,(long)expanded.Cera);
+        Check.Equal(original.Items.Length,expanded.Items.Length);
+        Check.Throws<InvalidDataException>(()=>LocalCashCargoRules.PlanPurchase(owner with {Cera=0},original with {Cera=0},first));
+        Check.Throws<InvalidDataException>(()=>LocalCashCargoRules.PlanPurchase(owner,expanded with {Cera=1},first));
+        Check.Throws<InvalidDataException>(()=>LocalCashCargoCatalog.Parse(initial.Replace("100063 50","100063 57"),firstDefinition,includeExtendedStages:true));
+        Check.Equal((ushort)40,LocalCashCargoRules.PlanPurchase(owner with {Cera=120},expanded with {Cera=120},Offers[0]).PersonalCargoCapacity);
         Check.Equal((ushort)264,Offers[^1].TargetPersonalCargoCapacity);
         foreach(string altered in new[]{CatalogText.Replace("57 1 0 0 120","57 2 0 0 120"),
             CatalogText.Replace("57 1 0 0 120","57 1 1 0 120"),CatalogText.Replace("57 1 0 0 120","57 1 0 1 120"),

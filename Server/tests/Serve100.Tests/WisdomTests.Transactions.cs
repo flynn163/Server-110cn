@@ -20,7 +20,8 @@ internal static partial class WisdomTests
     }
     private sealed class WisdomDungeon(LocalDungeonDefinition definition,int entryGate=LocalWisdomRules.Gate):ILocalDungeonCatalog
     {
-        public ImmutableArray<uint> Available(int gate,byte level)=>gate==entryGate?[LocalWisdomRules.Dungeon]:[];
+        public ImmutableArray<uint> Available(int gate,byte level)=>gate!=entryGate?[]:
+            gate==LocalWisdomRules.Client110Gate?[LocalWisdomRules.Dungeon,100003295u,100003221u]:[LocalWisdomRules.Dungeon];
         public LocalDungeonDefinition? Get(int gate,uint id,byte level)=>gate==entryGate&&id==LocalWisdomRules.Dungeon?definition:null;
         public LocalDungeonDefinition? GetWisdomForCharacter(int gate,LocalCharacter character,byte difficulty,uint seed,bool potionBoost)
             =>potionBoost&&definition.WisdomReward?.Policy==LocalWisdomRules.PotionPolicy?Get(gate,LocalWisdomRules.Dungeon,character.Level):null;

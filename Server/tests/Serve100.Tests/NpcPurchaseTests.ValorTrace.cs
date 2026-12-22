@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Serve100.Game;
+using Serve100.Host;
 using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
@@ -10,7 +11,7 @@ internal static partial class NpcPurchaseTests
     private static Task ValorTraceShop()=>ValorTraceShop(useMySql:false);
     private static Task ValorTraceShopMySql()=>ValorTraceShop(useMySql:true);
 
-    private static async Task ValorTraceShop(bool useMySql, bool fullStack = false, bool? historicalGold = null)
+    private static LocalCommerceCatalog ValorTraceCatalog(uint traceId)
     {
         const string page = "[NPC]\n1\n[type]\n`[etc shop]`\n[sell info]\n[item list]\n13\n[/item list]\n[/sell info]\n";
         const string material = "[stackable type]\n`[material]` 1\n[attach type]\n`[account]`\n[minimum level]\n1\n[usable job]\n`[all]`\n[/usable job]\n";
@@ -20,18 +21,19 @@ internal static partial class NpcPurchaseTests
             texts["npc/local.npc"] = "[role]\n`[limit trading system]` 0\n[/role]\n";
             texts["itemshop/local.shp"] = page;
             texts["stackable/local.stk"] = material + "[weekly delete item]\n4\n";
-            texts["stackable/medal.stk"] = material + "[need material]\n10 1\n[/need material]\n";
+            ((Dictionary<long,string>)indices["stackable"])[traceId] = "stackable/local.stk";
+            texts["stackable/medal.stk"] = material + $"[need material]\n{traceId} 1\n[/need material]\n";
             texts["stackable/goods.stk"] = material + "[need material]\n12 2\n[/need material]\n[purchase limit]\n`account` `weekly` 2\n[/purchase limit]\n";
             ((Dictionary<long,string>)indices["stackable"])[12] = "stackable/medal.stk";
             ((Dictionary<long,string>)indices["stackable"])[13] = "stackable/goods.stk";
-            texts["etc/limittradingsystem.cos"] = """
+            texts["etc/limittradingsystem.cos"] = $"""
                 [limit trading system]
                     [trader]
                         [no] 1
                         [npc index list] 1
                         [tradable item list]
                             [item]
-                                [trade item] 10
+                                [trade item] {traceId}
                                 [trade target item] 12
                                 [selling price] 75000
                                 [shop index] 2
@@ -56,7 +58,12 @@ internal static partial class NpcPurchaseTests
             Check.Equal(DayOfWeek.Thursday,product.Purchase!.Limit!.WeeklyReset!.Value);
             Check.Throws<InvalidDataException>(()=>client.ResolveNpc(character,2,uint.MaxValue,12));
         });
-        var ready = catalog ?? throw new InvalidOperationException("Valor trace fixture did not prepare");
+        return catalog ?? throw new InvalidOperationException("Valor trace fixture did not prepare");
+    }
+
+    private static async Task ValorTraceShop(bool useMySql, bool fullStack = false, bool? historicalGold = null)
+    {
+        var ready = ValorTraceCatalog(10);
         var now = DateTimeOffset.UtcNow;
         await using var fixture = useMySql ? await QuestCinematicTests.Fixture.CreateMySql()
             : await QuestCinematicTests.Fixture.Create("valor-trace");
@@ -273,6 +280,136 @@ internal static partial class NpcPurchaseTests
         Check.Equal(new LocalValorTraceCounts(1,7,42),trade.Counts(bothAhead,reset));
         Check.Equal(new LocalValorTraceCounts(1,0,0),trade.Counts(bothAhead,reset.AddDays(7)));
         return Task.CompletedTask;
+    }
+
+    private sealed class TraceSession : ICommandExecutor,IConnectionLifecycle
+    {
+        public QuestCinematicTests.Fixture Fixture=null!;
+        public ICommandExecutor Executor=null!;
+        public ValueTask OpenedAsync(TransportKind transport,RouteContext context,CancellationToken token)=>ValueTask.CompletedTask;
+        public ValueTask ClosedAsync(TransportKind transport,GameSession session)=>ValueTask.CompletedTask;
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
+            =>command is ObserveFrameCommand {Name:"SeedTraceInventory"}
+                ?ValueTask.FromResult(new CommandEffect("SeedTraceInventory",
+                    new LocalAssetsOutcome(LocalAssetsStatus.Projected,Fixture.Account,Fixture.Assets,Apply:true,ApplyAccount:true)))
+                :Executor.ExecuteAsync(command,context,token);
+    }
+
+    private static async Task ValorTraceRollover()
+    {
+        const uint id=10350727;
+        var originalFixed=LocalFixedExpirationPolicy.DisableFixedExpirations;
+        var originalAll=LocalFixedExpirationPolicy.DisableAllItemExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=true;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=true;
+            var catalog=ValorTraceCatalog(id);
+            var bootstrap=new TraceSession();
+            await using var session=new GameSession(8,bootstrap);
+            await using var f=await QuestCinematicTests.Fixture.Create("valor-rollover",session.Id);
+            await f.Position(38,0,100,100);
+            var now=DateTimeOffset.UtcNow;
+            var offer=catalog.ResolveNpc(f.Account.Selected!,1,uint.MaxValue,12);
+            var template=offer.Purchase!.Payments.Single().Template;
+            var templates=new Items(offer);
+            var seeded=LocalAssetsRules.PlanGrant(f.Account,f.Assets,
+                LocalGiftBoxRules.Grant(template,14,now.AddDays(-7)),LocalGiftBoxRules.Grant(template,6,now));
+            using(var write=await f.AssetsStore.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,seeded,default))
+            {
+                write.Commit();
+                f.Account=write.ProposedAccount;
+                f.Assets=write.ProposedAssets;
+            }
+            var old=f.Assets.Items.Single(row=>row.Count==14);
+            var fresh=f.Assets.Items.Single(row=>row.Count==6);
+            var expiry=new LocalAssetsExecutor(f.AssetsStore,
+                new LocalCommerceExecutor(f.AssetsStore,catalog,templates,new FoundationExecutor(),clock:()=>now),templates);
+            bootstrap.Fixture=f;
+            bootstrap.Executor=expiry;
+            // Abandon a prepared cleanup: neither the inventory nor the weekly receipt may escape.
+            var pending=await expiry.ExecuteAsync(new LocalInventoryExpiryCommand(),f.Context(),default);
+            using(pending.Prepared??throw new InvalidOperationException("Missing trace cleanup transaction")){}
+            Check.True(LocalItemRules.SameAssets(f.Assets,await f.AssetsStore.ReadAssetsAsync(f.Account,default)));
+            await session.SubmitAsync(new ObserveFrameCommand("SeedTraceInventory"));
+            var sent=new List<WirePacket>();
+            var refreshed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var context=new RouteContext(session,(frame,_)=>{
+                var packet=PacketCodec.Decode(frame,TransportKind.Game,PacketDirection.ServerToClient);
+                sent.Add(packet);
+                if(packet.Opcode==Client110CommercePackets.ValorTraceCountsOpcode)refreshed.TrySetResult();
+                return ValueTask.CompletedTask;
+            },(_,_)=>ValueTask.CompletedTask){Client110Bridge=true};
+            var reset=DateTimeOffset.FromUnixTimeSeconds(old.Attributes.ExpiresAt!.Value);
+            var clock=new Client110BakalRaidTests.ManualTimeProvider(reset.AddSeconds(-1));
+            var lifecycle=new LocalDeathLifecycle(bootstrap,timeProvider:clock,commerce:catalog);
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await lifecycle.OpenedAsync(TransportKind.Game,context,timeout.Token);
+            try
+            {
+                clock.AdvanceSeconds(1);
+                await refreshed.Task.WaitAsync(timeout.Token);
+            }
+            finally { await lifecycle.ClosedAsync(TransportKind.Game,session); }
+            f.Sync(session);
+            Check.True(LocalItemRules.Same(fresh,f.Assets.Items.Single()));
+            Check.True(f.Assets.Receipts.ContainsKey("inventory:weekly-expiry:"+old.InstanceId.ToString("N")));
+            Check.True(LocalItemRules.SameAssets(f.Assets,await f.AssetsStore.ReadAssetsAsync(f.Account,default)));
+            Check.Bytes(Client110AssetsPackets.OrdinaryBagDelta(0,[],[old.Slot]),sent.Single(p=>p.Opcode==14).Body);
+            Check.Bytes(Client110CommercePackets.ValorTraceCounts(1,0,0),sent.Single(p=>p.Opcode==2269).Body);
+            for(ushort i=1;i<=6;i++)
+            {
+                var result=await session.SubmitAsync(new LocalNpcBuyCommand(i,12,1,1,uint.MaxValue));
+                var bought=(LocalCommerceOutcome)result.Outcome!;
+                Check.Equal(LocalCommerceStatus.Bought,bought.Result);
+                Check.Equal(i,bought.ValorTraceCounts!.MedalsUsed);
+                Check.Equal(6-i,bought.Assets!.Items.Where(row=>row.Template.TemplateId==id).Sum(row=>(int)row.Count));
+            }
+            f.Sync(session);
+            var rejected=await session.SubmitAsync(new LocalNpcBuyCommand(7,12,1,1,uint.MaxValue));
+            Check.Equal(LocalCommerceStatus.Rejected,((LocalCommerceOutcome)rejected.Outcome!).Result);
+            Check.Equal(6u,f.Assets.Items.Single().Count);
+            Check.Equal(12u,f.Assets.Items.Single().Template.TemplateId);
+            Check.True(LocalItemRules.SameAssets(f.Assets,await f.AssetsStore.ReadAssetsAsync(f.Account,default)));
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=originalFixed;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=originalAll;
+        }
+    }
+
+    private static async Task ValorTraceLobby()
+    {
+        var catalog=ValorTraceCatalog(10338517);
+        await using var f=await QuestCinematicTests.Fixture.Create("valor-lobby");
+        await f.Position(38,0,100,100);
+        var offer=catalog.ResolveNpc(f.Account.Selected!,1,uint.MaxValue,12);
+        var trace=offer.Purchase!.Payments.Single().Template;
+        var previousWeek=DateTimeOffset.UtcNow.AddDays(-8);
+        var seeded=LocalAssetsRules.PlanGrant(f.Account,f.Assets,
+            LocalGiftBoxRules.Grant(trace,3,previousWeek),LocalGiftBoxRules.Grant(trace with {TemplateId=490020105},1,previousWeek));
+        seeded=LocalItemRules.WithItems(seeded,seeded.Items.Select(row=>row.Template==trace?row with {Location=2,Slot=0}:row));
+        using(var write=await f.AssetsStore.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,seeded,default))
+        {write.Commit();f.Account=write.ProposedAccount;}
+        using(var select=await f.EntryStore.PrepareSaveAsync(f.Account,f.Account with {Phase=LocalEntryPhase.Selected},false,default))
+        {select.Commit();f.Account=select.Proposed;}
+        f.Assets=await f.AssetsStore.ReadAssetsAsync(f.Account,default);
+        var context=f.Context();
+        var channel=new LocalChannelState(LocalChannelKind.SpecialLobby,true,new(160,1,900,200,5))
+            {SpecialChannelId=84,SelectionGeneration=1};
+        var lobby=context with {Snapshot=context.Snapshot with {Modules=context.Snapshot.Modules!.Add(typeof(LocalChannelState),channel)}};
+        var executor=new LocalAssetsExecutor(f.AssetsStore,new FoundationExecutor(),new Items(offer));
+        var command=new LocalInventoryExpiryCommand {ValorTracesOnly=true};
+        Check.Equal(LocalAssetsStatus.Rejected,((LocalAssetsOutcome)(await executor.ExecuteAsync(command,context,default)).Outcome!).Result);
+        Check.Equal(LocalAssetsStatus.Rejected,((LocalAssetsOutcome)(await executor.ExecuteAsync(new LocalInventoryExpiryCommand(),lobby,default)).Outcome!).Result);
+        var change=await executor.ExecuteAsync(command,lobby,default);
+        using var prepared=change.Prepared??throw new InvalidOperationException("Missing lobby expiry: "+(change.Outcome as LocalAssetsOutcome)?.Reason);
+        Check.True(prepared.Commit() is null);
+        var result=(LocalAssetsOutcome)prepared.Success.Outcome!;
+        Check.Equal(490020105u,result.Assets!.Items.Single().Template.TemplateId);
+        Check.True(Client110AssetsSkillsModule.BuildCargoChangePacket110(f.Assets,result.Assets,2) is not null);
+        Check.True(LocalItemRules.SameAssets(result.Assets,await f.AssetsStore.ReadAssetsAsync(result.Account,default)));
     }
 
     private static Task ValorTraceByEventPhaseVariants()

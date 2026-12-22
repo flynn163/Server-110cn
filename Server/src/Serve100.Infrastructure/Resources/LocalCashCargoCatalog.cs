@@ -14,7 +14,7 @@ public static class LocalCashCargoCatalog
         if(string.IsNullOrWhiteSpace(block))return [];
         bool isClient110=resources.BudgetPolicy.IsClient110;
         var definitions=new Dictionary<uint,string>();
-        foreach(var stage in isClient110?LocalCashCargoRules.Stages.Concat(LocalCashCargoRules.ExtendedStages):LocalCashCargoRules.Stages)
+        foreach(var stage in isClient110?LocalCashCargoRules.Client110Stages.Concat(LocalCashCargoRules.ExtendedStages):LocalCashCargoRules.Stages)
             if(Regex.IsMatch(block,@"\b"+stage.Commodity.ToString(CultureInfo.InvariantCulture)+@"\b"))
                 definitions.Add(stage.TemplateId,resources.Text(resources.Resolve("stackable",stage.TemplateId)));
         return Parse(script,definitions,resources.Text("etc/chn_cerashop_multibonus.etc"),resources.Text("etc/chn_coupon.etc"),isClient110);
@@ -41,7 +41,7 @@ public static class LocalCashCargoCatalog
         {
             uint commodity=Number(row,1);if(!seen.Add(commodity))throw new InvalidDataException("Cash cargo commodity is duplicated");
             bool extended=false;
-            var stage=LocalCashCargoRules.Stages.FirstOrDefault(stage=>stage.Commodity==commodity);
+            var stage=(includeExtendedStages?LocalCashCargoRules.Client110Stages:LocalCashCargoRules.Stages).FirstOrDefault(stage=>stage.Commodity==commodity);
             if(stage is null&&includeExtendedStages)
             {
                 stage=LocalCashCargoRules.ExtendedStages.FirstOrDefault(stage=>stage.Commodity==commodity);

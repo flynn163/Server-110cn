@@ -12,6 +12,7 @@ internal static partial class GameplayAssetsTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Gameplay weekly expiry preserves original deadline and rejects unknown resources or inconsistent core",WeeklyExpiry);
+        yield return("110CN valor trace weekly reset retires only the old stacks across bag and all cargo",ValorTraceWeeklyReset);
         yield return("Gameplay quantity checks skip unchanged large inventory while preserving exact changed frozen totals",QuantityChangedRows);
         yield return("Gameplay receipt delta binds immutable roots and rejects history rewrite removal or forged identity",ReceiptDeltaProof);
         yield return("Gameplay pickup receipt partitions retain each object's exact shared stack UID and reject duplicated grants",PickupReceiptPartitions);

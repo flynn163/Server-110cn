@@ -233,7 +233,7 @@ public static partial class LocalClient110GrowthRules
             {
                 Attributes = source.Attributes with
                 {
-                    Amalgamation = new LocalAmalgamationState(rule.TargetFusionId) { Group = nextGroup }
+                    Amalgamation = attached with { SourceTemplateId = rule.TargetFusionId, Group = nextGroup }
                 }
             };
         }
@@ -469,8 +469,6 @@ public static partial class LocalClient110GrowthRules
             throw new InvalidDataException("Fusion equipment or material template changed");
         if (target.InstanceId == donor.InstanceId || target.Attributes.Locked || donor.Attributes.Locked)
             throw NativeError(214, "Fusion equipment or material is locked");
-        if (target.Attributes.Amalgamation is not null)
-            throw new InvalidDataException("Target equipment is already fused");
         if (target.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment) || target.Count != 1)
             throw new InvalidDataException("Fusion target must be weapon or equipment");
         if (catalog.IsFusionSource(target.Template.TemplateId))
@@ -483,7 +481,22 @@ public static partial class LocalClient110GrowthRules
         if (catalog.InspectEquipmentRarity(target.Template.TemplateId) is { } rarity && !recipe.TargetRarities.Contains(rarity))
             throw new InvalidDataException("Target equipment rarity is ineligible for fusion");
 
-        bool isMistGear = cmd.IsMistGearFlag != 0 || recipe.IsMistGearPart;
+        bool isMistGear = recipe.IsMistGearPart;
+        if (cmd.IsMistGearFlag > 1 || (cmd.IsMistGearFlag != 0 && !isMistGear)
+            || isMistGear && donor.Template.TemplateId != LocalMistGearRules.MistGearPartTemplateId)
+            throw new InvalidDataException("Fusion mode does not match donor");
+        var attached = target.Attributes.Amalgamation;
+        if (attached is not null)
+        {
+            LocalAmalgamationCore.Validate(target);
+            bool compatible = isMistGear
+                ? LocalAmalgamationState.SupportsMistGearPart(attached.Group) && !attached.HasMistGearPart
+                : !recipe.IsWeaponFusion && LocalAmalgamationState.SupportsMistGearPart(recipe.Group)
+                    && attached is { Group: 19, SourceTemplateId: LocalMistGearRules.MistGearPartTemplateId }
+                    && target.Attributes.Epic110Options is { IsMistGear: true };
+            if (!compatible)
+                throw new InvalidDataException("Target equipment is already fused");
+        }
         byte[] raw = target.Raw119.ToArray();
         LocalItemAttributes nextAttrs;
 
@@ -496,7 +509,9 @@ public static partial class LocalClient110GrowthRules
                 throw new InvalidDataException("Pure MistGear cannot receive MistGear part fusion");
             nextAttrs = target.Attributes with
             {
-                Amalgamation = new LocalAmalgamationState(donor.Template.TemplateId) { Group = 19 },
+                Amalgamation = attached is null
+                    ? new LocalAmalgamationState(donor.Template.TemplateId) { Group = 19 }
+                    : attached with { HasMistGearPart = true },
                 Epic110Options = effOpt with { IsMistGear = true, ExtraFlags = (byte)(effOpt.ExtraFlags | 0x01) },
                 BanTransportStone = true
             };
@@ -552,7 +567,7 @@ public static partial class LocalClient110GrowthRules
             if (donor.Attributes.Amalgamation is not null)
                 throw new InvalidDataException("Fusion donor cannot already carry a fusion");
 
-            byte storedGroup = recipe.Group is 5 or 6 or 8 or 15 or 16 or 18 ? recipe.Group : (byte)0;
+            byte storedGroup = LocalAmalgamationState.SupportsMistGearPart(recipe.Group) ? recipe.Group : (byte)0;
             if (storedGroup == 0)
                 donor.Raw119.AsSpan(FusionOptionOffset, 5).CopyTo(raw.AsSpan(FusionOptionOffset));
             else
@@ -560,7 +575,8 @@ public static partial class LocalClient110GrowthRules
 
             nextAttrs = target.Attributes with
             {
-                Amalgamation = new LocalAmalgamationState(donor.Template.TemplateId) { Group = storedGroup },
+                Amalgamation = new LocalAmalgamationState(donor.Template.TemplateId)
+                    { Group = storedGroup, HasMistGearPart = attached is not null },
                 BanTransportStone = true
             };
         }
@@ -605,8 +621,15 @@ public static partial class LocalClient110GrowthRules
         var fusion = target.Attributes.Amalgamation
             ?? throw new InvalidDataException("Target equipment has no fusion to separate");
 
-        var recipe = catalog.FindFusionRecipe(fusion.SourceTemplateId);
-        bool isMistGear = cmd.IsMistGearFlag != 0 || fusion.Group == 19 || recipe is { IsMistGearPart: true };
+        LocalAmalgamationCore.Validate(target);
+        bool isMistGear = cmd.IsMistGearFlag == 1;
+        if (cmd.IsMistGearFlag > 1 || (isMistGear ? !LocalMistGearRules.IsHazyMistGearFusion(target)
+                : fusion.Group == 19 || fusion.SourceTemplateId == LocalMistGearRules.MistGearPartTemplateId))
+            throw new InvalidDataException("Requested fusion layer is absent");
+        uint sourceId = isMistGear ? LocalMistGearRules.MistGearPartTemplateId : fusion.SourceTemplateId;
+        var recipe = catalog.FindFusionRecipe(sourceId);
+        if (isMistGear && recipe is not { IsMistGearPart: true })
+            throw new InvalidDataException("MistGear separation recipe is unavailable");
         long sepGold = recipe?.SeparateGoldCost ?? (isMistGear ? 250_000L : 0L);
         var sepMats = recipe?.SeparateMaterials ?? ImmutableArray<Client110MaterialRequirement>.Empty;
 
@@ -616,7 +639,7 @@ public static partial class LocalClient110GrowthRules
 
         uint returnId = isMistGear && recipe is { SeparateReturnItemId: > 0 }
             ? recipe.SeparateReturnItemId
-            : fusion.SourceTemplateId;
+            : sourceId;
 
         LocalAssetGrant returnGrant;
         byte[]? returnedFusionLanes = null;
@@ -646,10 +669,13 @@ public static partial class LocalClient110GrowthRules
                 retRaw.ToImmutableArray());
         }
 
-        // 清空主装备融合态与融合属性字节
+        // 只拆请求指定的一层。保留另一层的来源，重复请求不能退掉另一件物品。
         byte[] clearedRaw = target.Raw119.ToArray();
-        clearedRaw.AsSpan(FusionOptionOffset, 5).Clear();
-        var nextAttrs = target.Attributes with { Amalgamation = null };
+        if (!isMistGear) clearedRaw.AsSpan(FusionOptionOffset, 5).Clear();
+        LocalAmalgamationState? remaining = !fusion.HasMistGearPart ? null
+            : isMistGear ? fusion with { HasMistGearPart = false }
+            : new LocalAmalgamationState(LocalMistGearRules.MistGearPartTemplateId) { Group = 19 };
+        var nextAttrs = target.Attributes with { Amalgamation = remaining };
         if (isMistGear && nextAttrs.Epic110Options is { } opt)
             nextAttrs = nextAttrs with { Epic110Options = opt with { IsMistGear = false } };
         var updatedTarget = target with { Attributes = nextAttrs, Raw119 = clearedRaw.ToImmutableArray() };

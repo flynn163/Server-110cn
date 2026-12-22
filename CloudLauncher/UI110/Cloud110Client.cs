@@ -104,11 +104,27 @@ public sealed class Cloud110Client : IDisposable
         return reply;
     }
 
+    private bool OfficialGateway => http.BaseAddress?.GetLeftPart(UriPartial.Authority) == Launcher110Settings.DefaultServerUrl
+        && certificatePin == Launcher110Settings.DefaultCertificateSha256;
+
+    // 只接受内置发行渠道的清单。改填服务器地址不能授权任何新的游戏程序。
+    internal async Task<UpdateFile?> ReadDpsImageAsync(CancellationToken token)
+    {
+        if (!OfficialGateway) return null;
+        using var response = await http.GetAsync("api/v1/updates/manifest.json",
+            HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        await response.Content.LoadIntoBufferAsync(UpdateRules.MaximumManifestBytes, token).ConfigureAwait(false);
+        var manifest = await response.Content.ReadFromJsonAsync<UpdateManifest>(Json, token).ConfigureAwait(false)
+            ?? throw new InvalidDataException("客户端更新清单为空。");
+        UpdateRules.Validate(manifest, UpdateRules.Profile110);
+        return manifest.Files.SingleOrDefault(f => f.Path.Equals("DNF.exe", StringComparison.OrdinalIgnoreCase));
+    }
+
     internal async Task<bool> TryUpdateLauncherAsync(string directory, IProgress<UpdateProgress> progress, CancellationToken ct)
     {
         // Editing the server field never grants a third party permission to replace the launcher.
-        if (http.BaseAddress?.GetLeftPart(UriPartial.Authority) != Launcher110Settings.DefaultServerUrl ||
-            certificatePin != Launcher110Settings.DefaultCertificateSha256) return false;
+        if (!OfficialGateway) return false;
         bool GameOpen() => Directory.Exists(directory) && TclsSharedMemoryLauncher.IsClientRunning(directory);
         if (GameOpen()) return false;
         var executable = Environment.ProcessPath ?? throw new IOException("无法确认当前登录器。");

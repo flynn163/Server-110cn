@@ -64,6 +64,7 @@ internal static partial class ExpertJobOperationTests
         yield return("Expert give-up applies capped fees and resets only profession progression and tools",GiveUp);
         yield return("Expert give-up removes only its own fixed skill from an existing duel page for every profession",GiveUpDuelPage);
         yield return("Expert production rejects expired materials and full destination",ExpiryAndCapacity);
+        yield return("Expert production falls back to account, personal and extended personal cargo materials in order",CargoMaterials);
         yield return("Expert machine native repair scales missing durability and upgrade requires a full lower-level machine",Maintenance);
         yield return("Expert bead production preserves upgraded card without changing existing plain beads",Beads);
     }
@@ -182,6 +183,28 @@ internal static partial class ExpertJobOperationTests
             .Select(slot=>source with {InstanceId=Guid.NewGuid(),Slot=(ushort)slot});
         var full=b with {Items=b.Items.AddRange(fillers)};LocalAssetsRules.Validate(full,a);
         Check.Throws<InvalidDataException>(()=>Plan(a,full,c));
+        return Task.CompletedTask;
+    }
+    private static Task CargoMaterials()
+    {
+        var(a,b,c)=Fixture();
+        var bagMat=b.Items.Single(item=>item.Template.TemplateId==Material);
+        var items=b.Items.Remove(bagMat)
+            .Add(bagMat with {Count=1})
+            .Add(bagMat with {InstanceId=Guid.NewGuid(),Location=12,Slot=0,Count=5,Attributes=bagMat.Attributes with {Locked=true}})
+            .Add(bagMat with {InstanceId=Guid.NewGuid(),Location=12,Slot=1,Count=2})
+            .Add(bagMat with {InstanceId=Guid.NewGuid(),Location=2,Slot=0,Count=2})
+            .Add(bagMat with {InstanceId=Guid.NewGuid(),Location=LocalItemRules.ExtendedPersonalCargoLocation,Slot=0,Count=2});
+        var assets=LocalItemRules.WithItems(b with {AccountCargoCapacity=8,PersonalCargoCapacity=8,ExtendedPersonalCargoCapacity=8},items);
+        var plan=Plan(a,assets,c,new(6,LocalExpertJobOperation.Craft,Book,Count:3));
+        Check.Equal((ushort)3,plan.Result.Successes);
+        var remaining=LocalItemRules.All(plan.Assets).Where(item=>item.Template.TemplateId==Material).ToArray();
+        Check.True(!remaining.Any(item=>item.Location==0));
+        Check.Equal(5u,remaining.Single(item=>item.Location==12&&item.Slot==0).Count);
+        Check.True(!remaining.Any(item=>item.Location==12&&item.Slot==1));
+        Check.True(!remaining.Any(item=>item.Location==2&&item.Slot==0));
+        Check.Equal(1u,remaining.Single(item=>item.Location==LocalItemRules.ExtendedPersonalCargoLocation&&item.Slot==0).Count);
+        LocalExpertJobOperations.ValidatePlan(a,assets,plan);
         return Task.CompletedTask;
     }
     private static Task Maintenance()

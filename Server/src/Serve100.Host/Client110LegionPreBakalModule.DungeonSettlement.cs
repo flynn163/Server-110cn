@@ -587,6 +587,19 @@ public static partial class Client110LegionPreBakalModule
                 await BroadcastLegionPanelsAsync(scope, context, sequence, runtime.Catalog.DuskyIsland.ChannelType, runtime, token);
                 if (allThreeCleared)
                     await CreditDumplingPartyAsync(scope, settleKey, 40, token);
+                if (allThreeCleared && runtime.OpenEventIds.Contains(Client110DuskyEvent.Id))
+                {
+                    foreach (var member in scope.OnlineMembers)
+                    {
+                        if (!member.Context.Session.Snapshot.Active) continue;
+                        var credit = new Dusky2666Clear(member.Account.OwnerGuid, member.Account.Epoch,
+                            member.Character.Id, tier.IsLiberation, scope.OnlineMembers.Count);
+                        var result = await member.Context.Session.SubmitAsync(credit, token);
+                        if (result.Outcome is Dusky2666Result { Account.Selected: {} saved })
+                            await Client110FestivalItemsModule.SendNoticeAsync(member.Context, 2339, sequence,
+                                Client110DuskyEventModule.Notice(saved.Gameplay.Dusky2666), token);
+                    }
+                }
                 await context.RecordResultAsync("Client110DuskyCleared", $"dungeon={dungeonId}; phase={clearedPhase}; allCleared={allThreeCleared}; tier={tier.Code}; members={scope.OnlineMembers.Count}");
                 return;
             }

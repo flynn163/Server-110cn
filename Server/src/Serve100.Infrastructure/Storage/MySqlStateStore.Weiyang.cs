@@ -8,6 +8,12 @@ internal sealed partial class MySqlStateStore
         LocalAssetsSnapshot before,LocalCharacter character,LocalAssetsSnapshot next,LocalChannelTownScene scene,CancellationToken token)
         =>PrepareGameplayChangeCore(expected,before,character,next,null,token,townScene:scene);
 
+    public ValueTask<IPreparedLocalAssetsWrite> PrepareWeiyangSortAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,
+        LocalAssetsSnapshot next,SessionCommand command,LocalChannelTownScene? scene,CancellationToken token)
+        =>PrepareGameplayChangeCore(expected,before,expected.Selected!,next,null,token,townScene:scene,
+            inventoryAction:LocalInventoryAction.Sort,
+            weiyangProof:(account,actual)=>LocalWeiyangMoveRules.ValidateSort(account,actual,next,command));
+
     public ValueTask<IPreparedLocalAssetsWrite> PrepareWeiyangMoveAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,
         LocalWeiyangMovePlan plan,CancellationToken token)
     {

@@ -337,7 +337,7 @@ internal sealed partial class MySqlStateStore
         if (containers.HasFlag(ScopedContainers.PersonalCargo) && reader.GetInt64(12) != assets.PersonalCargoCapacity)
             throw new LocalEntryLeaseException();
         int extendedCapOrdinal = usesDigest ? 22 : 21;
-        if (containers.HasFlag(ScopedContainers.ExtendedPersonalCargo) && reader.GetInt64(extendedCapOrdinal) != assets.ExtendedPersonalCargoCapacity)
+        if (containers.HasFlag(ScopedContainers.ExtendedPersonalCargo) && ReadExtendedCargoCapacity(reader, extendedCapOrdinal) != assets.ExtendedPersonalCargoCapacity)
             throw new LocalEntryLeaseException();
         if (containers.HasFlag(ScopedContainers.AccountCargo) && reader.GetInt64(13) != assets.AccountCargoCapacity)
             throw new LocalEntryLeaseException();

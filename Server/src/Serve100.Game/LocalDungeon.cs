@@ -1112,12 +1112,15 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
             return Result(LocalDungeonStatus.Rejected,run,reason:reason,
                 rejection:tooLow?LocalDungeonRejection.LevelTooLow:LocalDungeonRejection.None,requiredEntryLevel:tooLow?required:null);
         }
-        async ValueTask<CommandEffect> Selector(LocalDungeonStatus status,LocalDungeonState state,bool apply=false)
+        async ValueTask<CommandEffect> Selector(LocalDungeonStatus status,LocalDungeonState state,uint target,bool apply=false)
         {
             // Read-only feedback also covers the native target handshake, which
             // must not reopen NOTI27 or create an admission/fee transaction.
             uint required=0;
-            if(LocalWisdomRules.SupportedGate(state.Gate)&&state.Permissions.Contains(LocalWisdomRules.Dungeon)&&assetsStore is not null)
+            // Gate 350 also lists Storm's Wrath and the Arbitrator. A generic C15 there
+            // does not select Wisdom. Keep the legacy gate 182 opening notice.
+            bool previewWisdom=target==LocalWisdomRules.Dungeon||target==0&&state.Gate==LocalWisdomRules.Gate;
+            if(previewWisdom&&LocalWisdomRules.SupportedGate(state.Gate)&&state.Permissions.Contains(LocalWisdomRules.Dungeon)&&assetsStore is not null)
             {
                 LocalDungeonDefinition? preview=null;
                 try{preview=catalog.GetForCharacter(state.Gate,LocalWisdomRules.Dungeon,character,0,[],0);}
@@ -1247,7 +1250,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 if(select.Target!=0 && current && run.Phase==LocalDungeonPhase.Selecting
                     && run.Gate==gate.Value && run.Permissions.Contains(select.Target))
                     return select.Target==LocalWisdomRules.Dungeon
-                        ?await Selector(LocalDungeonStatus.SelectorAcknowledged,run)
+                        ?await Selector(LocalDungeonStatus.SelectorAcknowledged,run,select.Target)
                         :Result(LocalDungeonStatus.SelectorAcknowledged,run);
                 var exitSettlement=context.Snapshot.Get<LocalDungeonSettlementState>();
                 bool nextTaskQuickSelect=run.Phase==LocalDungeonPhase.Idle
@@ -1267,7 +1270,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     selector=selector with {RubyViewWeek=treasury.Week,RubyTreasureView=treasury};
                     return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.SelectorOpened,account,selector,true){Assets=rubyView});
                 }
-                return await Selector(LocalDungeonStatus.SelectorOpened,selector,true);
+                return await Selector(LocalDungeonStatus.SelectorOpened,selector,select.Target,true);
             case LocalDungeonEnterCommand enter:
                 if(!current)
                     return Unavailable(enter.Dungeon,"No current selector owner or active run");

@@ -17,7 +17,15 @@ public static class LocalCargoStageGiftRules
     public const uint ServiceId=490709687;
     public const uint Client110SourceId=490714205;
     public const uint Client110ServiceId=490705297;
-    public static bool IsSupportedSource(uint templateId)=>templateId is SourceId or Client110SourceId;
+    public const uint RefinedSilverSourceId=490033776;
+    public const uint RefinedSilverServiceId=10334926;
+    private static ushort Capacity(uint source)=>source switch
+    {
+        SourceId or Client110SourceId=>104,
+        RefinedSilverSourceId=>56,
+        _=>0
+    };
+    public static bool IsSupportedSource(uint templateId)=>Capacity(templateId)!=0;
     public static LocalCargoStageGiftPlan Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,
         LocalCashPackageOpenCommand request,ILocalCargoStageGiftCatalog catalog,long now,LocalChannelTownScene? townScene=null)
     {
@@ -31,7 +39,8 @@ public static class LocalCargoStageGiftRules
             ??throw new InvalidDataException("Cargo stage gift source absent");
         var template=catalog.GetSource(source.Template.TemplateId)
             ??throw new InvalidDataException("Cargo stage gift resource unavailable");
-        if(!IsSupportedSource(template.TemplateId))
+        ushort target=Capacity(template.TemplateId);
+        if(target==0||template.TemplateId!=source.Template.TemplateId)
             throw new InvalidDataException("Cargo stage gift requires its exact single booster request");
         if(!LocalItemRules.SameBoxSourceTemplate(source.Template,template)||source.Attributes.Locked
             ||!LocalItemRules.OrdinaryNew(source)||source.Count==0||!LocalItemRules.Position(source,before)
@@ -39,10 +48,10 @@ public static class LocalCargoStageGiftRules
             ||LocalFixedExpirationPolicy.IsExpired(source,now)
             ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(template) is {} deadline&&deadline<=now
             ||character.Level<template.MinimumLevel||!LocalItemRules.PermitsJob(template.UsableJobs,character.Job)
-            ||before.PersonalCargoCapacity is <8 or >=104||(before.PersonalCargoCapacity-8)%16!=0)
+            ||before.PersonalCargoCapacity<8||before.PersonalCargoCapacity>=target||(before.PersonalCargoCapacity-8)%16!=0)
             throw new InvalidDataException("Cargo stage gift identity, expiry or native stage is unavailable");
         var next=LocalAssetsRules.Consume(account,before,new LocalAssetDebit(source.InstanceId,1,source))
-            with {PersonalCargoCapacity=104};
+            with {PersonalCargoCapacity=target};
         LocalAssetsRules.Validate(next,account);
         return new(request,now,character,next,catalog,townScene);
     }

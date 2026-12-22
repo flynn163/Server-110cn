@@ -28,6 +28,8 @@ public static class Client110EquipmentBookTests
             FusionExchange1561Routing);
         yield return ("110CN C1738/C1739 fusion & separation (Group 6 cross-texture, Group 7 Bakal 3-option roundtrip, Group 19 MistGear, 4B failure ACK)",
             FusionAndSeparation1738_1739Flow);
+        yield return ("110CN C1738 and C1739 keep a MistGear part and an accessory film independent in both orders",
+            MistGearAccessoryFilm);
         yield return ("110CN C1739 ordinary separation ignores fusion and refusion materials", OrdinarySeparation);
         yield return ("110CN MistGear anti-dupe: Group 19 transfer clears source IsMistGear, blocks C1561/fused disassembly & yields exactly 1x 10344903 for pure MistGear",
             MistGearDisassemblyAndTransferAntiDupeGuards);
@@ -667,6 +669,71 @@ public static class Client110EquipmentBookTests
 
     // ======================== Case 5b: 百变装备防 1 变 2 刷部件与分解统一校验 ========================
 
+    private static Task MistGearAccessoryFilm()
+    {
+        const uint part = LocalMistGearRules.MistGearPartTemplateId;
+        const uint neck = 100301702, film = 100301601;
+        var options = new LocalEpic110OptionState(500000, 101, 102, 103, 104, ExtraFlags: 1);
+        var account = ReadyAccount();
+        var catalog = new FakeGrowthCatalog();
+        var donor = MakeEquip(film, 0, 10, LocalItemKind.Equipment, 19, 105);
+        catalog.Templates[film] = donor.Template;
+        catalog.Templates[part] = StackTemplate(part);
+        catalog.FusionSources.Add(film);
+        catalog.FusionRecipes[film] = new(5, film, 105, 110, [4, 6], false, false, false, 0,
+            [new Client110MaterialRequirement(10327283u, 50), new Client110MaterialRequirement(10309021u, 10)], 0, []);
+        catalog.FusionRecipes[part] = new(19, part, 105, 110, [4, 6], false, false, true,
+            250000, [], 250000, [], SeparateReturnItemId: part);
+        var addFilm = new LocalClient110FusionCommand(1, 9, neck, 0, 10, film, 0, -1, 0);
+        var addPart = new LocalClient110FusionCommand(2, 9, neck, 0, 121, part, 0, -1, 1);
+        var removeFilm = new LocalClient110SeparationCommand(3, 9, neck, 0, 0);
+        var removePart = new LocalClient110SeparationCommand(4, 9, neck, 0, 1);
+        LocalItemAsset Target(LocalAssetsSnapshot a) => LocalItemRules.All(a).Single(x => x.Template.TemplateId == neck);
+        uint Count(LocalAssetsSnapshot a, uint id) => (uint)LocalItemRules.All(a).Where(x => x.Template.TemplateId == id).Sum(x => (long)x.Count);
+        LocalAssetsSnapshot Apply(LocalAssetsSnapshot a, SessionCommand command)
+        {
+            var planned = LocalClient110GrowthRules.Plan(account, a, command, catalog, 1700000000, 1).Assets;
+            // 返还的装备在存储提交时分配实例号，后续请求从已提交背包开始。
+            return LocalItemRules.WithItems(planned, LocalItemRules.All(planned)
+                .Select(r => r.InstanceId == Guid.Empty ? r with { InstanceId = Guid.NewGuid() } : r));
+        }
+        foreach (var partFirst in new[] { true, false })
+        foreach (var partOffFirst in new[] { true, false })
+        {
+            var item = MakeEquip(neck, 0, 9, LocalItemKind.Equipment, 19, 110, 12, 2, 130, epic110: options);
+            var before = MakeAssets(account, 1000000, item, donor, MakeStack(part, 121, 2),
+                MakeStack(10327283, 122, 100), MakeStack(10309021, 123, 20));
+            var single = Apply(before, partFirst ? addPart : addFilm);
+            Check.Throws<InvalidDataException>(() => Apply(single, partFirst ? removeFilm : removePart));
+            var both = Apply(single, partFirst ? addFilm : addPart);
+            var fused = Target(both);
+            Check.True(LocalMistGearRules.IsHazyMistGearFusion(fused) && !LocalMistGearRules.IsPureMistGear(fused));
+            Check.True(fused.Attributes.Amalgamation is { SourceTemplateId: film, Group: 5, HasMistGearPart: true });
+            Check.Equal(options with { IsMistGear = true }, fused.Attributes.Epic110Options!);
+            Check.Equal((byte)12, fused.Attributes.Reinforcement);
+            Check.Equal(750000L, both.Gold);
+            Check.Equal(50u, Count(both, 10327283));
+            Check.Equal(10u, Count(both, 10309021));
+            Check.Equal(0u, Count(both, film));
+            Check.Equal(1u, Count(both, part));
+            Check.Throws<InvalidDataException>(() => Apply(both, addPart));
+            var json = System.Text.Json.JsonSerializer.Serialize(fused.Attributes.Amalgamation);
+            Check.Equal(fused.Attributes.Amalgamation!, System.Text.Json.JsonSerializer.Deserialize<LocalAmalgamationState>(json)!);
+            var one = Apply(both, partOffFirst ? removePart : removeFilm);
+            Check.Equal(partOffFirst ? film : part, Target(one).Attributes.Amalgamation!.SourceTemplateId);
+            Check.Equal(!partOffFirst, LocalMistGearRules.IsHazyMistGearFusion(Target(one)));
+            Check.Equal(!partOffFirst, Target(one).Attributes.Epic110Options!.IsMistGear);
+            Check.Throws<InvalidDataException>(() => Apply(one, partOffFirst ? removePart : removeFilm));
+            var cleared = Apply(one, partOffFirst ? removeFilm : removePart);
+            Check.True(Target(cleared).Attributes.Amalgamation is null);
+            Check.Equal(options, Target(cleared).Attributes.Epic110Options!);
+            Check.Equal(1u, Count(cleared, film));
+            Check.Equal(2u, Count(cleared, part));
+            Check.Equal(500000L, cleared.Gold);
+        }
+        return Task.CompletedTask;
+    }
+
     private static async Task MistGearDisassemblyAndTransferAntiDupeGuards()
     {
         var coatA = MakeEquip(100051204u, 0, 9, LocalItemKind.Equipment, 14, 105,
@@ -734,6 +801,27 @@ public static class Client110EquipmentBookTests
         Check.True(LocalMistGearRules.IsHazyMistGearFusion(afterB));
         Check.True(afterB.Attributes.Epic110Options?.IsMistGear == true);
         Check.False(LocalMistGearRules.IsPureMistGear(afterB));
+
+        // 同时有贴膜时，转移必须整组移动，不能把源装备变成可重复分解的纯净百变。
+        var film = new LocalAmalgamationState(100230903u) { Group = 6, HasMistGearPart = true };
+        var combined = LocalItemRules.WithItems(fusePlan.Assets, LocalItemRules.All(fusePlan.Assets)
+            .Select(x => x.InstanceId == hazyA.InstanceId
+                ? x with { Attributes = x.Attributes with { Amalgamation = film } } : x));
+        Check.Throws<InvalidDataException>(() => LocalClient110GrowthRules.Plan(
+            account, combined,
+            new LocalClient110OptionGrowthCommand(4, 0, 11, 100051206u, 9, 100051204u, GrowType: 2, TicketSlot: 0, IsPerfectOrTransfer: 1),
+            catalog, 1_700_000_000, 1));
+        var moved = LocalClient110GrowthRules.Plan(
+            account, combined,
+            new LocalClient110OptionGrowthCommand(5, 0, 10, 100051205u, 9, 100051204u, GrowType: 2, TicketSlot: 0, IsPerfectOrTransfer: 1),
+            catalog, 1_700_000_000, 1);
+        var from = LocalItemRules.All(moved.Assets).Single(r => r.Location == 0 && r.Slot == 9);
+        var to = LocalItemRules.All(moved.Assets).Single(r => r.Location == 0 && r.Slot == 10);
+        Check.True(from.Attributes.Amalgamation is null);
+        Check.False(from.Attributes.Epic110Options?.IsMistGear == true);
+        Check.Equal(film, to.Attributes.Amalgamation!);
+        Check.True(LocalMistGearRules.IsHazyMistGearFusion(to));
+        Check.False(LocalMistGearRules.IsPureMistGear(to));
 
         // 6) 副职业分解机校验：拒绝带融合态的 B，放行无融合的 A 与纯净百变 C
         Check.Throws<InvalidDataException>(() => LocalExpertJobDisassemblyOperations.RequireSource(afterB, 1_700_000_000));

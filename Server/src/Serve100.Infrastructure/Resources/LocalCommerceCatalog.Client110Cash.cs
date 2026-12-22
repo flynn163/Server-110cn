@@ -118,7 +118,7 @@ public sealed partial class LocalCommerceCatalog
                     ||sku is 0 or uint.MaxValue||id is 0 or 1 or 2 or uint.MaxValue||id==LocalCharacterSlots.TemplateId||id==LocalSkillStyles.TemplateId
                     ||sku is >=106378u and <=106392u||id is >=10333160u and <=10333174u
                     ||LocalCashAvatarCapacityRules.Stages.Any(s=>s.Commodity==sku||s.TemplateId==id)
-                    ||LocalCashCargoRules.Stages.Any(s=>s.Commodity==sku||s.TemplateId==id)
+                    ||LocalCashCargoRules.Client110Stages.Any(s=>s.Commodity==sku||s.TemplateId==id)
                     ||count is 0 or >ushort.MaxValue
                     ||_cash.ContainsKey(sku))continue;
                 bool ceraOffer=price is >0 and <=int.MaxValue && gold==0;

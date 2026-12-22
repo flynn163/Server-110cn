@@ -1452,7 +1452,10 @@ public static class Client110ItemsAndGrowthTests
 
     // ======================== 构造辅助与最小测试桩 ========================
 
-    private static LocalItemAsset MakeStackable(ushort slot, uint templateId, uint count)
+    internal static LocalItemAsset[] OptionFees() =>
+        [MakeStackable(90, 10327283, 1000), MakeStackable(91, 10309021, 10)];
+
+    internal static LocalItemAsset MakeStackable(ushort slot, uint templateId, uint count)
     {
         var template = new LocalItemTemplate(templateId, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, HashA);
         var raw = new byte[119];
@@ -1461,7 +1464,7 @@ public static class Client110ItemsAndGrowthTests
         return new LocalItemAsset(Guid.NewGuid(), template, count, 0, slot, new LocalItemAttributes(0, 0), raw.ToImmutableArray(), []);
     }
 
-    private static LocalItemAsset MakeEquipment(
+    internal static LocalItemAsset MakeEquipment(
         byte location, ushort slot, uint templateId, ushort wornSlot, byte minLevel,
         LocalEpic110OptionState? options = null,
         byte reinforcement = 0, byte forge = 0, uint enchantment = 0)
@@ -2852,7 +2855,7 @@ public static class Client110ItemsAndGrowthTests
         }
     }
 
-    private sealed class InMemoryGrowthStore : ILocalAssetsStore
+    internal sealed class InMemoryGrowthStore : ILocalAssetsStore
     {
         public LocalAccountSnapshot Account { get; private set; } = null!;
         public LocalAssetsSnapshot CurrentAssets { get; private set; } = null!;
@@ -3583,7 +3586,7 @@ public static class Client110ItemsAndGrowthTests
         public Client110WeaponCloneTarget? ResolveWeaponCloneTarget(byte job, uint sourceTemplateId, uint mode, uint requestedTargetTemplateId, int seed) => null;
     }
 
-    private sealed class StubGrowthCatalog : ILocalClient110GrowthCatalog
+    internal sealed class StubGrowthCatalog : ILocalClient110GrowthCatalog
     {
         public ImmutableDictionary<uint, Client110OptionChangeRule> MaterialChanges { get; init; }
             = ImmutableDictionary<uint, Client110OptionChangeRule>.Empty;

@@ -10,6 +10,11 @@ public sealed record LocalValorTraceTrade(uint NotificationNpc,ImmutableHashSet<
     public const uint GoldQuotaProduct = int.MaxValue - 1;
     public const DayOfWeek WeeklyResetDay = DayOfWeek.Thursday;
 
+    // 伊斯大陆虽已下架，旧奖励仍按同一周删规则处理。奖章和其他周删道具不在此列。
+    public static bool IsWeeklyTrace(LocalItemTemplate template)
+        => template is { Kind: LocalItemKind.Stackable, PvfGiftItem: true, WeeklyDeletionDay: (byte)WeeklyResetDay,
+            TemplateId: 10332475 or 10336319 or 10338517 or 10350727 };
+
     public bool IsGoldExchange(LocalAssetsSnapshot before,LocalSellCommand sale)
     {
         if (!Merchants.Contains(sale.Npc))

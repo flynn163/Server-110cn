@@ -167,6 +167,72 @@ public static class Client110PreferencePackets
 
     public const ushort CharacterHotkeyNoticeOpcode = 2302;
 
+    public const ushort UiLayoutSaveOpcode = 2077;
+    public const ushort AccountUiLayoutNoticeOpcode = 2314;
+    public const ushort UiLayoutScopeNoticeOpcode = 2315;
+    private const int CooldownLayoutBytes = 7 * sizeof(ushort);
+    private const int CharacterLayoutOffset = 0x100 * sizeof(ushort);
+    private const int AccountLayoutOffset = 0xe8 * sizeof(ushort);
+
+    // C2077 subtype 2 (0x4281870): 13B native header, 16B unrelated settings, seven
+    // WORDs (E8..EE), U8 account-wide, U32 subtype. Never retain the stack header.
+    public static bool TryReadCooldownLayout(ReadOnlySpan<byte> body, out bool accountWide, out byte[] layout)
+    {
+        accountWide = false;
+        layout = [];
+        if (body.Length != 48 || BinaryPrimitives.ReadUInt32LittleEndian(body[44..]) != 2 || body[43] > 1)
+            return false;
+        var fields = body.Slice(29, CooldownLayoutBytes);
+        if (!ValidCooldownLayout(fields)) return false;
+        accountWide = body[43] == 1;
+        layout = fields.ToArray();
+        return true;
+    }
+
+    private static bool ValidCooldownLayout(ReadOnlySpan<byte> fields) =>
+        fields.Length == CooldownLayoutBytes && Word(fields, 0) <= 1 && Word(fields, 1) <= 2
+        && Word(fields, 2) <= 2 && Word(fields, 3) <= 1 && Word(fields, 4) <= 10000
+        && Word(fields, 5) <= 10000 && Word(fields, 6) <= 1;
+
+    private static ushort Word(ReadOnlySpan<byte> data, int index) =>
+        BinaryPrimitives.ReadUInt16LittleEndian(data[(index * sizeof(ushort))..]);
+
+    // ACK2077 success consumes a 48-byte block (0x4279630).
+    public static byte[] CooldownLayoutAccepted(bool accountWide, ReadOnlySpan<byte> layout) =>
+        new PacketWriter(49).U8(1).Raw(new byte[29]).Raw(layout).U8(accountWide ? (byte)1 : (byte)0).U32(2).Bytes();
+
+    // N2314 fills the account cache (0x4279690). N2315 byte 2 selects that cache
+    // or N376 words 100..106 and reapplies the widget (0x4279740 -> 0x4284ac0).
+    // Y=0 deliberately requests the client's resolution-dependent default position.
+    public static (byte[] Account, byte[] Scope) RestoreUiLayout(ReadOnlySpan<byte> options,
+        ReadOnlySpan<byte> locks, ReadOnlySpan<byte> accountLayout, bool characterOverride)
+    {
+        byte[] account = new byte[30];
+        bool savedAccount = ValidCooldownLayout(accountLayout);
+        bool preferCharacter = false;
+        if (options.Length == GameOptionBytes)
+        {
+            options.Slice(0xdb * 2, 12).CopyTo(account);
+            if (!savedAccount)
+            {
+                preferCharacter = Word(options, 0xe7) == 1;
+                if (!preferCharacter) accountLayout = options.Slice(AccountLayoutOffset, CooldownLayoutBytes);
+            }
+        }
+        if (ValidCooldownLayout(accountLayout)) accountLayout.CopyTo(account.AsSpan(16));
+        bool hasCharacter = locks.Length == Client110SkillsMailPackets.CommandLockBytes
+            && ValidCooldownLayout(locks.Slice(CharacterLayoutOffset, CooldownLayoutBytes)) && Word(locks, 0x105) != 0;
+        bool useCharacter = characterOverride || (!savedAccount && hasCharacter && (preferCharacter || Word(account, 13) == 0));
+        return (account, [0, 0, useCharacter ? (byte)1 : (byte)0, 0]);
+    }
+
+    public static void ApplyCharacterCooldownLayout(Span<byte> commandLockNotice, ReadOnlySpan<byte> layout)
+    {
+        if (commandLockNotice.Length != Client110SkillsMailPackets.CommandLockPacketBytes || !ValidCooldownLayout(layout))
+            throw new ProtocolException("Invalid 110CN character cooldown layout");
+        layout.CopyTo(commandLockNotice.Slice(4 + CharacterLayoutOffset, CooldownLayoutBytes));
+    }
+
     public static byte[] RestoreHotkeys(byte layout, ReadOnlySpan<byte> data)
     {
         var body=LocalHotkeyPackets.Restore(data);

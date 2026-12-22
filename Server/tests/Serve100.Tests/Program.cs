@@ -63,6 +63,7 @@ internal static class Program
                 .Concat(Group(nameof(Client110SeriaShopTests),Client110SeriaShopTests.Cases()))
                 .Concat(Group(nameof(Client110DaphneTests),Client110DaphneTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(Client110DaphneTests),Client110DaphneTests.FullCases()):[])
+                .Concat(Group(nameof(Client110DuskyEventTests), Client110DuskyEventTests.Cases()))
                 .Concat(Group(nameof(Client110DumplingMissionTests),Client110DumplingMissionTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(Client110DumplingMissionTests),Client110DumplingMissionTests.FullCases()):[])
                 .Concat(Group(nameof(Client110M5Tests),Client110M5Tests.Cases()))

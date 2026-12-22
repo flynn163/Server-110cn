@@ -227,7 +227,7 @@ internal sealed partial class MySqlStateStore
             Gold = reader.GetInt64(0),
             Coin = reader.GetInt64(1),
             PersonalCargoCapacity = checked((ushort)reader.GetInt64(2)),
-            ExtendedPersonalCargoCapacity = checked((ushort)reader.GetInt64(10)),
+            ExtendedPersonalCargoCapacity = ReadExtendedCargoCapacity(reader, 10),
             AccountCargoCapacity = checked((ushort)reader.GetInt64(3)),
             BagExpansion = checked((ushort)reader.GetInt64(4)),
             OculusGuideBindings = JsonSerializer.Deserialize<ImmutableArray<LocalOculusGuideBinding>>(ReadLocalUtf8(reader, 5)),
@@ -249,6 +249,9 @@ internal sealed partial class MySqlStateStore
         };
         return (snapshot, selected);
     }
+
+    private ushort ReadExtendedCargoCapacity(MySqlDataReader reader, int ordinal)
+        => LocalCashCargoRules.ExtendedCapacityFromStorage(checked((ushort)reader.GetInt64(ordinal)), _client110ExtendedCargo);
 
     private LocalAssetsSnapshot BindCarrySnapshot(LocalAccountSnapshot account, LocalAssetsSnapshot snapshot)
     {

@@ -310,6 +310,9 @@ public static partial class Program
                 services.GetService<ILocalItemTemplates>(),
                 executor);
         }
+        if (isClient110 && planningAssets is null && services.GetService<Client110FestivalCatalog>() is {} duskyCatalog)
+            executor = new Client110DuskyEventExecutor(assets, services.GetRequiredService<ILocalItemTemplates>(),
+                () => duskyCatalog.GetActiveEventIds().Contains(Client110DuskyEvent.Id), executor);
         if(planningAssets is null&&assets is IClient110DumplingMissionStore dumplingClaims
             &&assets is IClient110DumplingHouseStore dumplingHouse
             &&services.GetService<Client110DumplingMissionSupport>()?.Catalog is {} dumplingMissions)

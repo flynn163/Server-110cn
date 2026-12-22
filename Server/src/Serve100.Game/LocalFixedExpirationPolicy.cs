@@ -17,7 +17,7 @@ public static class LocalFixedExpirationPolicy
     public static bool DisableFixedExpirations { get; set; }
 
     /// <summary>
-    /// 110CN 全面取消普通/特殊物品使用期限（含相对期限 [usable period]、每日/每周删除、合成限时徽章及历史过期存量，保留租借武器）。
+    /// 110CN 取消普通/特殊物品使用期限，租借武器与四种周删勇者光迹仍使用原实例期限。
     /// 默认关闭以保证 100 级既有期限单测零回归；110CN 宿主随 DisableFixedExpirations 联动开启。
     /// </summary>
     public static bool DisableAllItemExpirations { get; set; }
@@ -60,7 +60,7 @@ public static class LocalFixedExpirationPolicy
         if (row.Attributes.ExpiresAt is null || row.Template.RentalWeapon)
             return false;
         if (DisableAllItemExpirations)
-            return true;
+            return !LocalValorTraceTrade.IsWeeklyTrace(row.Template);
         return DisableFixedExpirations
                && !row.Attributes.CompoundEmblemDeadline
                && row.Template.RelativeLifetimeSeconds == 0
@@ -101,7 +101,7 @@ public static class LocalFixedExpirationPolicy
         => !(DisableFixedExpirations || DisableAllItemExpirations) && template.FatigueTimeMonthlyDeletion;
 
     public static bool HasActiveLifetimeRestriction(LocalItemTemplate template)
-        => !DisableAllItemExpirations
+        => (!DisableAllItemExpirations || LocalValorTraceTrade.IsWeeklyTrace(template))
            && (EffectiveResourceExpiration(template) is not null
                || template.RelativeLifetimeSeconds != 0
                || template.DailyDeletion

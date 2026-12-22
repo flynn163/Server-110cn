@@ -272,6 +272,20 @@ internal static partial class WisdomTests
             using var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp){NoDelay=true};
             using var cancellation=deadline.Token.Register(socket.Dispose);
             await server.StartAsync(deadline.Token);await socket.ConnectAsync(IPAddress.Loopback,server.GamePort,deadline.Token);
+            if(gate==LocalWisdomRules.Client110Gate)
+            {
+                // Exercise a direct open and repeated selection for both normal and weekly
+                // Storm's Wrath without stones. The next reply must follow without N488.
+                var beforeStorm=await Facts();
+                var storm=new byte[4];
+                BinaryPrimitives.WriteUInt32LittleEndian(storm,difficulty==0?100003295u:100003221u);
+                await LocalEntryTests.Send(socket,15,storm,8);
+                Check.Bytes([1],(await LocalEntryTests.ReadExpected(socket,1,15,8)).Body);
+                foreach(ushort op in new ushort[]{36,5,27})await LocalEntryTests.ReadExpected(socket,0,op,8);
+                await LocalEntryTests.Send(socket,15,storm,9);
+                Check.Bytes([1],(await LocalEntryTests.ReadExpected(socket,1,15,9)).Body);
+                Check.Equal(beforeStorm,await Facts());
+            }
             await LocalEntryTests.Send(socket,15,new byte[4],10);
             Check.Bytes([1],(await LocalEntryTests.ReadExpected(socket,1,15,10)).Body);
             foreach(ushort op in new ushort[]{36,5})await LocalEntryTests.ReadExpected(socket,0,op,10);
@@ -283,7 +297,9 @@ internal static partial class WisdomTests
             System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
             var message=System.Text.Encoding.GetEncoding(936).GetBytes("时间引导石不足，进入智慧的引导需要18个，请补足材料或使用有效通行证。");
             var expected=new byte[5+message.Length];BinaryPrimitives.WriteUInt32LittleEndian(expected.AsSpan(1),(uint)message.Length);message.CopyTo(expected,5);
-            Check.Bytes(expected,(await LocalEntryTests.ReadExpected(socket,0,488,10)).Body);
+            // Target zero opens the shared airship list without a Wisdom warning.
+            if(gate==LocalWisdomRules.Gate)
+                Check.Bytes(expected,(await LocalEntryTests.ReadExpected(socket,0,488,10)).Body);
             var beforeTarget=await Facts();var target=new byte[4];BinaryPrimitives.WriteUInt32LittleEndian(target,LocalWisdomRules.Dungeon);
             await LocalEntryTests.Send(socket,15,target,20);
             Check.Bytes([1],(await LocalEntryTests.ReadExpected(socket,1,15,20)).Body);

@@ -963,6 +963,47 @@ public static class Client110HostWeiyangTests
         var ack20 = h.Sent.Single(p => p.Class == 1 && p.Opcode == Client110AssetsPackets.SortCommandOpcode);
         Check.Bytes(Client110AssetsPackets.SortAccepted(47), ack20.Body);
 
+        // The client sorts 100 virtual slots within a shared 209-slot table, including worn rows.
+        var owner = h.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+        var stock = h.Session.Snapshot.Get<LocalAssetsSnapshot>()! with { Items = [odd0, odd100] };
+        ushort[] positions = Enumerable.Range(0, 209).Select(i => (ushort)i).ToArray();
+        (positions[100], positions[101]) = (101, 100);
+        (positions[0], positions[1]) = (1, 0);
+        var sort = new LocalClient110PermutationSortCommand(47, 21, [..positions]);
+        var sorted = LocalInventorySortRules.PlanClient110Permutation(owner, stock, sort);
+        LocalWeiyangMoveRules.ValidateSort(owner, stock, sorted, sort);
+        Check.Equal((ushort)101, sorted.Items.Single(i => i.InstanceId == odd100.InstanceId).Slot);
+        Check.Equal((ushort)0, sorted.Items.Single(i => i.InstanceId == odd0.InstanceId).Slot);
+        Check.Throws<InvalidDataException>(() => LocalWeiyangMoveRules.ValidateSort(owner, stock, sorted with { Gold = sorted.Gold + 1 }, sort));
+        owner = LocalAssetsRules.ProposedGameplayAccount(owner, stock, owner.Selected!, sorted);
+        var wear = new LocalAssetMove(91,47,101,VirtualOddTemplateId,0,47,201,0,0,uint.MaxValue,0,0);
+        var worn = LocalWeiyangMoveRules.Plan(owner, sorted, wear).Assets;
+        owner = LocalAssetsRules.ProposedGameplayAccount(owner, sorted, owner.Selected!, worn);
+        var auto = new LocalAssetMove(92,47,201,VirtualOddTemplateId,0,47,ushort.MaxValue,0,0,uint.MaxValue,0,0)
+            { Client110WearMove = true };
+        var unwear = LocalWeiyangMoveRules.Plan(owner, worn, auto);
+        LocalWeiyangMoveRules.Validate(owner, worn, unwear);
+        Check.Equal((ushort)100, unwear.Result.DestinationSlot);
+        Check.True(LocalItemRules.Same(odd100, unwear.Assets.Items.Single(i => i.InstanceId == odd100.InstanceId)));
+        Check.Throws<InvalidDataException>(() => LocalWeiyangMoveRules.Plan(owner, worn, auto with { Client110WearMove = false }));
+        (positions[100], positions[101], positions[201]) = (201, 101, 100);
+        var stable = LocalInventorySortRules.PlanClient110Permutation(owner, worn, sort with { Positions = [..positions] });
+        Check.Equal((ushort)201, stable.Items.Single(i => i.InstanceId == odd100.InstanceId).Slot);
+        var takeOff = new LocalAssetMove(92,47,100,0,0,47,201,VirtualOddTemplateId,0,uint.MaxValue,0,0);
+        var back = LocalWeiyangMoveRules.Plan(owner, stable, takeOff).Assets;
+        Check.True(LocalItemRules.Same(odd100, back.Items.Single(i => i.InstanceId == odd100.InstanceId)));
+
+        h.Executor.OnCommand = (_, _) => new LocalAssetsOutcome(LocalAssetsStatus.Rejected, owner, stock);
+        h.Sent.Clear();
+        var full = new PacketWriter().U8(47).U8(21).U16(209);
+        foreach (var slot in positions) full.U16(slot);
+        await h.DispatchAsync(routes, 20, full.Bytes(), seq: 93);
+        Check.Bytes([0,0,0,4,0,0,0,8,47,16,0], h.Sent.Single(p => p.Class == 1 && p.Opcode == 20).Body);
+        h.Sent.Clear();
+        await h.DispatchAsync(routes, 20, [47,21,2,0,1,0,1,0], seq: 94);
+        Check.Bytes(Client110AssetsPackets.SortRejected(47), h.Sent.Single(p => p.Class == 1 && p.Opcode == 20).Body);
+        h.Executor.OnCommand = null;
+
         // 2) BuildWeiyangInventoryChangePackets110: removes odd0 (disassemble/discard) and adds compass1 (buy/box/mail)
         var before = h.Session.Snapshot.Get<LocalAssetsSnapshot>()!;
         var after = before with { Revision = before.Revision + 1, Items = [odd100, compass0, compass1] };
@@ -1332,8 +1373,8 @@ public static class Client110HostWeiyangTests
 
     private static Task RealClient110PvfWeiyangCatalogsWorkEndToEnd()
     {
-        const string pvfPath = @"C:\Games\110CN\110CN\Script.pvf";
-        const string profilePath = @"C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json";
+        string pvfPath = Environment.GetEnvironmentVariable("DNF110_PVF_PATH") ?? @"C:\Games\110CN\110CN\Script.pvf";
+        string profilePath = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") ?? @"C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json";
         if (!File.Exists(pvfPath) || !File.Exists(profilePath))
             return Task.CompletedTask;
 
@@ -1366,6 +1407,33 @@ public static class Client110HostWeiyangTests
             Gameplay = LocalGameplayProfile.Empty with { Initialized = true, Progression = LocalProgressionState.Empty with { Hp = 100 } }
         };
         commerce.RequireDisassembly(ch110, 30u);
+
+        // Exercise actual virtual-odd recipes and reward templates through the channel 69 proof.
+        var owner = Guid.NewGuid();
+        var account = new LocalAccountSnapshot("local", owner, 1, LocalEntryPhase.Selected, [ch110], ch110);
+        var scene = new LocalChannelTownScene(owner, 1, ch110.Id, new LocalTownPoint(126, 0, 600, 300, 0))
+            { RelaxedClient110Admission = true };
+        var planner = new LocalWeiyangOddPlanner(oddCatalog);
+        var items = new LocalPvfItemTemplates(provider);
+        var rng = new Random(1218);
+        var rows = oddCatalog.GetCompoundResources().VirtualOutputs.DistinctBy(x=>x.TemplateId).Take(6)
+            .Select((x, i) =>
+            {
+                var generated = planner.Generate(x.TemplateId, 1, rng.Next);
+                var grant = LocalWeiyangAssetRules.OddGrant(assets.Get(x.TemplateId)!, generated.State, generated.TradeState);
+                return new LocalItemAsset(Guid.NewGuid(), grant.Template, 1, 47, (ushort)(100+i), grant.Attributes, grant.Raw119, grant.Detail);
+            }).ToImmutableArray();
+        Check.Equal(6, rows.Length);
+        var stock = new LocalAssetsSnapshot(owner, 1, ch110.Id, 0, []) { Items = rows, Gold = 123456 };
+        var packet = new PacketWriter().U8(47).U16(ushort.MaxValue).U32(30).U8((byte)rows.Length);
+        foreach (var row in rows) packet.U16(row.Slot);
+        var dis = Client110FestivalItemsPackets.ReadDisassembly110([..packet.Bytes(), 0,0,0,0]);
+        var command = new LocalDisassembleCommand(1, dis.List, dis.ToolSlot, dis.Npc, [..dis.Slots]) { Body = [..packet.Bytes()] };
+        var plan = LocalWeiyangDisjointRules.Plan(account, stock, command, planner, assets, items, commerce, scene);
+        LocalWeiyangDisjointRules.Validate(account, stock, plan, planner, assets, items, commerce);
+        Check.Equal(6, plan.Debits.Length);
+        Check.Equal(stock.Gold, plan.Assets.Gold);
+        Check.True(plan.Assets.Items.Length > 0 && plan.Assets.Items.All(i=>i.Location==0 && i.Count>0));
         return Task.CompletedTask;
     }
 

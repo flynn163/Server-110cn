@@ -354,7 +354,8 @@ public static partial class LocalAssetsRules
         }
         if(actual.Revision!=checked(before.Revision+1) || actual.Owner!=planned.Owner || actual.Epoch!=planned.Epoch
             || actual.CharacterId!=planned.CharacterId || actual.Gold!=planned.Gold || actual.AccountCargoGold!=planned.AccountCargoGold || actual.Coin!=planned.Coin || actual.Cera!=planned.Cera || actual.Mileage!=planned.Mileage || actual.Summer2021!=planned.Summer2021 || !LocalBackgroundRules.Same(actual.Backgrounds,planned.Backgrounds)
-            || actual.PersonalCargoCapacity!=planned.PersonalCargoCapacity || actual.AccountCargoCapacity!=planned.AccountCargoCapacity
+            || actual.PersonalCargoCapacity!=planned.PersonalCargoCapacity || actual.ExtendedPersonalCargoCapacity!=planned.ExtendedPersonalCargoCapacity
+            || actual.AccountCargoCapacity!=planned.AccountCargoCapacity
             || actual.UniqueAvatarGauge!=planned.UniqueAvatarGauge || actual.BagExpansion!=planned.BagExpansion || !LocalItemRules.SameCashPurchases(actual,planned)
             || !LocalOculusGuideBindingRules.Same(actual,planned) || !LocalEpicBookRules.Same(actual,planned)
             || actual.Receipts.Count!=planned.Receipts.Count || actual.LastMove!=planned.LastMove || actual.Premium!=planned.Premium || actual.TreasureGauge!=planned.TreasureGauge || actual.RentalPoints!=planned.RentalPoints)return false;

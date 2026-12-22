@@ -264,14 +264,27 @@ public static class LocalExpertJobOperations
         foreach(var payment in payments)
         {
             uint left=payment.Value;
-            foreach(var item in rows.Where(item=>item.Location==0&&item.Template.TemplateId==payment.Key).OrderBy(item=>item.Slot))
+            // 优先扣除背包与共享材料栏 (0)，不足时依次回退扣除账号金库 (12)、个人金库 (2) 与扩展个人金库 (0x31)。
+            foreach(byte loc in (ReadOnlySpan<byte>)[0,12,2,LocalItemRules.ExtendedPersonalCargoLocation])
             {
-                if(item.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(item,now)||!LocalItemQuickSlots.OpenInventory(item,before))continue;
-                uint already=checked((uint)result.Where(row=>row.InstanceId==item.InstanceId).Sum(row=>(long)row.Count));
-                uint count=Math.Min(left,item.Count-already);if(count==0)continue;
-                int at=result.FindIndex(row=>row.InstanceId==item.InstanceId);
-                if(at<0)result.Add(new(item.InstanceId,count,item));else result[at]=new(item.InstanceId,checked(already+count),item);
-                left-=count;if(left==0)break;
+                if(left==0)break;
+                foreach(var item in rows.Where(item=>item.Location==loc&&item.Template.TemplateId==payment.Key).OrderBy(item=>item.Slot))
+                {
+                    bool eligible=loc switch
+                    {
+                        0=>LocalItemQuickSlots.OpenInventory(item,before)||LocalSharedMaterialRules.IsShared(item),
+                        12=>item.Slot<before.AccountCargoCapacity,
+                        2=>item.Slot<before.PersonalCargoCapacity,
+                        LocalItemRules.ExtendedPersonalCargoLocation=>item.Slot<before.ExtendedPersonalCargoCapacity,
+                        _=>false
+                    };
+                    if(!eligible||item.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(item,now))continue;
+                    uint already=checked((uint)result.Where(row=>row.InstanceId==item.InstanceId).Sum(row=>(long)row.Count));
+                    uint count=Math.Min(left,item.Count-already);if(count==0)continue;
+                    int at=result.FindIndex(row=>row.InstanceId==item.InstanceId);
+                    if(at<0)result.Add(new(item.InstanceId,count,item));else result[at]=new(item.InstanceId,checked(already+count),item);
+                    left-=count;if(left==0)break;
+                }
             }
             if(left!=0)throw new InvalidDataException("Not enough expert recipe materials");
         }

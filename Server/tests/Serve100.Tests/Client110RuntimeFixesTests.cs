@@ -50,7 +50,7 @@ public static class Client110RuntimeFixesTests
             Client110PetHatchAndSkinCloneTransform2158);
         yield return ("110CN C26 disassembly admits valid PVF disassembler NPCs across special lobbies, preheats 105/110 drops on demand and falls back safely",
             Client110DisassemblyNpcAndOnDemandRecipe);
-        yield return ("110CN C1421 buff registration trims 8B AES padding, maps 110CN NoList=50 for skill select/unregister and restores N1360 after 110CN Mode1 rebuild",
+        yield return ("110CN C1421 buff registration trims 8B AES padding, maps 110CN NoList=50 for skill select/unregister and restores BUFF after Mode1 and same-slot inventory refresh",
             Client110BuffRegistration1421AndMode1Projection);
         yield return ("110CN story layer transitions accept empty/nonblocking-first base rooms, keep blocking-layer boss rooms open and honor ScriptedEntry",
             Client110StoryLayerTransitionsAndEmptyBossBase);
@@ -2815,8 +2815,26 @@ public static class Client110RuntimeFixesTests
             await rc.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, pkt.Sequence, Client110EntryPackets.Mode1(view)), ct);
             return new("Client110Mode1Emitted");
         });
+        // The bag-target C907 path sends the same full N13 on both sides of the ACK.
+        var item = LocalAssetsModule.ItemView(source);
+        var bag = Client110AssetsPackets.Bag(0, [item]);
+        var inventoryRoute = new DelegateFrameHandler(async (pkt, rc, ct) =>
+        {
+            if (pkt.Opcode == 907)
+            {
+                await rc.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 13, pkt.Sequence, bag), ct);
+                await rc.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, 907, pkt.Sequence, [1]), ct);
+                await rc.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 13, pkt.Sequence, bag), ct);
+            }
+            else
+                await rc.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, pkt.Opcode, pkt.Sequence, pkt.Body), ct);
+            return new("InventoryEmitted");
+        });
         var wrappedRoutes = LocalBuffRegistrationModule.Routes(
-            [new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 16), mode1Route)],
+            [new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 16), mode1Route),
+             new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 907), inventoryRoute),
+             new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 13), inventoryRoute),
+             new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 14), inventoryRoute)],
             () => DateTimeOffset.FromUnixTimeSeconds(1)).ToDictionary(kv => kv.Key, kv => kv.Value);
 
         // Register weapon first with Skill=0 (matches real 110CN client clicking equipment before selecting buff skill)
@@ -2826,6 +2844,14 @@ public static class Client110RuntimeFixesTests
         Check.Equal("LocalBuffRegistrationAccepted", equipRes.Outcome);
         Check.Equal((ushort)0, nativeView.Skill);
         Check.Equal(((byte)0, source.Slot), nativeView.Items[12]);
+
+        // Refreshing a registered item cannot select a skill on the player's behalf.
+        sentFrames.Clear();
+        var bagPkt = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 13, 1, bag),
+            TransportKind.Game, PacketDirection.ClientToServer);
+        await wrappedRoutes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, 13)].HandleAsync(bagPkt, ctx110, default);
+        Check.Equal(1, sentFrames.Count);
+        Check.Equal((ushort)0, nativeView.Skill);
 
         // Select buff skill using real 110CN sentinel List=50 (Part=38, Slot=65535); empty slots in N1361 must carry List=50
         sentFrames.Clear();
@@ -2839,7 +2865,7 @@ public static class Client110RuntimeFixesTests
         var n1361 = sentFrames.Last(p => p is { Class: 0, Opcode: 1361 });
         Check.Equal(LocalBuffRegistrationPackets.Client110NoList, n1361.Body[2 + 1 + 13 * 5 + 2]);
 
-        // Emit 110CN Mode1 (61B header, actor id at offset 66) -> ObserveActor MUST detect rebuild and emit N1360 with List=50 on empty slots
+        // Emit 110CN Mode1 (61B header, actor id at offset 66) -> ObserveProjection MUST detect rebuild and emit N1360 with List=50 on empty slots
         sentFrames.Clear();
         var rebuildPkt = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 16, 3, []), TransportKind.Game, PacketDirection.ClientToServer);
         await wrappedRoutes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, 16)].HandleAsync(rebuildPkt, ctx110, default);
@@ -2847,6 +2873,36 @@ public static class Client110RuntimeFixesTests
         var n1360 = sentFrames.Single(p => p is { Class: 0, Opcode: 1360 });
         Check.Equal(LocalBuffRegistrationPackets.Client110NoList, n1360.Body[1 + 13 * 5 + 2]);
         Check.Equal(((byte)0, source.Slot), nativeView.Items[12]);
+
+        // No change to owner, revision, UID, list or slot. Restore once *after* the last
+        // inventory packet. Sending the saved skill alone would toggle it off.
+        async Task Refresh(ushort opcode, byte[] body, bool expectRestore)
+        {
+            sentFrames.Clear();
+            var pkt = PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, opcode, 5, body),
+                TransportKind.Game, PacketDirection.ClientToServer);
+            await wrappedRoutes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode)].HandleAsync(pkt, ctx110, default);
+            int replies = opcode == 907 ? 3 : 1;
+            Check.Equal(replies + (expectRestore ? 2 : 0), sentFrames.Count);
+            if (expectRestore)
+            {
+                Check.True(sentFrames[^2] is { Class: 0, Opcode: 1361, Sequence: 5 });
+                Check.True(sentFrames[^1] is { Class: 0, Opcode: 1361, Sequence: 5 });
+                Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(sentFrames[^2].Body));
+                Check.Bytes(n1361.Body, sentFrames[^1].Body);
+            }
+            Check.Equal((ushort)12, nativeView.Skill);
+            Check.Equal(((byte)0, source.Slot), nativeView.Items[12]);
+        }
+        var avatarRows = Client110FestivalItemsPackets.AvatarWorn188(
+            [new LocalSpecialItemView(1, 777, 1, 0, new byte[153], new LocalAvatarWireDetail([], [], 0))]);
+        Check.True(Client110AssetsPackets.RefreshesSlot(14, avatarRows, 3, 11));
+        Check.True(!Client110AssetsPackets.RefreshesSlot(14, avatarRows, 3, 12));
+        await Refresh(907, [], true);
+        await Refresh(13, Client110AssetsPackets.Cargo(2, 24, []), false);
+        await Refresh(14, Client110AssetsPackets.OrdinaryBagDelta(0, [item with { Slot = 33 }]), false);
+        await Refresh(14, Client110AssetsPackets.OrdinaryBagDelta(0, [item with { Slot = 33 }, item]), true);
+        await Refresh(13, bag, true);
 
         // Unregister weapon using 110CN sentinel List=50, Slot=65535 -> must remove part 12 cleanly
         sentFrames.Clear();

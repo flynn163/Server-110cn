@@ -686,6 +686,9 @@ public static partial class Client110LegionPreBakalModule
                     && ordinaryAccount.Phase is LocalEntryPhase.Selected or LocalEntryPhase.TownLoading or LocalEntryPhase.TownReady)
                 {
                     var ordinaryState = runtime.GetOrCreateState(ordinaryAccount.Account, ordinaryCharacter.Id);
+                    // 在城镇就按当前角色刷新军团次数，无需进入军团频道或打开作战面板。
+                    await SendNoticeFrameAsync(context, Client110LegionPreBakalPackets.LegionEntryCharacInfoNoticeOpcode,
+                        packet.Sequence, BuildNotice2262(ordinaryState, runtime.Catalog, runtime.StrictGates), token);
                     await SendPreBakalCountNoticesAsync(context, packet.Sequence, ordinaryState, runtime, token);
                 }
                 return result;
@@ -719,6 +722,9 @@ public static partial class Client110LegionPreBakalModule
                     && account.Phase is LocalEntryPhase.Selected or LocalEntryPhase.TownLoading or LocalEntryPhase.TownReady
                     && !(pushedInitialSync && channelAfter == runtime.Catalog.PreBakal.ChannelType))
                 {
+                    if (!pushedInitialSync)
+                        await SendNoticeFrameAsync(context, Client110LegionPreBakalPackets.LegionEntryCharacInfoNoticeOpcode,
+                            packet.Sequence, BuildNotice2262(ownState, runtime.Catalog, runtime.StrictGates, state), token);
                     await SendPreBakalCountNoticesAsync(context, packet.Sequence, ownState, runtime, token);
                 }
 

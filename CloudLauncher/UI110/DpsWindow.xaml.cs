@@ -85,10 +85,12 @@ public partial class DpsWindow : Window
     private async Task FollowAsync(Process game, Launcher110Settings settings, string ticket)
     {
         var stop = lifetime.Token;
+        LiveDamage? live = null;
         try
         {
             using var client = new Cloud110Client(settings.ServerUrl, settings.CertificateSha256);
-            using var live = await Task.Run(() => LiveDamage.Open(game), stop);
+            string status = "等待游戏";
+            long nextOpen = 0;
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
             DpsView? basis = null;
             Guid previousRun = default;
@@ -97,6 +99,12 @@ public partial class DpsWindow : Window
             {
                 if (!InFront(game.Id)) { HideMeter(); nextFetch = 0; continue; }
                 long now = Environment.TickCount64;
+                if (live is null && now >= nextOpen)
+                {
+                    (live, status) = await Task.Run(() => LiveDamage.OpenAsync(game, client, stop), stop);
+                    now = Environment.TickCount64;
+                    nextOpen = now + 30000;
+                }
                 if (now >= nextFetch)
                 {
                     nextFetch = now + 1000;
@@ -119,8 +127,12 @@ public partial class DpsWindow : Window
                 var sample = live is null || basis.Cleared ? null : await Task.Run(() => live.Sample(basis), stop);
                 if (stop.IsCancellationRequested || game.HasExited) break;
                 var view = LiveDamage.Combine(basis, sample, Math.Max(250, Environment.TickCount64 - start));
-                if (!InFront(game.Id) || view.Rows.Length is 0 or > 16) { HideMeter(); continue; }
-                Present(view);
+                string? reason = basis.Cleared ? null : live is null ? status
+                    : basis.Members is not { Length: > 0 } || basis.Alive is null ? "缺少战斗数据"
+                    : basis.Alive.Length == 0 ? "等待战斗" : sample is null ? "等待读取" : null;
+                if (!InFront(game.Id) || view.Rows.Length > 16 || (view.Rows.Length == 0 && reason is null))
+                { HideMeter(); continue; }
+                Present(view, reason);
                 if (!IsVisible) Show();
                 Align();
             }
@@ -129,19 +141,22 @@ public partial class DpsWindow : Window
         catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         finally
         {
+            live?.Dispose();
             game.Dispose();
             if (!stop.IsCancellationRequested) Close();
             lifetime.Dispose();
         }
     }
 
-    private void Present(DpsView view)
+    private void Present(DpsView view, string? reason = null)
     {
-        if (last?.ElapsedMs == view.ElapsedMs && last.Cleared == view.Cleared && last.Live == view.Live && last.Rows.SequenceEqual(view.Rows)) return;
+        string status = view.Cleared ? "已通关" : view.Live ? "实时统计" : reason ?? "等待战斗";
+        if (Status.Text == status && last?.ElapsedMs == view.ElapsedMs && last.Cleared == view.Cleared
+            && last.Live == view.Live && last.Rows.SequenceEqual(view.Rows)) return;
         last = view;
         long seconds = Math.Max(0, view.ElapsedMs) / 1000;
         Elapsed.Text = $"{seconds / 60:00}:{seconds % 60:00}";
-        Status.Text = view.Cleared ? "已通关" : view.Live ? "实时统计" : "按击杀更新";
+        Status.Text = status;
         Ranking.ItemsSource = view.Rows.Select(DamageLine.From).ToArray();
     }
 
@@ -216,6 +231,24 @@ public partial class DpsWindow : Window
         var panel = new DpsWindow();
         try
         {
+            // 单个首领存活时，首击就要有排行。连续采样取累计值，击杀后只保留服务端结果。
+            var boss = new DpsView(0, false, [], [new(1, "队员", 2)], [408]);
+            var hits = new Dictionary<ushort, decimal> { [1] = 200 };
+            panel.Present(LiveDamage.Combine(boss, hits, 250));
+            if (panel.Status.Text != "实时统计" || panel.Ranking.Items.Count != 1 || panel.last?.Rows[0].Damage != 200)
+                throw new InvalidOperationException("DPS first boss hit missing.");
+            hits[1] = 450;
+            panel.Present(LiveDamage.Combine(boss, hits, 500));
+            if (panel.last?.Rows[0].Damage != 450 || panel.last.Rows[0].Dps != 900)
+                throw new InvalidOperationException("DPS accumulated boss hits twice.");
+            var killed = boss with { Alive = [], ElapsedMs = 1000, Rows = [new("队员", 500, 100, 500, 2)] };
+            panel.Present(LiveDamage.Combine(killed, null, 1000), "等待读取");
+            if (panel.Status.Text != "等待读取" || panel.Ranking.Items.Count != 0)
+                throw new InvalidOperationException("DPS showed kill-only data as live.");
+            panel.Present(LiveDamage.Combine(killed with { Cleared = true }, hits, 1000));
+            if (panel.Status.Text != "已通关" || panel.last?.Rows[0].Damage != 500)
+                throw new InvalidOperationException("DPS did not reconcile the boss kill.");
+
             var view = new DpsView(65000, false, [legacy, new("队友", 3000000000, 25, 1500000000, 4)]);
             panel.Present(view);
             var content = (FrameworkElement)panel.Content;

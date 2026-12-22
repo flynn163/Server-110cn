@@ -69,6 +69,8 @@ internal static partial class NpcPurchaseTests
             () => RaidRefund(useMySql:false));
         yield return("NPC raid refund prepared before a clock rollback preserves a weekly-only source quota in SQLite",
             () => RaidRefund(useMySql:false,weeklyOnly:true));
+        yield return("110CN valor trace rollover clears stale slots and spends six fresh traces exactly once",ValorTraceRollover);
+        yield return("110CN valor trace expiry in a ready legion lobby removes only expired cargo traces",ValorTraceLobby);
         yield return("110CN valor trace merchants in mutually exclusive by-event raid phases stay reachable",ValorTraceByEventPhaseVariants);
         yield return("NPC shop EOF completed tabs retain exact boundaries eligibility and expired-product refusal",ShopEof);
     }

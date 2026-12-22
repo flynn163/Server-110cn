@@ -45,7 +45,8 @@ public static partial class Program
             });
         }
         bool degrade110Legacy=effective.ResourceBudget.IsClient110&&bridge110;
-        builder.Services.AddSingleton(new MySqlStateStore(databaseLease, fastRuntimePath: bridge110));
+        builder.Services.AddSingleton(new MySqlStateStore(databaseLease, fastRuntimePath: bridge110,
+            client110ExtendedCargo: bridge110));
         builder.Services.AddSingleton<IStateStore>(sp=>sp.GetRequiredService<MySqlStateStore>());
         if(gameplay.LocalAccountEnabled)
         {
@@ -543,7 +544,8 @@ public static partial class Program
                 maximumConnections:options.MaximumConnections,raids:sp.GetService<LocalBlackExileModule>(),
                 evildomWar:sp.GetRequiredService<LocalEvildomWarHost>(),evildomChallenge:sp.GetRequiredService<LocalEvildomChallengeHost>(),
                 guildDungeons:sp.GetService<LocalGuildDungeonModule>(),parties:sp.GetService<LocalPartyWorld>(),
-                bakalRaid:bridge110?sp.GetService<Client110BakalRaidModule.Client110BakalRaidCoordinator>():null));
+                bakalRaid:bridge110?sp.GetService<Client110BakalRaidModule.Client110BakalRaidCoordinator>():null,
+                commerce:bridge110?sp.GetRequiredService<ILocalCommerceCatalog>():null));
             if(gameplay.RaidLobbiesEnabled)
             {
                 options.NativeP2pEnabled=true;

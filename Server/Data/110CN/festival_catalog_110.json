@@ -10,6 +10,12 @@
       "enabled": true
     },
     {
+      "eventId": 2666,
+      "code": "festival_dusky_island_110",
+      "name": "抵御毁灭之幽暗",
+      "enabled": true
+    },
+    {
       "eventId": 2156,
       "code": "spring_package_and_multibuy",
       "name": "新春礼包与多买多送花篮活动",

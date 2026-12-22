@@ -741,9 +741,12 @@ public static partial class Client110LegionPreBakalTests
             strictGates: false,
             innerFallback: (_, _) => ValueTask.FromResult(new RouteResult("PassThrough"))))
         {
-            foreach (ushort opcode in new ushort[] { 4, 120 })
+            foreach (ushort opcode in new ushort[] { 4, 120, 143 })
             {
                 var frames = await ordinaryTownHarness.SendAsync(opcode, opcode == 4 ? new byte[4] : [], seq: opcode);
+                var counts = frames.Single(f => f.Class == 0 && f.Opcode == Client110LegionPreBakalPackets.LegionEntryCharacInfoNoticeOpcode);
+                Check.Equal(84, counts.Body.Length);
+                Check.True(!frames.Any(f => f.Class == 0 && f.Opcode is 2260 or 2261));
                 var n537 = frames.Single(f => f.Class == 0 && f.Opcode == Client110LegionPreBakalPackets.DungeonEntryCountNoticeOpcode);
                 Check.Equal(catalog.PreBakal.DungeonId, BinaryPrimitives.ReadUInt32LittleEndian(n537.Body.AsSpan(0, 4)));
                 Check.Equal((byte)3, n537.Body[5]);
@@ -3231,6 +3234,9 @@ public static partial class Client110LegionPreBakalTests
                 short param0 = BinaryPrimitives.ReadInt16LittleEndian(body.Slice(0x3f + 0 * 10 + 2, 2));
                 ushort field04_0 = BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(0x3f + 0 * 10 + 4, 2));
                 Check.Equal((short)1, card0);
+                // N2322 每槽 +6 是完整的小端开关值，不能将复活币数量 2 写在这里。
+                for (int slot = 0; slot < 4; slot++)
+                    Check.Equal((ushort)(slot == 0 ? 1 : 0), BinaryPrimitives.ReadUInt16LittleEndian(body.Slice(0x45 + slot * 10, 2)));
                 Check.Equal((short)0, param0);
                 Check.Equal((ushort)37, field04_0);
 
@@ -3504,6 +3510,29 @@ public static partial class Client110LegionPreBakalTests
             Check.True(fx.Sent[0].All(f => !(f.Class == 0 && f.Opcode == 26)), "Unpartied solo C2044 must not send N26");
             var n29 = fx.Sent[0].Single(f => f.Class == 0 && f.Opcode == 29);
             Check.Equal((byte)0xFF, n29.Body[^1]);
+
+            // 摩罗斯单人实服路径：选中明晰知觉后进场，卡槽必须同时保留 37% 和启用复活币的标志。
+            var info = fx.Sent[0].Last(f => f.Class == 0 && f.Opcode == 2322).Body;
+            Check.Equal((byte)0, info[2]);
+            Check.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(info.AsSpan(0x17)));
+            Check.True(info.AsSpan(0x3f, 10).SequenceEqual(new byte[] { 1, 0, 0, 0, 37, 0, 1, 0, 0, 0 }),
+                "Moros N2322 must enable the selected card's PVF coin allowance");
+            Check.Equal("LocalDungeonLoaded", (await fx.SendAsync(0, 37, new byte[8], seq++)).Outcome);
+            byte[] death = new PacketWriter(6).U16(300).U16(200).U16(0).Bytes();
+            byte[] revive = new PacketWriter(2).U16(fx.Characters[0].Id).Bytes();
+            var coins = fx.Sessions[0].Snapshot.Get<LocalAssetsSnapshot>()!.Coin;
+            for (int i = 1; i <= 2; i++)
+            {
+                Check.Equal("LocalRevivalDead", (await fx.SendAsync(0, 40, death, seq++)).Outcome);
+                fx.ClearAll();
+                Check.Equal("LocalRevivalRevived", (await fx.SendAsync(0, 41, revive, seq++)).Outcome);
+                Check.True(fx.Sent[0].Any(f => f.Class == 1 && f.Opcode == 41 && f.Body[0] == 1));
+                Check.True(fx.Sent[0].Any(f => f.Class == 0 && f.Opcode == 32 && f.Body[2] == 1));
+                Check.True(fx.Sent[0].Any(f => f.Class == 0 && f.Opcode == 14 && f.Body.Length == 191));
+                Check.Equal(coins - i, fx.Sessions[0].Snapshot.Get<LocalAssetsSnapshot>()!.Coin);
+                await fx.SendAsync(0, 41, revive, seq++);
+                Check.Equal(coins - i, fx.Sessions[0].Snapshot.Get<LocalAssetsSnapshot>()!.Coin);
+            }
         }
     }
 

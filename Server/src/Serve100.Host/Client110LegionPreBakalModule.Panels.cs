@@ -276,7 +276,9 @@ public static partial class Client110LegionPreBakalModule
                     OperIndex: operIdx,
                     OperParam: usesSlot02 ? operParam : (short)0,
                     Field04: usesSlot02 ? (ushort)0 : unchecked((ushort)operParam),
-                    Field06: 0,
+                    // 110CN 0xe4941c 检查槽位 +6 的小端 WORD 是否为 1，再按 BossId 读取 [allow coin]。
+                    // 当前卡池仅明晰知觉启用此表（卡隆 0、其余 2），次数由客户端资源提供。
+                    Field06: operIdx == 1 ? (byte)1 : (byte)0,
                     Field07: 0,
                     TranscendenceOrState: tier.IsTranscendence ? (byte)1 : (byte)0,
                     Pad09: 0);

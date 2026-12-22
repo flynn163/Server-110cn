@@ -43,6 +43,10 @@ public static class Client110SocialModule
 
     public static bool IsSeriaPrivateRoom(uint town, uint area) => town == 38 && area == 1;
 
+    // 普通频道 38/0 是公共街道。特殊频道的 0 区才是独立房间，冥域时空 79 除外。
+    private static bool PrivateScene(RouteContext context, uint town, uint area)
+        => IsSeriaPrivateRoom(town, area) || area == 0 && town != 79 && IsSpecialLobbySession(context);
+
     public static bool IsClient110LegionWaitingArea(int channelId, uint area)
         => LocalSpecialChannelRules.IsClient110LegionOrPreBakal(channelId) && area is >= 2 and < byte.MaxValue - 1;
 
@@ -273,7 +277,8 @@ public static class Client110SocialModule
             return null;
         }
 
-        if (requireTownScene && snapshot.Get<LocalDungeonState>() is { Phase: not LocalDungeonPhase.Idle })
+        if (requireTownScene && (channel is { PendingPlacement: true }
+            || snapshot.Get<LocalDungeonState>() is { Phase: not LocalDungeonPhase.Idle }))
             return null;
 
         if ((channel is { Kind: LocalChannelKind.SpecialLobby, Ready: true, PendingPlacement: false }
@@ -379,7 +384,7 @@ public static class Client110SocialModule
         LocalRaidRecruiting? raids = null,
         Guid? requiredLegacyRaidId = null)
     {
-        if (context.ChannelId != channelId || IsSeriaPrivateRoom(town, area))
+        if (context.ChannelId != channelId || PrivateScene(context, town, area))
             return false;
 
         var snapshot = context.Session.Snapshot;
@@ -426,7 +431,8 @@ public static class Client110SocialModule
             || viewerChar.Id == targetChar.Id
             || viewerChar.Town != targetChar.Town
             || viewerChar.Area != targetChar.Area
-            || IsSeriaPrivateRoom(viewerChar.Town, viewerChar.Area))
+            || PrivateScene(viewerContext, viewerChar.Town, viewerChar.Area)
+            || PrivateScene(targetContext, targetChar.Town, targetChar.Area))
             return false;
 
         if (IsClient110LegionWaitingArea(viewerContext.ChannelId, viewerChar.Area))
@@ -589,7 +595,9 @@ public static class Client110SocialModule
         // 1) 同角色切换房间发目标房间的 N23；
         // 2) 同角色进图等暂时离场时，对仍在同队/同团的队友发异区 N23(38,1) 仅移出城镇模型以保留队伍，对非同队路人发 N6；
         // 3) 角色真正下线/退选角/断线（permanentDeparture）时，对同区域所有观者（含原队友）统一发 N6 彻底移除。
+        // 进入私人房间时，向无队伍或攻坚关系的旁人发 N6，防止他们回房后看到该角色。
         bool areaTransition = movedAfter is not null && movedAfter.Id == departedActorId;
+        bool enteringPrivate = areaTransition && PrivateScene(departedContext, movedAfter!.Town, movedAfter.Area);
         var currentSnapshot = departedContext.Session.Snapshot;
         var currentAccount = currentSnapshot.Get<LocalAccountSnapshot>();
         bool permanentDeparture = permanentDepartureOverride
@@ -621,13 +629,13 @@ public static class Client110SocialModule
             if (legacyRaidIsolated && (departedLegacyRaidId is null || peerLegacyRaidId != departedLegacyRaidId))
                 continue;
 
-            bool keepGroupMember = !areaTransition && !permanentDeparture
+            bool keepGroupMember = !permanentDeparture
                 && ((currentDepartedPartyId is not null && peerPartyId == currentDepartedPartyId)
                     || (currentDepartedBakalRaidId is not null && peerBakalRaidId == currentDepartedBakalRaidId)
                     || (currentDepartedLegacyRaidId is not null && peerLegacyRaidId == currentDepartedLegacyRaidId));
 
             byte[] sendFrame;
-            if (areaTransition)
+            if (areaTransition && (!enteringPrivate || keepGroupMember))
             {
                 if (areaFrame is null)
                 {
@@ -1698,9 +1706,9 @@ public static class Client110SocialModule
             bool recoveredToTown = hadTownRecovery && !stillInTownRecovery;
             var after = CaptureReady(context, afterSnapshot, requireTownScene: true);
 
-            // 若离开原先所在的室外公共城镇或准备房间/营地：同角色切房间发 N23 移除模型并保留队伍，仅真正离场发 N6。
+            // 只向原公共场景里的玩家移除角色，避免私人房间相互广播。
             if (before is not null
-                && !IsSeriaPrivateRoom(before.Town, before.Area)
+                && !PrivateScene(context, before.Town, before.Area)
                 && (after is null || after.Id != before.Id || after.Town != before.Town || after.Area != before.Area))
             {
                 NotifyLeave(otherPeers, context.ChannelId, before.Town, before.Area, before.Id,
@@ -1709,7 +1717,7 @@ public static class Client110SocialModule
             }
 
             if (after is null
-                || IsSeriaPrivateRoom(after.Town, after.Area)
+                || PrivateScene(context, after.Town, after.Area)
                 || (!recoveredToTown
                     && result.Outcome is "LocalEntryRejected" or "LocalEntryPositionIgnored" or "LocalEntryLobbyMovementIgnored"
                         or "Client110TeleportRejected" or "Client110TeleportPersistenceFailure"

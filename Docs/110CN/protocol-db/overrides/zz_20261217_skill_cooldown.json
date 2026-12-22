@@ -1,0 +1,162 @@
+{
+  "domain": "skill",
+  "packets": [
+    {
+      "direction": "C2S",
+      "opcode": 2077,
+      "name_cn": "账号选项保存（冷却提示布局）",
+      "logical_len": "48",
+      "wire_layout": "13B 原生头，16B 其他设置，7 个 U16 对应 0xe8..0xee，U8 账号范围，U32 类型。类型 2 的布局从偏移 29 开始，范围在偏移 43，账号为 1，角色为 0。",
+      "client_rvas": [
+        "0x4281870",
+        "0x4281530",
+        "0x4283be0",
+        "0x32bca00"
+      ],
+      "server_status": "implemented",
+      "server_handler": "Client110AssetsSkillsModule.CooldownLayoutHandler",
+      "expects_ack": 1,
+      "notes": "仅接入类型 2，其他子类型仍保留原有观察行为。",
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "direction": "ACK",
+      "opcode": 2077,
+      "name_cn": "账号选项保存回复",
+      "logical_len": "49/1",
+      "wire_layout": "U8 成功标记。成功时再读取 48 字节，失败时消费者直接返回。",
+      "client_rvas": [
+        "0x4279630"
+      ],
+      "server_status": "implemented",
+      "server_handler": "Client110AssetsSkillsModule.CooldownLayoutHandler",
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "direction": "NOTI",
+      "opcode": 2314,
+      "name_cn": "账号界面设置",
+      "logical_len": "30",
+      "wire_layout": "Raw(30) 写入选项管理器 +0xc94。前六个 U16 对应选项 0xdb..0xe0，+12 和 +14 为另外两组标记，+16..29 为冷却提示框布局。",
+      "client_rvas": [
+        "0x4279690"
+      ],
+      "server_status": "implemented",
+      "server_handler": "Client110AssetsSkillsModule.ProjectCooldownLayoutAsync",
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "direction": "NOTI",
+      "opcode": 2315,
+      "name_cn": "角色界面设置范围",
+      "logical_len": "4",
+      "wire_layout": "Raw(4)。前两字节传入 0x4283be0。第三字节为冷却提示布局范围，0 读取 N2314，非零读取 N376。第四字节另由 0x0bf3430 消费。",
+      "client_rvas": [
+        "0x4279740"
+      ],
+      "server_status": "implemented",
+      "server_handler": "Client110AssetsSkillsModule.ProjectCooldownLayoutAsync",
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x4279690",
+      "name": "ReadAccountOptionLayout",
+      "class_or_module": "SkillCooldown",
+      "summary_cn": "读取 N2314 的 30 字节账号设置。",
+      "key_offsets": "0x42796bb 长度 0x1e，0x42796f5 写入 +0xc94。",
+      "related_opcodes": [
+        "N2314"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "rva": "0x4279740",
+      "name": "ReadCharacterOptionScope",
+      "class_or_module": "SkillCooldown",
+      "summary_cn": "读取 N2315 并应用提示框布局。",
+      "key_offsets": "0x4279797 比较第 3 字节，0x42797aa 调用 0x4284ac0。",
+      "related_opcodes": [
+        "N2314",
+        "N2315",
+        "N376"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "rva": "0x4284ac0",
+      "name": "ApplyCooldownLayout",
+      "class_or_module": "SkillCooldown",
+      "summary_cn": "选择账号或角色布局后更新选项 0xe7..0xee。",
+      "key_offsets": "0x4284b33 检查账号 +0x1a，0x4284b6b 检查角色 WORD 0x105。Y 为零时调用 0x649430 得到默认坐标。0x4284d53 刷新组件。",
+      "related_opcodes": [
+        "N2314",
+        "N2315",
+        "N376"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "rva": "0x64b120",
+      "name": "RefreshCooldownWidget",
+      "class_or_module": "SkillCooldown",
+      "summary_cn": "将提示框选项应用于界面。",
+      "key_offsets": "0xec 和 0xed 除以 10000 后传给 0x64ba20。0x64b790 读方向，0x64b8a0 读缩放，0x64b3e0 读行数选项。",
+      "related_opcodes": [
+        "N2315",
+        "N173"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "rva": "0x4281870",
+      "name": "SaveCooldownLayout",
+      "class_or_module": "SkillCooldown",
+      "summary_cn": "发送 C2077 类型 2，角色范围时同时写入本机角色设置。",
+      "key_offsets": "0x42818af 写入类型 2，0x428193a 选择 0x81d，0x428195c 长度 0x30。0x428196c 后角色范围复制到 WORD 0x100..0x106。",
+      "related_opcodes": [
+        "C2077",
+        "C439"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "rva": "0x4279630",
+      "name": "ReadAccountOptionSaveResult",
+      "class_or_module": "SkillCooldown",
+      "summary_cn": "ACK2077 成功时读满 48 字节。",
+      "key_offsets": "0x4279630 测试 DL，0x427965f 长度 0x30。",
+      "related_opcodes": [
+        "ACK2077"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "rva": "0x4284d70",
+      "name": "RestoreCooldownSkills",
+      "class_or_module": "SkillCooldown",
+      "summary_cn": "重建两页各 45 个提示技能槽。",
+      "key_offsets": "N376 配置 WORD 2..91，0xffff 为空，0x42850af 调用 0x4a33330。N19 在 0x3feb617 再次应用。",
+      "related_opcodes": [
+        "N376",
+        "C439",
+        "N19"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    },
+    {
+      "rva": "0x43e8320",
+      "name": "UpdateCooldownSkills",
+      "class_or_module": "SkillCooldown",
+      "summary_cn": "按当前技能页扫描已选择的技能，更新正在冷却的提示。",
+      "key_offsets": "0x43e8370 每页 45 个槽，0x43e83d1 和 0x43e8408 调 0x43e7730，动态绘制分支为 0x648c37 调 0x43e7960。",
+      "related_opcodes": [
+        "N19",
+        "N376",
+        "N2315"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 1027c97e80aa5e7bd46554e9d097be67a35d8975bee3db7b48e7d61e18a6813a，ImageBase 0x140000000，静态核对，界面效果未验收。"
+    }
+  ]
+}
