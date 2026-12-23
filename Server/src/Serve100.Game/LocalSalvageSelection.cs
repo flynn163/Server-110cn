@@ -9,6 +9,9 @@ public sealed record LocalSalvageSelection(Guid Operation, LocalCommerceOwnerSco
 {
     public static bool Eligible(LocalCharacter character, LocalItemAsset item) => ProtectionReason(character,item) is null;
 
+    public static string? ProtectionReason(LocalCharacter character, LocalItemAsset item, LocalAssetsSnapshot assets)
+        => LocalItemQuickSlots.OpenInventory(item,assets) ? ProtectionReason(character,item) : "背包格未开放";
+
     public static string? ProtectionReason(LocalCharacter character, LocalItemAsset item)
     {
         if (item is not { Location:0,Slot:>=9 and <=64,Count:1,Raw119.Length:119 }
@@ -58,7 +61,7 @@ public sealed record LocalSalvageSelection(Guid Operation, LocalCommerceOwnerSco
             return false;
         var items=LocalItemRules.All(before).Where(x=>x.Location==0).ToDictionary(x=>x.Slot);
         for(int i=0;i<Instances.Length;i++)
-            if(!items.TryGetValue(request.Slots[i],out var item) || item.InstanceId!=Instances[i] || !Eligible(character,item))
+            if(!items.TryGetValue(request.Slots[i],out var item) || item.InstanceId!=Instances[i] || ProtectionReason(character,item,before) is not null)
                 return false;
         return true;
     }

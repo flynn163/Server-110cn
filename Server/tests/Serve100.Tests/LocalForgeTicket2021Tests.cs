@@ -17,6 +17,12 @@ internal static partial class LocalForgeTicket2021Tests
         .Add(Ticket,new(Ticket,LocalEquipmentTicketKind.Forge,8,[],Hash))};
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B68 craft received forge ticket keeps the remaining stack account bound",()=>ForgeTrade(true));
+        yield return("110CN B68 craft unused forge ticket keeps its trade and rejects damaged sources",()=>ForgeTrade(false));
+        var pvf=Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        var profile=Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if(File.Exists(pvf)&&File.Exists(profile))
+            yield return("110CN B68 craft actual PVF seven traded +8 forge tickets work on weapon 101040585",()=>ForgeTradeResources(pvf,profile));
         yield return("Forge probability tickets cover fixed native levels and probability boundaries without losing attributes",ProbabilityTickets);
         yield return("Forge8 native430 ticket mode1 jumps to fixed8 without relaxing ordinary +1 ACK",Packets);
         yield return("Forge8 ticket consumes one full source preserves other attributes and rejects wrong mode kind target lock expiry and already8",Rules);
@@ -36,19 +42,86 @@ internal static partial class LocalForgeTicket2021Tests
         Check.Bytes(Convert.FromHexString("01410001000000000001000900"),LocalEquipmentCraftPackets.Forged(0,9,65,1,0,true,1));
         return Task.CompletedTask;
     }
-    private static (LocalAccountSnapshot Account,LocalAssetsSnapshot Assets,EquipmentCraftTests.Catalog Catalog,LocalEquipmentCraftCommand Request) Seed()
+    private static (LocalAccountSnapshot Account,LocalAssetsSnapshot Assets,LocalEquipmentCraftCommand Request) Seed(
+        LocalItemTemplate? ticket=null,LocalItemTemplate? weapon=null)
     {
+        ticket??=TicketTemplate();
+        weapon??=Templates.Get(EquipmentCraftTests.Weapon)!;
         var(a,b,_)=LocalDamageFontTests.Seed();b=b with {Items=[]};
-        b=LocalAssetsRules.PlanGrant(a,b,LocalGiftBoxRules.Grant(TicketTemplate(),2,DateTimeOffset.UtcNow),new LocalAssetGrant(Templates.Get(EquipmentCraftTests.Weapon)!,1,new(123456,45)));
+        b=LocalAssetsRules.PlanGrant(a,b,LocalGiftBoxRules.Grant(ticket,2,DateTimeOffset.UtcNow),new LocalAssetGrant(weapon,1,new(123456,weapon.MaximumDurability)));
         b=LocalItemRules.WithItems(b,LocalItemRules.All(b).Select(x=>x with {InstanceId=Guid.NewGuid()}));
         var target=LocalItemRules.All(b).Single(x=>x.Template.Kind==LocalItemKind.Weapon);
         target=LocalEquipmentCraftRules.WithAttributes(target,target.Attributes with {Reinforcement=12,AmplificationType=1,AmplificationValue=42,Enchantment=777,EnchantUpgradeCount=2});
         b=LocalItemRules.WithItems(b,LocalItemRules.All(b).Select(x=>x.InstanceId==target.InstanceId?target:x));
-        return(a,b,Catalog(),new(1,LocalEquipmentCraftMethod.Forge,0,target.Slot,target.Template.TemplateId,(short)LocalItemRules.All(b).Single(x=>x.Template.TemplateId==Ticket).Slot,Mode:1));
+        return(a,b,new(1,LocalEquipmentCraftMethod.Forge,0,target.Slot,target.Template.TemplateId,(short)LocalItemRules.All(b).Single(x=>x.Template.TemplateId==ticket.TemplateId).Slot,Mode:1));
+    }
+    private static Task ForgeTrade(bool received)
+    {
+        var ticket=TicketTemplate() with {AccountAfterFirstTrade=true,TradePolicy=new(1,true,Hash)};
+        VerifyForgeTrade(ticket,Templates.Get(EquipmentCraftTests.Weapon)!,Catalog(),Templates,received);
+        return Task.CompletedTask;
+    }
+    private static void VerifyForgeTrade(LocalItemTemplate ticket,LocalItemTemplate weapon,ILocalEquipmentCraftCatalog catalog,
+        ILocalItemTemplates items,bool received)
+    {
+        var(account,assets,request)=Seed(ticket,weapon);
+        var fresh=assets.Items.Single(x=>x.Template.TemplateId==ticket.TemplateId);
+        var source=received?LocalItemTradeRules.AdvanceTransfer(fresh):fresh;
+        var state=source.Attributes.TradeState!;
+        Check.Equal(received?1:0,state.Completed);
+        LocalAssetsSnapshot Replace(LocalAssetsSnapshot snapshot,LocalItemAsset row)
+            =>LocalItemRules.WithItems(snapshot,LocalItemRules.All(snapshot).Select(x=>x.InstanceId==row.InstanceId?row:x));
+        var before=Replace(assets,source);
+        var original=LocalItemRules.All(before).Single(x=>x.Template.TemplateId==weapon.TemplateId);
+        var plan=LocalEquipmentCraftRules.Plan(account,before,request,catalog,items,99999);
+        Check.True(plan.Result is {Succeeded:true,NewLevel:8,MaterialRemaining:1});
+        Check.Equal(ticket.TemplateId,plan.Result.MaterialId);
+        Check.Equal(before.Gold,plan.Assets.Gold);
+        var remaining=plan.Assets.Items.Single(x=>x.InstanceId==source.InstanceId);
+        Check.True(LocalItemRules.Same(source with {Count=1},remaining));
+        var changed=LocalItemRules.All(plan.Assets).Single(x=>x.InstanceId==original.InstanceId);
+        Check.True(LocalItemRules.Same(original with {Attributes=original.Attributes with {Forge=8},Raw119=original.Raw119.SetItem(0x57,8)},changed));
+        LocalEquipmentCraftRules.ValidateTransition(account,before,account.Selected!,plan.Assets,catalog,items);
+        if(received)
+        {
+            Check.Throws<InvalidDataException>(()=>LocalItemTradeRules.AdvanceTransfer(remaining));
+            var reset=Replace(plan.Assets,fresh with {Count=1});
+            Check.Throws<InvalidDataException>(()=>LocalEquipmentCraftRules.ValidateTransition(account,before,account.Selected!,reset,catalog,items));
+            return;
+        }
+        Check.Equal(1,LocalItemTradeRules.AdvanceTransfer(remaining).Attributes.TradeState!.Completed);
+        foreach(var invalid in new[]{
+            source with {Attributes=source.Attributes with {TradeState=state with {Completed=2}}},
+            source with {Attributes=source.Attributes with {TradeState=state with {Completed=1,ResourceHash=new string('B',64)}}},
+            source with {Attributes=source.Attributes with {Locked=true}},
+            source with {Raw119=source.Raw119.SetItem(41,1)}})
+            Check.Throws<InvalidDataException>(()=>LocalEquipmentCraftRules.Plan(account,Replace(before,invalid),request,catalog,items,0));
+    }
+    private static Task ForgeTradeResources(string pvf,string profile)
+    {
+        using var provider=new PvfResourceProvider(pvf,profile,budgetPolicy:ResourceBudgetPolicy.Client110);
+        var items=new LocalPvfItemTemplates(provider);
+        var catalog=new LocalEquipmentCraftCatalog(provider);
+        items.Prepare([101040585]);
+        var weapon=items.Get(101040585)??throw new InvalidDataException("Missing forgeable weapon");
+        bool prior=LocalFixedExpirationPolicy.DisableFixedExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=true;
+            foreach(uint id in new uint[]{490707978,490708644,490710527,490710889,490712271,490712726,490714242})
+            {
+                var ticket=items.Get(id)??throw new InvalidDataException($"Missing forge ticket {id}");
+                Check.True(ticket.TradePolicy is {Limit:1,AccountAfterTrade:true});
+                Check.True(catalog.FindEquipmentTicket(id) is {Kind:LocalEquipmentTicketKind.Forge,Level:8,ChancePercent:100});
+                VerifyForgeTrade(ticket,weapon,catalog,items,true);
+            }
+        }
+        finally{LocalFixedExpirationPolicy.DisableFixedExpirations=prior;}
+        return Task.CompletedTask;
     }
     private static Task ProbabilityTickets()
     {
-        var(a,b,_,request)=Seed();
+        var(a,b,request)=Seed();
         foreach(byte level in new byte[]{3,5,6,7,8})
         foreach(int chance in new[]{10,30,50,70,90,100})
         {
@@ -72,7 +145,7 @@ internal static partial class LocalForgeTicket2021Tests
     }
     private static Task Rules()
     {
-        var(a,b,c,r)=Seed();var original=LocalItemRules.All(b).Single(x=>x.Template.Kind==LocalItemKind.Weapon);
+        var(a,b,r)=Seed();var c=Catalog();var original=LocalItemRules.All(b).Single(x=>x.Template.Kind==LocalItemKind.Weapon);
         var plan=LocalEquipmentCraftRules.Plan(a,b,r,c,Templates,99999);var changed=LocalItemRules.All(plan.Assets).Single(x=>x.Template.Kind==LocalItemKind.Weapon);
         Check.True(plan.Result.Succeeded);Check.Equal((byte)8,changed.Attributes.Forge);Check.Equal((byte)8,changed.Raw119[0x57]);
         Check.True(LocalItemRules.Same(original,changed with {Attributes=changed.Attributes with {Forge=original.Attributes.Forge},Raw119=changed.Raw119.SetItem(0x57,original.Raw119[0x57])}));

@@ -22,6 +22,8 @@ internal static partial class LocalDungeonSettlementTests
         if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("S9A1_MYSQL_TEST_CONFIG")))
             yield return("110CN mixed story late boss reaches one settlement and preserves normal rooms",MixedStoryLateBoss);
         yield return("Special-card receipt templates retain historical inventory flag shapes across login",SpecialCardInventoryFlagHistory);
+        yield return("110CN B28 card paid receipt accepts only complete current and pre-rental shapes",PaidCardHistoryRules);
+        yield return("110CN B32 dungeon card rewards verify quick fixed and account slots against the template",CardDestinationRules);
         yield return("Memory Land all six named kill orders reserve the surviving boss and hide its original spawn without shifting actors",MemoryLandRouteRules);
         yield return ("Storm card gold multiplier covers normal hidden scope zero overflow policy source and unchanged items cost",StormCardGoldRules);
         foreach(var test in ClearExperienceRuleCases())yield return test;
@@ -114,6 +116,8 @@ internal static partial class LocalDungeonSettlementTests
         yield return("Dungeon 236 Anton upper Type0 body script removal clears once the boss receipt exists",AntonTowerUpperCleanup);
         foreach(var test in CardTimeoutCases())yield return test;
         yield return("Automatic free card real MySQL preserves direct bag or mails overflow once",AutomaticOverflowMailAcceptance);
+        yield return("110CN B28 card MySQL replays pre-rental settlement and paid claim without another charge",PaidCardHistoryReplay);
+        yield return("110CN B32 dungeon MySQL paid consumables split into quick slots and replay without charging twice",PaidQuickSlotReplay);
         yield return("Wisdom story battle layer terminal quest proof rollback replay settlement and return",WisdomStorySynthetic);
         yield return("Wisdom story deferred layer rollback stale request and room return",()=>WisdomStorySynthetic(true));
         yield return("Wisdom story early layer TCP waits for committed death and preserves sequence",WisdomStoryDeferredTcp);

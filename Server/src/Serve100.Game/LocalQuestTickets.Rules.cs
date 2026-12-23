@@ -203,7 +203,7 @@ public static class LocalQuestTicketRules
                 ||previous.AdvancementChain!=0||previous.AwakeningAward is not null)return false;
             // A ticket substitutes for an outside ordinary prerequisite; it
             // never adds that outside quest's completed flag or rewards.
-            return c.Level>=previous.MinimumLevel&&(previous.Job<0||previous.Job==c.Job)
+            return c.Level>=previous.MinimumLevel&&c.Level<=previous.MaximumLevel&&(previous.Job<0||previous.Job==c.Job)
                 &&(previous.Grow<0||previous.Grow==(c.Gameplay.Progression.GrowType&15))
                 &&(previous.GrowNumber<0||previous.GrowNumber==c.Gameplay.Progression.GrowType>>4)
                 &&(previous.Targets.IsEmpty||previous.Targets.Any(t=>t.Matches(c)))&&!previous.NonTargets.Any(t=>t.Matches(c))

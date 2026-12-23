@@ -144,7 +144,7 @@ public static partial class LocalGuildGrowthRules
         if(assets.Gold<tier.Gold)throw new InvalidDataException("Guild cargo upgrade gold is insufficient");
         var debits=ImmutableArray.CreateBuilder<LocalAssetDebit>();uint remaining=tier.Coupons;
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        foreach(var row in LocalItemRules.All(assets).Where(r=>r.Location==0&&r.Template.Kind==LocalItemKind.Stackable
+        foreach(var row in LocalItemRules.All(assets).Where(r=>LocalItemQuickSlots.OpenInventory(r,assets)&&r.Template.Kind==LocalItemKind.Stackable
             &&r.Template.TemplateId==CargoUpgradeCoupon&&!r.Template.AccountCommonInventory&&!r.Template.FateCollection
             &&r.Detail.IsEmpty&&!r.Attributes.Locked&&(r.Attributes.ExpiresAt is null||r.Attributes.ExpiresAt>now)).OrderBy(r=>r.Slot))
         {

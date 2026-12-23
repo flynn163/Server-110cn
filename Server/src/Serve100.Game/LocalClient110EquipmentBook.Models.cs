@@ -98,7 +98,11 @@ public sealed record LocalBakalPendingRoll(
     uint WeaponTemplateId,
     byte CandidateOption0,
     byte CandidateOption1,
-    byte CandidateOption2) : IModuleState;
+    byte CandidateOption2) : IModuleState
+{
+    internal LocalCommerceOwnerScope? Owner { get; init; }
+    internal ImmutableArray<byte> WeaponCore { get; init; }
+}
 
 // ======================== 110CN 装备之力魔法书：8 条新增原子命令 ========================
 
@@ -179,7 +183,7 @@ public sealed record LocalClient110BakalWeaponFlameRollCommand(
     ushort WeaponSlot,
     ushort CubeSlot) : SessionCommand;
 
-/// <summary>C2092：巴卡尔融合武器龙焰洗练结果保留(0)/应用(1)。</summary>
+/// <summary>C2092：巴卡尔融合武器龙焰洗练结果应用(0)/保留(1)。</summary>
 public sealed record LocalClient110BakalWeaponFlameApplyCommand(
     ushort Sequence,
     ushort TargetSlot,
@@ -187,7 +191,10 @@ public sealed record LocalClient110BakalWeaponFlameApplyCommand(
     byte ApplyNewOption,
     byte CandidateOption0 = 0,
     byte CandidateOption1 = 0,
-    byte CandidateOption2 = 0) : SessionCommand;
+    byte CandidateOption2 = 0) : SessionCommand
+{
+    internal LocalBakalPendingRoll? ExpectedRoll { get; init; }
+}
 
 /// <summary>C1903：巴卡尔融合武器龙焰自动连续洗练（在目标词条集合内连洗至命中或晶体耗尽）。</summary>
 public sealed record LocalClient110BakalWeaponAutoRollCommand(

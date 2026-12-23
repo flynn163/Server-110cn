@@ -9,9 +9,7 @@ public static class LocalExpertJobDisassemblyOperations
     {
         if(state.Job!=3||state.MachineLevel==0||state.MachineLevel>state.Level||sourceSlot is <9 or >64||now<0)
             throw new InvalidDataException("Personal disassembly profession, machine or source is invalid");
-        var source=LocalItemRules.All(before).SingleOrDefault(item=>item.Location==0&&item.Slot==sourceSlot)
-            ??throw new InvalidDataException("Disassembly source is absent");
-        RequireSource(source,now);
+        var source=EquipmentSource(before,sourceSlot,now);
         byte equipmentState=source.Attributes.HasUnidentifiedAmplification?(byte)1:OrdinaryState(source.Template.TemplateId,state.MachineLevel,expert);
         var quote=expert.QuoteDisassembly(source.Template.TemplateId,state.MachineLevel,commerce.SalePrice(source.Template.TemplateId),equipmentState,random,selfService)
             ??throw new InvalidDataException("Expert disassembly equipment rules are not prepared");
@@ -63,6 +61,15 @@ public static class LocalExpertJobDisassemblyOperations
         return gold.Length!=0&&gold.All(row=>row.ItemId==3262)&&gold.Sum(row=>(long)row.Weight)==10000
             &&rules.Additional.Any(row=>row.Group==ordinary.AdditionalGroup&&row.ItemId==3167
                 &&equipment.Grade>=row.MinimumGrade&&equipment.Grade<=row.MaximumGrade)?(byte)2:(byte)0;
+    }
+    internal static LocalItemAsset EquipmentSource(LocalAssetsSnapshot before,short sourceSlot,long now)
+    {
+        var source=LocalItemRules.All(before).SingleOrDefault(item=>item.Location==0&&item.Slot==sourceSlot)
+            ??throw new InvalidDataException("Disassembly or extraction source is absent");
+        if(!LocalItemQuickSlots.OpenInventory(source,before))
+            throw new InvalidDataException("Disassembly or extraction equipment slot is not open");
+        RequireSource(source,now);
+        return source;
     }
     public static void RequireSource(LocalItemAsset source,long now)
     {

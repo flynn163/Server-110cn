@@ -9,6 +9,8 @@ internal static partial class LocalPlayerTradeTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B87 trade final plan rejects an unopened sender stack",()=>Run(()=>ClosedOffer(false)));
+        yield return("110CN B87 trade final plan rejects an unopened counteroffer",()=>Run(()=>ClosedOffer(true)));
         yield return("110CN B18 trade auction-only offers are refused in the quote and bilateral plan",()=>Run(AuctionOnlyOffer));
         yield return("110CN B18 trade historical fixed expiry preserves the exact delivered item and spends one trade",()=>Run(()=>SuppressedExpiry(true,false)));
         yield return("110CN B18 trade historical relative expiry honors the full suppression policy at quotation",()=>Run(()=>SuppressedExpiry(false,false)));
@@ -110,6 +112,27 @@ internal static partial class LocalPlayerTradeTests
     }
     internal static LocalItemTemplate Stack=>new(110,LocalItemKind.Stackable,121,176,ushort.MaxValue,100,0,1,ushort.MaxValue,new string('A',64));
     internal static LocalItemAsset Item(uint count,ushort slot=121)=>new(Guid.NewGuid(),Stack,count,0,slot,new(0,0),ImmutableArray.CreateRange(new byte[119]),[]);
+    private static void ClosedOffer(bool reverse)
+    {
+        var source=Item(8,153);
+        var owner=Participant(1,"cloud:1",10000,source);
+        var peer=Participant(2,"cloud:2",5000);
+        var policy=new Policy();
+        ImmutableArray<LocalPlayerTradeOffer> offers=[new(3,source,4)];
+        var proof=new LocalPlayerTradeProof(Guid.NewGuid(),reverse?[]:offers,reverse?offers:[],100,200,1770000000);
+        LocalSocialTransferPlan Plan(ushort expansion)
+        {
+            var side=owner with {Assets=owner.Assets! with {BagExpansion=expansion}};
+            return reverse?LocalPlayerTradeRules.Plan(peer,side,proof,policy):LocalPlayerTradeRules.Plan(side,peer,proof,policy);
+        }
+        var expanded=Plan(8);
+        proof.Validate(expanded,policy);
+        Check.Equal(4u,(reverse?expanded.RecipientNext:expanded.SenderNext).Assets!.Items.Single().Count);
+        Check.Throws<InvalidDataException>(()=>Plan(0));
+        Check.Equal(8u,owner.Assets!.Items.Single().Count);
+        Check.True(owner.Account.Selected!.Gameplay.PlayerTradeReceipts.IsEmpty);
+    }
+
     private static void AuctionOnlyOffer()
     {
         const long at=1770000000;

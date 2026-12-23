@@ -32,6 +32,23 @@ public static class Client110SocialSuiteTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B138 social party status skips a member joining during the echo",()=>CommunityStatusFlow(false,StatusInterleave.LateJoin));
+        yield return ("110CN B138 social party status queue expires on leave and rejoin",()=>CommunityStatusFlow(false,StatusInterleave.Rejoin));
+        yield return ("110CN B138 social party status keeps original members through a settings edit",()=>CommunityStatusFlow(false,StatusInterleave.Settings));
+        yield return ("110CN B118 social entry status does not expose a former friend after removal",()=>CommunityStatusFlow(true,StatusInterleave.EntryRemove));
+        yield return ("110CN B118 social entry status still shows a retained friend after a save",()=>CommunityStatusFlow(true,StatusInterleave.EntrySave));
+        yield return ("110CN B117 social direct status acknowledgement stops after a reselection during echo",()=>CommunityStatusFlow(false,StatusInterleave.DirectReselect));
+        yield return ("110CN B117 social direct status acknowledgement survives an ordinary save",()=>CommunityStatusFlow(false,StatusInterleave.DirectSave));
+        yield return ("110CN B117 social delayed status echo and acknowledgement do not follow a reselected character",()=>CommunityStatusFlow(false,StatusInterleave.EchoReselect));
+        yield return ("110CN B117 social delayed status echo and acknowledgement survive ordinary saves",()=>CommunityStatusFlow(false,StatusInterleave.EchoSave));
+        yield return ("110CN B116 social queued status change cannot apply to a fresh selection",()=>CommunityStatusFlow(false,StatusInterleave.QueuedReselect));
+        yield return ("110CN B116 social queued status change tolerates a normal save",()=>CommunityStatusFlow(false,StatusInterleave.QueuedSave));
+        yield return ("110CN B49 social status echo cannot bind an old name to a different selected sender",()=>CommunityStatusFlow(false,StatusInterleave.Sender));
+        yield return ("110CN B49 social status echo cannot follow a reselected viewer",()=>CommunityStatusFlow(true,StatusInterleave.Viewer));
+        yield return ("110CN B49 social status queue cannot reuse the old guild roster after both players transfer",()=>CommunityStatusFlow(false,StatusInterleave.Guild));
+        yield return ("110CN B49 social status keeps an independent friend relationship after a guild change",()=>CommunityStatusFlow(true,StatusInterleave.Guild));
+        yield return ("110CN B49 social status keeps the original viewer across a regular revision",()=>CommunityStatusFlow(false,StatusInterleave.Revision));
+        yield return ("110CN B49 social status guild roster reads a fresh sender revision without switching selections",()=>CommunityStatusFlow(false,StatusInterleave.SenderRevision));
         yield return ("110CN C1709 owns selected-character status and projects only the authorized N1742 audience",()=>CommunityStatusFlow(false));
         yield return ("110CN one-way friends receive N1742 without reciprocal or stranger status leakage",()=>CommunityStatusFlow(true));
         yield return ("110CN Social Codec trims trade C10(11B)/C24(1B), party C10(13/15B), batch mail C315, auction and guild C2S padding", SocialCodecTrimmingSuite);
@@ -276,7 +293,9 @@ public static class Client110SocialSuiteTests
             return Accounts.TryGetValue(owner,out var account)?Task.FromResult(account):throw new LocalEntryLeaseException();
         }
         public ValueTask<ImmutableArray<ushort>> ReadGuildChatMembersAsync(LocalAccountSnapshot expected,CancellationToken token)
-            =>ValueTask.FromResult(Members.ToImmutableArray());
+            =>Accounts.TryGetValue(expected.OwnerGuid,out var live)&&live.Selected?.Revision==expected.Selected?.Revision
+                &&live.AssetRevision==expected.AssetRevision
+                ?ValueTask.FromResult(Members.ToImmutableArray()):throw new LocalEntryLeaseException();
         public Task ReleaseOwnerAsync(Guid owner,CancellationToken token)=>Task.CompletedTask;
         public ValueTask<IPreparedLocalEntryWrite> PrepareLoginAsync(Guid owner,CancellationToken token)=>throw new NotSupportedException();
         public ValueTask<IPreparedLocalEntryWrite> PrepareCreateAsync(LocalAccountSnapshot expected,string name,
@@ -295,7 +314,10 @@ public static class Client110SocialSuiteTests
             =>ValueTask.FromResult(new RouteResult("LocalEntryTownReady"));
     }
 
-    private static async Task CommunityStatusFlow(bool friends)
+    private enum StatusInterleave { None, Sender, Viewer, Guild, Revision, SenderRevision, QueuedReselect, QueuedSave,
+        LateJoin, Rejoin, Settings,
+        DirectReselect, DirectSave, EchoReselect, EchoSave, EntryRemove, EntrySave }
+    private static async Task CommunityStatusFlow(bool friends,StatusInterleave interleave=StatusInterleave.None)
     {
         var store=new CommunityStore();
         await using var players=new LocalPlayerConnections(4);
@@ -346,6 +368,57 @@ public static class Client110SocialSuiteTests
             await b.SubmitAsync(new TestStateCmd(viewer,channel));
         }
         Check.Bytes([5],Client110PacketCodec.TrimKnownC2SPadding(1,1709,[5,0,0,0,0,0,0,0]));
+        if(interleave is StatusInterleave.LateJoin or StatusInterleave.Rejoin or StatusInterleave.Settings)
+        {
+            await using var parties=new LocalPartyWorld();
+            var leader=LocalPartyIdentity.Capture(a,19)!;
+            var member=LocalPartyIdentity.Capture(unrelated,19)!;
+            Check.True((await parties.SetAsync(leader,LocalPartyPreferences.Default)).Accepted);
+            async Task Join()
+            {
+                Check.True((await parties.InviteAsync(leader,member,member.Character)).Accepted);
+                Check.True((await parties.AnswerAsync(member,leader.Character,true)).Accepted);
+            }
+            if(interleave!=StatusInterleave.LateJoin)await Join();
+            var delayedSource=source with {SendAsync=async (raw,ct)=>
+            {
+                await source.SendAsync(raw,ct);
+                if(interleave==StatusInterleave.LateJoin&&Decode(raw).Opcode==1742)await Join();
+            }};
+            await new Client110CommunityStatusModule(parties,store).HandleAsync(Request([5]),delayedSource,default);
+            if(interleave==StatusInterleave.Rejoin)
+            {
+                Check.True((await parties.LeaveAsync(member)).Accepted);
+                await Join();
+            }
+            if(interleave==StatusInterleave.Settings)
+                Check.True((await parties.SetAsync(leader,LocalPartyPreferences.Default with {Capacity=3})).Accepted);
+            Check.True(queued.Single(row=>row.Target==b).Guard());
+            Check.Equal(interleave==StatusInterleave.Settings?1:0,queued.Count(row=>row.Target==unrelated&&row.Guard()));
+            return;
+        }
+        if(interleave is StatusInterleave.QueuedReselect or StatusInterleave.QueuedSave)
+        {
+            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            bool reselect=interleave==StatusInterleave.QueuedReselect;
+            var original=store.Accounts[a.Id];
+            var updated=original.Selected! with {Revision=original.Selected!.Revision+1};
+            var next=original with {Selected=updated,Characters=[updated]};
+            Task<SessionResult> preceding;
+            Task<RouteResult> status;
+            await using(await a.ReserveAsync(deadline.Token))
+            {
+                store.Accounts[a.Id]=next;
+                preceding=a.SubmitAsync(new TestStateCmd(next,channel with {SelectionGeneration=reselect?2:1}),deadline.Token);
+                status=handler.HandleAsync(Request([5]),source,deadline.Token).AsTask();
+                Check.Equal(2,a.QueuedCommands);
+            }
+            await preceding;
+            Check.Equal(reselect?"Client110CommunityStatusRejected":"Client110CommunityStatusChanged",(await status).Outcome);
+            Check.Equal(reselect?0:5,(int)(LocalCommunityStatus.Current(a.Snapshot)?.Value??0));
+            Check.Equal(reselect?0:1,queued.Count);
+            return;
+        }
         Check.Equal("Client110CommunityStatusChanged",(await handler.HandleAsync(Request([5]),source,default)).Outcome);
         Check.Equal((byte)5,LocalCommunityStatus.Current(a.Snapshot)!.Value);
         Check.Equal((ushort)1742,frames[a][0].Opcode);
@@ -355,6 +428,100 @@ public static class Client110SocialSuiteTests
         Check.Equal(1,queued.Count);
         Check.True(queued[0].Target==b&&queued[0].Guard());
         Check.Bytes(expected,Decode(queued[0].Frame).Body);
+
+        if(interleave!=StatusInterleave.None)
+        {
+            async Task Change(GameSession session,Func<LocalCharacter,LocalCharacter> change,long generation)
+            {
+                var current=store.Accounts[session.Id];
+                var selected=change(current.Selected!);
+                var changed=current with {Selected=selected,Characters=[selected]};
+                store.Accounts[session.Id]=changed;
+                await session.SubmitAsync(new TestStateCmd(changed,channel with {SelectionGeneration=generation}));
+            }
+
+            if(interleave is StatusInterleave.EntryRemove or StatusInterleave.EntrySave)
+            {
+                bool remove=interleave==StatusInterleave.EntryRemove;
+                int attempts=0;
+                async ValueTask WriteEntry(byte[] raw,Func<bool>? guard,CancellationToken ct)
+                {
+                    attempts++;
+                    await Change(b,c=>c with {Revision=c.Revision+1,
+                        Gameplay=remove?c.Gameplay with {Client110Friends=[]}:c.Gameplay},1);
+                    if(guard is not null&&!guard())throw new LocalPlayerProjectionStaleException();
+                    await target.SendAsync(raw,ct);
+                }
+                var entering=target with {SendAsync=(raw,ct)=>WriteEntry(raw,null,ct),SendCompletedAsync=WriteEntry};
+                await handler.WrapEntry(new Entered()).HandleAsync(Request([]),entering,default);
+                Check.Equal(1,attempts);
+                Check.Equal(remove?0:1,frames[b].Count);
+                if(!remove)Check.Bytes(expected,frames[b].Single().Body);
+                return;
+            }
+
+            if(interleave is StatusInterleave.EchoReselect or StatusInterleave.EchoSave)
+            {
+                bool reselect=interleave==StatusInterleave.EchoReselect;
+                frames[a].Clear();
+                queued.Clear();
+                async ValueTask Write(byte[] raw,Func<bool>? guard,CancellationToken ct)
+                {
+                    if(Decode(raw).Opcode==1742)
+                        await Change(a,c=>c with {Revision=c.Revision+1},reselect?2:1);
+                    if(guard is not null&&!guard())throw new LocalPlayerProjectionStaleException();
+                    await source.SendAsync(raw,ct);
+                }
+                var sending=source with {NativeRequestPosition=2,SendAsync=(raw,ct)=>Write(raw,null,ct),SendCompletedAsync=Write};
+                Check.Equal("Client110CommunityStatusChanged",(await handler.HandleAsync(Request([4]),sending,default)).Outcome);
+                Check.Equal(reselect?0:2,frames[a].Count);
+                Check.Equal(reselect?0:1,queued.Count(row=>row.Guard()));
+                if(!reselect)
+                {
+                    Check.Equal((ushort)1742,frames[a][0].Opcode);
+                    Check.Bytes([1],frames[a][1].Body);
+                }
+                return;
+            }
+
+            if(interleave==StatusInterleave.Guild)
+            {
+                foreach(var session in new[] {a,b})
+                    await Change(session,c=>c with {Gameplay=c.Gameplay with {Guild=new(10,"Other",1,1)}},1);
+                Check.Equal(friends,queued.Single().Guard());
+                return;
+            }
+
+            queued.Clear();
+            frames[a].Clear();
+            var delayed=source with { NativeRequestPosition=2, SendAsync=async (raw,ct)=>
+            {
+                await source.SendAsync(raw,ct);
+                if(Decode(raw).Opcode!=1742)return;
+                if(interleave==StatusInterleave.DirectReselect)
+                    await Change(a,c=>c,2);
+                else if(interleave==StatusInterleave.Sender)
+                {
+                    store.Members.Add(104);
+                    await Change(a,c=>c with {Id=104,Name="OtherHero"},2);
+                }
+                else if(interleave==StatusInterleave.Viewer)
+                    await Change(b,c=>c,2);
+                else if(interleave is StatusInterleave.SenderRevision or StatusInterleave.DirectSave)
+                    await Change(a,c=>c with {Revision=c.Revision+1},1);
+                else
+                    await Change(b,c=>c with {Revision=c.Revision+1},1);
+            }};
+            var changedStatus=await handler.HandleAsync(Request([1]),delayed,default);
+            Check.Equal("Client110CommunityStatusChanged",changedStatus.Outcome);
+            if(interleave is StatusInterleave.Sender or StatusInterleave.DirectReselect)
+                Check.Equal((ushort)1742,frames[a].Single().Opcode);
+            else
+                Check.Bytes([1],frames[a][^1].Body);
+            Check.Equal(interleave is StatusInterleave.Revision or StatusInterleave.SenderRevision or StatusInterleave.DirectSave
+                ?1:0,queued.Count(row=>row.Guard()));
+            return;
+        }
 
         Check.Equal("Client110CommunityStatusUnchanged",(await handler.HandleAsync(Request([5]),
             source with {NativeRequestIsNew=false},default)).Outcome);

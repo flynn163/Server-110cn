@@ -37,7 +37,7 @@ internal static partial class FateExchangeGameTests
             using(var list=await store.PrepareSaveAsync(account,account with {Phase=LocalEntryPhase.CharacterList},false,token)){list.Commit();account=list.Proposed;}
             using(var select=await store.PrepareSaveAsync(account,account with {Selected=account.Characters[0],Phase=LocalEntryPhase.TownReady},false,token)){select.Commit();account=select.Proposed;}
             var assets=await store.ReadAssetsAsync(account,token);
-            return new("ExchangeTestBoot",new BootOutcome([account,assets,LocalDungeonState.Empty,LocalTownRecovery.Empty]));
+            return new("ExchangeTestBoot",new BootOutcome([account,assets,new LocalChannelState(LocalChannelKind.Town,Ready:true),LocalDungeonState.Empty,LocalTownRecovery.Empty]));
         }
     }
     private sealed class NoItems:ILocalItemTemplates

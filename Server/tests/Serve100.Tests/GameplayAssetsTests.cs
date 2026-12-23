@@ -22,6 +22,9 @@ internal static partial class GameplayAssetsTests
         yield return("Gameplay profile pooled JSON preserves object order independence array order and full integer precision",ProfileBufferSemantics);
         yield return("Gameplay profile pooled JSON clears every growth and exception lease without caching mutable backing arrays",ProfileBufferFailureAndMutation);
         yield return("Gameplay cargo explicit empty drag merges across all three containers with bounded spill and no same-container collapse",CargoDragRules);
+        yield return("110CN B50 cargo redirects full locked stacks without touching their UID or lock",()=>FullLockedCargo(false));
+        yield return("110CN B50 cargo fills compatible stacks before spilling around full locked stacks",()=>FullLockedCargo(true));
+        yield return("110CN B50 cargo keeps full destinations, stale requests and locked sources rejected",FullLockedCargoLimits);
         yield return("Gameplay cargo occupied native drag selects compatible or free slot without swapping",CargoOccupiedDrag);
         yield return("Gameplay complete inventory153 projects wallet stack equipment and saved known attributes",Wire);
     }
@@ -43,6 +46,7 @@ internal static partial class GameplayAssetsTests
         yield return("Gameplay receipt JSON memo preserves legacy Unicode rollback and rejects changed durable content",ReceiptJsonIntegrity);
         yield return("Gameplay receipt JSON memo remains lossless beyond its byte budget",ReceiptJsonBudget);
         yield return("Gameplay receipt JSON append boundaries preserve durable history and detect same-length edits",ReceiptJsonAppendBoundaries);
+        yield return("110CN B50 cargo MySQL full locked target survives rollback and a cold read",FullLockedCargoPersistence);
         yield return("Gameplay cargo native source-slot hint merges compatible stacks and preserves exact quantities",CargoHint);
         yield return("Gameplay cargo explicit empty drag SQL partial identity rollback and restart",CargoDragPersistence);
     }

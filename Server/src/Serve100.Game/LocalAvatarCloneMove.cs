@@ -29,7 +29,7 @@ public static class LocalAvatarCloneMoveRules
             if(!rule.IsClone)continue;
             var donor=prior.SingleOrDefault(x=>x.Location==3&&x.Slot==row.Slot);
             uint appearance=0;
-            if(donor is not null && (donor.Attributes.ExpiresAt is not {} expiry || expiry>DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
+            if(donor is not null && !LocalFixedExpirationPolicy.IsExpired(donor,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
             {
                 if(donor.Avatar is null)throw new InvalidDataException("Clone appearance donor is not an avatar");
                 var donorRule=Checked(donor,catalog);

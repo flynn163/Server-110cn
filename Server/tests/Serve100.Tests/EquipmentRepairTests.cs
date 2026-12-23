@@ -35,6 +35,7 @@ internal static class EquipmentRepairTests
     {
         yield return("Equipment repair independent native23 fields and scalar-float cost rounding",WireAndCost);
         yield return("Equipment repair preserves crafted mythology variants and rejects corrupted tails",MythologyRepair);
+        yield return("110CN B48 craft C23 wear-bound gear can be repaired in a mixed batch without resetting the binding",WearBoundRepair);
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
@@ -42,7 +43,13 @@ internal static class EquipmentRepairTests
         yield return("Equipment repair real TCP23 single all replay rejection and SQL rollback",CommerceIntegrationTests.EquipmentRepairTcp);
     }
     public static IEnumerable<(string,Func<Task>)> FullCases()
-    {yield return("Equipment repair actual PVF rusty katana price grade durability rate and Linus menu",Actual);}
+    {
+        yield return("Equipment repair actual PVF rusty katana price grade durability rate and Linus menu",Actual);
+        var pvf=Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        var profile=Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if(File.Exists(pvf)&&File.Exists(profile))
+            yield return("110CN B48 craft actual PVF shoulder 100150950 retains C19 binding after C23 single repair",()=>WearBoundResource(pvf,profile));
+    }
     private static Task WireAndCost()
     {
         var one=LocalEquipmentRepairPackets.Read(Convert.FromHexString("030C000100000000"));
@@ -87,6 +94,59 @@ internal static class EquipmentRepairTests
             item with {Raw119=item.Raw119.SetItem(100,1)},item with {Attributes=item.Attributes with {Locked=true}}})
             Check.Throws<InvalidDataException>(()=>LocalEquipmentRepairRules.Plan(before.Account,
                 LocalItemRules.WithItems(before.Assets,[invalid]),request,catalog));
+        return Task.CompletedTask;
+    }
+    private static Task WearBoundRepair()
+    {
+        var fixture=EquipmentSelectionTests.Fixture();
+        var bound=new LocalItemTradeState(1,1,true,Hash){BoundByWear=true};
+        var row=new LocalItemAsset(Guid.NewGuid(),Template(30),1,0,9,
+            new(123456,10){TradeState=bound},new byte[119].ToImmutableArray(),[]);
+        row=LocalEquipmentCraftRules.WithAttributes(row,row.Attributes with {Reinforcement=7});
+        var weapon=new LocalItemAsset(Guid.NewGuid(),Template(20),1,0,10,new(123,10),new byte[119].ToImmutableArray(),[]);
+        var before=EquipmentSelectionTests.Match(fixture.Account,LocalItemRules.WithItems(fixture.Assets,[row,weapon]));
+        var character=before.Account.Selected!;
+        var catalog=new Catalog(character.Town,def=>def with {SupportsCrafted=true});
+        var all=new LocalEquipmentRepairCommand(1,0,ushort.MaxValue,ushort.MaxValue,0,0);
+        var plan=LocalEquipmentRepairRules.Plan(before.Account,before.Assets,all,catalog);
+        Check.Equal(before.Assets.Gold-155,plan.Gold);
+        var repaired=EquipmentSelectionTests.Item(plan,30);
+        Check.True(LocalItemRules.Same(row with {Attributes=row.Attributes with {Durability=50}},repaired));
+        Check.Equal((ushort)45,EquipmentSelectionTests.Item(plan,20).Attributes.Durability);
+        Check.Throws<InvalidDataException>(()=>LocalItemTradeRules.AdvanceTransfer(repaired));
+        Check.True(LocalEquipmentRepairRules.ValidateTransition(before.Account,before.Assets,character,plan,catalog)
+            .SetEquals([row.InstanceId,weapon.InstanceId]));
+        var reset=LocalItemRules.WithItems(plan,LocalItemRules.All(plan).Select(x=>x.InstanceId==row.InstanceId
+            ?x with {Attributes=x.Attributes with {TradeState=null}}:x));
+        Check.Throws<InvalidDataException>(()=>LocalEquipmentRepairRules.ValidateTransition(before.Account,before.Assets,character,reset,catalog));
+        foreach(var invalid in new[]{
+            row with {Attributes=row.Attributes with {TradeState=bound with {Completed=0}}},
+            row with {Attributes=row.Attributes with {TradeState=bound with {ResourceHash=new string('B',64)}}},
+            row with {Attributes=row.Attributes with {Locked=true}},row with {Raw119=row.Raw119.SetItem(100,1)}})
+            Check.Throws<InvalidDataException>(()=>LocalEquipmentRepairRules.Plan(before.Account,
+                LocalItemRules.WithItems(before.Assets,[invalid,weapon]),all,catalog));
+        return Task.CompletedTask;
+    }
+    private static Task WearBoundResource(string pvf,string profile)
+    {
+        const uint id=100150950;
+        using var provider=new PvfResourceProvider(pvf,profile,budgetPolicy:ResourceBudgetPolicy.Client110);
+        var templates=new LocalPvfItemTemplates(provider);templates.Prepare([id]);
+        var shoulder=templates.Get(id)!;
+        Check.True(templates.BindsOnWear(shoulder));
+        var catalog=new LocalCommerceCatalog(provider);catalog.Prepare();catalog.PreheatItem(id);
+        var fixture=EquipmentSelectionTests.Fixture();
+        var row=new LocalItemAsset(Guid.NewGuid(),shoulder,1,0,9,new(123456,10),new byte[119].ToImmutableArray(),[]);
+        var account=fixture.Account with {Selected=fixture.Account.Selected! with {Town=146,Level=110}};
+        var before=EquipmentSelectionTests.Match(account,LocalItemRules.WithItems(fixture.Assets,[row]) with {Gold=50000});
+        var move=new LocalAssetMove(1,0,9,id,1,3,shoulder.WornSlot,0,0,uint.MaxValue,0,0);
+        var worn=LocalAssetsRules.PlanContainerMove(before.Account,before.Assets,move,templates:templates).Next;
+        var current=LocalAssetsRules.ProposedGameplayAccount(before.Account,before.Assets,before.Account.Selected!,worn);
+        var target=EquipmentSelectionTests.Item(worn,id);
+        Check.True(target.Attributes.TradeState is {BoundByWear:true,Completed:1,Limit:1});
+        var plan=LocalEquipmentRepairRules.Plan(current,worn,new(2,3,shoulder.WornSlot,ushort.MaxValue,0,0),catalog);
+        Check.Equal(50000L-26291,plan.Gold);
+        Check.True(LocalItemRules.Same(target with {Attributes=target.Attributes with {Durability=21}},EquipmentSelectionTests.Item(plan,id)));
         return Task.CompletedTask;
     }
     private static async Task Storage()

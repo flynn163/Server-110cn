@@ -13,6 +13,11 @@ internal static class LocalGuildCargoTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B92 cargo rejects whole deposit from an unopened bag slot",()=>Deposit(153,0,false));
+        yield return("110CN B92 cargo rejects merging a split from an unopened bag slot",()=>Deposit(153,0,true));
+        yield return("110CN B92 cargo rechecks actual source capacity before the write",()=>Deposit(153,0,false,true));
+        yield return("110CN B92 cargo expanded slot can merge without replacing either UID",()=>Deposit(153,8,true));
+        yield return("110CN B92 cargo quick slot deposit and warehouse withdrawal preserve the item",()=>Deposit(3,0,false));
         yield return("Guild cargo native exact requests and independent153 byte snapshots",Wire);
         yield return("Guild cargo conserves complete identities across push pop split and swap",Rules);
     }
@@ -40,6 +45,55 @@ internal static class LocalGuildCargoTests
         var core=r.Raw(153);Check.Equal((byte)123,core[40]);Check.True(core[119..].IndexOfAnyExcept((byte)0)<0);r.End();
         Check.Bytes(Convert.FromHexString("01000900030000000100"),LocalGuildCargoPackets.PushAccepted(push));
         Check.Bytes(Convert.FromHexString("01010000090003000000"),LocalGuildCargoPackets.PopAccepted(pop,9));
+        return Task.CompletedTask;
+    }
+    private static Task Deposit(ushort slot,ushort expansion,bool merge,bool recheck=false)
+    {
+        var source=LocalPlayerTradeTests.Item(10,slot);
+        var member=LocalPlayerTradeTests.Participant(1,"member",0,source);
+        var selected=member.Account.Selected!;
+        var character=selected with {Gameplay=selected.Gameplay with {Initialized=true,
+            Progression=selected.Gameplay.Progression with {Hp=1000},Guild=new LocalGuildMembership(7,"Alpha",1,1)}};
+        var account=member.Account with {Characters=[character],Selected=character};
+        var before=member.Assets! with {BagExpansion=expansion};
+        var existing=LocalPlayerTradeTests.Item(5,1);
+        var cargo=new LocalGuildCargoSnapshot(7,2,8,merge?[existing]:[]);
+        var policy=new Policy(source.Template.ResourceHash);
+        var request=new LocalGuildCargoCommand(247,0,slot,110,merge?3u:10u,1);
+        LocalAssetsRules.Validate(before,account);
+        LocalGuildCargoRules.RequireMember(account,cargo.GuildId);
+        if(recheck)
+        {
+            var expanded=LocalGuildCargoRules.Plan(account,before with {BagExpansion=8},cargo,request,policy);
+            var stale=expanded with {Assets=expanded.Assets with {BagExpansion=0}};
+            Check.Throws<InvalidDataException>(()=>LocalGuildCargoRules.ValidatePlan(account,before,cargo,stale,policy));
+        }
+        else if(expansion==0&&slot==153)
+        {
+            Check.Throws<InvalidDataException>(()=>LocalGuildCargoRules.Plan(account,before,cargo,request,policy));
+            Check.Equal(2L,cargo.Revision);
+            Check.True(LocalItemRules.Same(source,before.Items.Single()));
+            if(merge)Check.True(LocalItemRules.Same(existing,cargo.Items.Single()));
+        }
+        else
+        {
+            var pushed=LocalGuildCargoRules.Plan(account,before,cargo,request,policy);
+            LocalGuildCargoRules.ValidatePlan(account,before,cargo,pushed,policy);
+            Check.Equal(3L,pushed.Cargo.Revision);
+            if(merge)
+            {
+                Check.True(LocalItemRules.Same(existing with {Count=8},pushed.Cargo.Items.Single()));
+                Check.True(LocalItemRules.Same(source with {Count=7},pushed.Assets.Items.Single()));
+            }
+            else
+            {
+                Check.True(pushed.Assets.Items.IsEmpty);
+                Check.Equal(source.InstanceId,pushed.Cargo.Items.Single().InstanceId);
+                var pop=LocalGuildCargoRules.Plan(account,pushed.Assets,pushed.Cargo,new(248,0,1,110,10),policy);
+                Check.True(pop.Cargo.Items.IsEmpty);
+                Check.True(LocalItemRules.Same(source with {Slot=121},pop.Assets.Items.Single()));
+            }
+        }
         return Task.CompletedTask;
     }
     private static async Task Rules()
@@ -199,9 +253,37 @@ internal static class LocalGuildCargoTests
                 INSERT INTO local_entry_accounts(account,phase,cera) VALUES('local',5,17);
                 """;await command.ExecuteNonQueryAsync();
         }
+        // Restoring only the guardian CHECK leaves current account-material and expanded cargo
+        // rules under a current format marker. That mixed inventory must still be rejected.
+        await Check.ThrowsAsync<InvalidDataException>(()=>MySqlSchemaMigrations.PrepareAsync(
+            f.Factory,["foundation","local-entry"],default,state.DatabaseId));
+        await using(var db=await f.Factory.OpenAsync(default))
+        {
+            var legacy=MySqlSchemaDefinition.PreGuildCargoLocalEntry;
+            var items=legacy.Single(t=>t.Name=="local_item_assets");
+            foreach(string check in new[]{"local_item_assets_chk_5","local_item_assets_chk_11"})
+            {
+                string expression=MySqlSchemaDefinition.AccountMaterialCheck(items,check);
+                using var alter=db.CreateCommand();
+                alter.CommandText=$"ALTER TABLE local_item_assets DROP CHECK {check}, ADD CONSTRAINT {check} CHECK ({expression})";
+                await alter.ExecuteNonQueryAsync();
+            }
+            // The v1 guild has no cargo items table or asset identity triggers on that table.
+            // Resume from before format 6 so the upgrade installs and verifies those triggers too.
+            using var version=db.CreateCommand();
+            version.CommandText="UPDATE s9a1_storage_state SET format_version=5 WHERE singleton=1";
+            Check.Equal(1,await version.ExecuteNonQueryAsync());
+            await MySqlSchemaValidator.ValidateTableAsync(db,items,default);
+            await MySqlSchemaValidator.ValidateTableAsync(db,legacy.Single(t=>t.Name=="local_entry_accounts"),default);
+        }
+        await MySqlSchemaMigrations.PrepareAsync(f.Factory,["foundation","local-entry"],default,state.DatabaseId);
+        // A second prepare must validate the installed tables and guards as current.
         await MySqlSchemaMigrations.PrepareAsync(f.Factory,["foundation","local-entry"],default,state.DatabaseId);
         await using(var db=await f.Factory.OpenAsync(default))
         {
+            foreach(var table in MySqlSchemaDefinition.GuildCargoTables)
+                await MySqlSchemaValidator.ValidateTableAsync(db,table,default);
+            await MySqlSchemaValidator.ValidateTableAsync(db,MySqlSchemaDefinition.ForModule("local-entry").Single(t=>t.Name=="local_item_assets"),default);
             using var command=db.CreateCommand();command.CommandText="SELECT cera FROM local_entry_accounts WHERE account='local'";
             Check.Equal(17L,Convert.ToInt64(await command.ExecuteScalarAsync()));
         }

@@ -426,14 +426,24 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         finally {foreach(var reservation in reservations)await reservation.DisposeAsync();}
     }
 
-    public async Task<LocalPartyDungeonResult> LeaveOrdinaryAsync(LocalPartyIdentity actor,byte? kickSlot,CancellationToken token)
+    public async Task<LocalPartyDungeonResult> LeaveOrdinaryAsync(LocalPartyIdentity actor,byte? kickSlot,CancellationToken token,
+        LocalPartyDungeonCohort? observed=null)
     {
         var captured=For(actor);
         if(captured is null||!LocalOperationHopeAdmission.IsOrdinaryPartyRun(captured.Run))
             return Rejected(captured?.Roster,"No ordinary party dungeon is active");
+        if(observed is not null&&(observed.Roster.Generation!=captured.Roster.Generation||observed.Run.RunId!=captured.Run.RunId
+            ||kickSlot is not null&&observed.Roster.Leader!=actor.Session.Id))
+            return Rejected(captured.Roster,"The original dungeon or kick authority changed");
         var target=kickSlot is {} slot?captured.Roster.Members.FirstOrDefault(m=>m.Slot==slot)?.Identity:actor;
-        bool Authorized(LocalPartyDungeonCohort cohort)=>actor.IsCurrent(false)&&cohort.Roster.Members.Any(m=>m.Identity==actor)
-            &&cohort.Roster.Members.Any(m=>m.Identity==target)&&(kickSlot is null||cohort.Roster.Leader==actor.Session.Id&&target!=actor);
+        // Revalidate the original member objects again after the owner reservations.
+        // Unrelated departures preserve those objects, but a same-slot rejoin does not.
+        bool Member(LocalPartyDungeonCohort cohort,LocalPartyIdentity identity)
+            =>observed is null?cohort.Roster.Members.Any(m=>m.Identity==identity)
+                :observed.Roster.Members.FirstOrDefault(m=>m.Identity==identity) is {} prior
+                    &&cohort.Roster.Members.Any(m=>ReferenceEquals(m,prior));
+        bool Authorized(LocalPartyDungeonCohort cohort)=>actor.IsCurrent(false)&&Member(cohort,actor)
+            &&target is not null&&Member(cohort,target)&&(kickSlot is null||cohort.Roster.Leader==actor.Session.Id&&target!=actor);
         if(target is null||!Authorized(captured))return Rejected(captured.Roster,"Kicking requires the current leader and an occupied teammate slot");
         var result=await AbortAsync(c=>c.Roster.Generation==captured.Roster.Generation&&c.Run.RunId==captured.Run.RunId
             &&Authorized(c),"MemberDeparted",token,departing:target.Session.Id);

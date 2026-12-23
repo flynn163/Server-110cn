@@ -31,7 +31,7 @@ public static class LocalPetEnchantRules
         LocalItemTradeRules.ValidateState(bead);
         if(bead.InstanceId==Guid.Empty||bead.Count==0||bead.Template.Kind!=LocalItemKind.Stackable||bead.Raw119.Length!=119
             ||bead.Detail.IsDefault||!bead.Detail.IsEmpty||!LocalItemRules.Position(bead,before)||bead.Attributes.Locked
-            ||LocalFixedExpirationPolicy.IsExpired(bead,now/1000)
+            ||!LocalItemQuickSlots.OpenInventory(bead,before)||LocalFixedExpirationPolicy.IsExpired(bead,now/1000)
             ||LocalFixedExpirationPolicy.EffectiveResourceExpiration(bead.Template) is {} beadResourceEnd&&beadResourceEnd<=now/1000
             ||character.Level<bead.Template.MinimumLevel||!LocalItemRules.PermitsJob(bead.Template.UsableJobs,character.Job)
             ||bead.Template.TemplateId!=enchant.BeadTemplateId||bead.Template.ResourceHash!=enchant.ResourceHash

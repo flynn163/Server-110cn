@@ -14,6 +14,10 @@ internal static class Client110ExchangePaymentItemTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B103 exchange rejects an unopened spring package",()=>PaymentSlots(153,0,false));
+        yield return ("110CN B103 exchange rejects a mix of open and unopened packages",()=>PaymentSlots(153,0,true));
+        yield return ("110CN B103 exchange converts expanded and ordinary stacks together",()=>PaymentSlots(153,8,true));
+        yield return ("110CN B103 exchange retains usable quick slots",()=>PaymentSlots(4,0,false));
         yield return ("110CN B12 trade spring exchange accepts equivalent reloaded character facts",()=>PaymentProof(0));
         yield return ("110CN B12 trade spring exchange rejects unrelated wallet changes",()=>PaymentProof(1));
         yield return ("110CN B12 trade spring exchange rejects replaced source identities",()=>PaymentProof(2));
@@ -126,9 +130,9 @@ internal static class Client110ExchangePaymentItemTests
         };
         var account = new LocalAccountSnapshot("cloud:exch", owner, 1, LocalEntryPhase.TownReady, [character], character);
 
-        var item1 = new LocalItemAsset(Guid.NewGuid(), boxPet, 3u, 0, 10, new(0, 0), ImmutableArray.Create(new byte[119]), []);
-        var item2 = new LocalItemAsset(Guid.NewGuid(), boxBead, 2u, 0, 11, new(0, 0), ImmutableArray.Create(new byte[119]), []);
-        var itemBad = new LocalItemAsset(Guid.NewGuid(), unrelated, 1u, 0, 12, new(0, 0), ImmutableArray.Create(new byte[119]), []);
+        var item1 = new LocalItemAsset(Guid.NewGuid(), boxPet, 3u, 0, 121, new(0, 0), ImmutableArray.Create(new byte[119]), []);
+        var item2 = new LocalItemAsset(Guid.NewGuid(), boxBead, 2u, 0, 122, new(0, 0), ImmutableArray.Create(new byte[119]), []);
+        var itemBad = new LocalItemAsset(Guid.NewGuid(), unrelated, 1u, 0, 123, new(0, 0), ImmutableArray.Create(new byte[119]), []);
         var before = new LocalAssetsSnapshot(owner, 1, character.Id, character.Revision, [])
         {
             Items = [item1, item2, itemBad],
@@ -137,22 +141,22 @@ internal static class Client110ExchangePaymentItemTests
 
         var now = new DateTimeOffset(2026, 12, 6, 8, 0, 0, TimeSpan.Zero);
         // 兑换 2 个宠物盒(2*5=10) + 2 个宝珠盒(2*3=6) = 16 个梦境结晶
-        var cmd = new Client110ExchangePaymentItemCommand(7, [new(10, 2u), new(11, 2u)]);
+        var cmd = new Client110ExchangePaymentItemCommand(7, [new(121, 2u), new(122, 2u)]);
         var plan = Client110ExchangePaymentItemRules.Plan(account, before, cmd, catalog, now);
 
         Check.Equal(16u, plan.TotalRewardCount);
         Client110ExchangePaymentItemRules.ValidatePlan(account, before, plan, catalog);
 
-        // 槽 10 剩 1 个，槽 11 已耗尽，共用库存 (Location=45) 新增 16 个 490714283
-        var slot10After = plan.Assets.Items.Single(i => i.Location == 0 && i.Slot == 10);
-        Check.Equal(1u, slot10After.Count);
-        Check.True(!plan.Assets.Items.Any(i => i.Location == 0 && i.Slot == 11));
+        // 槽 121 剩 1 个，槽 122 已耗尽，共用库存 (Location=45) 新增 16 个 490714283
+        var slot121After = plan.Assets.Items.Single(i => i.Location == 0 && i.Slot == 121);
+        Check.Equal(1u, slot121After.Count);
+        Check.True(!plan.Assets.Items.Any(i => i.Location == 0 && i.Slot == 122));
         var commonReward = plan.Assets.Items.Single(i => i.Location == LocalItemRules.CommonInventoryLocation && i.Template.TemplateId == 490714283u);
         Check.Equal(16u, commonReward.Count);
 
         // 不在兑换表里的道具必须拒绝
         bool rejected = false;
-        try { _ = Client110ExchangePaymentItemRules.Plan(account, before, new Client110ExchangePaymentItemCommand(8, [new(12, 1u)]), catalog, now); }
+        try { _ = Client110ExchangePaymentItemRules.Plan(account, before, new Client110ExchangePaymentItemCommand(8, [new(123, 1u)]), catalog, now); }
         catch (InvalidDataException) { rejected = true; }
         Check.True(rejected, "Unlisted item must be rejected");
 
@@ -173,6 +177,28 @@ internal static class Client110ExchangePaymentItemTests
             f.Assets=write.ProposedAssets;
         }
         return new(7,[new(f.Assets.Items.Single(i=>i.Template.TemplateId==490714219u).Slot,2)]);
+    }
+
+    private static async Task PaymentSlots(ushort slot,ushort expansion,bool mixed)
+    {
+        await using var f=await QuestCinematicTests.Fixture.Create("spring-exchange-slots");
+        await SeedPayment(f);
+        var source=f.Assets.Items.Single(i=>i.Template.TemplateId==490714219u) with{Slot=slot};
+        var first=source with{InstanceId=Guid.NewGuid(),Slot=121,Count=1};
+        var before=f.Assets with{BagExpansion=expansion,Items=mixed?[first,source]:[source]};
+        LocalAssetsRules.Validate(before,f.Account);
+        var request=new Client110ExchangePaymentItemCommand(7,mixed?[new(121,1),new(slot,2)]:[new(slot,2)]);
+        var now=DateTimeOffset.UtcNow;
+        if(slot==153&&expansion==0)
+            Check.Throws<InvalidDataException>(()=>Client110ExchangePaymentItemRules.Plan(f.Account,before,request,SpringCatalog,now));
+        else
+        {
+            var plan=Client110ExchangePaymentItemRules.Plan(f.Account,before,request,SpringCatalog,now);
+            Client110ExchangePaymentItemRules.ValidatePlan(f.Account,before,plan,SpringCatalog);
+            Check.Equal(mixed?15u:10u,plan.TotalRewardCount);
+            Check.True(LocalItemRules.Same(source with{Count=4},plan.Assets.Items.Single(i=>i.Location==0)));
+            Check.Equal(plan.TotalRewardCount,plan.Assets.Items.Single(i=>i.Location==LocalItemRules.CommonInventoryLocation).Count);
+        }
     }
 
     private static async Task PaymentProof(int variant)

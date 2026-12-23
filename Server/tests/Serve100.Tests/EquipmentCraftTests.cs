@@ -12,6 +12,8 @@ internal static class EquipmentCraftTests
         SacredAmplifyProtect=10007370;
     internal sealed class Templates : ILocalItemTemplates
     {
+        public bool WearBinding {get;init;}
+        public bool BindsOnWear(LocalItemTemplate saved)=>WearBinding && saved.TemplateId is Armor or Weapon && saved.ResourceHash==Hash;
         public LocalItemTemplate? Get(uint id)=>id switch
         {
             Weapon or Wise=>new(id,LocalItemKind.Weapon,9,64,12,1,45,1,ushort.MaxValue,Hash){WeaponQualification=LocalWeaponQualification.None},
@@ -81,12 +83,110 @@ internal static class EquipmentCraftTests
         yield return ("Equipment crafting exact SQLite transaction rejects forged receipts and generic writers then survives rollback cancellation and reconnect",Storage);
         yield return ("Amplify ticket returns native repair error for damaged weapon without consuming ticket",DamagedTicket);
         yield return ("Equipment tickets consume their own slot and the book applies the selected attribute",Tickets);
+        yield return ("110CN B73 craft reinforcement refuses a ticket beyond the open bag",()=>UpgradeTicketSource(LocalEquipmentTicketKind.Reinforce,closed:true));
+        yield return ("110CN B73 craft amplification refuses an opaque ticket core",()=>UpgradeTicketSource(LocalEquipmentTicketKind.Amplify,opaque:true));
+        yield return ("110CN B73 craft traded reinforcement ticket works after opening the bag slot",()=>UpgradeTicketSource(LocalEquipmentTicketKind.Reinforce));
+        yield return ("110CN B73 craft traded amplification ticket works in a quick slot",()=>UpgradeTicketSource(LocalEquipmentTicketKind.Amplify));
         yield return ("Portable reinforcement and amplification consume their device without NPC gold or ordinary materials",PortableDevices);
         yield return ("Amplification book keeps mythology variant tail on a mythic target",MythicBook);
         yield return ("Mythic equipment accepts direct and ticket reinforcement and amplification while preserving its variant tail",MythicCraft);
         yield return ("Amplification books invest twist and random upgrade according to their registration",BookActions);
         yield return ("Wisdom product remodeling keeps custom detail advances stages and applies weighted downgrade or destruction",Remodel);
         yield return ("Unsealed initial-sealed equipment and titles accept enchant reinforce and repair while mismatched binding refuses",UnsealedInitialSealedCraft);
+        yield return ("110CN B53 craft bound armor reinforcement preserves trade state and rejects forged receipts",()=>WearBoundCraft(LocalEquipmentCraftMethod.Reinforce));
+        yield return ("110CN B53 craft bound armor amplification preserves binding on paid failure",()=>WearBoundCraft(LocalEquipmentCraftMethod.Amplify));
+        yield return ("110CN B53 craft bound weapon forging retains its exhausted trade counter",()=>WearBoundCraft(LocalEquipmentCraftMethod.Forge));
+        yield return ("110CN B53 craft bound armor accepts a matching bead without releasing the binding",()=>WearBoundCraft(LocalEquipmentCraftMethod.Enchant));
+        yield return ("110CN B53 craft bound armor consumes a reinforcement ticket and stays bound",()=>WearBoundCraft(LocalEquipmentCraftMethod.Ticket));
+    }
+    private static Task UpgradeTicketSource(LocalEquipmentTicketKind kind,bool closed=false,bool opaque=false)
+    {
+        var fixture=EquipmentSelectionTests.Fixture();
+        var templates=new Templates();
+        bool amplify=kind==LocalEquipmentTicketKind.Amplify;
+        uint id=amplify?AmplifyTicket:Reinforcer;
+        var catalog=new Catalog{Tickets=ImmutableDictionary<uint,LocalEquipmentTicketDefinition>.Empty
+            .Add(id,new(id,kind,12,[],Hash){ChancePercent=70})};
+        var armor=templates.Get(Armor)!;
+        var target=new LocalItemAsset(Guid.NewGuid(),armor,1,0,9,new(12345,armor.MaximumDurability),new byte[119].ToImmutableArray(),[]);
+        if(amplify)target=LocalEquipmentCraftRules.WithAttributes(target,target.Attributes with {AmplificationType=1,AmplificationValue=12});
+        var ticket=templates.Get(id)! with {PvfGiftItem=true,RelativeLifetimeSeconds=2592000,AccountAfterFirstTrade=true,TradePolicy=new(1,true,Hash)};
+        var grant=LocalGiftBoxRules.Grant(ticket,2,DateTimeOffset.UtcNow);
+        ushort slot=amplify?(ushort)3:(ushort)97;
+        var stack=LocalItemTradeRules.AdvanceTransfer(new(Guid.NewGuid(),ticket,2,0,slot,grant.Attributes,grant.Raw119,[]));
+        if(opaque)stack=stack with {Raw119=stack.Raw119.SetItem(41,1)};
+        var(account,before)=EquipmentSelectionTests.Match(fixture.Account,LocalItemRules.WithItems(fixture.Assets,[target,stack])
+            with {BagExpansion=closed?(ushort)0:(ushort)8});
+        // Stored inventory may contain unopened slots and opaque bytes. Consumption is stricter.
+        LocalAssetsRules.Validate(before,account);
+        var command=new LocalEquipmentCraftCommand(2,amplify?LocalEquipmentCraftMethod.Amplify:LocalEquipmentCraftMethod.Ticket,
+            0,9,Armor,MaterialSlot:checked((short)slot)){RawMethod=amplify?(byte)1:(byte)2};
+        if(closed||opaque)
+        {
+            Check.Throws<InvalidDataException>(()=>LocalEquipmentCraftRules.Plan(account,before,command,catalog,templates,0));
+            return Task.CompletedTask;
+        }
+        foreach(int draw in new[]{69999,70000})
+        {
+            var plan=LocalEquipmentCraftRules.Plan(account,before,command,catalog,templates,draw);
+            Check.Equal(draw<70000,plan.Result.Succeeded);
+            Check.Equal(before.Gold,plan.Assets.Gold);
+            Check.True(LocalItemRules.Same(stack with {Count=1},Item(plan.Assets,id)));
+            var expected=draw<70000?LocalEquipmentCraftRules.WithAttributes(target,target.Attributes with {Reinforcement=12}):target;
+            Check.True(LocalItemRules.Same(expected,Item(plan.Assets,Armor)));
+            LocalEquipmentCraftRules.ValidateTransition(account,before,account.Selected!,plan.Assets,catalog,templates);
+            var reset=Replace(plan.Assets,id,row=>row with {Attributes=grant.Attributes});
+            Check.Throws<InvalidDataException>(()=>LocalEquipmentCraftRules.ValidateTransition(account,before,account.Selected!,reset,catalog,templates));
+        }
+        return Task.CompletedTask;
+    }
+    private static Task WearBoundCraft(LocalEquipmentCraftMethod method)
+    {
+        var fixture=EquipmentSelectionTests.Fixture();
+        var templates=new Templates{WearBinding=true};
+        var catalog=new Catalog(fixture.Account.Selected!.Town)
+        {
+            Tickets=ImmutableDictionary<uint,LocalEquipmentTicketDefinition>.Empty.Add(AmplifyTicket,
+                new(AmplifyTicket,LocalEquipmentTicketKind.Reinforce,12,[],Hash))
+        };
+        uint id=method==LocalEquipmentCraftMethod.Forge?Weapon:Armor;
+        bool ticket=method==LocalEquipmentCraftMethod.Ticket,bead=method==LocalEquipmentCraftMethod.Enchant;
+        bool failed=method==LocalEquipmentCraftMethod.Amplify;
+        var equipment=templates.Get(id)!;
+        var state=new LocalItemTradeState(1,1,true,Hash){BoundByWear=true};
+        var row=new LocalItemAsset(Guid.NewGuid(),equipment,1,0,9,new(12345,equipment.MaximumDurability){TradeState=state},
+            new byte[119].ToImmutableArray(),[]);
+        if(failed)row=LocalEquipmentCraftRules.WithAttributes(row,row.Attributes with {AmplificationType=1,Reinforcement=3});
+        var cost=templates.Get(ticket?AmplifyTicket:bead?Bead:Material)!;
+        var stack=new LocalItemAsset(Guid.NewGuid(),cost,3,0,cost.FirstBagSlot,new(0,0),new byte[119].ToImmutableArray(),[]);
+        var before=EquipmentSelectionTests.Match(fixture.Account,LocalItemRules.WithItems(fixture.Assets,[row,stack]));
+        var command=ticket?new LocalEquipmentCraftCommand(2,method,0,9,id,MaterialSlot:checked((short)stack.Slot)){RawMethod=2}
+            :Command(before.Assets,method,id);
+        var plan=LocalEquipmentCraftRules.Plan(before.Account,before.Assets,command,catalog,templates,failed?0:99999);
+        Check.Equal(!failed,plan.Result.Succeeded);
+        Check.Equal(before.Assets.Gold-(ticket||bead?0:100),plan.Assets.Gold);
+        Check.Equal(ticket||bead?2u:1u,Item(plan.Assets,cost.TemplateId).Count);
+        var expected=method switch
+        {
+            LocalEquipmentCraftMethod.Enchant=>row.Attributes with {Enchantment=Card},
+            LocalEquipmentCraftMethod.Forge=>row.Attributes with {Forge=1},
+            LocalEquipmentCraftMethod.Amplify=>row.Attributes,
+            _=>row.Attributes with {Reinforcement=ticket?(byte)12:(byte)1}
+        };
+        var changed=Item(plan.Assets,id);
+        Check.True(LocalItemRules.Same(LocalEquipmentCraftRules.WithAttributes(row,expected),changed));
+        Check.Throws<InvalidDataException>(()=>LocalItemTradeRules.AdvanceTransfer(changed));
+        Check.True(LocalEquipmentCraftRules.ValidateTransition(before.Account,before.Assets,before.Account.Selected!,plan.Assets,catalog,templates)
+            .SetEquals([row.InstanceId]));
+        var forged=Replace(plan.Assets,id,x=>x with {Attributes=x.Attributes with {TradeState=null}});
+        Check.Throws<InvalidDataException>(()=>LocalEquipmentCraftRules.ValidateTransition(before.Account,before.Assets,
+            before.Account.Selected!,forged,catalog,templates));
+        Check.Throws<InvalidDataException>(()=>LocalEquipmentCraftRules.Plan(before.Account,before.Assets,command,catalog,new Templates(),0));
+        foreach(var invalid in new[]{row.Attributes with {TradeState=state with {Completed=0}},
+            row.Attributes with {TradeState=state with {ResourceHash=OtherHash}},row.Attributes with {Locked=true}})
+            Check.Throws<InvalidDataException>(()=>LocalEquipmentCraftRules.Plan(before.Account,
+                Replace(before.Assets,id,x=>x with {Attributes=invalid}),command,catalog,templates,0));
+        return Task.CompletedTask;
     }
     private static Task CardUpgradeProbability()
     {

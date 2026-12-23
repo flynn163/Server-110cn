@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Serve100.Game;
 using Serve100.Protocol;
+using Recipient = Serve100.Game.LocalClient110FriendRecipient;
 
 namespace Serve100.Host;
 
@@ -23,14 +24,15 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
 
     public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
     {
+        var recipient = Recipient.Capture(context.Session.Snapshot);
         if (packet.Opcode == Client110PreferencePackets.AccountFriendRefreshOpcode)
         {
-            var refresh = await SubmitAsync(context, new(LocalClient110FriendAction.List, ServerGroup), token);
+            var refresh = await SubmitAsync(context, recipient, new(LocalClient110FriendAction.List, ServerGroup), token);
             if (refresh.Status == LocalClient110FriendStatus.LeaseLost)
                 return new("Client110FriendLeaseLost", refresh.Reason);
             if (refresh.Status == LocalClient110FriendStatus.Listed)
-                await SendListAsync(context, refresh.Friends, full: true, token);
-            if (accountFriends is not null)
+                await SendListAsync(context, recipient, refresh.Friends, full: true, token);
+            if (accountFriends is not null && recipient.Current(context.Session))
                 await accountFriends.ProjectAllAsync(context, packet.Sequence, token);
             await context.RecordResultAsync("Client110AccountFriendRefreshed", $"count={refresh.Friends.Count}");
             return new("Client110AccountFriendRefreshed", $"count={refresh.Friends.Count}");
@@ -38,27 +40,27 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
         bool add = packet.Opcode == Client110FriendPackets.AddOpcode;
         var request = add ? Client110FriendPackets.ReadAdd(packet.Body) : Client110FriendPackets.ReadRemove(packet.Body);
         var action = add ? LocalClient110FriendAction.Add : LocalClient110FriendAction.Remove;
-        var outcome = await SubmitAsync(context, new(action, request.Server == 0 ? ServerGroup : request.Server, request.Name), token);
+        var outcome = await SubmitAsync(context, recipient, new(action, request.Server == 0 ? ServerGroup : request.Server, request.Name), token);
         if (outcome.Status == LocalClient110FriendStatus.LeaseLost)
             return new("Client110FriendLeaseLost", outcome.Reason);
 
         bool accepted = outcome.Status is LocalClient110FriendStatus.Added or LocalClient110FriendStatus.AlreadyAdded
             or LocalClient110FriendStatus.Removed;
         string? removed = outcome.Status == LocalClient110FriendStatus.Removed ? outcome.Target!.Character.Name : null;
-        await SendAsync(context, 1, packet.Opcode, packet.Sequence,
+        await SendAsync(context, recipient, 1, packet.Opcode, packet.Sequence,
             add ? Client110FriendPackets.AddReply(accepted) : Client110FriendPackets.RemoveReply(removed), token);
 
         switch (outcome.Status)
         {
             case LocalClient110FriendStatus.Added:
-                await SendListAsync(context, [outcome.Target!], full: false, token);
+                await SendListAsync(context, recipient, [outcome.Target!], full: false, token);
                 break;
             case LocalClient110FriendStatus.AlreadyAdded:
             case LocalClient110FriendStatus.RemovalMissing:
-                await SendListAsync(context, outcome.Friends, full: true, token);
+                await SendListAsync(context, recipient, outcome.Friends, full: true, token);
                 break;
             case LocalClient110FriendStatus.Removed:
-                await SendAsync(context, 0, Client110FriendPackets.ListNoticeOpcode, 0,
+                await SendAsync(context, recipient, 0, Client110FriendPackets.ListNoticeOpcode, 0,
                     Client110FriendPackets.FriendRemoved(ServerGroup, removed!), token);
                 break;
         }
@@ -119,19 +121,19 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
     private async ValueTask<RouteResult> ProjectEntryAsync(RouteContext context, RouteResult result, CancellationToken token)
     {
         var snapshot = context.Session.Snapshot;
-        if (snapshot.Get<LocalAccountSnapshot>() is not { Selected: { } selected } account)
+        if (snapshot.Get<LocalAccountSnapshot>()?.Selected is null)
             return result;
         var entry = _entries.GetValue(context.Session, static _ => new());
-        var identity = (account.Epoch, selected.Id, snapshot.Get<LocalChannelState>()?.SelectionGeneration ?? 0);
-        if (entry.Identity == identity)
+        var recipient = Recipient.Capture(snapshot);
+        if (entry.Identity == recipient)
             return result;
-        var outcome = await SubmitAsync(context, new(LocalClient110FriendAction.List, ServerGroup), token);
+        var outcome = await SubmitAsync(context, recipient, new(LocalClient110FriendAction.List, ServerGroup), token);
         if (outcome.Status == LocalClient110FriendStatus.Listed)
         {
-            await SendListAsync(context, outcome.Friends, full: true, token);
-            if (accountFriends is not null)
+            await SendListAsync(context, recipient, outcome.Friends, full: true, token);
+            if (accountFriends is not null && recipient.Current(context.Session))
                 await accountFriends.ProjectAllAsync(context, 0, token);
-            entry.Identity = identity;
+            if (recipient.Current(context.Session)) entry.Identity = recipient;
         }
         else
             await context.RecordResultAsync("Client110FriendEntry" + outcome.Status, outcome.Reason);
@@ -139,14 +141,14 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
     }
 
     private static async ValueTask<LocalClient110FriendOutcome> SubmitAsync(
-        RouteContext context, LocalClient110FriendCommand command, CancellationToken token)
+        RouteContext context, Recipient recipient, LocalClient110FriendCommand command, CancellationToken token)
     {
-        var result = await context.Session.SubmitAsync(command, token);
+        var result = await context.Session.SubmitAsync(command with { Requester = recipient }, token);
         return result.Outcome as LocalClient110FriendOutcome
             ?? throw new ProtocolException("Friend list owner omitted its result");
     }
 
-    private static ValueTask SendListAsync(RouteContext context, IReadOnlyList<LocalSocialCharacter> friends,
+    private static ValueTask SendListAsync(RouteContext context, Recipient recipient, IReadOnlyList<LocalSocialCharacter> friends,
         bool full, CancellationToken token)
     {
         var online = context.Players?.CurrentPlayers() ?? [];
@@ -161,17 +163,28 @@ public sealed class Client110FriendModule(Client110AccountFriendModule? accountF
             return new Client110FriendRow(ServerGroup, player?.Identity.Uid ?? 0, character.Name, character.Level,
                 character.Job, character.Gameplay.Progression.GrowType, status);
         }).ToArray();
-        return SendAsync(context, 0, Client110FriendPackets.ListNoticeOpcode, 0,
+        return SendAsync(context, recipient, 0, Client110FriendPackets.ListNoticeOpcode, 0,
             Client110FriendPackets.FriendList(full, rows), token);
     }
 
-    private static ValueTask SendAsync(RouteContext context, byte @class, ushort opcode, ushort sequence,
-        byte[] body, CancellationToken token)
-        => context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, @class, opcode, sequence, body), token);
+    private static async ValueTask SendAsync(RouteContext context, Recipient recipient, byte @class, ushort opcode,
+        ushort sequence, byte[] body, CancellationToken token)
+    {
+        bool Current() => recipient.Current(context.Session);
+        if (!Current()) return;
+        var frame = PacketCodec.EncodeGame(PacketDirection.ServerToClient, @class, opcode, sequence, body);
+        if (context.SendCompletedAsync is not { } send)
+        {
+            await context.SendAsync(frame, token);
+            return;
+        }
+        try { await send(frame, Current, token); }
+        catch (LocalPlayerProjectionStaleException) { }
+    }
 
     private sealed class EntryProjection
     {
-        public (long Epoch, ushort Character, long Selection)? Identity { get; set; }
+        public Recipient? Identity { get; set; }
     }
 
     private sealed class DepartureHandler(Client110AccountFriendModule? accountFriends, IFrameHandler inner) : IFrameHandler

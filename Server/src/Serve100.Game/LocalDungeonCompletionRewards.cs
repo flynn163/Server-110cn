@@ -29,13 +29,15 @@ public static class LocalDungeonCompletionRewardRules
     public const string Policy="PVF-native-completion/v1;source-item-quantity;source-weight;no-fixed-total";
     public const string CompletionVersion="pvf-native-completion/v1";
 
-    // Stackables may use their native quick/shared slot. Equipment and
+    // Stackables may use their native quick/shared slot or account inventory. Equipment and
     // weapons are ordinary one-item inventory grants and must remain in the
     // template's PVF bag range. Keep the receipt validator aligned with
     // LocalAssetMutations.PlanChange for every supported PVF row.
     internal static bool GrantSlot(LocalItemTemplate template,byte location,ushort slot)
-        =>location==LocalItemRules.BagLocation(template)
-            &&(template.Kind==LocalItemKind.Stackable
+        =>location==LocalItemRules.GrantLocation(template)
+            &&(template.AccountCommonInventory?slot<LocalItemRules.CommonInventorySlotCount
+                :template.AccountMaterialInventory?slot is >=LocalAccountMaterialInventory.FirstSlot and <=LocalAccountMaterialInventory.LastSlot
+                :template.Kind==LocalItemKind.Stackable
                 ?LocalSharedMaterialRules.GrantSlot(template,slot)
                 :slot>=template.FirstBagSlot&&slot<=template.LastBagSlot);
 

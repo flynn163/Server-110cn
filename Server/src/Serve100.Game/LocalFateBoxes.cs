@@ -44,7 +44,8 @@ public static class LocalFateBoxRules
             throw new InvalidDataException("Activity box input or reopening policy is unavailable");
         var source=LocalItemRules.All(before).SingleOrDefault(row=>row.Location==0 && row.Slot==command.Slot)
             ??throw new InvalidDataException("Activity box source is absent");
-        if(!boxes.TryGetValue(source.Template.TemplateId,out var rule) || rule.Source!=source.Template
+        if(!LocalItemQuickSlots.OpenInventory(source,before) || !boxes.TryGetValue(source.Template.TemplateId,out var rule)
+            || rule.Source!=source.Template
             || !LocalItemRules.ValidTemplate(rule.Source) || rule.Source.Kind!=LocalItemKind.Stackable
             || rule.Source.AccountCommonInventory || rule.Source.FateCollection || !LocalItemRules.OrdinaryNew(source)
             || command.Count>source.Count || account.Selected!.Level<rule.Source.MinimumLevel

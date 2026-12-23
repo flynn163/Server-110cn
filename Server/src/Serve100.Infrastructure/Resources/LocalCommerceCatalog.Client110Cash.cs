@@ -225,27 +225,37 @@ public sealed partial class LocalCommerceCatalog
         if(string.IsNullOrWhiteSpace(text))return;
         string block=CommerceResourceTexts.Block(text,"one plus one bonus item info ipg");
         if(string.IsNullOrWhiteSpace(block))return;
+        var rows=new Dictionary<uint,double[]>();
         foreach(Match entry in Regex.Matches(block,@"(?is)\[bonus item\](.*?)\[/bonus item\]",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(2)))
         {
             var nums=CommerceResourceTexts.Numbers(entry.Groups[1].Value);
-            if(nums.Length<3||nums.Length%2==0)continue;
+            if(nums.Length==0)continue;
             double rawSku=nums[0];
             if(rawSku is <=0 or >=uint.MaxValue||rawSku!=Math.Truncate(rawSku))continue;
             uint sku=(uint)rawSku;
             if(!_cash.TryGetValue(sku,out var offer)||!offer.BonusItems.IsEmpty)continue;
-            var bonuses=ImmutableArray.CreateBuilder<LocalCashBonus>();
+            if(!rows.TryAdd(sku,nums))rows[sku]=[];
+        }
+        foreach(var (sku,nums) in rows)
+        {
+            // 联赠是整单价格的一部分。缺行、重复声明或任一赠品不可发放时，仅关闭该商品。
+            if(nums.Length is <3 or >511||nums.Length%2==0){_cash.Remove(sku);continue;}
+            var bonuses=new List<(LocalItemTemplate Template,uint Count)>();
             for(int i=1;i<nums.Length;i+=2)
             {
                 double rawItem=nums[i],rawCount=nums[i+1];
                 if(rawItem is <=0 or >=uint.MaxValue||rawItem!=Math.Truncate(rawItem)
-                    ||rawCount is <=0 or >ushort.MaxValue||rawCount!=Math.Truncate(rawCount))continue;
-                uint bonusItemId=(uint)rawItem,bonusCount=(uint)rawCount;
-                if(TryBuildClient110StackableTemplate(bonusItemId,allowCashPackage:true) is not {} bonusTemplate)continue;
-                bonuses.Add(new(bonusItemId,bonusCount));
-                _client110CashTemplates.TryAdd(bonusItemId,bonusTemplate);
-                supported.Add(bonusItemId);
+                    ||rawCount is <=0 or >ushort.MaxValue||rawCount!=Math.Truncate(rawCount))break;
+                if(TryBuildClient110StackableTemplate((uint)rawItem,allowCashPackage:true) is not {} template)break;
+                bonuses.Add((template,(uint)rawCount));
             }
-            if(bonuses.Count>0)_cash[sku]=offer with {BonusItems=bonuses.ToImmutable()};
+            if(bonuses.Count!=nums.Length/2){_cash.Remove(sku);continue;}
+            foreach(var (template,_) in bonuses)
+            {
+                _client110CashTemplates.TryAdd(template.TemplateId,template);
+                supported.Add(template.TemplateId);
+            }
+            _cash[sku]=_cash[sku] with {BonusItems=bonuses.Select(b=>new LocalCashBonus(b.Template.TemplateId,b.Count)).ToImmutableArray()};
         }
     }
 

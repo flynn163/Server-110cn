@@ -11,6 +11,9 @@ internal static class FateBoxTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B102 fate stage box rejects batch use in an unopened consumable slot",()=>StageSlot(97,0));
+        yield return("110CN B102 fate stage box grants shared rewards from an expanded slot",()=>StageSlot(97,8));
+        yield return("110CN B102 fate stage box grants shared rewards from a quick slot",()=>StageSlot(3,0));
         yield return("Fate boxes five frozen rewards native6/8 quantity qualification resource and full45 boundaries",Rules);
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
@@ -48,6 +51,25 @@ internal static class FateBoxTests
     }
     private static LocalAssetsSnapshot Assets(LocalAccountSnapshot account,params LocalItemAsset[] items)=>new(account.OwnerGuid,account.Epoch,
         account.Selected!.Id,account.Selected.Revision,[]){Items=items.ToImmutableArray()};
+    private static Task StageSlot(ushort slot,ushort expansion)
+    {
+        var account=Account();
+        var box=Item(Source(),3,slot:slot);
+        var before=Assets(account,box) with{BagExpansion=expansion};
+        var command=Command(count:2,slot:slot);
+        var definition=Definition();
+        LocalAssetsRules.Validate(before,account);
+        if(slot==97&&expansion==0)
+            Check.Throws<InvalidDataException>(()=>LocalFateBoxRules.Plan(account,before,definition,command));
+        else
+        {
+            var plan=LocalFateBoxRules.Plan(account,before,definition,command);
+            Check.Equal(20u,plan.Next.Items.Single(i=>i.Location==45).Count);
+            Check.True(LocalItemRules.Same(box with{Count=1},plan.Next.Items.Single(i=>i.Location==0)));
+            Check.Equal(1,plan.Next.Receipts.Count);
+        }
+        return Task.CompletedTask;
+    }
     private static Task Rules()
     {
         var account=Account();var definition=Definition();uint[] quantities=[10,10,15,10,5];

@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 
 namespace Serve100.Game;
 
@@ -95,6 +96,46 @@ public static class LocalLostLandObjectDrops
     public static bool IsBoxDrop(LocalDungeonGroundDrop drop)
         => drop.DeathKey.StartsWith(BoxDropPrefix, StringComparison.Ordinal);
 
+    // GroundDrops spans all rooms. Keep the actor in the high word and reserve one
+    // block per coordinate sharing that actor, independent of visit order or pickups.
+    private static uint BoxKeyBase(LocalDungeonDefinition definition, LocalDungeonRoom room, uint actor)
+    {
+        int earlier = definition.Rooms.Prepend(definition.Start)
+            .Where(r => (r.X < room.X || (r.X == room.X && r.Y < room.Y)) && Owns(r, actor))
+            .Select(r => (r.X, r.Y)).Distinct().Count();
+        if (earlier >= ushort.MaxValue / LocalDungeonDropRules.MaximumDropsPerDeath)
+            throw new InvalidDataException("Lost Land box room exceeds the ground object identity range");
+        return (uint)(earlier * LocalDungeonDropRules.MaximumDropsPerDeath);
+    }
+
+    // Box rewards are sealed on room entry, without a passive-object death receipt.
+    // Supply the original drop only to the existing complete-input and grant replay checks.
+    internal static LocalDungeonGroundDrop? ReadClaimedBox(LocalDungeonState run, LocalDungeonRoom room,
+        uint objectKey, LocalRewardReceipt receipt)
+    {
+        uint actor = objectKey >> 16;
+        if (run.Definition is not { Id: 4000 } definition || !run.LostLandBoxesPlanned.Contains((room.X, room.Y))
+            || !Owns(room, actor))
+            return null;
+        LocalDungeonGroundDrop? drop;
+        try { drop = JsonSerializer.Deserialize<LocalDungeonPickupReceiptResult>(receipt.Result)?.Drop; }
+        catch (JsonException error) { throw new InvalidDataException("Lost Land pickup result is malformed", error); }
+        if (drop?.DeathKey is null || !IsBoxDrop(drop))
+            return null;
+        uint offset = BoxKeyBase(definition, room, actor);
+        if (drop.ObjectKey != objectKey || drop.MonsterActor != actor || drop.OwnerActorKey != run.CharacterId
+            || drop.RoomX != room.X || drop.RoomY != room.Y || drop.SceneSlot == 0 || drop.SceneSlot >= run.NextGroundSlot
+            || (objectKey & 0xffff) <= offset || (objectKey & 0xffff) > offset + LocalDungeonDropRules.MaximumDropsPerDeath
+            || drop.Reward?.Template is not { Kind: LocalItemKind.Stackable } template || !LocalItemRules.ValidTemplate(template)
+            || drop.Reward != new LocalDungeonDropReward(0, template) { StackCount = 1 }
+            || !room.LostLandObjectDrops.Any(plan => plan.Code == actor
+                && drop.DeathKey == BoxDropPrefix + plan.ObjectIndex.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                && definition.LostLandItemTables.Any(table => plan.TableIndexes.Contains(table.Index)
+                    && table.Rows.Any(row => row.ItemId == template.TemplateId && row.Weight > 0))))
+            throw new InvalidDataException("Lost Land pickup no longer matches its sealed room box");
+        return drop;
+    }
+
     public static LocalDungeonState SealRoom(LocalDungeonState run, LocalDungeonRoom room, ushort owner, Func<uint, LocalItemTemplate?>? items)
     {
         if (items is null || run.Definition is not { Id: 4000, LostLandItemTables: var tables } || tables.IsDefaultOrEmpty
@@ -107,6 +148,7 @@ public static class LocalLostLandObjectDrops
         {
             if (plan.Code is < 402 or >= ushort.MaxValue || plan.ObjectIndex is < 0 or > byte.MaxValue)
                 continue;
+            uint offset = BoxKeyBase(run.Definition, room, plan.Code);
             int cursor = 0;
             foreach (int index in plan.TableIndexes)
             {
@@ -133,7 +175,7 @@ public static class LocalLostLandObjectDrops
                     if (template is { Kind: LocalItemKind.Stackable } && LocalItemRules.ValidTemplate(template))
                     {
                         var reward = new LocalDungeonDropReward(0, template) { StackCount = 1 };
-                        uint key = LocalDungeonDropRules.ObjectKey((ushort)plan.Code, next);
+                        uint key = LocalDungeonDropRules.ObjectKey((ushort)plan.Code, next) + offset;
                         if (!drops.ContainsKey(key))
                         {
                             drops = drops.Add(key, new LocalDungeonGroundDrop(key, room.X, room.Y, (ushort)plan.Code, owner,

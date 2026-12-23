@@ -48,8 +48,10 @@ public static partial class LocalGiftBoxRules
                 }
                 return unit;
             }
-            GiftCapacityRange Range(LocalItemTemplate template)=>new(LocalItemRules.BagLocation(template),
-                LocalItemRules.BagFirstSlot(template),LocalItemRules.BagLastSlot(template,before));
+            // Match PlanChange: common materials use list 45 even if the PVF category is ordinary material.
+            GiftCapacityRange Range(LocalItemTemplate template)=>template.AccountCommonInventory
+                ?new(LocalItemRules.CommonInventoryLocation,0,LocalItemRules.CommonInventorySlotCount-1)
+                :new(LocalItemRules.GrantLocation(template),LocalItemRules.BagFirstSlot(template),LocalItemRules.BagLastSlot(template,before));
             void Accumulate(IEnumerable<LocalGiftBoxReward> rewards,int draws)
             {
                 var counts=new Dictionary<GiftCapacityKey,ulong>();var slots=new Dictionary<GiftCapacityRange,ulong>();
@@ -75,7 +77,10 @@ public static partial class LocalGiftBoxRules
                     else if(reward.Template is {} template && template.TemplateId==reward.TemplateId)
                     {
                         var grant=Grant(template,reward.Count,now,1);
-                        var sample=new LocalItemAsset(Guid.Empty,template,1,LocalItemRules.BagLocation(template),LocalItemRules.BagFirstSlot(template),grant.Attributes,grant.Raw119,[]);
+                        if((template.AccountCommonInventory||template.AccountMaterialInventory) && reward.Count>LocalItemRules.CommonInventoryMaximumCount)
+                            throw Reject(LocalGiftFailure.UnavailableReward,"Gift random account inventory grant exceeds the signed count limit");
+                        var range=Range(template);
+                        var sample=new LocalItemAsset(Guid.Empty,template,1,range.Location,range.First,grant.Attributes,grant.Raw119,[]);
                         if(!LocalItemRules.OrdinaryNew(sample))throw new InvalidDataException("Gift random ordinary creation policy is invalid");
                         var key=new GiftCapacityKey(template,grant.Attributes);
                         if(!samples.ContainsKey(key))samples.Add(key,new(sample));
@@ -86,7 +91,7 @@ public static partial class LocalGiftBoxRules
                         }
                         else
                         {
-                            var range=Range(template);ulong needed=template.Kind==LocalItemKind.Stackable?Ceiling(reward.Count,template.StackLimit):reward.Count;
+                            ulong needed=template.Kind==LocalItemKind.Stackable?Ceiling(reward.Count,LocalItemRules.StackCapacity(template)):reward.Count;
                             slots[range]=Math.Max(slots.GetValueOrDefault(range),needed);
                             if(range.Location==0)maximumWeight=Math.Max(maximumWeight,checked((ulong)Unit(template.TemplateId)*reward.Count));
                         }
@@ -142,15 +147,17 @@ public static partial class LocalGiftBoxRules
                         throw Reject(LocalGiftFailure.MaterialLimit,"Gift random shared material destination is full");
                     continue;
                 }
+                var range=Range(template);
                 ulong needed=item.Count;
                 if(template.Kind==LocalItemKind.Stackable)
                 {
+                    uint capacity=LocalItemRules.StackCapacity(template);
                     ulong available=0;
-                    foreach(var row in remaining.Where(row=>row.Location==LocalItemRules.BagLocation(template) && row.Slot<=LocalItemRules.BagLastSlot(row,before)
-                        && LocalItemRules.CanReceiveStack(row,sample)))available=checked(available+template.StackLimit-row.Count);
-                    needed=Ceiling(item.Count>available?item.Count-available:0,template.StackLimit);
+                    foreach(var row in remaining.Where(row=>row.Location==range.Location && row.Slot<=range.Last
+                        && row.Count<capacity && LocalItemRules.CanReceiveStack(row,sample)))available=checked(available+capacity-row.Count);
+                    needed=Ceiling(item.Count>available?item.Count-available:0,capacity);
                 }
-                var range=Range(template);distinctSlots[range]=checked(distinctSlots.GetValueOrDefault(range)+needed);
+                distinctSlots[range]=checked(distinctSlots.GetValueOrDefault(range)+needed);
             }
             // A per-draw slot bound and an all-identities quantity bound are both safe.
             // Taking the smaller avoids reserving 100 slots for 100 draws of one stackable item.

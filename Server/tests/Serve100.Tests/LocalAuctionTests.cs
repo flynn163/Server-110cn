@@ -8,6 +8,10 @@ internal static class LocalAuctionTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return ("110CN B91 auction unopened stack cannot pay a fee or enter partial escrow",()=>Run(()=>UnopenedListing(false)));
+        yield return ("110CN B91 auction validation rejects a whole listing built with another bag capacity",()=>Run(()=>UnopenedListing(true)));
+        yield return ("110CN B91 auction expanded slot can list part and retain the seller UID",()=>Run(()=>AllowedListing(153,8,3)));
+        yield return ("110CN B91 auction quick slot preserves the whole UID in escrow",()=>Run(()=>AllowedListing(3,0,10)));
         yield return ("Auction escrow must participate in the original gameplay reserved-asset owner", Owner);
         yield return ("Auction full escrow split purchase mail fee and tampering preserve exact asset facts",()=>Run(Items));
         yield return ("Auction consignment settles the offline seller account once and issues a nonclaimable receipt",()=>Run(Gold));
@@ -34,6 +38,41 @@ internal static class LocalAuctionTests
         var character=plan.Character with {Gameplay=plan.Character.Gameplay.MaterializePendingAssets(Guid.NewGuid)};
         var account=source.Account with {Selected=character,Characters=[character]};
         return new(account,plan.Assets);
+    }
+    private static void UnopenedListing(bool recheck)
+    {
+        var policy=new Policy();
+        var source=LocalPlayerTradeTests.Item(10,153);
+        var seller=LocalPlayerTradeTests.Participant(1,"seller",20000,source);
+        var before=seller.Assets! with {BagExpansion=0};
+        var request=new LocalAuctionListRequest(0,0,source.Slot,110,recheck?10u:3u,100);
+        LocalAssetsRules.Validate(before,seller.Account);
+        if(recheck)
+        {
+            var listed=LocalAuctionRules.List(seller.Account,before with {BagExpansion=8},request,policy,100);
+            // Make the result capacity match as well. Rechecking must verify the actual source slot.
+            var stale=listed with {Assets=listed.Assets with {BagExpansion=0}};
+            Check.Throws<InvalidDataException>(()=>LocalAuctionRules.ValidatePlan(seller.Account,before,stale,policy,101));
+        }
+        else Check.Throws<InvalidDataException>(()=>LocalAuctionRules.List(seller.Account,before,request,policy,100));
+        Check.Equal(20000L,before.Gold);
+        Check.True(LocalItemRules.Same(source,before.Items.Single()));
+        Check.True(seller.Account.Selected!.Gameplay.Auction.Listings.IsEmpty);
+    }
+    private static void AllowedListing(ushort slot,ushort expansion,uint quantity)
+    {
+        var source=LocalPlayerTradeTests.Item(10,slot);
+        var seller=LocalPlayerTradeTests.Participant(1,"seller",20000,source);
+        var before=seller.Assets! with {BagExpansion=expansion};
+        var policy=new Policy();
+        var listed=LocalAuctionRules.List(seller.Account,before,new(0,0,slot,110,quantity,100),policy,100);
+        LocalAuctionRules.ValidatePlan(seller.Account,before,listed,policy,101);
+        var escrow=listed.Character.Gameplay.Auction.Listings.Single().Item!;
+        Check.Equal(10000L,listed.Assets.Gold);
+        Check.Equal(quantity,escrow.Count);
+        Check.Equal(quantity==source.Count?source.InstanceId:Guid.Empty,escrow.InstanceId);
+        if(quantity==source.Count)Check.True(listed.Assets.Items.IsEmpty);
+        else Check.True(LocalItemRules.Same(source with {Count=source.Count-quantity},listed.Assets.Items.Single()));
     }
     private static void Items()
     {

@@ -18,6 +18,7 @@ internal static class FateRewardBoxGameTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B102 fate exchange booster checks the slot before awarding ordinary items",BoosterSlot);
         yield return("Fate reward boosters ordinary category merge capacity frozen source and quantity policy",Rules);
     }
     private static readonly string Hash=new('D',64);
@@ -60,6 +61,19 @@ internal static class FateRewardBoxGameTests
         var after=right.Items.Where(LocalSharedMaterialRules.IsShared).OrderBy(row=>row.Slot).ToArray();
         return before.Length==after.Length&&before.Zip(after).All(pair=>pair.First.Location==pair.Second.Location
             &&pair.First.Slot==pair.Second.Slot&&LocalItemRules.Same(pair.First,pair.Second));
+    }
+    private static Task BoosterSlot()
+    {
+        var account=PureAccount();var definition=Definition();
+        var rule=definition.Boxes[490023506];
+        var source=Item(rule.Source,1,97);
+        var before=PureAssets(account,source) with{BagExpansion=0};
+        var request=Open(slot:97,bytes:8);
+        var opened=LocalFateRewardBoxRules.Plan(account,before with{BagExpansion=8},definition,request);
+        Check.Equal(rule.RewardCount,opened.Granted);
+        Check.Equal(rule.Reward.TemplateId,opened.Next.Items.Single().Template.TemplateId);
+        Check.Throws<InvalidDataException>(()=>LocalFateRewardBoxRules.Plan(account,before,definition,request));
+        return Task.CompletedTask;
     }
     private static Task Rules()
     {

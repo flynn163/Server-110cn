@@ -21,6 +21,9 @@ internal static class TradedBeadTests
         yield return ("Traded bead equipment enchant preserves received identity level deadline and exhausted trade count", Equipment);
         yield return ("Traded bead pet enchant preserves received identity level deadline and exhausted trade count", Pet);
         yield return ("Traded bead use rejects corrupt trade policy state locked expired and mismatched core", Invalid);
+        yield return ("110CN B78 craft equipment rejects a traded bead in an unopened slot", () => ClosedSlot(pet: false));
+        yield return ("110CN B78 craft pet rejects a traded bead in an unopened slot", () => ClosedSlot(pet: true));
+        yield return ("110CN B78 craft equipment and pet consume traded beads in open bag and quick slots", OpenSlots);
     }
 
     public static IEnumerable<(string, Func<Task>)> MySqlCases()
@@ -169,6 +172,63 @@ internal static class TradedBeadTests
             Check.Equal((byte)2, pet.Core153[18]);
             LocalPetEnchantRules.ValidatePlan(setup.Account, before, plan);
             Check.Throws<InvalidDataException>(() => LocalPlayerTradeRules.RequireOffer(remaining, 1, policy, DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+        }
+        return Task.CompletedTask;
+    }
+
+    private static (LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalItemAsset Bead) InSlot(ushort slot, ushort expansion)
+    {
+        var (account, assets, received, _) = Receive();
+        var bead = received with { Slot = slot };
+        var before = assets with { BagExpansion = expansion, Items = assets.Items.Replace(received, bead) };
+        // A saved row can be in the correct category without its expansion being open.
+        LocalAssetsRules.Validate(before, account);
+        return (account, before, bead);
+    }
+
+    private static Task ClosedSlot(bool pet)
+    {
+        var (account, before, bead) = InSlot(97, 0);
+        var open = before with { BagExpansion = 8 };
+        if (pet)
+        {
+            var setup = WithPet(account, bead, true);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            LocalPetEnchantPlan Apply(LocalAssetsSnapshot assets) =>
+                LocalPetEnchantRules.Plan(setup.Account, assets, setup.Request, setup.Catalog, now);
+            var plan = Apply(open);
+            Check.Throws<InvalidDataException>(() => Apply(before));
+            Check.Throws<InvalidDataException>(() => LocalPetEnchantRules.ValidatePlan(setup.Account, before,
+                plan with { Assets = plan.Assets with { BagExpansion = 0 } }));
+        }
+        else
+        {
+            var catalog = new EquipmentCraftTests.Catalog(38);
+            var templates = new EquipmentCraftTests.Templates();
+            LocalEquipmentCraftPlan Apply(LocalAssetsSnapshot assets) =>
+                LocalEquipmentCraftRules.Plan(account, assets, Command(bead), catalog, templates, 0);
+            var plan = Apply(open);
+            Check.Throws<InvalidDataException>(() => Apply(before));
+            Check.Throws<InvalidDataException>(() => LocalEquipmentCraftRules.ValidateTransition(account, before,
+                account.Selected!, plan.Assets with { BagExpansion = 0 }, catalog, templates));
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task OpenSlots()
+    {
+        foreach (var (slot, expansion) in new (ushort, ushort)[] { (3, 0), (96, 0), (97, 8) })
+        {
+            var (account, before, bead) = InSlot(slot, expansion);
+            var equipment = LocalEquipmentCraftRules.Plan(account, before, Command(bead),
+                new EquipmentCraftTests.Catalog(38), new EquipmentCraftTests.Templates(), 0);
+            var setup = WithPet(account, bead, false);
+            var pet = LocalPetEnchantRules.Plan(setup.Account, before, setup.Request, setup.Catalog,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            foreach (var result in new[] { equipment.Assets, pet.Assets })
+                Check.True(LocalItemRules.Same(bead with { Count = 2 }, result.Items.Single(x => x.InstanceId == bead.InstanceId)));
+            Check.Equal(EquipmentCraftTests.Card, LocalItemRules.All(equipment.Assets).Single(x => x.Slot == 9).Attributes.Enchantment);
+            Check.Equal(EquipmentCraftTests.Card, pet.Character.Gameplay.SpecialAssets.Items.Single().Attributes.Enchantment);
         }
         return Task.CompletedTask;
     }

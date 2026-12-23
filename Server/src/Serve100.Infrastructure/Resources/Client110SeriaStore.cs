@@ -55,12 +55,15 @@ public sealed partial class LocalCommerceCatalog
     internal void PrepareSeriaShop()
     {
         if (!_resources.BudgetPolicy.IsClient110 || SeriaProducts.IsDefaultOrEmpty) return;
+        // 入包模板也支持普通材料。特别商店须使用开盒目录确认过的源模板。
+        _giftBoxes ??= new(_resources);
+        _giftBoxes.Prepare(SeriaProducts.Select(row => row.TemplateId));
         SeriaOffers = SeriaProducts.Select(row =>
         {
-            string path = _resources.Resolve("stackable", row.TemplateId);
-            var product = LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(
-                row.TemplateId, false, _resources.Text(path), _resources.Hash(path), isClient110: true);
-            return Client110SeriaStore.Offer(row, product);
+            var box = FindGiftBox(row.TemplateId) ?? throw new InvalidDataException(
+                $"Seria shelf item {row.TemplateId} has no prepared PVF gift box definition: "
+                + GiftBoxUnavailableReasons.GetValueOrDefault(row.TemplateId, "not a gift box"));
+            return Client110SeriaStore.Offer(row, box.Template);
         }).ToImmutableArray();
     }
 }

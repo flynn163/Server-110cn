@@ -67,7 +67,8 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
             uint form=packet.Opcode==13?LocalPartyPackets.ReadLeave(packet.Body):0;
             byte? kick=packet.Opcode==14?LocalPartyPeerPackets.ReadKick(packet.Body):null;
             var actor=LocalPartyIdentity.CaptureSelection(source.Session,source.ChannelId);
-            var departure=form==0&&actor is not null?await coordinator.LeaveOrdinaryAsync(actor,kick,token)
+            var departure=form==0&&actor is not null&&(!source.Client110Bridge||observed is not null)
+                ?await coordinator.LeaveOrdinaryAsync(actor,kick,token,source.Client110Bridge?observed:null)
                 :new LocalPartyDungeonResult(false,"Rejected","Unsupported party leave form",ordinary.Roster,[]);
             try
             {

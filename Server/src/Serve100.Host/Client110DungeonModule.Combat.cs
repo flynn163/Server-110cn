@@ -864,9 +864,16 @@ public static partial class Client110DungeonModule
                 pickerSlot)));
         }
 
+        // Wisdom weekly stones share inventory 45 with Weiyang fragments. Replay
+        // must also refresh an empty inventory after the original grant was spent.
+        if (drop.Reward.Template is { AccountCommonInventory: true })
+        {
+            outbound.Add((0, 13, Client110FestivalItemsModule.CommonInventoryPacket188(assets)));
+            return outbound;
+        }
+
         bool isWeiyangDrop = drop.Reward.Weiyang is not null
-            || drop.Reward.Template is { Kind: LocalItemKind.WeiyangOdd or LocalItemKind.WeiyangCompass }
-            || (drop.Reward.Template is { } maybeFragment && LocalWeiyangGroundRewards.IsFragment(maybeFragment));
+            || drop.Reward.Template is { Kind: LocalItemKind.WeiyangOdd or LocalItemKind.WeiyangCompass };
 
         if (ordinaryDelta)
         {
@@ -917,16 +924,6 @@ public static partial class Client110DungeonModule
                         outbound.Add((0, wornOpcode, wornBody));
                 }
             }
-        }
-
-        if (drop.Reward.Template is { } fragment && LocalWeiyangGroundRewards.IsFragment(fragment))
-        {
-            var commonViews = LocalItemRules.All(assets)
-                .Where(row => row.Location == LocalItemRules.CommonInventoryLocation)
-                .OrderBy(row => row.Slot)
-                .Select(LocalAssetsModule.ItemView)
-                .ToArray();
-            outbound.Add((0, 13, Client110FestivalItemsPackets.CommonInventory45_188(commonViews)));
         }
 
         if (!ordinaryDelta && !isWeiyangDrop && (outcome.Result != LocalDungeonPickupStatus.Accepted || !drop.Reward.IsGold))

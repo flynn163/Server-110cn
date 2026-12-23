@@ -32,7 +32,13 @@ public sealed partial record LocalGameplayProfile
 {
     public LocalMailSendQuota MailSendQuota { get; init; }=LocalMailSendQuota.Empty;
 }
-public sealed record LocalPlayerMailAttachmentInput(byte Space,ushort Slot,uint TemplateId,uint Count);
+public sealed record LocalPlayerMailAttachmentInput(byte Space,ushort Slot,uint TemplateId,uint Count)
+{
+    // 110CN reports Space 36 for the twelve fixed shared crystal slots in list 0.
+    public byte SourceLocation(bool allowClient110ExtendedMail)
+        =>allowClient110ExtendedMail && Space==36 && LocalSharedMaterialRules.TrySlot(TemplateId,out ushort sharedSlot)
+            && Slot==sharedSlot ? (byte)0 : Space;
+}
 public abstract record LocalPlayerMailCommand(ushort Sequence) : SessionCommand;
 public sealed record LocalPlayerMailRecipientCommand(ushort Seq,string Name,byte Mode=0) : LocalPlayerMailCommand(Seq);
 public sealed record LocalPlayerMailSendCommand(ushort Seq,string Recipient,uint Gold,ImmutableArray<LocalPlayerMailAttachmentInput> Attachments,
@@ -81,6 +87,19 @@ public static class LocalPlayerMailRules
         return checked(day.Year*10000+day.Month*100+day.Day);
     }
     public static long DailyGoldLimit(byte level)=>10000L*level*level;
+    // A request timestamp can predate the most recent committed business day.
+    // Postage-only letters must not roll back the gold counter either.
+    internal static LocalMailSendQuota? NextQuota(LocalCharacter sender, long now, uint gold)
+    {
+        var previous=sender.Gameplay.MailSendQuota;
+        int day=DayId(now);
+        if(previous.DayId<0 || previous.SentGold<0)return null;
+        if(day<previous.DayId)return gold==0?previous:null;
+        long alreadySent=day==previous.DayId?previous.SentGold:0;
+        if(alreadySent>DailyGoldLimit(sender.Level)-gold)return null;
+        return new(day,alreadySent+gold);
+    }
+
     public static LocalCharacter Recipient(LocalAccountSnapshot account,string name,byte mode)
     {
         if(mode!=0 || !TextFits(name,19,19) || string.IsNullOrWhiteSpace(name))
@@ -120,26 +139,23 @@ public static class LocalPlayerMailRules
         uint fee=Fee(send.Gold,send.Attachments.Length);long debit=checked((long)fee+send.Gold);
         if(debit>before.Gold)throw Reject(LocalPlayerMailError.InsufficientGold,"Mail gold and postage exceed the sender balance");
         if(send.Gold>LocalGoldExpansionRules.CarryLimit(recipient,policy))throw Reject(LocalPlayerMailError.ReceiverGoldLimit,"Attached gold exceeds the recipient carry limit");
-        int day=DayId(now);var quota=sender.Gameplay.MailSendQuota;
+        var quota=sender.Gameplay.MailSendQuota;
         if(quota.DayId<0 || quota.SentGold<0)throw Reject(LocalPlayerMailError.Invalid,"Saved player mail quota is invalid");
-        long sent=checked((quota.DayId==day?quota.SentGold:0)+send.Gold);
-        if(sent>DailyGoldLimit(sender.Level))throw Reject(LocalPlayerMailError.DailyGoldLimit,"Player mail daily gold quota exceeded");
+        var nextQuota=NextQuota(sender,now,send.Gold)
+            ??throw Reject(LocalPlayerMailError.DailyGoldLimit,"Mail gold exceeds the daily limit or predates its committed day");
         var original=LocalItemRules.All(before);var rows=original.ToList();var sources=new HashSet<(byte,ushort)>();
         var attachments=ImmutableArray.CreateBuilder<LocalMailAttachment>();
         string key="player:"+operation.ToString("N");long mailId=LocalMailboxRules.StableId($"mail:{recipient.Id}:{key}");
         foreach(var input in send.Attachments)
         {
-            // 110CN 客户端从共用晶体槽(363..374)拖入邮件附件时上报 Space=36(0x24)，
-            // 服务端内部该 12 种晶体固定存放于 Location=0 的 363..374 槽。
-            byte sourceLocation=policy.AllowClient110ExtendedMail && input.Space==36
-                && LocalSharedMaterialRules.TrySlot(input.TemplateId,out ushort sharedSlot) && input.Slot==sharedSlot
-                ?(byte)0:input.Space;
+            byte sourceLocation=input.SourceLocation(policy.AllowClient110ExtendedMail);
             bool allowedSpace=sourceLocation==0
                 || policy.AllowClient110ExtendedMail && sourceLocation is LocalWeiyangAssetRules.OddInventory or LocalWeiyangAssetRules.CompassInventory;
             if(!allowedSpace || !sources.Add((sourceLocation,input.Slot)) || input.Count==0 || input.Count>int.MaxValue || input.TemplateId>int.MaxValue)
                 throw Reject(LocalPlayerMailError.InvalidAttachment,"Player mail source space, slot or amount is invalid");
             var row=rows.SingleOrDefault(a=>a.Location==sourceLocation && a.Slot==input.Slot);
             if(row is null || row.Template.TemplateId!=input.TemplateId || input.Count>row.Count
+                || sourceLocation==0 && !LocalItemQuickSlots.OpenInventory(row,before)
                 || row.Template.Kind!=LocalItemKind.Stackable && input.Count!=1)
                 throw Reject(LocalPlayerMailError.InvalidAttachment,"Player mail source differs from the complete held instance");
             if(row.Attributes.Locked)throw Reject(LocalPlayerMailError.ItemLocked,"Player mail source is locked");
@@ -227,7 +243,7 @@ public static class LocalPlayerMailRules
                 }
                 bool sealedEquipment=(definition.Rule==LocalMailAttachmentRule.Sealed
                         ||policy.AllowClient110ExtendedMail&&definition.Rule==LocalMailAttachmentRule.TradeLimit&&row.Template.InitialSealed)
-                    &&SealedEquipment(row,before,allowFiniteTrade:policy.AllowClient110ExtendedMail);
+                    &&SealedEquipment(row,allowFiniteTrade:policy.AllowClient110ExtendedMail);
                 bool sealedFiniteAdvanced=false;
                 if(sealedEquipment&&(row.Template.AccountAfterFirstTrade||row.Template.TradePolicy is not null||row.Attributes.TradeState is not null))
                 {
@@ -278,16 +294,15 @@ public static class LocalPlayerMailRules
         var mailbox=recipient.Gameplay.Mailbox with {Mails=recipient.Gameplay.Mailbox.Mails.Add(letter)};
         LocalMailboxRules.Validate(mailbox);
         return new(LocalItemRules.WithItems(before,rows) with {Gold=before.Gold-debit},
-            sender with {Gameplay=sender.Gameplay with {MailSendQuota=new(day,sent)}},
+            sender with {Gameplay=sender.Gameplay with {MailSendQuota=nextQuota}},
             recipient with {Gameplay=recipient.Gameplay with {Mailbox=mailbox}},mailId,fee,send,now,operation);
     }
     // A transferable seal is a resource permission plus a complete saved state;
     // account binding, unidentified affixes and finite trades are independent policies.
-    private static bool SealedEquipment(LocalItemAsset row,LocalAssetsSnapshot assets,bool allowFiniteTrade=false)
+    private static bool SealedEquipment(LocalItemAsset row,bool allowFiniteTrade=false)
     {
         if(row.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment)||!row.Template.InitialSealed
             ||row.Attributes.Binding!=1||row.Raw119.Length!=119||row.Raw119[13]!=1
-            ||!LocalItemQuickSlots.OpenInventory(row,assets)
             ||!allowFiniteTrade&&(row.Template.AccountAfterFirstTrade||row.Template.TradePolicy is not null||row.Attributes.TradeState is not null)
             ||row.Attributes.Inherited||row.Attributes.InitialAmplification
             ||row.Attributes.MagicSeal is not null||row.Attributes.Mythology is not null||row.Attributes.TitleEnchant is not null
@@ -332,7 +347,10 @@ public sealed class LocalPlayerMailExecutor(ILocalPlayerMailStore store,ILocalPl
                 return new("LocalPlayerMail",new LocalPlayerMailOutcome(LocalPlayerMailStatus.RecipientFound,account,before,LocalPlayerMailRules.Recipient(durable.Account,query.Name,query.Mode)));
             var send=(LocalPlayerMailSendCommand)mail;
             if(send.Attachments.IsDefault || send.Attachments.Any(a=>a is null))throw new InvalidDataException("Player mail attachments are unavailable");
-            string request=JsonSerializer.Serialize(send);
+            // The 110CN lookup and cross-account route already treat ASCII case variants
+            // as one character. Keep the original command for planning and persistence.
+            string request=JsonSerializer.Serialize(policy.AllowClient110ExtendedMail && send.Recipient is { } name
+                ? send with {Recipient=LocalEntryRules.NameKey(name)} : send);
             if(context.Snapshot.Get<LocalPlayerMailReplay>() is {} replay && replay.Request==request
                 && replay.SenderRevision==before.Revision && replay.AccountRevision==before.AccountRevision
                 && replay.Result.Account.OwnerGuid==account.OwnerGuid && replay.Result.Account.Epoch==account.Epoch

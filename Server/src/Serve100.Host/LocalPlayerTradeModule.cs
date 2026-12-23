@@ -252,7 +252,7 @@ public sealed partial class LocalPlayerTradeModule(ILocalSocialTransferStore sto
             Require(request.Count>0,"Player trade quantity is empty");
             var source=LocalItemRules.All(assets).SingleOrDefault(r=>r.Location==request.SourceList&&r.Slot==request.SourceSlot);
             Require(source is not null&&source.Template.TemplateId==request.SourceInstance,"Player trade source item changed");
-            if(LocalPlayerTradeRules.OfferRejection(source!,count,policy,Now) is {} reason)throw new Rejected(reason,showNotice:true);
+            if(LocalPlayerTradeRules.OfferRejection(assets,source!,count,policy,Now) is {} reason)throw new Rejected(reason,showNotice:true);
             var repeated=trade.Offers.SingleOrDefault(o=>o.Source.InstanceId==source!.InstanceId);
             // Native C19 sends slot 0 for automatic item placement. Gold uses the separate source-slot-0 branch above.
             if(destination is 0 or ushort.MaxValue)

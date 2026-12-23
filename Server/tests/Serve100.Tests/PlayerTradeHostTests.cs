@@ -9,6 +9,9 @@ internal static class PlayerTradeHostTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B87 trade C19 refuses an unopened item without a peer preview",()=>TradeSourceSlot(153,0,false));
+        yield return("110CN B87 trade C19 accepts the same source after a bag expansion",()=>TradeSourceSlot(153,8,true));
+        yield return("110CN B87 trade C19 accepts a usable quick slot",()=>TradeSourceSlot(3,0,true));
         yield return("PlayerTradeHostTests disconnect between lookup and reservation preserves the requester",RecipientLeavesDuringLookup);
         yield return("110CN trade refuses an invitation when the target switches characters during reservation",SelectionDuringInvite);
         yield return("Player trade binds an accepted invitation by a single indexed session lookup",IndexedResponse);
@@ -34,6 +37,32 @@ internal static class PlayerTradeHostTests
         yield return("Player trade 110CN handles 0x13 auto-refusal, keep-alive opcodes, special channels, and 188B extension preview",Client110AutoRefusalKeepAliveAndPreview);
         yield return("Player trade 110CN supports all special channels, blocks special private rooms, keeps alive on C10 kind=15/C2115/passive ops, supports quick return and shared cube trade",Client110SpecialChannelsPrivateRoomKeepAliveAndCubes);
     }
+    private static async Task TradeSourceSlot(ushort slot,ushort expansion,bool open)
+    {
+        var item=LocalPlayerTradeTests.Item(8,slot);
+        await using var f=await Fixture.Create(item:item,client110:true,bagExpansion:expansion);
+        await f.Accept();
+        var peer=f.Frames[f.Right.Session.Id];
+        int previous=peer.Count;
+        await f.Move(f.Left,0,slot,110,3,4,0);
+        var trade=f.State(f.Left)!;
+        Check.Equal(open?1:0,trade.Offers.Length);
+        Check.True(trade.Accepted&&trade.Active&&f.State(f.Right)!.Offers.IsEmpty);
+        if(open)
+        {
+            Check.Equal(item.InstanceId,trade.Offers.Single().Source.InstanceId);
+            Check.Equal((ushort)15,peer.Skip(previous).Single().Opcode);
+        }
+        else
+        {
+            Check.Equal(previous,peer.Count);
+            var reply=f.Frames[f.Left.Session.Id].Last(p=>p.Class==1&&p.Opcode==19);
+            Check.Bytes(LocalAssetsPackets.MoveRejected110(0,4),reply.Body);
+        }
+        Check.Equal(0,f.Store.Prepares);
+        Check.True(LocalItemRules.Same(item,f.Store.Participants["cloud:1"].Assets!.Items.Single()));
+    }
+
     private static async Task RecipientLeavesDuringLookup()
     {
         await using var f=await Fixture.Create();
@@ -538,10 +567,10 @@ internal static class PlayerTradeHostTests
         public required RouteContext Left;public required RouteContext Right;public required LocalPlayerTradeModule Module;
         public required Store Store;public required Dictionary<RouteKey,IFrameHandler> Routes;public int Fallback;
         public readonly Dictionary<Guid,List<WirePacket>> Frames=[];
-        public static async Task<Fixture> Create(TimeProvider? clock=null,Func<LocalAccountSnapshot,IModuleState>? scene=null,int itemStacks=1,LocalItemAsset? item=null,bool client110=false,int channelId=0,LocalChannelKind channelKind=LocalChannelKind.Town,LocalTownPoint? specialPos=null)
+        public static async Task<Fixture> Create(TimeProvider? clock=null,Func<LocalAccountSnapshot,IModuleState>? scene=null,int itemStacks=1,LocalItemAsset? item=null,bool client110=false,int channelId=0,LocalChannelKind channelKind=LocalChannelKind.Town,LocalTownPoint? specialPos=null,ushort bagExpansion=24)
         {
             var store=new Store();var module=new LocalPlayerTradeModule(store,new Policy(),clock);
-            var left=new GameSession(16,new BootExecutor(store,1,scene,itemStacks,item,channelKind,channelId,specialPos));var right=new GameSession(16,new BootExecutor(store,2,scene,0,channelKind:channelKind,channelId:channelId,specialPos:specialPos));
+            var left=new GameSession(16,new BootExecutor(store,1,scene,itemStacks,item,channelKind,channelId,specialPos,bagExpansion));var right=new GameSession(16,new BootExecutor(store,2,scene,0,channelKind:channelKind,channelId:channelId,specialPos:specialPos));
             var f=new Fixture{Left=null!,Right=null!,Module=module,Store=store,Routes=[]};
             f.Frames[left.Id]=[];f.Frames[right.Id]=[];
             RouteContext Context(GameSession s)=>new(s,(bytes,_)=>
@@ -565,7 +594,7 @@ internal static class PlayerTradeHostTests
         private sealed class FallbackHandler(Fixture f) : IFrameHandler
         {public ValueTask<RouteResult> HandleAsync(WirePacket p,RouteContext c,CancellationToken t){f.Fallback++;return ValueTask.FromResult(new RouteResult("fallback"));}}
     }
-    private sealed class BootExecutor(Store store,ushort id,Func<LocalAccountSnapshot,IModuleState>? scene,int itemStacks,LocalItemAsset? item=null,LocalChannelKind channelKind=LocalChannelKind.Town,int channelId=0,LocalTownPoint? specialPos=null) : ICommandExecutor
+    private sealed class BootExecutor(Store store,ushort id,Func<LocalAccountSnapshot,IModuleState>? scene,int itemStacks,LocalItemAsset? item=null,LocalChannelKind channelKind=LocalChannelKind.Town,int channelId=0,LocalTownPoint? specialPos=null,ushort bagExpansion=24) : ICommandExecutor
     {
         public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
         {
@@ -595,7 +624,7 @@ internal static class PlayerTradeHostTests
             var template=new LocalItemTemplate(110,LocalItemKind.Stackable,121,176,ushort.MaxValue,10,0,1,ushort.MaxValue,new string('A',64));
             var items=Enumerable.Range(121,itemStacks).Select(slot=>new LocalItemAsset(Guid.NewGuid(),template,10,0,
                 checked((ushort)slot),new(0,0),[..new byte[119]],[])).ToImmutableArray();
-            var assets=new LocalAssetsSnapshot(context.SessionId,1,id,0,[]){Items=item is null?items:[item],Gold=10000};
+            var assets=new LocalAssetsSnapshot(context.SessionId,1,id,0,[]){Items=item is null?items:[item],Gold=10000,BagExpansion=bagExpansion};
             store.Participants[account.Account]=new(account,assets);
             var channelState=channelKind==LocalChannelKind.SpecialLobby
                 ?new LocalChannelState(channelKind,Ready:true,Position:specialPos??new(126,2,100,100,0)){SpecialChannelId=(ushort)(channelId>0?channelId:69)}

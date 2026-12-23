@@ -7,16 +7,24 @@ using Serve100.Infrastructure.Storage;
 
 namespace Serve100.Tests;
 
-internal static class PlayerMailTests
+internal static partial class PlayerMailTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B40 mail merges consumables before retaining the remainder in the first free quick slot",QuickSlotRemainder);
+        yield return("110CN B40 mail accepts the last quick slot with a full page and falls back only within unlocked slots",QuickSlotCapacity);
+        yield return("110CN B40 mail keeps materials and dedicated inventories out of new quick stacks",QuickSlotIsolation);
         yield return("Player mail schema7 empty v6 upgrade is idempotent with the actual capacity default",Migration);
         yield return("Player mail resource policy reads complete gold limits and does not broaden templates",Resources);
         yield return("Player mail weight resolves indexed post-startup items beyond the former cache ceiling",LargeWeightCatalog);
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN B45 mail MySQL previous day cannot mint another allowance for either recipient type",QuotaBackwardGold);
+        yield return("110CN B45 mail MySQL text and item letters keep the newer quota across cold reads",QuotaBackwardLetter);
+        yield return("110CN B45 mail MySQL an obsolete plan cannot reverse a committed quota day",QuotaStalePlan);
+        yield return("110CN B45 mail MySQL next 0600 resets once and same day enforces the remaining limit",QuotaForward);
+        yield return("110CN B40 mail MySQL preserves quick stack identities and receipt after a cold read",QuickSlotColdRead);
         yield return("Player mail fee quota CP936 attachment permissions and pure plan boundaries",Rules);
         yield return("Player mail shared MySQL sender recipient gold full UID split UID quota and cold claim",SharedTransaction);
         yield return("Timed player mail preserves expiry and split UID through MySQL claim",TimedSharedTransaction);

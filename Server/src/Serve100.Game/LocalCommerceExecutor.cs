@@ -89,6 +89,13 @@ public sealed record LocalEndgameAdmissionCommand(
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public ImmutableArray<uint> PriorityTicketIds { get; init; } = default;
 }
+public static class LocalEndgameAdmissionRules
+{
+    public static bool UsableTicket(LocalAssetsSnapshot assets,LocalItemAsset row,long nowUnix)
+        =>row.Template.Kind==LocalItemKind.Stackable&&row.Count>0&&LocalItemQuickSlots.OpenInventory(row,assets)
+            &&!row.Raw119.IsDefault&&!row.Detail.IsDefault&&LocalItemRules.OrdinaryUsable(row)
+            &&!LocalFixedExpirationPolicy.IsExpired(row,nowUnix);
+}
 public sealed record LocalCommerceOwnerScope(string Account, Guid Owner, long Epoch, ushort CharacterId, long SelectionGeneration)
 {
     public bool Matches(LocalAccountSnapshot? account, LocalChannelState? channel)
@@ -740,6 +747,8 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                         if(line.List==0)
                         {
                             var row=LocalItemRules.All(before).SingleOrDefault(a=>a.Location==0 && a.Slot==line.Slot)??throw new InvalidDataException("Sale source is absent");
+                            if(!LocalItemQuickSlots.OpenInventory(row,before))
+                                throw new InvalidDataException("Sale source slot is not open");
                             if(catalog.ValorTraceTrade?.GoldPrices.ContainsKey(row.Template.TemplateId) == true)
                                 throw new InvalidDataException("Valor trace material cannot be sold as an ordinary item");
                             if(line.Count>row.Count || row.Template.Kind!=LocalItemKind.Stackable && line.Count!=1)throw new InvalidDataException("Sale amount exceeds source quantity");
@@ -819,6 +828,8 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                         disassemblySource=null;
                         var row=LocalItemRules.All(before).SingleOrDefault(a=>a.Location==0 && a.Slot==slot)??throw new InvalidDataException("Disassembly source is absent");
                         disassemblySource=LocalDisassemblySource.From(row);
+                        if(!LocalItemQuickSlots.OpenInventory(row,before))
+                            throw new InvalidDataException("Disassembly equipment slot is not open");
                         if(row.Attributes.DisjointRestricted)throw new InvalidDataException("Acquired equipment forbids disassembly");
                         if(row.Attributes.Amalgamation is not null)throw new InvalidDataException("Fused equipment must be separated before disassembly");
                         bool machine=dis.Assistant is not null && row.Attributes.HasUnidentifiedAmplification;
@@ -942,10 +953,7 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                     var admissionNow=clock?.Invoke()??DateTimeOffset.UtcNow;
                     long admissionUnix=admissionNow.ToUnixTimeSeconds();
                     var admissionDebits=ImmutableArray.CreateBuilder<LocalAssetDebit>();
-                    var bagRows=LocalItemRules.All(before)
-                        .Where(r=>r.Location==0 && r.Template.Kind==LocalItemKind.Stackable && !r.Attributes.Locked
-                            && r.Count>0 && (r.Attributes.ExpiresAt is null || r.Attributes.ExpiresAt>admissionUnix))
-                        .OrderBy(r=>r.Slot).ToArray();
+                    var bagRows=LocalItemRules.All(before);
                     var refreshedBefore=admission.FatigueCost>0
                         ?LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression,admissionNow)
                         :character.Gameplay.Progression;
@@ -964,8 +972,9 @@ public sealed class LocalCommerceExecutor(ILocalAssetsStore store,ILocalCommerce
                             int priorityTier=IsPriorityTicket(candidateId)?0:1;
                             foreach(var row in bagRows)
                             {
-                                if(row.Template.TemplateId!=candidateId)continue;
-                                var key=(priorityTier,row.Attributes.ExpiresAt.HasValue?0:1,row.Attributes.ExpiresAt??long.MaxValue,idx,row.Slot);
+                                if(row.Template.TemplateId!=candidateId||!LocalEndgameAdmissionRules.UsableTicket(before,row,admissionUnix))continue;
+                                var deadline=LocalFixedExpirationPolicy.EffectiveDeadline(row);
+                                var key=(priorityTier,deadline.HasValue?0:1,deadline??long.MaxValue,idx,row.Slot);
                                 if(best is null || key.CompareTo(bestKey)<0){best=row;bestKey=key;}
                             }
                         }

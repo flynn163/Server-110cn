@@ -104,8 +104,9 @@ public static partial class LocalGiftBoxRules
             uint remaining=checked(requirement.Count*openCount);
             foreach(var row in LocalItemRules.All(before).Where(r=>r.Location==0 && r.Template.TemplateId==requirement.TemplateId
                 && (consumeSource || r.InstanceId!=source.InstanceId)
-                && r.Slot<=LocalItemRules.BagLastSlot(r,before) && !r.Attributes.Locked
-                && (r.Attributes.ExpiresAt is null || r.Attributes.ExpiresAt>now.ToUnixTimeSeconds())).OrderBy(r=>r.Slot))
+                && (LocalItemQuickSlots.OpenInventory(r,before) || LocalSharedMaterialRules.IsShared(r))
+                && LocalItemRules.OrdinaryUsable(r) && !LocalFixedExpirationPolicy.IsExpired(r,now.ToUnixTimeSeconds()))
+                .OrderBy(r=>r.Slot))
             {
                 uint used=debits.GetValueOrDefault(row.InstanceId)?.Count??0;
                 uint take=Math.Min(remaining,row.Count-used);if(take==0)continue;

@@ -10,6 +10,9 @@ internal static partial class CommerceIntegrationTests
         yield return("Gift random pre-draw full pet category and fixed bonus wallet reject without filtering the lottery",RandomGiftSpecialCapacity);
         yield return("Gift random pre-draw source material release compatible stacks and shared slots retain usable capacity",RandomGiftOrdinaryCapacity);
         yield return("Gift random pre-draw coin gold level weight and legacy reduction budgets",RandomGiftWalletWeightCapacity);
+        yield return("110CN B27 box common45 ignores full ordinary material page and carry weight",RandomGiftCommonPlacement);
+        yield return("110CN B27 box common45 full pool rejects before drawing and merges the last stack",RandomGiftCommonCapacity);
+        yield return("110CN B27 box account44 and common45 respect signed grant and stack limits",RandomGiftAccountLimits);
     }
     private sealed class GiftCapacityPolicy(long gold=uint.MaxValue,long unitWeight=1) : ILocalAssetCarryPolicy
     {
@@ -21,6 +24,64 @@ internal static partial class CommerceIntegrationTests
         int calls=0;
         Check.Throws<InvalidDataException>(()=>LocalGiftBoxRules.Plan(account,before,65,[],definition,GiftNow,random:_=>{calls++;return 0;}));
         Check.Equal(0,calls);
+    }
+    private static LocalGiftBoxDefinition AccountRewardBox(LocalItemTemplate template,uint count)
+        =>RandomGift(new LocalGiftBoxRandomPool(1,[new(1,GiftCoins(1)),new(1,new(template.TemplateId,count,template))]));
+    private static Task RandomGiftCommonPlacement()
+    {
+        var (account,before)=GiftState();
+        var material=GiftTemplate(GiftMaterialId);
+        var common=material with {TemplateId=700004,AccountCommonInventory=true};
+        var box=AccountRewardBox(common,2);
+        var packed=before with {BagExpansion=0,Items=before.Items.AddRange(
+            Enumerable.Range(121,32).Select(slot=>GiftRow(material,(ushort)slot)))};
+        var weighted=before with {CarryLimits=new(new GiftCapacityPolicy(),1)};
+        foreach(var state in new[]{packed,weighted})
+        {
+            int draws=0;
+            var plan=LocalGiftBoxRules.Plan(account,state,65,[],box,GiftNow,random:_=>{draws++;return 1;});
+            Check.Equal(1,draws);
+            var reward=plan.Assets.Items.Single(row=>row.Template==common);
+            Check.Equal((byte)45,reward.Location);Check.Equal((ushort)0,reward.Slot);Check.Equal(2u,reward.Count);
+            Check.True(plan.Assets.Items.All(row=>row.Template.TemplateId!=GiftBoxId));
+            Check.Equal(state.Items.Length,plan.Assets.Items.Length);
+        }
+        return Task.CompletedTask;
+    }
+    private static Task RandomGiftCommonCapacity()
+    {
+        var (account,before)=GiftState();
+        var common=GiftTemplate(GiftMaterialId) with {AccountCommonInventory=true,StackLimit=100};
+        var packed=before with {Items=before.Items.AddRange(Enumerable.Range(0,50)
+            .Select(slot=>GiftRow(common,(ushort)slot,slot==49?98u:100u) with {Location=45}))};
+        // A coin outcome would fit. The other positive-weight outcome must fit too.
+        RejectRandomBeforeDraw(account,packed,AccountRewardBox(common,3));
+        var last=packed.Items.Single(row=>row.Slot==49);
+        var plan=LocalGiftBoxRules.Plan(account,packed,65,[],AccountRewardBox(common,2),GiftNow,random:_=>1);
+        var merged=plan.Assets.Items.Single(row=>row.InstanceId==last.InstanceId);
+        Check.Equal(100u,merged.Count);Check.Equal((byte)45,merged.Location);Check.Equal((ushort)49,merged.Slot);
+        Check.Equal(50,plan.Assets.Items.Length);Check.Equal(98u,last.Count);
+        return Task.CompletedTask;
+    }
+    private static Task RandomGiftAccountLimits()
+    {
+        var (account,before)=GiftState();
+        var material=GiftTemplate(GiftMaterialId) with {StackLimit=uint.MaxValue};
+        var common=material with {AccountCommonInventory=true};
+        var accountMaterial=material with {TemplateId=10341835,AccountMaterialInventory=true};
+        foreach(var template in new[]{common,accountMaterial})
+        {
+            RejectRandomBeforeDraw(account,before,AccountRewardBox(template,(uint)int.MaxValue+1));
+            int first=template.AccountCommonInventory?0:24, count=template.AccountCommonInventory?50:40;
+            byte location=template.AccountCommonInventory?(byte)45:(byte)44;
+            var packed=before with {Items=before.Items.AddRange(Enumerable.Range(first,count)
+                .Select(slot=>GiftRow(template,(ushort)slot,slot==first?(uint)int.MaxValue-1:(uint)int.MaxValue) with {Location=location}))};
+            RejectRandomBeforeDraw(account,packed,AccountRewardBox(template,2));
+            var plan=LocalGiftBoxRules.Plan(account,packed,65,[],AccountRewardBox(template,1),GiftNow,random:_=>1);
+            Check.Equal(count,plan.Assets.Items.Length);
+            Check.True(plan.Assets.Items.All(row=>row.Location==location&&row.Count==int.MaxValue));
+        }
+        return Task.CompletedTask;
     }
     private static Task RandomGiftSpecialCapacity()
     {

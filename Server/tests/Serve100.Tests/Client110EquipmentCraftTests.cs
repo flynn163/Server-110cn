@@ -19,12 +19,23 @@ public static class Client110EquipmentCraftTests
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
         yield return ("110CN C25 and C1928 prove native requests and protect all recipe and enchant assets", RecipeAndPortableEnchant);
+        yield return ("110CN B63 craft C1928 worn mythic coat keeps all four options and reinforcement", () => PortableMythic(true));
+        yield return ("110CN B63 craft C1928 ordinary coat remains eligible and broken mythic targets stay blocked", () => PortableMythic(false));
         yield return ("110CN 105/110 equipment destruction rules allow +11/+13 reinforce/amplify with 100-cap zero regression",
             Destruction105And110ZeroRegression);
         yield return ("110CN portable devices, protection & tickets obey DisableFixedExpirations while strictly enforcing original item level cap",
             FixedExpiryAndPortableOriginalLevelCap);
+        yield return ("110CN B88 craft reinforcement rejects explicit protection in an unopened slot", () => ProtectionSource(ProtectionCase.Closed));
+        yield return ("110CN B88 craft refuses a destructive attempt when the only matching protection is opaque", () => ProtectionSource(ProtectionCase.OpaqueOnly));
+        yield return ("110CN B88 craft unusable sacred protection cannot replace ordinary protection", () => ProtectionSource(ProtectionCase.Fallback));
+        yield return ("110CN B88 craft quick slot sacred protection retains priority and survives success", () => ProtectionSource(ProtectionCase.Quick));
         yield return ("110CN safe reinforce & safe amplify parse typo closing tag, combine substitute materials, never break/drop & route via C80",
             SafeReinforceAndAmplifyEndToEnd);
+        yield return ("110CN B83 craft rejects an unopened forge material slot even with enough elsewhere", ClosedForgeSlot);
+        yield return ("110CN B83 craft safe upgrade skips unopened substitute stacks", () => SafeMaterial(153));
+        yield return ("110CN B83 craft safe upgrade skips opaque substitute stacks", () => SafeMaterial(122, opaque: true));
+        yield return ("110CN B83 craft safe upgrade receipt identifies the selected substitute", () => SafeMaterial(122));
+        yield return ("110CN B83 craft reinforcement still spends shared cubes and open materials", OpenMaterials);
         yield return ("110CN C204 purify & purify-clear packets, codec padding, purification of 0x80/0x81..0x84 & clear-scroll reset",
             PurifyAndClearScrollC204Flow);
         yield return ("110CN random blessing reinforce/forge tickets ([enchant random]/[random upgrade separate]) & slot-group restrictions",
@@ -40,6 +51,8 @@ public static class Client110EquipmentCraftTests
         var profile = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
         if (File.Exists(pvf) && File.Exists(profile))
         {
+            yield return ("110CN B63 craft C1928 actual PVF card 3601 matches bead 2600295 and survives MySQL rollback and cold read",
+                () => PortableMythicStorage(pvf, profile));
             yield return ("110CN B19 workshop C25 changed retry count cannot charge more materials", () => WorkshopFrames(pvf, profile, Retry.Count));
             yield return ("110CN B19 workshop C1928 changed retry target cannot consume another card", () => WorkshopFrames(pvf, profile, Retry.Target));
             yield return ("110CN B19 workshop C25 old request stays spent after enchant changed inventory", () => WorkshopFrames(pvf, profile, Retry.Late));
@@ -208,6 +221,110 @@ public static class Client110EquipmentCraftTests
         Check.Equal(target.InstanceId, Item(100322784).InstanceId);
         Check.Equal(3616u, Item(100322784).Attributes.Enchantment);
         Check.True(!LocalItemRules.All(before).Any(i => i.Template.TemplateId is 10332685 or 3616));
+    }
+
+    private static async Task PortableMythicStorage(string pvf, string profile)
+    {
+        const uint coat = 100050897, card = 3601, device = 10332685, bead = 2600295;
+        using var provider = new PvfResourceProvider(pvf, profile, budgetPolicy: ResourceBudgetPolicy.Client110);
+        var items = new LocalPvfItemTemplates(provider);
+        items.Prepare([coat, card, device, bead]);
+        var mythology = new LocalOculusBossEquipmentCatalog(provider, items);
+        mythology.Prepare();
+        var template = mythology.WithMythology(items.Get(coat)!);
+        var state = mythology.CreateMythology(template, _ => 0)!;
+        var experts = new LocalExpertJobCatalog(provider);
+        experts.Prepare();
+        var equipment = new LocalEquipmentCraftCatalog(provider);
+        var workshop = new LocalClient110WorkshopCatalog(provider, items, experts, equipment);
+        var rule = workshop.ReadPortableEnchant(device, card, coat);
+        Check.Equal(bead, rule.Enchant.BeadTemplateId);
+        Check.Equal(7, rule.Equipment.Rarity);
+        await using var f = await QuestCinematicTests.Fixture.CreateMySql();
+        await f.Save(f.Account.Selected! with { Level = 110 });
+        var now = DateTimeOffset.UtcNow;
+        var seeded = LocalAssetMutations.PlanChange(f.Account, f.Assets, [], [
+            new(template, 1, new(8123, template.MaximumDurability) { Mythology = state }, LocalMythologyRules.Raw(state)),
+            LocalGiftBoxRules.Grant(items.Get(device)!, 1, now), LocalGiftBoxRules.Grant(items.Get(card)!, 1, now),
+            LocalGiftBoxRules.Grant(items.Get(bead)!, 1, now)], new(), preferQuickSlots: false);
+        using (var write = await f.AssetsStore.PrepareGameplayChangeAsync(f.Account, f.Assets, f.Account.Selected!, seeded, default))
+        { write.Commit(); f.Account = write.ProposedAccount; f.Assets = write.ProposedAssets; }
+        var before = f.Assets;
+        LocalItemAsset Item(uint id) => before.Items.Single(x => x.Template.TemplateId == id);
+        var target = Item(coat);
+        var direct = LocalEquipmentCraftRules.Plan(f.Account, before,
+            new(1, LocalEquipmentCraftMethod.Enchant, 0, target.Slot, coat, SourceSlot: Item(bead).Slot), equipment, items, 0);
+        var expected = direct.Assets.Items.Single(x => x.InstanceId == target.InstanceId);
+        Check.Equal(card, expected.Attributes.Enchantment);
+        Check.Equal(state, expected.Attributes.Mythology);
+        var request = new LocalClient110PortableEnchantCommand(2, Item(card), target, Item(device), rule.Enchant, rule.Equipment);
+        var enchanted = LocalClient110RecipeEnchantExecutor.PlanEnchant(f.Account, before, request, now).Assets;
+        var plan = new LocalClient110WorkshopPlan(request, enchanted, now, null);
+        using (await f.AssetsStore.PrepareClient110WorkshopAsync(f.Account, before, plan, default)) { }
+        Check.True(LocalItemRules.SameAssets(before, await (await f.ColdMySqlStoreAsync()).ReadAssetsAsync(f.Account, default)));
+        using (var write = await f.AssetsStore.PrepareClient110WorkshopAsync(f.Account, before, plan, default))
+        { write.Commit(); f.Account = write.ProposedAccount; f.Assets = write.ProposedAssets; }
+        await f.Reconnect(Guid.NewGuid());
+        var saved = await (await f.ColdMySqlStoreAsync()).ReadAssetsAsync(f.Account, default);
+        Check.True(LocalItemRules.Same(expected, saved.Items.Single(x => x.InstanceId == target.InstanceId)));
+        Check.True(LocalItemRules.Same(Item(bead), saved.Items.Single(x => x.Template.TemplateId == bead)));
+        Check.False(saved.Items.Any(x => x.Template.TemplateId == card || x.Template.TemplateId == device));
+        Check.Equal(before.Gold, saved.Gold);
+    }
+
+    private static Task PortableMythic(bool worn)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var coat = MakeEquip(100050897, 0, 9, LocalItemKind.Equipment, 14, 105, reinforce: 9);
+        var state = new LocalMythologyState(HashB, 4, 2, 3, 4, 5);
+        var mythic = coat with
+        {
+            Template = coat.Template with { MythologyHash = HashB, MythologyOptions = 4 },
+            Attributes = coat.Attributes with { Mythology = state },
+            Raw119 = coat.Raw119.SetItem(114, 2).SetItem(115, 3).SetItem(116, 4).SetItem(117, 5)
+        };
+        var target = worn ? mythic with { Location = 3, Slot = 14 } : coat;
+        var account = worn ? ReadyAccount(target) : ReadyAccount();
+        var device = MakeStack(10332685, 65, 2);
+        var card = MakeStack(3601, 233, 2, 233, 288);
+        card = card with { Template = card.Template with { MonsterCard = true },
+            Attributes = card.Attributes with { EnchantUpgradeCount = 1 }, Raw119 = card.Raw119.SetItem(18, 1) };
+        var before = MakeAssets(account, 100, target, device, card);
+        var enchant = new LocalEquipmentEnchantDefinition(2600295, 3601, [0, 1], ["[coat]"], [], [], HashB, HashA);
+        var equipment = new LocalEquipmentCraftEquipmentDefinition(100050897, HashA, "[coat]", 14, 105, 112, worn ? 7 : 4);
+        var request = new LocalClient110PortableEnchantCommand(1, card, target, device, enchant, equipment);
+        var after = LocalClient110RecipeEnchantExecutor.PlanEnchant(account, before, request, now).Assets;
+        var proof = new LocalClient110WorkshopPlan(request, after, now, null);
+        LocalClient110RecipeEnchantExecutor.ValidatePlan(account, before, proof);
+        var changed = after.Items.Single(x => x.InstanceId == target.InstanceId);
+        Check.True(LocalItemRules.Same(LocalEquipmentCraftRules.WithAttributes(target, target.Attributes with
+            { Enchantment = 3601, EnchantUpgradeCount = 1 }), changed));
+        Check.True(LocalItemRules.Same(device with { Count = 1 }, after.Items.Single(x => x.InstanceId == device.InstanceId)));
+        Check.True(LocalItemRules.Same(card with { Count = 1 }, after.Items.Single(x => x.InstanceId == card.InstanceId)));
+        Check.Equal(before.Gold, after.Gold);
+        if (worn)
+        {
+            var tampered = LocalItemRules.WithItems(after, after.Items.Select(x => x.InstanceId == target.InstanceId
+                ? x with { Raw119 = x.Raw119.SetItem(115, 7) } : x));
+            Check.Throws<InvalidDataException>(() => LocalClient110RecipeEnchantExecutor.ValidatePlan(account, before,
+                proof with { Assets = tampered }));
+            Check.Throws<InvalidDataException>(() => LocalClient110RecipeEnchantExecutor.PlanEnchant(account, before,
+                request with { Enchant = enchant with { TargetRarities = [4] } }, now));
+        }
+        else
+        {
+            void Reject(LocalItemAsset bad, LocalEquipmentCraftEquipmentDefinition definition)
+                => Check.Throws<InvalidDataException>(() => LocalClient110RecipeEnchantExecutor.PlanEnchant(account,
+                    MakeAssets(account, 100, bad, device, card), request with { Target = bad, Equipment = definition }, now));
+            var rule = equipment with { Rarity = 7 };
+            Reject(mythic, equipment);
+            Reject(mythic, rule with { ResourceHash = HashB });
+            Reject(mythic, rule with { TargetEquipmentSlot = 15 });
+            Reject(mythic with { Raw119 = mythic.Raw119.SetItem(114, 9) }, rule);
+            Reject(mythic with { Attributes = mythic.Attributes with { Locked = true } }, rule);
+            Reject(mythic with { Template = mythic.Template with { MythologyHash = HashA } }, rule);
+        }
+        return Task.CompletedTask;
     }
 
     private static Task RecipeAndPortableEnchant()
@@ -597,6 +714,64 @@ public static class Client110EquipmentCraftTests
         return Task.CompletedTask;
     }
 
+    private enum ProtectionCase { Closed, OpaqueOnly, Fallback, Quick }
+
+    private static Task ProtectionSource(ProtectionCase scenario)
+    {
+        const uint sacredId = 10007370, ordinaryId = 490705412;
+        bool reinforce = scenario == ProtectionCase.Closed;
+        var method = reinforce ? LocalEquipmentCraftMethod.Reinforce : LocalEquipmentCraftMethod.Amplify;
+        var account = ReadyAccount();
+        var weapon = MakeEquip(101001101, 0, 9, LocalItemKind.Weapon, 12, 105, reinforce: 12,
+            ampType: reinforce ? (byte)0 : (byte)1, ampValue: reinforce ? (ushort)0 : (ushort)10);
+        var material = MakeStack(reinforce ? 3037u : 3242u, 121, 20, 121, 176);
+        var ordinary = MakeStack(ordinaryId, 122, 2, 121, 176);
+        ushort slot = scenario switch { ProtectionCase.Quick => 3, ProtectionCase.OpaqueOnly => 123, _ => 153 };
+        var ticket = MakeStack(reinforce ? 20004u : sacredId, slot, 2, 121, 176);
+        if (scenario == ProtectionCase.OpaqueOnly) ticket = ticket with { Raw119 = ticket.Raw119.SetItem(41, 1) };
+        bool hasOrdinary = scenario is ProtectionCase.Fallback or ProtectionCase.Quick;
+        LocalItemAsset[] rows = hasOrdinary ? [weapon, material, ticket, ordinary] : [weapon, material, ticket];
+        var before = MakeAssets(account, 1000, rows) with { BagExpansion = 0 };
+        LocalAssetsRules.Validate(before, account);
+        var templates = new SyntheticTemplates(new() { [3037] = MakeStack(3037, 121, 1, 121, 176).Template });
+        var catalog = new SyntheticCatalog
+        {
+            DestroyRewardMap = ImmutableDictionary<uint, uint>.Empty.Add(3037, 1),
+            UpgradeQuoter = (_, _, _) => new(100, material.Template.TemplateId, 10, 50_000, 3, 0,
+                ImmutableDictionary<uint, uint>.Empty) { ResourceHash = HashA }
+        };
+        catalog.Equipments[101001101] = new(101001101, HashA, "[weapon]", 12, 105, 111, 4);
+        catalog.Protections[ordinaryId] = new(ordinaryId, LocalEquipmentCraftMethod.Amplify, 0, 31, HashA);
+        catalog.Protections[ticket.Template.TemplateId] = new(ticket.Template.TemplateId, method, 0, 31, HashA)
+            { PreserveLevelOnFailure = !reinforce };
+        var command = new LocalEquipmentCraftCommand(1, method, 0, 9, 101001101, MaterialSlot: 121);
+        if (!hasOrdinary)
+        {
+            if (reinforce) command = command with { ProtectionSlot = (short)ticket.Slot };
+            foreach (int draw in new[] { 0, 99_999 })
+                Check.Throws<InvalidDataException>(() => LocalEquipmentCraftRules.Plan(account, before, command, catalog, templates, draw));
+            return Task.CompletedTask;
+        }
+        bool preserve = scenario == ProtectionCase.Quick;
+        var spent = preserve ? ticket : ordinary;
+        var untouched = preserve ? ordinary : ticket;
+        foreach (short requested in new short[] { -1, 122 })
+        {
+            var request = command with { ProtectionSlot = requested };
+            var plan = LocalEquipmentCraftRules.Plan(account, before, request, catalog, templates, 0);
+            Check.Equal((short)spent.Slot, plan.Result.ConsumedProtectionSlot);
+            Check.Equal(preserve ? (byte)12 : (byte)0, plan.Assets.Weapons.Single().Attributes!.Reinforcement);
+            Check.True(LocalItemRules.Same(spent with { Count = 1 }, plan.Assets.Items.Single(x => x.InstanceId == spent.InstanceId)));
+            Check.True(LocalItemRules.Same(untouched, plan.Assets.Items.Single(x => x.InstanceId == untouched.InstanceId)));
+            LocalEquipmentCraftRules.ValidateTransition(account, before, account.Selected!, plan.Assets, catalog, templates);
+            var success = LocalEquipmentCraftRules.Plan(account, before, request, catalog, templates, 99_999);
+            Check.True(success.Result is { Succeeded: true, NewLevel: 13, ConsumedProtectionSlot: null });
+            foreach (var row in new[] { ordinary, ticket })
+                Check.True(LocalItemRules.Same(row, success.Assets.Items.Single(x => x.InstanceId == row.InstanceId)));
+        }
+        return Task.CompletedTask;
+    }
+
     // ======================== Case 3: 110CN 安全强化 & 安全增幅端到端 ========================
 
     private static Task SafeReinforceAndAmplifyEndToEnd()
@@ -672,6 +847,90 @@ public static class Client110EquipmentCraftTests
         Check.True(safeOk.Result.Succeeded && safeOk.Result.NewLevel == 11);
         Check.True(LocalItemRules.All(safeOk.Assets).All(r => r.Slot != 121), "Base beryl (300) consumed first");
         Check.Equal(59u, LocalItemRules.All(safeOk.Assets).Single(r => r.Slot == 122).Count); // 250 - 191 = 59
+        return Task.CompletedTask;
+    }
+
+    private static Task ClosedForgeSlot()
+    {
+        var account = ReadyAccount();
+        var weapon = MakeEquip(101001101, 0, 9, LocalItemKind.Weapon, 12, 105);
+        var material = MakeStack(3326, 153, 10, 121, 176);
+        var before = MakeAssets(account, 0, weapon, material, MakeStack(3326, 121, 10, 121, 176)) with { BagExpansion = 0 };
+        LocalAssetsRules.Validate(before, account);
+        var templates = new SyntheticTemplates(new() { [3326] = material.Template });
+        var catalog = new SyntheticCatalog
+        {
+            ForgeQuoter = (_, _) => new(0, 3326, 5, 0, 1, 0, ImmutableDictionary<uint, uint>.Empty) { ResourceHash = HashA }
+        };
+        catalog.Equipments[101001101] = new(101001101, HashA, "[weapon]", 12, 105, 111, 4);
+        var command = new LocalEquipmentCraftCommand(1, LocalEquipmentCraftMethod.Forge, 0, 9, 101001101, MaterialSlot: 153);
+        var opened = before with { BagExpansion = 8 };
+        var plan = LocalEquipmentCraftRules.Plan(account, opened, command, catalog, templates, 0);
+        Check.True(LocalItemRules.Same(material with { Count = 5 }, plan.Assets.Items.Single(x => x.Slot == 153)));
+        Check.Throws<InvalidDataException>(() => LocalEquipmentCraftRules.Plan(account, before, command, catalog, templates, 0));
+        Check.Throws<InvalidDataException>(() => LocalEquipmentCraftRules.ValidateTransition(account, before,
+            account.Selected!, plan.Assets with { BagExpansion = 0 }, catalog, templates));
+        return Task.CompletedTask;
+    }
+
+    private static Task SafeMaterial(ushort slot, bool opaque = false)
+    {
+        var account = ReadyAccount();
+        var weapon = MakeEquip(101001101, 0, 9, LocalItemKind.Weapon, 12, 105, reinforce: 10);
+        var basic = MakeStack(10327281, 121, 300, 121, 176);
+        var substitute = MakeStack(10327284, slot, 250, 121, 176);
+        if (opaque) substitute = substitute with { Raw119 = substitute.Raw119.SetItem(41, 1) };
+        var before = MakeAssets(account, 5_000_000, weapon, basic, substitute) with { BagExpansion = 0 };
+        LocalAssetsRules.Validate(before, account);
+        var templates = new SyntheticTemplates(new() { [10327281] = basic.Template, [10327284] = substitute.Template });
+        var catalog = new SyntheticCatalog
+        {
+            SafeUpgradeQuoter = (_, _, _) => new(1_485_598, 10327281, 491, 90_000, 1, 0, ImmutableDictionary<uint, uint>.Empty)
+                { ResourceHash = HashA, ReplaceMaterialId = 10327284 }
+        };
+        catalog.Equipments[101001101] = new(101001101, HashA, "[weapon]", 12, 105, 111, 4);
+        bool usable = slot == 122 && !opaque;
+        var command = new LocalEquipmentCraftCommand(1, LocalEquipmentCraftMethod.Reinforce, 0, 9, 101001101,
+            MaterialSlot: usable ? (short)122 : (short)121) { SafeUpgrade = true, UseReplaceMaterial = usable };
+        if (!usable)
+        {
+            // The selected base stack is valid but cannot cover the full cost by itself.
+            Check.Throws<InvalidDataException>(() => LocalEquipmentCraftRules.Plan(account, before, command, catalog, templates, 0));
+            return Task.CompletedTask;
+        }
+        var plan = LocalEquipmentCraftRules.Plan(account, before, command, catalog, templates, 0);
+        Check.True(plan.Result is { Succeeded: false, MaterialSlot: 122, MaterialId: 10327284, MaterialRemaining: 0 });
+        Check.True(LocalItemRules.Same(basic with { Count = 59 }, plan.Assets.Items.Single()));
+        var receipt = plan.Assets.Receipts.Values.Single();
+        Check.Equal(10327281u, System.Text.Json.JsonSerializer.Deserialize<LocalEquipmentCraftInput>(receipt.Input)!.Quote.MaterialId);
+        Check.Equal(10327284u, System.Text.Json.JsonSerializer.Deserialize<LocalEquipmentCraftResult>(receipt.Result)!.MaterialId);
+        LocalEquipmentCraftRules.ValidateTransition(account, before, account.Selected!, plan.Assets, catalog, templates);
+        return Task.CompletedTask;
+    }
+
+    private static Task OpenMaterials()
+    {
+        var account = ReadyAccount();
+        var weapon = MakeEquip(101001101, 0, 9, LocalItemKind.Weapon, 12, 105);
+        var catalog = new SyntheticCatalog
+        {
+            UpgradeQuoter = (_, _, _) => new(100, 3037, 10, 0, 1, 0, ImmutableDictionary<uint, uint>.Empty) { ResourceHash = HashA }
+        };
+        catalog.Equipments[101001101] = new(101001101, HashA, "[weapon]", 12, 105, 111, 4);
+        foreach (ushort slot in new ushort[] { 3, 152, 367 })
+        {
+            var cubes = MakeStack(3037, slot, 12, 121, 176);
+            var before = MakeAssets(account, 1000, weapon, cubes) with { BagExpansion = 0 };
+            LocalAssetsRules.Validate(before, account);
+            var templates = new SyntheticTemplates(new() { [3037] = cubes.Template });
+            var command = new LocalEquipmentCraftCommand(1, LocalEquipmentCraftMethod.Reinforce, 0, 9, 101001101);
+            var plan = LocalEquipmentCraftRules.Plan(account, before, command, catalog, templates, 0);
+            Check.True(plan.Result is { Succeeded: true, NewLevel: 1, MaterialId: 3037, MaterialRemaining: 2 });
+            Check.Equal((short)slot, plan.Result.MaterialSlot);
+            Check.Equal(900L, plan.Assets.Gold);
+            Check.True(LocalItemRules.Same(cubes with { Count = 2 }, plan.Assets.Items.Single()));
+            LocalEquipmentCraftRules.ValidateTransition(account, before, account.Selected!, plan.Assets, catalog, templates);
+        }
         return Task.CompletedTask;
     }
 

@@ -46,6 +46,17 @@ internal static partial class NpcPurchaseTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B43 shop dragon flame exchange consumes a traded crystal and preserves the residual stack",()=>DragonFlameExchange(false));
+        yield return("110CN B43 shop dragon flame exchange combines bag and traded cargo crystals and checks their identity",()=>DragonFlameExchange(true));
+        yield return("110CN B97 shop repurchase skips a closed original stack in favor of an open stack",()=>ReturnCapacity(0,false));
+        yield return("110CN B97 shop repurchase cannot use closed space when the bag is full",()=>ReturnCapacity(0,true));
+        yield return("110CN B97 shop repurchase checks the actual grant slot before publication",ReturnProof);
+        yield return("110CN B97 shop repurchase prefers the original stack after expansion",()=>ReturnCapacity(8,false));
+        yield return("110CN B97 shop repurchase still prefers a usable quick slot",()=>ReturnCapacity(0,false,3));
+        yield return("110CN B33 shop repurchase merges into the original sort-locked stack without clearing its lock",
+            ()=>RepurchaseFlow(false,false,layout:SaleLayout.Partial,sortLock:true));
+        yield return("110CN B33 shop upgraded weapon repurchase drops only the old bag sorting lock",
+            ()=>RepurchaseFlow(false,false,layout:SaleLayout.Weapon,sortLock:true));
         yield return("110CN B17 shop C310 holds a failed repurchase for retry and preserves owner identity",()=>RepurchaseFlow(false,true));
         yield return("110CN B17 shop mixed sale preserves line prices and stale C310 cannot buy the next row",()=>RepurchaseFlow(false,false));
         yield return("110CN B17 shop repurchase prefers the original high slot over a nearly full lower slot",()=>RepurchaseFlow(false,false,layout:SaleLayout.Partial));
@@ -73,6 +84,52 @@ internal static partial class NpcPurchaseTests
         yield return("110CN valor trace expiry in a ready legion lobby removes only expired cargo traces",ValorTraceLobby);
         yield return("110CN valor trace merchants in mutually exclusive by-event raid phases stay reachable",ValorTraceByEventPhaseVariants);
         yield return("NPC shop EOF completed tabs retain exact boundaries eligibility and expired-product refusal",ShopEof);
+    }
+    private static Task DragonFlameExchange(bool useCargo)
+    {
+        const uint npc=100001774,shop=100000694,box=10343709,crystal=10340904;
+        var catalog=CommerceTests.FixtureCatalog(budgetPolicy:ResourceBudgetPolicy.Client110,change:(texts,indices)=>
+        {
+            texts["map/local.map"]=$"[NPC]\n{npc} `[left]` 100 100 0\n[/NPC]\n";
+            texts["npc/crystal.npc"]=$"[role]\n`[item shop]` {shop}\n[/role]\n";
+            ((Dictionary<long,string>)indices["npc"])[npc]="npc/crystal.npc";
+            texts["itemshop/crystal.shp"]=$"[NPC]\n{npc}\n[type]\n`[weapon shop]`\n[sell info]\n[tab]\n`exchange`\n[item list]\n{box}\n[/item list]\n[/tab]\n[/sell info]\n";
+            ((Dictionary<long,string>)indices["itemshop"])[shop]="itemshop/crystal.shp";
+            var stackables=(Dictionary<long,string>)indices["stackable"];
+            const string common="[minimum level]\n1\n[usable job]\n`[all]`\n[/usable job]\n";
+            texts[stackables[crystal]="stackable/crystal.stk"]=common+"[stackable type]\n`[town and dungeon]` 0\n"
+                +"[action type]\n`[bakal weapon upgrade cube]` 1\n[trade limit]\n1 `[account]`\n";
+            texts[stackables[box]="stackable/box.stk"]=common+"[stackable type]\n`[booster]` 0\n"
+                +$"[attach type]\n`[account]`\n[need material]\n{crystal} 1\n[/need material]\n";
+        });
+        var buyer=CashOwlPurchaseTests.Character;
+        var account=new LocalAccountSnapshot("local",Guid.NewGuid(),1,LocalEntryPhase.TownReady,[buyer],buyer);
+        var payment=catalog.ResolveNpc(buyer,npc,shop,box).Purchase!.Payments.Single();
+        Check.True(payment is {Count:1,Template.TradePolicy:{Limit:1,AccountAfterTrade:true}});
+        var grant=LocalGiftBoxRules.Grant(payment.Template,2,Now);
+        var fresh=new LocalItemAsset(Guid.NewGuid(),payment.Template,1,0,65,grant.Attributes,grant.Raw119,[]);
+        var traded=LocalItemTradeRules.AdvanceTransfer(fresh with {InstanceId=Guid.NewGuid(),Count=2});
+        if(useCargo)traded=traded with {Location=12,Slot=0};
+        var trade=traded.Attributes.TradeState!;
+        Check.Equal(1,trade.Completed);
+        uint count=useCargo?2u:1u;
+        var proof=new LocalNpcPurchaseProof(new(1,box,count,npc,shop),Now,0);
+        LocalAssetsSnapshot Before(LocalItemAsset row)=>new(account.OwnerGuid,1,buyer.Id,0,[])
+            {AccountCargoCapacity=8,Items=useCargo?[fresh,row]:[row]};
+        var before=Before(traded);
+        var plan=LocalNpcPurchaseRules.Plan(account,before,proof,catalog);
+        LocalNpcPurchaseRules.Validate(account,before,buyer,plan.Assets,proof,catalog);
+        Check.Equal(count,plan.Assets.Items.Single(r=>r.Template.TemplateId==box).Count);
+        Check.True(LocalItemRules.Same(traded with {Count=1},plan.Assets.Items.Single(r=>r.Template.TemplateId==crystal)));
+        Check.Equal(before.Gold,plan.Assets.Gold);
+        Check.Throws<InvalidDataException>(()=>LocalItemTradeRules.AdvanceTransfer(plan.Assets.Items.Single(r=>r.Template.TemplateId==crystal)));
+        foreach(var invalid in new[]{
+            traded with {Attributes=traded.Attributes with {Locked=true}},
+            traded with {Attributes=traded.Attributes with {TradeState=trade with {Completed=2}}},
+            traded with {Attributes=traded.Attributes with {TradeState=trade with {ResourceHash=new string('C',64)}}},
+            traded with {Template=traded.Template with {TemplateId=10340903,AccountAfterFirstTrade=false,TradePolicy=null},Attributes=traded.Attributes with {TradeState=null}}})
+            Check.Throws<InvalidDataException>(()=>LocalNpcPurchaseRules.Plan(account,Before(invalid),proof,catalog));
+        return Task.CompletedTask;
     }
     private static Task PurchasePlacement()
     {
@@ -121,6 +178,8 @@ internal static partial class NpcPurchaseTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN B33 shop MySQL partial repurchase retains the original bag sorting lock after reconnect",
+            ()=>RepurchaseFlow(true,false,layout:SaleLayout.Partial,sortLock:true));
         yield return("110CN B17 shop MySQL C310 restores only the sold quantity and persists gold and fresh identity",()=>RepurchaseFlow(true,false));
         yield return("110CN B12 trade MySQL spring exchange rechecks a cold character and replays only the exact last payment",
             Client110ExchangePaymentItemTests.PaymentMySql);

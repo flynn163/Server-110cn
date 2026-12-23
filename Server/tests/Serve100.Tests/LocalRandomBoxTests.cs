@@ -16,6 +16,11 @@ internal static class LocalRandomBoxTests
     {public LocalRandomBoxDefinition? FindRandomBox(uint id)=>id==Definition.Source.TemplateId?Definition:null;}
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B125 relic opens when the stored fixed deadline is disabled",()=>RelicDeadline(false,false,false));
+        yield return("110CN B125 scroll opens when the stored fixed deadline is disabled",()=>RelicDeadline(true,false,false));
+        yield return("110CN B125 scroll accepts suppressed relative expiry",()=>RelicDeadline(true,true,true));
+        yield return("110CN B125 scroll rejects a relative expiry at the exact deadline",()=>RelicDeadline(true,true,false));
+        yield return("110CN B125 relic and scroll still debit together before expiry",()=>RelicDeadline(false,true,false,1));
         yield return("Keyed random box inactive event exact instances complete quantity and capacity",Rules);
         yield return("Keyed random box special lobby waiting room accepts town scene and rejects unready channel",SpecialLobby);
         yield return("Keyed random box complete resource block rejects extra reward and missing key",Resources);
@@ -47,6 +52,48 @@ internal static class LocalRandomBoxTests
     private static LocalRandomBoxOpenCommand Request(LocalAssetsSnapshot assets,ushort count=2)=>new(10,
         LocalItemRules.All(assets).Single(x=>x.Template.TemplateId==490708133).Slot,490708133,
         LocalItemRules.All(assets).Single(x=>x.Template.TemplateId==490708134).Slot,490708134,count);
+    private sealed class TimedCatalog(LocalRandomBoxDefinition definition):ILocalRandomBoxCatalog
+    {public LocalRandomBoxDefinition? FindRandomBox(uint id)=>id==definition.Source.TemplateId?definition:null;}
+
+    private static Task RelicDeadline(bool key,bool relative,bool all,int seconds=0)
+    {
+        var (account,empty)=AvatarServiceTestSeed.Empty();
+        var now=DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+        var before=PlanningIdentities(Seed(account,empty,now));
+        var original=key?Definition.Key:Definition.Source;
+        var stamp=now.ToUnixTimeSeconds()+seconds;
+        var timed=relative?original with {RelativeLifetimeSeconds=3600}:original with {ResourceExpiration=stamp};
+        var catalog=new TimedCatalog(key?Definition with {Key=timed}:Definition with {Source=timed});
+        var item=before.Items.Single(row=>row.Template.TemplateId==timed.TemplateId);
+        var raw=item.Raw119.ToArray();
+        BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(56),checked((int)stamp));
+        before=before with {Items=before.Items.Replace(item,item with
+            {Template=timed,Attributes=item.Attributes with {ExpiresAt=stamp},Raw119=raw.ToImmutableArray()})};
+        bool fixedBefore=LocalFixedExpirationPolicy.DisableFixedExpirations;
+        bool allBefore=LocalFixedExpirationPolicy.DisableAllItemExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=true;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=all;
+            LocalGiftBoxPlan Open()=>LocalRandomBoxRules.Plan(account,before,Request(before),catalog,[2554],now);
+            if(relative&&!all&&seconds==0)Check.Throws<InvalidDataException>(()=>Open());
+            else
+            {
+                var result=Open().Assets;
+                Check.Equal(3u,Count(result,Definition.Source.TemplateId));
+                Check.Equal(3u,Count(result,Definition.Key.TemplateId));
+                Check.Equal(9u,Count(result,Definition.Reward.TemplateId));
+                Check.Equal(stamp,result.Items.Single(row=>row.InstanceId==item.InstanceId).Attributes.ExpiresAt!.Value);
+            }
+            Check.Equal(5u,Count(before,timed.TemplateId));
+            return Task.CompletedTask;
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=fixedBefore;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=allBefore;
+        }
+    }
     private static Task Rules()
     {
         var template=new LocalEntryTests.SyntheticTemplates().Get(0)!;

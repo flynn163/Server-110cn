@@ -120,6 +120,17 @@ public static partial class LocalClient110GrowthRules
         };
     }
 
+    private static LocalItemAsset UpgradeEquipmentAt(
+        LocalAssetsSnapshot before, ImmutableArray<LocalItemAsset> rows, byte list, ushort slot)
+    {
+        var item = rows.SingleOrDefault(r => r.Location == list && r.Slot == slot)
+            ?? throw new InvalidDataException("Upgrade or carving equipment is absent");
+        if (item.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment) || item.Count != 1
+            || !(LocalItemQuickSlots.OpenInventory(item, before) || list == 3 && LocalItemRules.WearSlot(item)))
+            throw new InvalidDataException("Upgrade or carving requires equipment in an open inventory or worn slot");
+        return item;
+    }
+
     // ======================== 1. C2134: 105 → 110 仙界装备升神 ========================
 
     private static LocalClient110GrowthPlan PlanSeonUpgrade(
@@ -131,14 +142,8 @@ public static partial class LocalClient110GrowthRules
         long now,
         int seed)
     {
-        if (cmd.TargetList is not (0 or 3))
-            throw new InvalidDataException("Seon upgrade target list must be 0 (bag) or 3 (worn)");
-
         var rows = LocalItemRules.All(before);
-        var source = rows.SingleOrDefault(r => r.Location == cmd.TargetList && r.Slot == cmd.TargetSlot)
-            ?? throw new InvalidDataException("Seon upgrade target equipment is absent");
-        if (source.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment) || source.Count != 1)
-            throw new InvalidDataException("Seon upgrade requires weapon or equipment");
+        var source = UpgradeEquipmentAt(before, rows, cmd.TargetList, cmd.TargetSlot);
         if (source.Attributes.Locked)
             throw NativeError(214, "Seon upgrade equipment is locked");
 
@@ -199,12 +204,8 @@ public static partial class LocalClient110GrowthRules
         long now,
         int seed)
     {
-        if (cmd.SourceList is not (0 or 3))
-            throw new InvalidDataException("Fusion upgrade source list must be 0 or 3");
-
         var rows = LocalItemRules.All(before);
-        var source = rows.SingleOrDefault(r => r.Location == cmd.SourceList && r.Slot == cmd.SourceSlot)
-            ?? throw new InvalidDataException("Fusion upgrade target equipment is absent");
+        var source = UpgradeEquipmentAt(before, rows, cmd.SourceList, cmd.SourceSlot);
         if (cmd.SourceItemId != 0 && source.Template.TemplateId != cmd.SourceItemId)
             throw new InvalidDataException("Fusion upgrade source template mismatch");
         if (source.Attributes.Locked)
@@ -264,15 +265,12 @@ public static partial class LocalClient110GrowthRules
         long now,
         int seed)
     {
-        if (cmd.SourceList is not (0 or 3) || cmd.TargetList is not (0 or 3)
-            || (cmd.SourceList == cmd.TargetList && cmd.SourceSlot == cmd.TargetSlot))
+        if (cmd.SourceList == cmd.TargetList && cmd.SourceSlot == cmd.TargetSlot)
             throw new InvalidDataException("Equipment carving source and target slots are invalid");
 
         var rows = LocalItemRules.All(before);
-        var donor = rows.SingleOrDefault(r => r.Location == cmd.SourceList && r.Slot == cmd.SourceSlot)
-            ?? throw new InvalidDataException("Carving donor equipment is absent");
-        var target = rows.SingleOrDefault(r => r.Location == cmd.TargetList && r.Slot == cmd.TargetSlot)
-            ?? throw new InvalidDataException("Carving target equipment is absent");
+        var donor = UpgradeEquipmentAt(before, rows, cmd.SourceList, cmd.SourceSlot);
+        var target = UpgradeEquipmentAt(before, rows, cmd.TargetList, cmd.TargetSlot);
         if (cmd.SourceItemId != 0 && donor.Template.TemplateId != cmd.SourceItemId
             || cmd.TargetItemId != 0 && target.Template.TemplateId != cmd.TargetItemId)
             throw new InvalidDataException("Carving equipment template changed");
@@ -301,10 +299,11 @@ public static partial class LocalClient110GrowthRules
         if (cmd.PortableTemplateId > 0)
         {
             uint pid = (uint)cmd.PortableTemplateId;
-            var voucher = rows.Where(r => r.Location == 0 && r.Template.TemplateId == pid && r.Count > 0
-                    && !r.Attributes.Locked && !LocalFixedExpirationPolicy.IsExpired(r, now))
+            var voucher = rows.Where(r => r.Template.TemplateId == pid && r.Template.Kind == LocalItemKind.Stackable
+                    && r.Count > 0 && LocalItemQuickSlots.OpenInventory(r, before)
+                    && LocalItemRules.OrdinaryUsable(r) && !LocalFixedExpirationPolicy.IsExpired(r, now))
                 .OrderBy(r => r.Slot).FirstOrDefault()
-                ?? throw new InvalidDataException("Portable carving voucher is missing or expired");
+                ?? throw new InvalidDataException("Portable carving voucher is absent or unavailable");
             debits.Add(new LocalAssetDebit(voucher.InstanceId, 1, voucher));
         }
         else
@@ -469,6 +468,9 @@ public static partial class LocalClient110GrowthRules
             throw new InvalidDataException("Fusion equipment or material template changed");
         if (target.InstanceId == donor.InstanceId || target.Attributes.Locked || donor.Attributes.Locked)
             throw NativeError(214, "Fusion equipment or material is locked");
+        if (target.Location == 0 && !LocalItemQuickSlots.OpenInventory(target, before)
+            || donor.Location == 0 && !LocalItemQuickSlots.OpenInventory(donor, before) && !LocalSharedMaterialRules.IsShared(donor))
+            throw new InvalidDataException("Fusion target or material slot is not open");
         if (target.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment) || target.Count != 1)
             throw new InvalidDataException("Fusion target must be weapon or equipment");
         if (catalog.IsFusionSource(target.Template.TemplateId))
@@ -618,6 +620,8 @@ public static partial class LocalClient110GrowthRules
             throw new InvalidDataException("Separation target template changed");
         if (target.Attributes.Locked)
             throw NativeError(214, "Separation target equipment is locked");
+        if (target.Location == 0 && !LocalItemQuickSlots.OpenInventory(target, before))
+            throw new InvalidDataException("Separation target slot is not open");
         var fusion = target.Attributes.Amalgamation
             ?? throw new InvalidDataException("Target equipment has no fusion to separate");
 
@@ -728,8 +732,8 @@ public static partial class LocalClient110GrowthRules
             ?? throw new InvalidDataException("Fusion reroll target is absent");
         if (target.Attributes.Locked)
             throw NativeError(214, "Fusion reroll target is locked");
-        if (target.Attributes.Amalgamation is null)
-            throw new InvalidDataException("Fusion reroll requires fused equipment");
+        if (target.Attributes.Amalgamation is not { Group: 0 })
+            throw new InvalidDataException("Legacy fusion reroll cannot replace modern fusion options");
 
         var mat = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == cmd.MaterialSlot)
             ?? throw new InvalidDataException("Fusion reroll material is absent");
@@ -754,8 +758,9 @@ public static partial class LocalClient110GrowthRules
     {
         if (row.Template.Kind != LocalItemKind.Weapon || row.Count != 1)
             return false;
-        return rules.OutputWeapons.Contains(row.Template.TemplateId)
-            || row.Attributes.Amalgamation is { Group: 7 };
+        return row.Attributes.Amalgamation is { Group: 7 } film
+            ? rules.OutputWeapons.Contains(film.SourceTemplateId)
+            : rules.OutputWeapons.Contains(row.Template.TemplateId);
     }
 
     private static (byte Opt0, byte Opt1, byte Opt2) ReadBakalOptions(LocalItemAsset row, ILocalClient110GrowthCatalog catalog)
@@ -826,6 +831,10 @@ public static partial class LocalClient110GrowthRules
                 ?? throw new InvalidDataException($"Bakal craft source weapon slot {slot} is empty");
             if (r.Template.Kind != LocalItemKind.Weapon || r.Count != 1 || r.Attributes.Locked)
                 throw NativeError(214, "Bakal craft source weapon is invalid or locked");
+            if (!LocalItemQuickSlots.OpenInventory(r, before) || LocalFixedExpirationPolicy.IsExpired(r, now))
+                throw new InvalidDataException("Bakal craft source weapon is unavailable");
+            if (r.Attributes.Amalgamation is not null)
+                throw new InvalidDataException("Separate the fusion before using a dragon weapon for crafting");
             return r;
         }
 
@@ -913,8 +922,13 @@ public static partial class LocalClient110GrowthRules
             throw NativeError(214, "Bakal weapon is locked");
         if (!IsBakalWeaponTarget(target, rules))
             throw new InvalidDataException("Target item is neither a Bakal fusion weapon nor fused with one");
+        if (target.Location == 0 && !LocalItemQuickSlots.OpenInventory(target, before)
+            || LocalFixedExpirationPolicy.IsExpired(target, now))
+            throw new InvalidDataException("Bakal weapon is unavailable for option changes");
 
         var (opt0, opt1, opt2) = ReadBakalOptions(target, catalog);
+        if (cmd.NewOptionId == (cmd.OptionIndex == 0 ? opt0 : opt1))
+            throw new InvalidDataException("The selected Bakal weapon option is already active");
         byte otherNormal = cmd.OptionIndex == 0 ? opt1 : opt0;
         if (otherNormal == cmd.NewOptionId)
             throw new InvalidDataException("Bakal weapon options 1 and 2 cannot be identical");
@@ -964,7 +978,7 @@ public static partial class LocalClient110GrowthRules
 
         var cube = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == cmd.CubeSlot)
             ?? throw new InvalidDataException("Bakal flame roll cube is absent");
-        RequireUsableTicket(cube, now);
+        RequireUsableTicket(cube, before, now);
 
         bool isOpenCube = rules.OpenCubeIds.Contains(cube.Template.TemplateId);
         bool isRerollCube = rules.RerollCubeIds.Contains(cube.Template.TemplateId);
@@ -1021,12 +1035,16 @@ public static partial class LocalClient110GrowthRules
             throw new InvalidDataException("Invalid Bakal flame apply choice");
 
         var rows = LocalItemRules.All(before);
-        // C2092 请求体不携带 list 字节，先查背包再查穿戴栏定位匹配目标武器
-        var weapon = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == cmd.TargetSlot
-                && (cmd.TargetItemId == 0 || r.Template.TemplateId == cmd.TargetItemId))
-            ?? rows.SingleOrDefault(r => r.Location == 3 && r.Slot == cmd.TargetSlot
-                && (cmd.TargetItemId == 0 || r.Template.TemplateId == cmd.TargetItemId))
+        // C2092 不带 list。背包与穿戴栏可能存在同格同模板的两把武器，按洗练时的实例区分。
+        bool Matches(LocalItemAsset row) => row.Slot == cmd.TargetSlot
+            && (cmd.TargetItemId == 0 || row.Template.TemplateId == cmd.TargetItemId)
+            && (cmd.ExpectedRoll is null || row.InstanceId == cmd.ExpectedRoll.WeaponInstanceId);
+        var weapon = rows.SingleOrDefault(r => r.Location == 0 && Matches(r))
+            ?? rows.SingleOrDefault(r => r.Location == 3 && Matches(r))
             ?? throw new InvalidDataException("Bakal flame apply target weapon is absent");
+        if (cmd.ExpectedRoll is { } roll && (weapon.Template.TemplateId != roll.WeaponTemplateId
+            || !weapon.Raw119.AsSpan(FusionOptionOffset, 3).SequenceEqual(roll.WeaponCore.AsSpan(FusionOptionOffset, 3))))
+            throw new InvalidDataException("Bakal weapon or fusion options changed after rolling");
         if (weapon.Attributes.Locked)
             throw NativeError(214, "Bakal weapon is locked");
         if (!IsBakalWeaponTarget(weapon, rules))
@@ -1088,7 +1106,7 @@ public static partial class LocalClient110GrowthRules
 
         var cube = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == cmd.CubeSlot)
             ?? throw new InvalidDataException("Bakal auto-roll cube is absent");
-        RequireUsableTicket(cube, now);
+        RequireUsableTicket(cube, before, now);
         if (!rules.RerollCubeIds.Contains(cube.Template.TemplateId))
             throw new InvalidDataException("Selected item is not a Bakal flame reroll cube");
 

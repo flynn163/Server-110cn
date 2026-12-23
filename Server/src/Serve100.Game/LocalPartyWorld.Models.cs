@@ -129,6 +129,13 @@ public sealed record LocalPartyPreferences(byte KindRaw,byte TitleStyle,Immutabl
 public sealed record LocalPartyMember(LocalPartyIdentity Identity,byte Slot);
 public sealed record LocalPartyRoster(ushort Id,Guid Generation,long Version,Guid Leader,LocalPartyPreferences Settings,
     ImmutableArray<LocalPartyMember> Members);
+public sealed record LocalPartyInviteSelection(LocalPartyIdentity Sender,LocalPartyIdentity Target,
+    LocalPartyRoster? SenderParty,LocalPartyRoster? TargetParty)
+{
+    public bool IsApplication=>SenderParty is null&&TargetParty is not null;
+    public LocalPartyIdentity Recipient=>IsApplication&&TargetParty is {} party
+        ?party.Members.Single(m=>m.Identity.Session.Id==party.Leader).Identity:Target;
+}
 public sealed record LocalPartyInvitation(LocalPartyIdentity Inviter,LocalPartyIdentity Invitee,uint Peer,
     ushort? InviterParty,Guid? InviterGeneration,long? InviterVersion,
     ushort? InviteeParty,Guid? InviteeGeneration,long? InviteeVersion,long CreatedTimestamp);

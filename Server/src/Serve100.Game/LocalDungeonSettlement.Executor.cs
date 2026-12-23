@@ -50,7 +50,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
             // Keep the completed target until a fresh run or explicit ordinary selector replaces it.
             if(account is not null && old is {ExitOption:0} && old.Owner==account.OwnerGuid && old.Epoch==account.Epoch
                 && old.CharacterId==account.Selected?.Id && run.Phase is LocalDungeonPhase.Idle or LocalDungeonPhase.Selecting
-                && command is LocalDungeonEnterCommand enter && enter.Dungeon!=old.ExitDungeon
+                && command is LocalDungeonEnterCommand enter && Client110StormGuide.Resolve(enter.Dungeon,enter.Difficulty)!=old.ExitDungeon
                 &&!(LocalStormLaneRules.Supported(enter.Dungeon)&&LocalStormLaneRules.Supported(old.ExitDungeon))
                 &&!(LocalRubyCurse.Supported(enter.Dungeon)&&LocalRubyCurse.Supported(old.ExitDungeon)))
                 return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.Rejected,account,run,Reason:"Retry must name the dungeon just completed"));
@@ -535,12 +535,13 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                         account,run,state,assets,result,true), client110Bridge:client110Window);
                 }
             }
-            var receipt=new LocalRewardReceipt(key,JsonSerializer.Serialize(input),JsonSerializer.Serialize(result));
+            string receiptInput=JsonSerializer.Serialize(input);
             if(replay)
             {
                 var prior=assets.Receipts[key];
                 bool sameBodyOnly=false;
-                if(prior.Input!=receipt.Input&&prior.Result==receipt.Result&&input is LocalDungeonSettlementReceiptInput currentInput)
+                bool sameResult=LocalDungeonSettlementRules.MatchesCardJson(result,prior.Result);
+                if(prior.Input!=receiptInput&&sameResult&&input is LocalDungeonSettlementReceiptInput currentInput)
                 {
                     try
                     {
@@ -549,7 +550,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                     }
                     catch(JsonException){}
                 }
-                if(prior.Revision<=0 || prior.Result!=receipt.Result || prior.Input!=receipt.Input&&!sameBodyOnly)
+                if(prior.Revision<=0 || !sameResult || prior.Input!=receiptInput&&!sameBodyOnly)
                     throw new InvalidDataException("Settlement duplicate conflicts with the original complete input or result");
                 if(!prior.Grants.IsEmpty)
                 {
@@ -581,7 +582,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                 result=result with {AbaddonTimes=LocalAbaddonMailRules.Times(await assetsStore.ReadAbaddonHistoryAsync(account,token),run,result.ElapsedMilliseconds)};
             if(command is LocalDungeonPlayResultCommand&&rental is not null&&guildClear is null)
                 result=result with {RentalPointsAward=LocalDungeonRentalRewardRules.Award(assets,run,rental)};
-            receipt=receipt with {Result=JsonSerializer.Serialize(result)};
+            var receipt=new LocalRewardReceipt(key,receiptInput,JsonSerializer.Serialize(result));
             // A clear reward must not depend on the optional free-card gold plan.
             // If the kill weight is zero (for example a fully scripted cleanup),
             // the PVF completion material is committed with the result receipt so
@@ -822,7 +823,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
         var now=_time.GetUtcNow();
         ushort? retryFatigue=command.Option==0?LocalProgressionRules.RefreshFatigue(account.Selected.Gameplay.Progression,now).Fatigue:null;
         if(run.WeiyangEntry is not null||run.Definition?.Id is LocalWisdomRules.Dungeon or LocalWatcherRules.Dungeon or LocalWatcherRules.EndGuide||LocalRubyCurse.Supported(run.Definition?.Id??0))
-            return await ExitWisdomAsync(command,context,account,run,old,retryFatigue,token);
+            return await ExitWisdomAsync(command,context,account,run,old,retryFatigue,now,token);
         if(command.Action==2)
         {
             // Native action2 updates the proposed button choice only. The client
@@ -859,6 +860,14 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
             return Reject("No current committed settlement result to exit");
         if(command.Option==0 && Client110AdvancedClearCards.SupportsReturnToTownOnlyRechallenge(run.Definition?.Id??0u))
             return Reject("Weekly advanced dungeon does not allow direct rechallenge");
+        if(retryFatigue is {} hopeFatigue && run.Definition is {Id:LocalOperationHopeAdmission.Dungeon} hope)
+        {
+            var eligibility=LocalDungeonSettlementRules.OperationHopeRetry(account.Selected.Gameplay,hope,hopeFatigue,now);
+            if(eligibility==LocalDungeonRechallengeStatus.FatigueUnavailable)
+                return Reject("Insufficient fatigue for an Operation Hope retry");
+            if(eligibility!=LocalDungeonRechallengeStatus.Allowed)
+                return Reject("Operation Hope retry requires a remaining daily and weekly visit");
+        }
         if(command.Option==0 && LocalStormWrathWeeklyRules.Supports(run.Definition?.Id??0))
         {
             try
@@ -869,14 +878,17 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
             }
             catch(InvalidDataException error){return Reject(error.Message);}
         }
-        else if(retryFatigue==0 && run.Definition?.Abaddon!=true&&!LocalGuildDungeonRules.Supported(run.Definition?.Id??0)&&run.Definition?.MaterialEntryCost is null)return Reject("No fatigue available for a retry");
+        else if(retryFatigue==0 && run.Definition?.MaterialEntryCost is null&&!LocalDungeonSettlementRules.RetryWithoutFatigue(run.Definition))
+            return Reject("No fatigue available for a retry");
         await entryStore.ValidateLocalCharacterAsync(account,token);
         var before=await ReadAssetsAsync(context,account,token);
-        if(retryFatigue==0 && !LocalStormWrathWeeklyRules.Supports(run.Definition?.Id??0)
+        // A pass shown in the result window may no longer be usable when retry is confirmed.
+        // Check the current inventory before retiring this run. Only the next admission debits it.
+        if(command.Option==0 && !LocalStormWrathWeeklyRules.Supports(run.Definition?.Id??0)
             && run.Definition?.Abaddon!=true && !LocalGuildDungeonRules.Supported(run.Definition?.Id??0)
             && run.Definition?.MaterialEntryCost is {} retryCost
-            && !retryCost.TryPlanAdmission(before,now,fatigueAvailable:false,out _,out _,out _))
-            return Reject("No fatigue available for a retry");
+            && !retryCost.TryPlanAdmission(before,now,fatigueAvailable:retryFatigue is >0,out _,out _,out _))
+            return Reject(retryFatigue==0?"No fatigue available for a retry":retryCost.ShortageMessage());
         var proof=LocalDungeonSettlementRules.ReadEntry(account,before,run,OculusScope(context,account,before,run));
         LocalDungeonSettlementRules.ReadResult(before,run,proof);
         if(command.Option==1&&!old.LayoutSent&&proof.Oculus is null&&run.Definition?.Abaddon!=true
@@ -903,7 +915,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
         return inner.Prepared is {} prepared?new("LocalDungeonSettlement",Prepared:new ExitPrepared(prepared,Project)):Project(inner);
     }
     private async ValueTask<CommandEffect> ExitWisdomAsync(LocalDungeonSettlementExitCommand command,CommandContext context,
-        LocalAccountSnapshot account,LocalDungeonState run,LocalDungeonSettlementState? old,ushort? retryFatigue,CancellationToken token)
+        LocalAccountSnapshot account,LocalDungeonState run,LocalDungeonSettlementState? old,ushort? retryFatigue,DateTimeOffset now,CancellationToken token)
     {
         CommandEffect Reject(string reason)=>new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(LocalDungeonSettlementStatus.Rejected,account,run,old,Reason:reason));
         string body=Convert.ToBase64String(command.CompleteBody.AsSpan());
@@ -929,10 +941,16 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
             ?LocalRubyCurse.RequireClear(account,before,run):LocalWatcherRules.Supported(run.Definition?.Id??0)
                 ?LocalWatcherRules.RequireClear(account,before,run):LocalWisdomRules.RequireClear(account,before,run);
         if(retryFatigue==0
-            && run.Definition?.MaterialEntryCost?.TryPlanAdmission(before,_time.GetUtcNow(),fatigueAvailable:false,out _,out _,out _)!=true)
+            && run.Definition?.MaterialEntryCost?.TryPlanAdmission(before,now,fatigueAvailable:false,out _,out _,out _)!=true)
             return Reject("No fatigue available for a special dungeon retry");
         if(command.Action==2)return new("LocalDungeonSettlement",new LocalDungeonSettlementOutcome(
             LocalDungeonSettlementStatus.ChoicePreview,account,run,old,before));
+        // A retry must not discard the cleared room and its remaining drops when
+        // this run spent the last pass, guide stones or Terminal Guide gauge.
+        if(command.Option==0 && run.WeiyangEntry is null
+            && run.Definition?.Id is LocalWisdomRules.Dungeon or LocalWatcherRules.Dungeon or LocalWatcherRules.EndGuide
+            && LocalDungeonSettlementRules.Rechallenge(account.Selected!,before,run.Definition,now)!=LocalDungeonRechallengeStatus.Allowed)
+            return Reject("Special dungeon retry requires the current entry materials or pass and any required gauge");
         // This is an exit projection, never a fabricated result/card receipt.
         var state=new LocalDungeonSettlementState(run.Owner,run.Epoch,run.CharacterId,run.RunId,boss)
             {ExitOption=command.Option,ExitBody=body,ExitDungeon=run.Definition!.Id,ExitGate=run.Gate,ExitDifficulty=run.Definition.Difficulty,

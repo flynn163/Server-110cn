@@ -563,6 +563,10 @@ public static partial class LocalQuestsRules
         3 or 103=>dungeonId is 100003382 or 100003383 or 100003384 or 100003385 or 100003431 or 100003432 or 100003433 or 100003434,
         _=>dungeonId is 100002985 or 100002986 or 100002987 or 100002988 or 100003180 or 100003185 or 100003190 or 100003195 or 100003200 or 100003213 or 100003223 or 100003382 or 100003383 or 100003384 or 100003385 or 100003431 or 100003432 or 100003433 or 100003434
     };
+    private static bool MatchesClearMapDestination(LocalQuestDefinition q,uint dungeon,int difficulty)
+        =>(q.DestinationDungeons.IsEmpty||q.DestinationDungeons.Any(id=>id==dungeon))
+            &&(!q.Client110Verified||q.DestinationRequirements.IsDefaultOrEmpty
+                ||q.DestinationRequirements.Any(row=>row.Dungeon==dungeon&&LocalQuestDrops.MeetsDifficulty(row.MinimumDifficulty,difficulty,9)));
     internal static bool MatchesClearDungeonIndex(LocalQuestDefinition q,int dungeonId)
         =>q.Client110Verified&&q.Subtype==2?q.Data.Contains(dungeonId):q.Data.Length>=2&&q.Data[0]==dungeonId;
     private static bool MatchesClearConditionDungeon(LocalQuestDefinition q,int dungeonId,int? difficulty=null)
@@ -598,22 +602,28 @@ public static partial class LocalQuestsRules
                     {
                         if(row/5>=active.Remaining.Length||active.Remaining[row/5]==0)continue;
                         int dungeon=quest.Data[row],code=quest.Data[row+2],kind=quest.Data[row+3];
-                        if(dungeon!=-1&&dungeon!=definition.Id)continue;
+                        if(dungeon!=-1&&dungeon!=definition.Id||quest.Data[row+1]>definition.Difficulty)continue;
                         if(kind==3
                             ?code>0&&room.PassiveObjectCodes.Contains((uint)code)
                             :room.Monsters.Any(monster=>MatchesHuntRoomTarget(quest,code,kind,monster)))return true;
                     }
                     break;
                 case LocalQuestKind.HuntMonster:
-                    for(int row=0;row+3<quest.Data.Length;row+=4)
+                    int stride=HuntStride(quest);
+                    for(int row=0;row+stride<=quest.Data.Length;row+=stride)
                     {
-                        if(row/4>=active.Remaining.Length||active.Remaining[row/4]==0)continue;
-                        int dungeon=quest.Data[row],code=quest.Data[row+2];
-                        if((dungeon==-1||dungeon==definition.Id)&&room.Monsters.Any(monster=>MatchesHuntRoomTarget(quest,code,1,monster)))return true;
+                        if(row/stride>=active.Remaining.Length||active.Remaining[row/stride]==0)continue;
+                        int dungeon=quest.Data[row];
+                        bool regional=stride==5&&dungeon is -2 or -4;
+                        if(regional?(!quest.DestinationDungeons.IsEmpty&&!quest.DestinationDungeons.Any(id=>id==definition.Id))
+                            :dungeon!=-1&&dungeon!=definition.Id)continue;
+                        int minimum=quest.Data[row+(regional?2:1)],code=quest.Data[row+(regional?3:2)];
+                        if(minimum<=definition.Difficulty&&room.Monsters.Any(monster=>MatchesHuntRoomTarget(quest,code,1,monster)))return true;
                     }
                     break;
                 case LocalQuestKind.ClearMap:
                     if(active.Remaining.Length>0&&active.Remaining[0]!=0&&quest.Data.Length>0&&!roomMaps.IsDefault
+                        &&MatchesClearMapDestination(quest,definition.Id,definition.Difficulty)
                         &&roomMaps.Contains(checked((uint)quest.Data[0])))return true;
                     break;
                 case LocalQuestKind.ClearCondition:
@@ -663,7 +673,7 @@ public static partial class LocalQuestsRules
         bool matches=q.Kind switch
         {
             LocalQuestKind.ClearMap=>(q.Data.Length==1||q.Data.Length==2&&q.Data[1]==-1)&&q.Data[0]>0
-                &&(q.DestinationDungeons.IsEmpty||q.DestinationDungeons.Any(id=>id==definition.Id))
+                &&MatchesClearMapDestination(q,definition.Id,definition.Difficulty)
                 &&ClearMapObjectiveRooms(definition).Any(room=>MatchesClearMapRoom(definition,room,(uint)q.Data[0])),
             LocalQuestKind.HuntMonster when LocalDailyHuntQuestRules.Regional(q)=>q.DestinationDungeons.Contains(checked((int)definition.Id)),
             LocalQuestKind.HuntMonster when q.Client110Verified&&stride==5&&q.Data[0] is -2 or -4=>q.DestinationDungeons.IsEmpty||q.DestinationDungeons.Contains(checked((int)definition.Id)),
@@ -779,14 +789,20 @@ public static partial class LocalQuestsRules
             if(c.Gameplay.Quests.Cleared.GetValueOrDefault(childId)!=0)continue;
             if(!c.Gameplay.Quests.Active.ContainsKey(childId)||catalog.Get(childId) is not {HasUnsupportedEligibility:false} child)continue;
             if(child.Kind is not (LocalQuestKind.Seeking or LocalQuestKind.ClearMap)||!child.Materials.IsEmpty
-                ||!child.Rewards.IsEmpty||child.GoldAward!=0||child.TpAward!=0||child.AwakeningAward is not null)continue;
+                ||child.GoldAward!=0||child.GoldRequirement!=0||child.PercentExperienceAward!=0||child.TpAward!=0
+                ||child.AwakeningAward is not null||child.ExpertJobAward!=0||child.CreatureEvolutionAward!=0
+                ||!child.SkillEffects.IsEmpty||!child.CascadeClear.IsEmpty)continue;
             uint remaining;
-            try{remaining=Remaining(c,assets,child,catalog);}
+            try
+            {
+                remaining=Remaining(c,assets,child,catalog);
+                // Match normal claims: a choice for another job does not require this character to choose.
+                if(remaining==0&&!Rewards(c,child).IsEmpty)continue;
+            }
             catch(InvalidDataException){continue;}
             if(remaining!=0)continue;
-            // Rewarded hidden children must use the existing ordinary child
-            // claim path, which saves their wallet change and permanent receipt.
-            if(catalog.GoldReward(child,c.Level)!=0)continue;
+            // Only a separate child claim applies level-dependent rewards and saves their receipt.
+            if(catalog.GoldReward(child,c.Level)!=0||catalog.ExperienceReward(child,c.Level)!=0)continue;
             c=MarkCompleted(c,child);
         }
         return c;
@@ -1481,7 +1497,7 @@ public static partial class LocalQuestsRules
             // [clear map] names a room map, whereas hunt/clear-condition rows
             // name a dungeon. Only a server-confirmed cleared room owns it.
             else if(q.Kind==LocalQuestKind.ClearMap&&evidence.Kind==LocalQuestDungeonEventKind.RoomCleared&&q.Data[0]==evidence.MapId
-                &&(q.DestinationDungeons.IsEmpty||q.DestinationDungeons.Contains(evidence.Dungeon))&&next[0]>0){next[0]=0;changed=true;}
+                &&MatchesClearMapDestination(q,(uint)evidence.Dungeon,evidence.Difficulty)&&next[0]>0){next[0]=0;changed=true;}
             else if(q.Kind==LocalQuestKind.ClearCondition&&MatchesClearConditionDungeon(q,evidence.Dungeon,evidence.Difficulty)&&next[0]>0
                 &&(q.Subtype==11&&q.Data.Length==3&&q.Data[2]>1?evidence.Kind==LocalQuestDungeonEventKind.RoomCleared:evidence.Kind==LocalQuestDungeonEventKind.DungeonCleared))
             {next[0]--;changed=true;}
@@ -1562,7 +1578,9 @@ public static partial class LocalQuestsRules
         foreach(ushort linked in q.CascadeClear)
         {
             if(linked==0||linked>=maxCascadeId||linked==q.Id)throw new InvalidDataException("Invalid cascade-clear quest identity");
-            cleared=cleared.SetItem(linked,1);active=active.Remove(linked);
+            // A completed question stores answer + 1. Replacing it invalidates its permanent receipt.
+            if(cleared.GetValueOrDefault(linked)==0)cleared=cleared.SetItem(linked,1);
+            active=active.Remove(linked);
         }
         var profile=c.Gameplay with {Progression=c.Gameplay.Progression with {GrowType=grow},
             Quests=c.Gameplay.Quests with {Active=active,Cleared=cleared}};
@@ -1577,7 +1595,10 @@ public static partial class LocalQuestsRules
     {
         long now=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         return LocalItemRules.All(assets).Where(r=>r.Location==0
-            &&(!q.Client110Verified||!r.Attributes.Locked&&!LocalFixedExpirationPolicy.IsExpired(r,now)));
+            &&(!q.Client110Verified||!r.Attributes.Locked&&!LocalFixedExpirationPolicy.IsExpired(r,now)
+                &&(r.Template.Kind!=LocalItemKind.Stackable
+                    ||(LocalItemQuickSlots.OpenInventory(r,assets)||LocalSharedMaterialRules.IsShared(r))
+                        &&LocalItemRules.OrdinaryUsable(r))));
     }
     private static ImmutableDictionary<uint,ulong> Held(LocalAssetsSnapshot assets,LocalQuestDefinition q)
         =>HandInRows(assets,q).GroupBy(r=>r.Template.TemplateId).ToImmutableDictionary(g=>g.Key,g=>g.Aggregate(0UL,(n,r)=>checked(n+r.Count)));

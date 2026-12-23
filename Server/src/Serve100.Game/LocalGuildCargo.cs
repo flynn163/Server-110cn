@@ -102,6 +102,7 @@ public static class LocalGuildCargoRules
             bool deposit=request.Opcode==247;var from=deposit?bag:shared;var to=deposit?shared:bag;
             var source=from.SingleOrDefault(i=>i.Location==0&&i.Slot==request.SourceSlot);
             if(source is null||source.Template.TemplateId!=request.TemplateId||request.Count==0||request.Count>source.Count
+                ||deposit&&!LocalItemQuickSlots.OpenInventory(source,before)
                 ||source.Template.Kind!=LocalItemKind.Stackable&&request.Count!=1||source.Template.TradePolicy is not null
                 ||source.Attributes.TradeState is not null||source.Template.AccountAfterFirstTrade||!policy.CanStore(source))
                 throw new InvalidDataException("Guild cargo source quantity or transfer qualification changed");

@@ -8,6 +8,7 @@ internal static class LocalExpertJobExtractionResourceTests
     {
         yield return("Expert extraction uses profession-specific base and weighted quantity with exact tool ownership",()=>{Rules();return Task.CompletedTask;});
         yield return("Expert extraction retains its tool and rejects locked expired or foreign profession tools",()=>{Operation();return Task.CompletedTask;});
+        yield return("110CN B93 craft extraction checks the equipment slot independently of the tool",()=>{Operation(checkSlot:true);return Task.CompletedTask;});
     }
     private static void Rules()
     {
@@ -41,13 +42,22 @@ internal static class LocalExpertJobExtractionResourceTests
         public IReadOnlyDictionary<uint,uint> DisassemblyRewards(uint template,Random? random=null)=>new Dictionary<uint,uint>{{3037,999},{10100116,2}};
         public void RequireNpc(LocalCharacter character,uint npc)=>throw new NotSupportedException();
     }
-    private static void Operation()
+    private static void Operation(bool checkSlot=false)
     {
         var equipment=new LocalItemTemplate(701,LocalItemKind.Equipment,9,64,17,1,40,1,ushort.MaxValue,new('A',64)){WornSlotIsNative=true};
         var source=new LocalItemAsset(Guid.NewGuid(),equipment,1,0,9,new(0,40),new byte[119].ToImmutableArray(),[]);
         var tool=new LocalItemAsset(Guid.NewGuid(),new(501,LocalItemKind.Stackable,65,120,ushort.MaxValue,1,0,1,ushort.MaxValue,new('B',64)),1,0,65,new(0,0),new byte[119].ToImmutableArray(),[]);
         var before=new LocalAssetsSnapshot(Guid.NewGuid(),1,1,0,[]){Items=[source,tool]};
         var state=new LocalExpertJobState(2,3,133,0,ImmutableHashSet<uint>.Empty);
+        if(checkSlot)
+        {
+            var stock=before with {BagExpansion=0,Items=[source with {Slot=41},tool]};
+            LocalExpertJobExtractionOperation Extract(LocalAssetsSnapshot assets)=>
+                LocalExpertJobExtractionOperations.Plan(assets,state,41,65,new Catalog(),new Commerce(),new Random(1),100);
+            Check.Throws<InvalidDataException>(()=>Extract(stock));
+            Check.Equal(source.InstanceId,Extract(stock with {BagExpansion=8}).Debit.InstanceId);
+            return;
+        }
         var result=LocalExpertJobExtractionOperations.Plan(before,state,9,65,new Catalog(),new Commerce(),new Random(1),100);
         Check.Equal(source.InstanceId,result.Debit.InstanceId);Check.Equal(1u,result.Debit.Count);Check.Equal(601u,result.Products.Single().ItemId);
         var broken=source with {Attributes=source.Attributes with {Durability=0}};

@@ -16,6 +16,10 @@ internal static class WatcherTicketTests
         [new(First,Hash(First),false),new(Second,Hash(Second),false),new(Unlimited,Hash(Unlimited),true)],new('E',64));
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B112 Watcher traded pass takes priority over ordinary stones",()=>TradedSource(First));
+        yield return("110CN B112 Watcher traded reusable pass retains its receipt without a debit",()=>TradedSource(Unlimited));
+        yield return("110CN B112 Watcher traded stones cover the exact fee",()=>TradedSource(Stone));
+        yield return("110CN B112 Watcher invalid transfer counter cannot replace ordinary stones",()=>TradedSource(First,true));
         yield return("Watcher monthly gift pass retains exact expiration raw core and material-slot qualification",MonthlyGiftPass);
         yield return("Watcher reusable pass takes priority without any debit or input mutation",Reusable);
         yield return("Watcher finite passes follow resource order before stones and consume exactly one",Finite);
@@ -38,6 +42,37 @@ internal static class WatcherTicketTests
         =>LocalWatcherTicketRules.TrySelect(assets,Tickets,Now,out selection);
     private static void Debit(LocalAssetDebit debit,LocalItemAsset source,uint count)
     {Check.Equal(source.InstanceId,debit.InstanceId);Check.Equal(count,debit.Count);Check.True(debit.Expected is not null&&LocalItemRules.Same(source,debit.Expected));}
+    private static Task TradedSource(uint id,bool invalid=false)
+    {
+        var source=Item(id,id==Stone?27u:1u,id==Stone?(ushort)121:(ushort)65);
+        source=source with {Template=source.Template with {TradePolicy=new(1,false,Hash(id))},
+            Attributes=source.Attributes with {TradeState=new(invalid?2:1,1,false,Hash(id))}};
+        var reserve=Item(Stone,27,122);
+        var before=id==Stone?Assets(source):Assets(source,reserve);
+        Check.True(Select(before,out var selected));
+        if(id==Unlimited)
+        {
+            Check.True(selected.Debits.IsEmpty);
+            Check.Equal(source.InstanceId,selected.ReusablePass!.InstanceId);
+        }
+        else Debit(selected.Debits.Single(),invalid?reserve:source,invalid||id==Stone?27u:1u);
+
+        var policy=new LocalWatcherResources(Hash(Stone),Tickets,100000,300000,ImmutableDictionary<uint,int>.Empty,
+            [new(109013261,0,150000),new(109013271,0,5500)]);
+        var reward=new LocalWatcherReward(LocalWatcherRules.Policy,Hash(First),policy.Hash,999999,null,null);
+        var definition=new LocalDungeonDefinition(LocalWatcherRules.Dungeon,100,0,0,0,new(0,0,1,[]))
+            {Watcher=policy,WatcherReward=reward,ResourceHash=Hash(Second)};
+        var run=new LocalDungeonState(before.Owner,1,1,LocalDungeonPhase.Ready,LocalWatcherRules.Gate,[],definition)
+            {RunId=Guid.NewGuid()};
+        var input=new LocalWatcherEntryInput(LocalWatcherRules.Policy,run.Owner,1,1,run.RunId,definition.Id,
+            definition.ResourceHash,policy.Hash,0,0,Now.ToUnixTimeSeconds(),reward,selected);
+        string key=LocalWatcherRules.EntryKey(run.RunId);
+        var receipt=new LocalRewardReceipt(key,JsonSerializer.Serialize(input),"admitted",1);
+        var after=before with {Revision=1,Items=before.Items.Where(row=>selected.Debits.All(d=>d.InstanceId!=row.InstanceId)).ToImmutableArray(),
+            Receipts=before.Receipts.Add(key,receipt)};
+        LocalWatcherRules.RequireEntry(after,run);
+        return Task.CompletedTask;
+    }
     private static Task MonthlyGiftPass()
     {
         // Synthetic UID with the independently inspected monthly pass source shape.

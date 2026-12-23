@@ -11,13 +11,16 @@ public sealed partial class LocalPartyModule
         var request=context.Client110Bridge
             ?Client110PartyPackets.ReadSearch110(packet.Body)
             :LocalPartySearchPackets.Read(packet.Body);
+        // C1396 repeats the character UID but cannot distinguish a later selection of that character.
+        var requester=context.Client110Bridge?CaptureScope(context.Session,context.ChannelId):null;
         var identity=await Authorize(context,token);
         bool validGroup=context.Client110Bridge
             ?request.Group is 0 or (ushort)Client110ChannelDirectoryPackets.DefaultServerGroup
             :request.Group==0;
         bool client110SpecialParty=context.Client110Bridge&&identity is not null
             &&LocalSpecialChannelRules.IsClient110PartyChannel(identity.RaidChannel);
-        bool validCharacter=identity is not null&&request.Requester==identity.Character
+        bool validCharacter=identity is not null&&(!context.Client110Bridge||identity==requester)
+            &&request.Requester==identity.Character
             &&(client110SpecialParty?request.Character is 0||request.Character==identity.Character:request.Character==identity.Character);
         bool validQuery=client110SpecialParty
             ?request is {Kind:1,Sort:<=4,Direction:<=1,MyChannel:<=1,ReadyOnly:<=1,Roles:<=7}

@@ -1940,7 +1940,8 @@ public static class Client110AssetsSkillsModule
             if (outcome.Result == LocalPlayerMailStatus.Replayed)
             {
                 // The prior ACK may have been lost. Reassert only the debited wallet and attachment slots.
-                var slots = command.Attachments.Where(a => a.Space == 0).Select(a => a.Slot).ToHashSet();
+                var slots = command.Attachments.Where(a => a.SourceLocation(context.Client110Bridge) == 0)
+                    .Select(a => a.Slot).ToHashSet();
                 var remaining = LocalItemRules.All(assets).Where(row => row.Location == 0 && slots.Contains(row.Slot))
                     .Select(LocalAssetsModule.ItemView).ToArray();
                 var cleared = slots.Except(remaining.Select(row => row.Slot)).ToArray();

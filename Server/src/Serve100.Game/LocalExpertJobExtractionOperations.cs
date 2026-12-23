@@ -7,9 +7,7 @@ public static class LocalExpertJobExtractionOperations
         ILocalExpertJobExtractionCatalog catalog,ILocalCommerceCatalog commerce,Random random,long now)
     {
         if(state.Job is not (1 or 2 or 4)||now<0||sourceSlot==toolSlot)throw new InvalidDataException("Invalid extraction profession or source");
-        var source=LocalItemRules.All(before).SingleOrDefault(item=>item.Location==0&&item.Slot==sourceSlot)
-            ??throw new InvalidDataException("Extraction equipment is absent");
-        LocalExpertJobDisassemblyOperations.RequireSource(source,now);
+        var source=LocalExpertJobDisassemblyOperations.EquipmentSource(before,sourceSlot,now);
         var tool=LocalItemRules.All(before).SingleOrDefault(item=>item.Location==0&&item.Slot==toolSlot)
             ??throw new InvalidDataException("Extractor item is absent");
         if(tool.InstanceId==Guid.Empty||tool.Template.Kind!=LocalItemKind.Stackable||tool.Template.StackLimit!=1||tool.Count!=1

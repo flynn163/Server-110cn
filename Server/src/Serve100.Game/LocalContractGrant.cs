@@ -75,6 +75,10 @@ public static class LocalContractActivation
             ??throw LocalGiftBoxRules.Reject(LocalGiftFailure.MissingSource,"Contract source slot is empty");
         if(!LocalContractRegistry.TryGet(row.Template.TemplateId,out var grant))
             throw LocalGiftBoxRules.Reject(LocalGiftFailure.UnavailableReward,"Item is not a registered contract");
+        if(!LocalItemQuickSlots.OpenInventory(row,before))
+            throw LocalGiftBoxRules.Reject(LocalGiftFailure.MissingSource,"Contract source slot is not open");
+        if(row.Template.Kind!=LocalItemKind.Stackable||!LocalItemRules.OrdinaryUsable(row))
+            throw LocalGiftBoxRules.Reject(LocalGiftFailure.UnavailableReward,"Contract source is not a usable stack");
         if(openCount==0||openCount>row.Count)
             throw LocalGiftBoxRules.Reject(LocalGiftFailure.Quantity,"Contract activation quantity exceeds owned count");
         long seconds=checked(grant.TotalSeconds*openCount);

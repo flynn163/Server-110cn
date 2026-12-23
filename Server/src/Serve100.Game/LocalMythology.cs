@@ -14,7 +14,8 @@ public static class LocalMythologyRules
 {
     public static bool Valid(LocalItemTemplate template,LocalMythologyState? state)=>template.MythologyHash is null
         ?state is null&&template.MythologyOptions==0
-        :template.Kind==LocalItemKind.Equipment&&template.MinimumLevel==100&&state is {Valid:true}
+        // 110CN 的神话装备也有 105 级版本，沿用 LocalItemRules.ValidTemplate 的等级范围。
+        :template.Kind==LocalItemKind.Equipment&&template.MinimumLevel is >=100 and <=110&&state is {Valid:true}
             &&state.SourceHash==template.MythologyHash&&state.Count==template.MythologyOptions;
     public static ImmutableArray<byte> Raw(LocalMythologyState? state)
     {

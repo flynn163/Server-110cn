@@ -52,8 +52,8 @@ public sealed class LocalQuestTicketExecutor(ILocalAssetsStore store,Func<uint,L
             {
                 ticket=tickets(preview.TemplateId)??throw new InvalidDataException("Quest ticket resource is unavailable");
                 if(ticket.NativeAction is not (77 or 101))throw new InvalidDataException("This ticket has no native preview");
-                source=LocalItemRules.All(before).Where(i=>i.Location==0&&i.Template.TemplateId==preview.TemplateId)
-                    .OrderBy(i=>i.Slot).FirstOrDefault(i=>!i.Attributes.Locked&&!LocalFixedExpirationPolicy.IsExpired(i,now/1000))
+                source=LocalItemRules.All(before).Where(i=>i.Template.TemplateId==preview.TemplateId&&LocalItemQuickSlots.OpenInventory(i,before))
+                    .OrderBy(i=>i.Slot).FirstOrDefault(i=>MatchesSource(i,ticket,now))
                     ??throw new InvalidDataException("Preview requires a possessed usable ticket");
             }
             else
@@ -62,6 +62,8 @@ public sealed class LocalQuestTicketExecutor(ILocalAssetsStore store,Func<uint,L
                 if(request.List!=0||request.Reserved!=0||request.Argument0!=0||request.Argument1!=0)
                     throw new InvalidDataException("Unsupported quest ticket arguments");
                 source=LocalConsumableUse.Source(before,request.List,request.Slot,"Quest ticket source slot is empty");
+                if(!LocalItemQuickSlots.OpenInventory(source,before))
+                    throw new InvalidDataException("Quest ticket source slot is not open");
                 ticket=tickets(source.Template.TemplateId)??throw new InvalidDataException("Quest ticket resource is unavailable");
                 if(ticket.NativeAction!=request.Action)throw new InvalidDataException("Quest ticket action does not match the source");
             }
@@ -117,14 +119,16 @@ public sealed class LocalQuestTicketExecutor(ILocalAssetsStore store,Func<uint,L
             throw new InvalidDataException("Quest ticket cannot be used in this town scene");
     }
 
+    private static bool MatchesSource(LocalItemAsset source,LocalQuestTicketDefinition ticket,long now)
+        =>source.Location==0&&source.Template.TemplateId==ticket.TemplateId&&source.Template.ResourceHash==ticket.ResourceHash
+            &&LocalConsumableUse.UsableOrdinaryStack(source)&&!LocalFixedExpirationPolicy.IsExpired(source,now/1000);
+
     internal static void QualifySource(LocalCharacter c,LocalItemAsset source,LocalQuestTicketDefinition ticket,long now)
     {
         bool jobAllowed=c.Job<16?(ticket.UsableJobs&(1<<c.Job))!=0:c.Job==16&&ticket.UsableJobs==ushort.MaxValue;
         bool jobImpossible=c.Job<16&&(ticket.ImpossibleJobs&(1<<c.Job))!=0;
         if(!c.Gameplay.Initialized||now<=0||ticket.UnsupportedReason is not null||ticket.ResourceHash.Length!=64
-            ||!ticket.ResourceHash.All(Uri.IsHexDigit)||!LocalConsumableUse.UsableOrdinaryStack(source)||source.Location!=0
-            ||source.Template.TemplateId!=ticket.TemplateId||source.Template.ResourceHash!=ticket.ResourceHash
-            ||LocalFixedExpirationPolicy.IsExpired(source,now/1000)
+            ||!ticket.ResourceHash.All(Uri.IsHexDigit)||!MatchesSource(source,ticket,now)
             ||c.Level<ticket.MinimumLevel||ticket.MaximumLevel!=0&&c.Level>ticket.MaximumLevel
             ||!jobAllowed||jobImpossible
             ||ticket.UnableUseGrowTypes.Any(g=>g.Job==c.Job&&g.Grow==(c.Gameplay.Progression.GrowType&15))

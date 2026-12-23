@@ -8,6 +8,42 @@ internal static class Client110QuestClaimFlowTests
 {
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B133 quest cascade preserves a completed question and its receipt",
+            () => CascadeCompletion(true));
+        yield return ("110CN B133 quest cascade still clears an unfinished linked objective",
+            () => CascadeCompletion(false));
+        yield return ("110CN B132 quest ineligible enemy cannot block lower difficulty settlement",
+            () => PendingHunt(LocalQuestKind.HuntEnemy, 1, false));
+        yield return ("110CN B132 quest ineligible monster cannot block lower difficulty settlement",
+            () => PendingHunt(LocalQuestKind.HuntMonster, 1, false));
+        yield return ("110CN B132 quest eligible passive enemy still blocks scripted settlement",
+            () => PendingHunt(LocalQuestKind.HuntEnemy, 2, true));
+        yield return ("110CN B132 quest eligible monster still blocks scripted settlement",
+            () => PendingHunt(LocalQuestKind.HuntMonster, 3, true));
+        yield return ("110CN B131 quest room cannot borrow a lower difficulty from another destination",
+            () => RoomDifficulty(123, 1, false));
+        yield return ("110CN B131 quest room accepts its own minimum difficulty",
+            () => RoomDifficulty(123, 2, true));
+        yield return ("110CN B131 quest room preserves a separate unrestricted destination",
+            () => RoomDifficulty(124, 0, true));
+        yield return ("110CN B115 quest hidden child preserves level based experience for its own claim",
+            () => TownChild(125, q => q));
+        yield return ("110CN B115 quest hidden child preserves percentage experience for its own claim",
+            () => TownChild(0, q => q with { PercentExperienceAward = 5 }));
+        yield return ("110CN B115 quest parent cannot bypass a child reward choice",
+            () => TownChild(0, q => q with { SelectionRewardRows = [new(new(2600001, 1))] }));
+        yield return ("110CN B115 quest parent cannot skip a child gold charge",
+            () => TownChild(0, q => q with { GoldRequirement = 100 }));
+        yield return ("110CN B115 quest parent ignores a child choice reserved for another job",
+            () => TownChild(0, q => q with { SelectionRewardRows = [new(new(2600001, 1), Job: 1)] }, automatic: true));
+        yield return ("110CN B115 quest parent still clears a reward free satisfied child",
+            () => TownChild(0, q => q, automatic: true));
+        yield return ("110CN B111 quest inaccessible material cannot finish a collection",
+            () => CollectionSource(120, false, false));
+        yield return ("110CN B111 quest NPC ignores an opaque material before another usable stack",
+            () => CollectionSource(65, true, false));
+        yield return ("110CN B111 quest traded quick slot materials remain spendable",
+            () => CollectionSource(3, false, true));
         yield return ("110CN B13 quest collection excludes locked stacks from the remaining mask",
             () => UnusableMaterials(locked: true, talk: false));
         yield return ("110CN B13 quest NPC hand-in counts only unexpired items and honors the lifetime policy",
@@ -67,6 +103,133 @@ internal static class Client110QuestClaimFlowTests
             Client110Verified = true,
             Kind = talk ? LocalQuestKind.SeekAndMeetNpc : LocalQuestKind.Seeking
         };
+
+    private static Task RoomDifficulty(int dungeon, int difficulty, bool eligible)
+    {
+        var quest = LocalQuestCatalog.Parse(7011, LocalGameplayRulesTests.MeetNpc) with
+        {
+            Client110Verified = true, Kind = LocalQuestKind.ClearMap, Data = [701],
+            DestinationDungeons = [123, 124], DestinationRequirements = [new(123, 2), new(124, -1)]
+        };
+        var catalog = new LocalGameplayRulesTests.QuestCatalog(quest);
+        var assets = new LocalAssetsSnapshot(Guid.NewGuid(), 1, 1, 0, []);
+        var active = LocalQuestsRules.Accept(QuestCharacter(), assets, quest, catalog);
+        var result = LocalQuestsRules.AdvanceDungeon(active, assets,
+            new("room", dungeon, LocalQuestDungeonEventKind.RoomCleared, MapId: 701, Difficulty: difficulty), catalog);
+        Check.Equal(eligible ? 0u : 1u, LocalQuestsRules.Remaining(result, assets, quest, catalog));
+        Check.Equal(eligible, result.Gameplay.Quests.Active[quest.Id].Receipts.Contains("room"));
+        return Task.CompletedTask;
+    }
+
+    private static Task PendingHunt(LocalQuestKind kind, byte difficulty, bool blocks)
+    {
+        var quest = LocalQuestCatalog.Parse(7012, LocalGameplayRulesTests.MeetNpc) with
+        {
+            Client110Verified = true, Kind = kind,
+            Data = kind == LocalQuestKind.HuntEnemy ? [123, 2, 80454, 3, 1] : [123, 2, 101, 1]
+        };
+        var catalog = new LocalGameplayRulesTests.QuestCatalog(quest);
+        var assets = new LocalAssetsSnapshot(Guid.NewGuid(), 1, 1, 0, []);
+        var active = LocalQuestsRules.Accept(QuestCharacter(), assets, quest, catalog);
+        var room = new LocalDungeonRoom(0, 0, 701, [new(101, 20, 0)]) { PassiveObjectCodes = [80454] };
+        var run = LocalDungeonState.Empty with { Definition = new(123, 1, 0, 0, 0, room) { Difficulty = difficulty } };
+        Check.Equal(blocks, LocalQuestsRules.HasPendingRoomObjective(active, catalog, run, room));
+        return Task.CompletedTask;
+    }
+
+    private static Task CascadeCompletion(bool answered)
+    {
+        var main = LocalQuestCatalog.Parse(7013, LocalGameplayRulesTests.MeetNpc) with
+            { Client110Verified = true, CascadeClear = [7014] };
+        var linked = LocalQuestCatalog.Parse(7014, LocalGameplayRulesTests.MeetNpc) with
+            { Client110Verified = true };
+        var character = QuestCharacter();
+        if (answered)
+        {
+            linked = linked with
+            {
+                Kind = LocalQuestKind.Question, QuestionChoices = 2,
+                NpcRangeTarget = new(100, 39, 0, 2000, 240, new string('A', 64))
+            };
+            var state = character.Gameplay.Quests;
+            character = character with { Gameplay = character.Gameplay with
+                { Quests = state with { Cleared = state.Cleared.Add(linked.Id, 2) } } };
+        }
+        else
+        {
+            character = LocalQuestsRules.Accept(character, new(Guid.NewGuid(), 1, 1, 0, []), linked,
+                new LocalGameplayRulesTests.QuestCatalog(main, linked));
+        }
+        var result = LocalQuestsRules.MarkCompleted(character, main);
+        Check.Equal((byte)1, result.Gameplay.Quests.Cleared[main.Id]);
+        Check.True(!result.Gameplay.Quests.Active.ContainsKey(linked.Id));
+        if (answered)
+            LocalQuestQuestions.ValidateCompletion(result, linked,
+                new(linked.Id, linked.Hash, 0, 22, 13, 0, []) { QuestionAnswer = 1 });
+        else Check.Equal((byte)1, result.Gameplay.Quests.Cleared[linked.Id]);
+        return Task.CompletedTask;
+    }
+
+    private static LocalCharacter QuestCharacter()
+        => new(1, 0, "Collection", 0, 22, 1, 0, new(ImmutableDictionary<string, long>.Empty),
+            39, 0, 2000, 240, 0, 0, "SYNTHETIC")
+        {
+            Gameplay = new([], new(0, 13, 0, 0, 156, 156, 0, 100, 80), LocalQuestState.Empty, true)
+        };
+
+    private static Task TownChild(uint experience, Func<LocalQuestDefinition, LocalQuestDefinition> configure,
+        bool automatic = false)
+    {
+        var parent = LocalQuestCatalog.Parse(7010, LocalGameplayRulesTests.MeetNpc) with
+        {
+            Client110Verified = true, Kind = LocalQuestKind.QuestClear, Grade = "epic", Subtype = 2,
+            Data = [7011], Children = [7011]
+        };
+        var child = configure(LocalQuestCatalog.Parse(7011, LocalGameplayRulesTests.MeetNpc) with
+        {
+            Client110Verified = true, Kind = LocalQuestKind.Seeking, Grade = "sub", Data = [], Parent = parent.Id
+        });
+        var catalog = new LocalGameplayRulesTests.QuestCatalog(parent, child) { Award = experience };
+        var assets = new LocalAssetsSnapshot(Guid.NewGuid(), 1, 1, 0, []);
+        var first = LocalQuestsRules.Accept(QuestCharacter(), assets, parent, catalog);
+        var ready = LocalQuestsRules.Accept(first, assets, child, catalog);
+        Check.Equal(0u, LocalQuestsRules.Remaining(ready, assets, child, catalog));
+        var result = LocalQuestsRules.AutoCompleteSatisfiedTownChildren(ready, assets, parent, catalog);
+        Check.Equal(automatic, result.Gameplay.Quests.Cleared.ContainsKey(child.Id));
+        Check.Equal(!automatic, result.Gameplay.Quests.Active.ContainsKey(child.Id));
+        Check.True(result.Gameplay.Quests.Active.ContainsKey(parent.Id));
+        if (!automatic) Check.True(ReferenceEquals(ready, result));
+        return Task.CompletedTask;
+    }
+
+    private static Task CollectionSource(ushort slot, bool opaque, bool traded)
+    {
+        var quest = CollectionQuest(opaque);
+        var catalog = new LocalGameplayRulesTests.QuestCatalog(quest);
+        var character = QuestCharacter();
+        var empty = new LocalAssetsSnapshot(Guid.NewGuid(), 1, character.Id, 0, []);
+        var actor = LocalQuestsRules.Accept(character, empty, quest, catalog);
+        var template = new LocalItemTemplate(2600001, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 2, 0, 1,
+            ushort.MaxValue, quest.Hash) { TradePolicy = traded ? new(1, false, quest.Hash) : null };
+        var raw = new byte[119];
+        if (opaque) raw[41] = 1;
+        var source = new LocalItemAsset(Guid.NewGuid(), template, 2, 0, slot,
+            new(0, 0) { TradeState = traded ? new(1, 1, false, quest.Hash) : null }, raw.ToImmutableArray(), []);
+        var assets = empty with { Items = [source], BagExpansion = 0 };
+        if (traded)
+        {
+            Check.Equal(0u, LocalQuestsRules.Remaining(actor, assets, quest, catalog));
+            Check.Equal(source.InstanceId, LocalQuestsRules.Materials(assets, quest).Single().InstanceId);
+            return Task.CompletedTask;
+        }
+        Check.Equal(opaque ? 514u : 1u, LocalQuestsRules.Remaining(actor, assets, quest, catalog));
+        Check.Throws<InvalidDataException>(() => LocalQuestsRules.Materials(assets, quest));
+        if (opaque)
+            Check.Throws<InvalidDataException>(() => LocalQuestsRules.Trigger(actor, assets, quest, 0, 0, catalog));
+        var usable = source with { InstanceId = Guid.NewGuid(), Slot = 66, Raw119 = new byte[119].ToImmutableArray() };
+        Check.Equal(usable.InstanceId, LocalQuestsRules.Materials(assets with { Items = [source, usable] }, quest).Single().InstanceId);
+        return Task.CompletedTask;
+    }
 
     private static async Task UnusableMaterials(bool locked, bool talk)
     {

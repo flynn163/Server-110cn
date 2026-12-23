@@ -278,15 +278,34 @@ internal static class LocalGuildGrowthMySqlTests
         }
         async Task Sql(string text)
         {await using var db=await database.Factory.OpenAsync(token);using var sql=db.CreateCommand();sql.CommandText=text;await sql.ExecuteNonQueryAsync(token);}
+        Guid databaseId;
+        await using(var db=await database.Factory.OpenAsync(token))
+            databaseId=(await MySqlSchemaMigrations.ReadStateAsync(db,null,"",token))!.DatabaseId;
         await Sql(RemoveProgressSql+RestoreOldMemoCheck);
+        // Restore the item slot guards from before cargo expansion as well.
+        var items=MySqlSchemaDefinition.PreGuildProgressLocalEntry.Single(t=>t.Name=="local_item_assets");
+        foreach(string check in new[]{"local_item_assets_chk_5","local_item_assets_chk_11"})
+        {
+            string expression=MySqlSchemaDefinition.AccountMaterialCheck(items,check);
+            await Sql($"ALTER TABLE local_item_assets DROP CHECK {check}, ADD CONSTRAINT {check} CHECK ({expression})");
+        }
         await using(var db=await database.Factory.OpenAsync(token))
         {
+            // The pre-expansion slot guards require the legacy inventory upgrade path.
+            using var version=db.CreateCommand();
+            version.CommandText="UPDATE s9a1_storage_state SET format_version=13 WHERE singleton=1";
+            Check.Equal(1,await version.ExecuteNonQueryAsync(token));
+            await MySqlSchemaValidator.ValidateTableAsync(db,items,token);
             await MySqlSchemaValidator.ValidateTableAsync(db,MySqlSchemaDefinition.PreGuildProgressLocalEntry.Single(t=>t.Name=="local_entry_accounts"),token);
             await MySqlSchemaValidator.ValidateTableAsync(db,MySqlSchemaDefinition.GuildServicesTables.Single(),token);
         }
         // Resume after a crash created just the first empty progress table.
         await Sql(MySqlSchemaDefinition.GuildProgressTables[0].CreateSql);
-        var state=await MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],token);
+        await Check.ThrowsAsync<InvalidDataException>(()=>MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],token,databaseId));
+        var state=await MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],token,databaseId,activeCloudOnly:true);
+        Check.Equal(databaseId,state.DatabaseId);
+        await using(var db=await database.Factory.OpenAsync(token))
+            await MySqlSchemaValidator.ValidateTableAsync(db,MySqlSchemaDefinition.ForModule("local-entry").Single(t=>t.Name=="local_item_assets"),token);
         await using(var lease=await MySqlWriteLease.AcquireAsync(database.Factory,state.DatabaseId,token))
         {
             var cold=Store(lease);var restored=await cold.ReadGuildGrowthAsync(account,token);

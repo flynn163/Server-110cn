@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
 using Serve100.Game;
+using Serve100.Infrastructure.Storage;
 using Serve100.Host;
 using Serve100.Protocol;
 
@@ -10,6 +11,22 @@ internal static partial class Client110FriendTests
 {
     public static IEnumerable<(string Name, Func<Task> Run)> Cases()
     {
+        yield return ("110CN B137 social friend add cannot save two generations of one UID", () => FriendLookupRace(10));
+        yield return ("110CN B137 social friend add cannot save two owners of a reused name", () => FriendLookupRace(11));
+        yield return ("110CN B137 social friend add still acknowledges the same identity after a revision", () => FriendLookupRace(0));
+        yield return ("110CN B136 social queued add cannot write a reselected character list", () => FriendQueue(false, true));
+        yield return ("110CN B136 social queued removal cannot erase a reselected character friend", () => FriendQueue(true, true));
+        yield return ("110CN B136 social queued add permits movement by the original character", () => FriendQueue(false, false));
+        yield return ("110CN B76 social delete preserves an identical friendship remade in the same second", () => DeleteRaceAsync(DeleteChange.Replaced));
+        yield return ("110CN B76 social delete cannot erase an unrelated peer record", () => DeleteRaceAsync(DeleteChange.OtherPair));
+        yield return ("110CN B76 social delete protects a new friendship after a legacy read", () => DeleteRaceAsync(DeleteChange.LegacyReplaced));
+        yield return ("110CN B76 social delete permits an ordinary memo and group edit", () => DeleteRaceAsync(DeleteChange.Edited));
+        yield return ("110CN B76 social delete accepts matching legacy snapshots", () => DeleteRaceAsync(DeleteChange.Legacy));
+        yield return ("110CN B72 social add does not send an updated list to a different character", () => CharacterReplyAsync(290));
+        yield return ("110CN B72 social removal drops the queued ACK and notice on relog", () => CharacterReplyAsync(119));
+        yield return ("110CN B72 social refresh drops a queued list on same-character reselection", () => CharacterReplyAsync(1676));
+        yield return ("110CN B72 social town entry does not send a previous login list after takeover", () => CharacterReplyAsync(120));
+        yield return ("110CN B72 social committed add survives a revision while sending", () => CharacterReplyAsync(290, true));
         yield return ("110CN C290 and C119 commit friends, preserve names across reconnect, and retire deleted identities", FriendLifecycleAsync);
         yield return ("110CN friend writes reject a full list and stale owner without success projection", CapacityAndLeaseAsync);
         yield return ("110CN committed character departure publishes after the canceled reply and preserves the route exception", DepartureAfterCanceledReplyAsync);
@@ -17,6 +34,217 @@ internal static partial class Client110FriendTests
         yield return ("110CN B10 social offline notice stays with the viewer's original selection", () => QueuedDepartureAsync(1));
         yield return ("110CN B10 social offline notice does not follow another character with the same friend", () => QueuedDepartureAsync(2));
         yield return ("110CN account friend departure records last seen timestamp monotonically and notifies online friends", AccountFriendDepartureUpdatesLastSeenAsync);
+    }
+
+    private enum DeleteChange { Replaced, OtherPair, LegacyReplaced, Edited, Legacy }
+
+    private static async Task DeleteRaceAsync(DeleteChange change, MySqlStateStore? database = null)
+    {
+        const string actor = "cloud:913", peer = "cloud:914";
+        const long now = 1764800000;
+        IClient110AccountFriendStore store = database is null ? new InMemoryClient110AccountFriendStore() : database;
+        await using var session = new GameSession(16, new SeedExecutor());
+        await using var other = new GameSession(16, new SeedExecutor());
+        async Task<LocalAccountSnapshot> Login(GameSession owner, string name)
+        {
+            var account = new LocalAccountSnapshot(name, owner.Id, 1, LocalEntryPhase.Authenticated, [], null);
+            if (database is not null)
+            {
+                using var login = await database.PrepareLoginAsync(owner.Id, name, default);
+                login.Commit();
+                account = login.Proposed;
+            }
+            await owner.SubmitAsync(new Seed(account, new LocalAssetsSnapshot(owner.Id, account.Epoch, 0, 0, [])));
+            return account;
+        }
+        var self = await Login(session, actor);
+        await Login(other, peer);
+        var writer = new Client110AccountFriendWriter(self, static () => true);
+        (Client110AccountFriendState, Client110AccountFriendState) Befriend(
+            Client110AccountFriendState a, Client110AccountFriendState b)
+        {
+            var request = Client110AccountFriendRules.AddRequest(b, a, peer, "Beta", actor, "Alpha", "hi", 2, "peer", now);
+            var accepted = Client110AccountFriendRules.Accept(request.Target, request.Sender,
+                actor, "Alpha", peer, "Beta", 1, "mine", now);
+            Check.Equal((ushort)0, accepted.ErrorCode);
+            return (accepted.Accepter, accepted.Requester);
+        }
+        if (change is DeleteChange.Legacy or DeleteChange.LegacyReplaced)
+            await store.MutatePairAsync(writer, peer, (a, b) =>
+                (a with { Friends = [new(peer, "Beta", 1, "mine", now)] },
+                 b with { Friends = [new(actor, "Alpha", 2, "peer", now)] }), default);
+        else await store.MutatePairAsync(writer, peer, Befriend, default);
+
+        var delayed = new Client110ActiveEventsFixTests.AfterRequestRead(store, async () =>
+        {
+            if (change == DeleteChange.Legacy) return;
+            if (change == DeleteChange.Edited)
+            {
+                await store.MutateSingleAsync(writer, a =>
+                    Client110AccountFriendRules.UpdateFriendInfo(a, "Beta", "edited", 4).Next, default);
+                return;
+            }
+            // The peer removed the old pair and both players accepted a new invitation.
+            await store.MutatePairAsync(writer, peer, (a, b) =>
+            {
+                var (left, right) = Befriend(a with { Friends = [] }, b with { Friends = [] });
+                return (change == DeleteChange.OtherPair ? a : left, right);
+            }, default);
+        });
+        var receiver = Context(other, out var notices);
+        var sender = Context(session, out var frames) with { OnlinePeers = () => [receiver] };
+        var handler = new Client110AccountFriendModule(delayed).Routes().Single(r => r.Key.Opcode == 1433).Value;
+        await handler.HandleAsync(Packet(1433, new PacketWriter().Block("beta"u8).Bytes()), sender, default);
+        var after = await store.ReadAsync(actor, default);
+        var remote = await store.ReadAsync(peer, default);
+        if (change is DeleteChange.Legacy or DeleteChange.Edited)
+        {
+            Check.True(after.Friends.IsEmpty && remote.Friends.IsEmpty);
+            Check.Equal((ushort)1366, notices.Single().Opcode);
+            Check.Equal(2, frames.Count);
+            Check.Equal((byte)1, frames[0].Body[0]);
+            return;
+        }
+        Check.Equal("mine", after.Friends.Single().Memo);
+        Check.Equal("peer", remote.Friends.Single().Memo);
+        Check.Equal(0, notices.Count);
+        Check.Bytes(Client110AccountFriendPackets.RejectedAck(21), frames.Single().Body);
+    }
+
+    private static async Task FriendLookupRace(ushort replacementId)
+    {
+        var store = new FriendStore();
+        await using var session = new GameSession(16, new LocalClient110FriendExecutor(store, store, store, new SeedExecutor()));
+        var target = Character(10, "Friend");
+        store.SetTarget(target);
+        var old = LocalClient110FriendIdentity.From(1, store.Targets[target.Id].Account, target);
+        var actor = Character(53, "Self");
+        await SeedAsync(session, store, actor with { Gameplay = actor.Gameplay with { Client110Friends = [old] } });
+        store.AfterDirectoryRead = () =>
+        {
+            store.Targets.Remove(target.Id);
+            store.SetTarget(replacementId == 0 ? target with { Revision = target.Revision + 1 }
+                : target with { Id = replacementId, Created = target.Created + 1 });
+        };
+        var module = new Client110FriendModule();
+        var context = Context(session, out var frames);
+        var request = Packet(290, new PacketWriter().U16(ushort.MaxValue).U8(1).Block("Friend"u8).Bytes());
+        var reply = await module.HandleAsync(request, context, default);
+        Check.Equal(replacementId == 0 ? "Client110FriendAlreadyAdded" : "Client110FriendRejected", reply.Outcome);
+        Check.Equal(old, store.Account.Selected!.Gameplay.Client110Friends!.Value.Single());
+        Check.Equal(actor.Revision, store.Account.Selected!.Revision);
+        Check.Equal(replacementId == 0 ? 2 : 1, frames.Count);
+        if (replacementId == 0) return;
+        // Retrying with a fresh directory snapshot now replaces the deleted identity.
+        frames.Clear();
+        Check.Equal("Client110FriendAdded", (await module.HandleAsync(request, context, default)).Outcome);
+        var saved = store.Account.Selected!.Gameplay.Client110Friends!.Value.Single();
+        Check.Equal(replacementId, saved.Character);
+        Check.Equal(target.Created + 1, saved.Created);
+    }
+
+    private static async Task FriendQueue(bool remove, bool reselect)
+    {
+        var store = new FriendStore();
+        await using var session = new GameSession(16, new LocalClient110FriendExecutor(store, store, store, new SeedExecutor()));
+        var source = Character(53, "Self");
+        var target = Character(10, "Friend");
+        store.SetTarget(target);
+        var identity = LocalClient110FriendIdentity.From(1, store.Targets[target.Id].Account, target);
+        if (remove) source = source with { Gameplay = source.Gameplay with { Client110Friends = [identity] } };
+        await SeedAsync(session, store, source);
+        var assets = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+        var channel = new LocalChannelState(LocalChannelKind.Town, true) { SelectionGeneration = 1 };
+        await session.SubmitAsync(new Seed(store.Account, assets, channel));
+        var moved = source with { X = 100 };
+        var next = store.Account with { Characters = [moved], Selected = moved };
+        var context = Context(session, out var frames);
+        var request = remove ? Packet(119, new PacketWriter().Block([]).U8(0).Block("Friend"u8).Bytes())
+            : Packet(290, new PacketWriter().U16(10).U8(1).Block("Friend"u8).Bytes());
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        Task<SessionResult> preceding;
+        Task<RouteResult> pending;
+        await using (await session.ReserveAsync(deadline.Token))
+        {
+            store.Seed(next, assets);
+            preceding = session.SubmitAsync(new Seed(next, assets,
+                channel with { SelectionGeneration = reselect ? 2 : 1 }), deadline.Token);
+            pending = new Client110FriendModule().HandleAsync(request, context, deadline.Token).AsTask();
+            Check.Equal(2, session.QueuedCommands);
+        }
+        await preceding;
+        Check.Equal(reselect ? "Client110FriendRejected" : "Client110FriendAdded", (await pending).Outcome);
+        Check.Equal(reselect ? remove : !remove, store.Account.Selected!.Gameplay.Client110Friends?.Contains(identity) == true);
+        Check.Equal(reselect ? 0 : 2, frames.Count);
+    }
+
+    private static async Task CharacterReplyAsync(ushort opcode, bool revision = false)
+    {
+        var store = new FriendStore();
+        var module = new Client110FriendModule(new Client110AccountFriendModule(new InMemoryClient110AccountFriendStore()));
+        await using var session = new GameSession(16, new LocalClient110FriendExecutor(store, store, store, new SeedExecutor()));
+        var source = Character(53, "Self");
+        var target = Character(10, "Friend");
+        store.SetTarget(target);
+        if (opcode != 290)
+        {
+            var friend = LocalClient110FriendIdentity.From(1, store.Targets[target.Id].Account, target);
+            source = source with { Gameplay = source.Gameplay with { Client110Friends = [friend] } };
+        }
+        await SeedAsync(session, store, source);
+        var channel = new LocalChannelState(LocalChannelKind.Town, Ready: true) { SelectionGeneration = 1 };
+        if (opcode == 1676)
+            await session.SubmitAsync(new Seed(store.Account, session.Snapshot.Get<LocalAssetsSnapshot>()!, channel));
+
+        bool changed = false;
+        async Task Change()
+        {
+            changed = true;
+            var current = session.Snapshot.Get<LocalAccountSnapshot>()!;
+            var assets = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+            var other = Character(54, "Other");
+            var next = revision ? current with { AssetRevision = current.AssetRevision + 1 } : opcode switch
+            {
+                290 => current with { Characters = [other], Selected = other },
+                119 => current with { Epoch = current.Epoch + 1 },
+                120 => current with { Account = "cloud:903" },
+                _ => current
+            };
+            await session.SubmitAsync(new Seed(next, assets, opcode == 1676 ? channel with { SelectionGeneration = 2 } : null));
+        }
+        var frames = new List<ushort>();
+        async ValueTask Deliver(byte[] raw, CancellationToken token)
+        {
+            frames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient).Opcode);
+            if (!changed) await Change();
+        }
+        var context = new RouteContext(session, Deliver, (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true,
+            SendCompletedAsync = async (raw, guard, token) =>
+            {
+                if (opcode != 290 && !changed)
+                {
+                    Check.True(guard?.Invoke() == true);
+                    await Change();
+                    if (!guard!()) throw new LocalPlayerProjectionStaleException();
+                }
+                await Deliver(raw, token);
+            }
+        };
+        var handler = opcode == 120 ? module.WrapEntry(new ReadyEntry())
+            : module.Routes().Single(r => r.Key.Opcode == opcode).Value;
+        byte[] body = opcode switch
+        {
+            290 => new PacketWriter().U16(10).U8(1).Block("Friend"u8).Bytes(),
+            119 => new PacketWriter().Block([]).U8(0).Block("Friend"u8).Bytes(),
+            _ => []
+        };
+        await handler.HandleAsync(Packet(opcode, body), context, default);
+        Check.True(changed);
+        Check.Equal(opcode == 119 ? 0 : 1, store.Account.Selected!.Gameplay.Client110Friends!.Value.Length);
+        ushort[] expected = revision ? [290, 273] : opcode == 290 ? [290] : [];
+        Check.True(frames.SequenceEqual(expected), "Unexpected character friend delivery: " + string.Join(",", frames));
     }
 
     private static async Task QueuedDepartureAsync(int change)
@@ -346,9 +574,16 @@ internal static partial class Client110FriendTests
                 LocalEntryPhase.Authenticated, [character], null);
             Targets[character.Id] = new(account, character);
         }
+        public Action? AfterDirectoryRead { get; set; }
         public Task<IReadOnlyList<LocalSocialCharacter>> ReadClient110FriendTargetsAsync(
             IReadOnlyList<ushort> characters, CancellationToken token)
-            => Task.FromResult<IReadOnlyList<LocalSocialCharacter>>(characters.Where(Targets.ContainsKey).Select(id => Targets[id]).ToArray());
+        {
+            var rows = characters.Where(Targets.ContainsKey).Select(id => Targets[id]).ToArray();
+            var after = AfterDirectoryRead;
+            AfterDirectoryRead = null;
+            after?.Invoke();
+            return Task.FromResult<IReadOnlyList<LocalSocialCharacter>>(rows);
+        }
 
         public Task<LocalSocialCharacter?> FindSocialCharacterAsync(string name, CancellationToken token)
             => Task.FromResult(Targets.Values.SingleOrDefault(row => LocalEntryRules.NameKey(row.Character.Name) == LocalEntryRules.NameKey(name)));
@@ -396,10 +631,7 @@ internal static partial class Client110FriendTests
         var other = Client110AccountFriendRules.TouchFriendLastSeen(updated, "cloud:399", 3000);
         Check.Equal(2000L, other.Friends[0].LastSeenUnix);
 
-        var store = new InMemoryAccountFriendStore();
-        store.States["cloud:301"] = Client110AccountFriendState.Empty with { Friends = [new Client110AccountFriendEntry("cloud:302", "AdvB", 0, "", 1000)] };
-        store.States["cloud:302"] = Client110AccountFriendState.Empty with { Friends = [new Client110AccountFriendEntry("cloud:301", "AdvA", 0, "", 1000)] };
-
+        var store = new InMemoryClient110AccountFriendStore();
         await using var sessionA = new GameSession(1, new SeedExecutor());
         await using var sessionB = new GameSession(2, new SeedExecutor());
         var charA = Character(1, "Alpha");
@@ -409,6 +641,8 @@ internal static partial class Client110FriendTests
         await sessionA.SubmitAsync(new Seed(accA, new LocalAssetsSnapshot(sessionA.Id, 1, charA.Id, charA.Revision, [])));
         await sessionB.SubmitAsync(new Seed(accB, new LocalAssetsSnapshot(sessionB.Id, 1, charB.Id, charB.Revision, [])));
         var ctxB = Context(sessionB, out var framesB);
+        await store.MutatePairAsync(new(accA, static () => true), accB.Account,
+            (a, b) => (a with { Friends = [new(accB.Account, "AdvB", 0, "", 1000)] }, initial), default);
 
         await Client110AccountFriendModule.RecordDepartureAsync(
             store, accA, sessionA.Id, () => [ctxB], CancellationToken.None, nowUnixOverride: 5000);
@@ -416,34 +650,5 @@ internal static partial class Client110FriendTests
         var savedB = await store.ReadAsync("cloud:302", CancellationToken.None);
         Check.Equal(5000L, savedB.Friends[0].LastSeenUnix);
         Check.True(framesB.Any(f => f.Class == 0 && f.Opcode == Client110AccountFriendPackets.FriendInfoNoticeOpcode));
-    }
-
-    private sealed class InMemoryAccountFriendStore : IClient110AccountFriendStore
-    {
-        public Dictionary<string, Client110AccountFriendState> States { get; } = new(StringComparer.Ordinal);
-        public Task<Client110AccountFriendState> ReadAsync(string account, CancellationToken token)
-            => Task.FromResult(States.TryGetValue(account, out var s) ? s : Client110AccountFriendState.Empty);
-        public Task<(string Account, string AdventureName)?> FindByAdventureNameAsync(string adventureName, CancellationToken token)
-            => Task.FromResult<(string, string)?>(null);
-        public Task<Client110AccountFriendState> MutateSingleAsync(
-            string account, Func<Client110AccountFriendState, Client110AccountFriendState> mutate, CancellationToken token)
-        {
-            var cur = States.TryGetValue(account, out var s) ? s : Client110AccountFriendState.Empty;
-            var next = mutate(cur);
-            States[account] = next;
-            return Task.FromResult(next);
-        }
-        public Task<(Client110AccountFriendState First, Client110AccountFriendState Second)> MutatePairAsync(
-            string accountA, string accountB,
-            Func<Client110AccountFriendState, Client110AccountFriendState, (Client110AccountFriendState, Client110AccountFriendState)> mutate,
-            CancellationToken token)
-        {
-            var a = States.TryGetValue(accountA, out var sa) ? sa : Client110AccountFriendState.Empty;
-            var b = States.TryGetValue(accountB, out var sb) ? sb : Client110AccountFriendState.Empty;
-            var res = mutate(a, b);
-            States[accountA] = res.Item1;
-            States[accountB] = res.Item2;
-            return Task.FromResult(res);
-        }
     }
 }

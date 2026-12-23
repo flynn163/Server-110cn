@@ -24,8 +24,19 @@ public static class Client110EquipmentBookTests
             CarvingAndFusionUpgrade1721Flow);
         yield return ("110CN C1721 Dusky Island upgrades the attached film when both preview IDs identify the bracelet",
             DuskyIslandAttachedFilm);
+        yield return ("110CN B98 craft C1721 rejects a carving donor in an unopened slot", () => CarvingSlots(41, 40, 0));
+        yield return ("110CN B98 craft C1721 rejects a carving target in an unopened slot", () => CarvingSlots(40, 41, 0));
+        yield return ("110CN B98 craft C1721 expanded slots transfer reinforcement and charge gold once", () => CarvingSlots(40, 41, 8));
+        yield return ("110CN B98 craft C1721 carving cannot spend an unopened voucher", () => CarvingVoucherSlot(70001));
+        yield return ("110CN B98 craft C1721 carving cannot consume its target as the voucher", () => CarvingVoucherSlot(100051198));
+        yield return ("110CN B98 craft C1721 film upgrade requires an open equipment slot", () => UpgradeSlot(true));
+        yield return ("110CN B98 craft C2134 Seon upgrade requires an open equipment slot", () => UpgradeSlot(false));
         yield return ("110CN C1561 routes fusion series exchange (6/7/8/9/18) cleanly without MistGear pollution",
             FusionExchange1561Routing);
+        yield return ("110CN B128 scent cannot impersonate a MistGear part", () => ScentFusion(1, 0, 8));
+        yield return ("110CN B128 MistGear extraction cannot consume ordinary scent fusion", () => ScentFusion(0, 1, 8));
+        yield return ("110CN B128 fusion cannot target an unopened equipment slot", () => ScentFusion(0, 0, 0));
+        yield return ("110CN B128 ordinary scent fuses and returns as the original material", () => ScentFusion(0, 0, 8));
         yield return ("110CN C1738/C1739 fusion & separation (Group 6 cross-texture, Group 7 Bakal 3-option roundtrip, Group 19 MistGear, 4B failure ACK)",
             FusionAndSeparation1738_1739Flow);
         yield return ("110CN C1738 and C1739 keep a MistGear part and an accessory film independent in both orders",
@@ -33,8 +44,19 @@ public static class Client110EquipmentBookTests
         yield return ("110CN C1739 ordinary separation ignores fusion and refusion materials", OrdinarySeparation);
         yield return ("110CN MistGear anti-dupe: Group 19 transfer clears source IsMistGear, blocks C1561/fused disassembly & yields exactly 1x 10344903 for pure MistGear",
             MistGearDisassemblyAndTransferAntiDupeGuards);
+        yield return ("110CN B93 craft NPC disassembly refuses the entire batch across the open bag boundary", () => DisassemblySlots(0, false));
+        yield return ("110CN B93 craft salvage preview excludes unopened equipment", () => DisassemblySlots(0, true));
+        yield return ("110CN B93 craft salvage owner checks the current expansion even with matching UIDs", SalvageSlotProof);
+        yield return ("110CN B93 craft expanded equipment slots can be previewed and disassembled together", () => DisassemblySlots(8, true));
         yield return ("110CN Bakal fusion weapon full suite: C2074 craft, C2075 option change, C2091/C2092 flame roll/apply & C1903 auto-roll (7B/9B)",
             BakalWeaponFullSuiteFlow);
+        yield return ("110CN B129 three dragon conversion protects an attached fusion weapon", () => DragonConversion(true, 8));
+        yield return ("110CN B129 three dragon conversion rejects a closed ingredient slot", () => DragonConversion(false, 0));
+        yield return ("110CN B129 three dragon conversion accepts reordered eligible sources after expansion", () => DragonConversion(false, 8));
+        yield return ("110CN B130 Bakal option change cannot charge twice for the same option", () => BakalOption(BakalChange.Repeated));
+        yield return ("110CN B130 Bakal option change checks the actual attached weapon template", () => BakalOption(BakalChange.Unlisted));
+        yield return ("110CN B130 old fusion reroll cannot override Bakal weapon options", () => BakalOption(BakalChange.Legacy));
+        yield return ("110CN B130 Bakal option change preserves the other attributes and charges once", () => BakalOption(BakalChange.Normal));
         yield return ("110CN real Script.pvf end-to-end verification for Equipment Book catalogs & texture substitutions",
             RealPvfEquipmentBookVerification);
     }
@@ -375,6 +397,82 @@ public static class Client110EquipmentBookTests
 
     // ======================== Case 3: C1721 贴膜升神 & 跨级铭刻 ========================
 
+    private static Task CarvingSlots(ushort sourceSlot, ushort targetSlot, ushort expansion)
+    {
+        var account = ReadyAccount();
+        var source = MakeEquip(100050882, 0, sourceSlot, LocalItemKind.Equipment, 14, 100, reinforce: 11);
+        var target = MakeEquip(100051198, 0, targetSlot, LocalItemKind.Equipment, 14, 105);
+        var before = MakeAssets(account, 50_000, source, target) with { BagExpansion = expansion };
+        LocalAssetsRules.Validate(before, account);
+        var command = new LocalClient110CarvingOrFusionUpgradeCommand(1, 0, sourceSlot, 100050882, targetSlot, 100051198,
+            1, 1, 1, 0, 0, 0, -1);
+        LocalClient110GrowthPlan Plan() => LocalClient110GrowthRules.Plan(account, before, command, new FakeGrowthCatalog(), 1_700_000_000, 1);
+        if (expansion == 0)
+            Check.Throws<InvalidDataException>(() => Plan());
+        else
+        {
+            var plan = Plan();
+            LocalClient110GrowthRules.ValidatePlan(account, before, plan);
+            Check.Equal(25_000L, plan.Assets.Gold);
+            var rows = LocalItemRules.All(plan.Assets);
+            Check.Equal((byte)0, rows.Single(r => r.InstanceId == source.InstanceId).Attributes.Reinforcement);
+            Check.Equal((byte)11, rows.Single(r => r.InstanceId == target.InstanceId).Attributes.Reinforcement);
+        }
+        return Task.CompletedTask;
+    }
+
+    private static Task CarvingVoucherSlot(int rejectedVoucher)
+    {
+        var account = ReadyAccount();
+        var source = MakeEquip(100050882, 0, 9, LocalItemKind.Equipment, 14, 100, reinforce: 11);
+        var target = MakeEquip(100051198, 0, 10, LocalItemKind.Equipment, 14, 105);
+        var voucher = MakeStack(70001, 97, 2, 65, 120);
+        var before = MakeAssets(account, 0, source, target, voucher) with { BagExpansion = 0 };
+        LocalAssetsRules.Validate(before, account);
+        var command = new LocalClient110CarvingOrFusionUpgradeCommand(1, 1, 9, 100050882, 10, 100051198,
+            1, 1, 1, 0, 0, 0, 70001);
+        LocalClient110GrowthPlan Plan(LocalAssetsSnapshot assets, int voucherId = 70001) =>
+            LocalClient110GrowthRules.Plan(account, assets, command with { PortableTemplateId = voucherId }, new FakeGrowthCatalog(), 1_700_000_000, 1);
+        var after = Plan(before with { BagExpansion = 8 }).Assets;
+        Check.Equal(1u, LocalItemRules.All(after).Single(r => r.InstanceId == voucher.InstanceId).Count);
+        Check.Equal((byte)11, LocalItemRules.All(after).Single(r => r.InstanceId == target.InstanceId).Attributes.Reinforcement);
+        Check.Throws<InvalidDataException>(() => Plan(before, rejectedVoucher));
+        return Task.CompletedTask;
+    }
+
+    private static Task UpgradeSlot(bool film)
+    {
+        var account = ReadyAccount();
+        var catalog = new FakeGrowthCatalog();
+        uint sourceId = film ? 100301597u : 100051198u;
+        uint targetId = film ? 100301753u : 100051204u;
+        ushort part = film ? (ushort)19 : (ushort)14;
+        var item = MakeEquip(sourceId, 0, 41, LocalItemKind.Equipment, part, 105,
+            epic110: film ? null : new LocalEpic110OptionState(OptionExp: 2_808_799UL, Option0: 101, Option1: 102, Option2: 103, Option3: 104));
+        catalog.Templates[targetId] = EquipTemplate(targetId, LocalItemKind.Equipment, part, 110);
+        SessionCommand command;
+        if (film)
+        {
+            catalog.FusionUpgrades[sourceId] = new(1, sourceId, targetId, 200_000, [new(10327283, 300)]);
+            command = new LocalClient110CarvingOrFusionUpgradeCommand(1, 2, 41, sourceId, ushort.MaxValue, targetId, 1, 1, 1, 0, 0, 0, -1);
+        }
+        else
+        {
+            catalog.SeonUpgrades[sourceId] = new(sourceId, targetId, 2_808_798UL, 200_000, [new(10327283, 300)]);
+            command = new LocalClient110SeonUpgradeCommand(1, 0, 41);
+        }
+        var before = MakeAssets(account, 500_000, item, MakeStack(10327283, 121, 301)) with { BagExpansion = 0 };
+        LocalAssetsRules.Validate(before, account);
+        LocalClient110GrowthPlan Plan(LocalAssetsSnapshot assets) =>
+            LocalClient110GrowthRules.Plan(account, assets, command, catalog, 1_700_000_000, 1);
+        var after = Plan(before with { BagExpansion = 8 }).Assets;
+        Check.Equal(targetId, LocalItemRules.All(after).Single(r => r.InstanceId == item.InstanceId).Template.TemplateId);
+        Check.Equal(300_000L, after.Gold);
+        Check.Equal(1u, LocalItemRules.All(after).Single(r => r.Slot == 121).Count);
+        Check.Throws<InvalidDataException>(() => Plan(before));
+        return Task.CompletedTask;
+    }
+
     private static Task DuskyIslandAttachedFilm()
     {
         const uint bracelet = 100313202, film = 100313311, upgradedFilm = 100313468;
@@ -584,6 +682,39 @@ public static class Client110EquipmentBookTests
     }
 
     // ======================== Case 5: C1738 / C1739 融合与分离全链路 ========================
+
+    private static Task ScentFusion(byte fusionFlag, byte separationFlag, ushort expansion)
+    {
+        const uint scent = LocalAmalgamationCore.ScentTemplateId;
+        var target = MakeEquip(101001101, 0, 41, LocalItemKind.Weapon, 12, 100);
+        var account = ReadyAccount();
+        var before = MakeAssets(account, 0, target, MakeStack(scent, 121, 1)) with { BagExpansion = expansion };
+        var catalog = new FakeGrowthCatalog();
+        catalog.Templates[scent] = StackTemplate(scent);
+        catalog.FusionRecipes[scent] = new(1, scent, 100, 100, [4, 6], false, true, false, 0, [], 0, []);
+        var fuse = new LocalClient110FusionCommand(1, 41, 101001101, 0, 121, scent, 0, -1, fusionFlag);
+        LocalClient110GrowthPlan Fuse() => LocalClient110GrowthRules.Plan(account, before, fuse, catalog, 1_700_000_000, 1);
+        if (fusionFlag != 0 || expansion == 0)
+            Check.Throws<InvalidDataException>(() => Fuse());
+        else
+        {
+            var fused = Fuse().Assets;
+            var weapon = LocalItemRules.All(fused).Single();
+            Check.True(weapon.Attributes.Amalgamation is { Group: 0, SourceTemplateId: scent });
+            Check.False(LocalMistGearRules.IsHazyMistGearFusion(weapon));
+            var separate = new LocalClient110SeparationCommand(2, 41, 101001101, 0, separationFlag);
+            LocalClient110GrowthPlan Separate() => LocalClient110GrowthRules.Plan(account, fused, separate, catalog, 1_700_000_000, 2);
+            if (separationFlag != 0)
+                Check.Throws<InvalidDataException>(() => Separate());
+            else
+            {
+                var after = Separate();
+                Check.Equal(scent, after.Result.ReturnItemId);
+                Check.True(LocalItemRules.All(after.Assets).Single(r => r.InstanceId == target.InstanceId).Attributes.Amalgamation is null);
+            }
+        }
+        return Task.CompletedTask;
+    }
 
     private static Task FusionAndSeparation1738_1739Flow()
     {
@@ -866,6 +997,60 @@ public static class Client110EquipmentBookTests
         Check.Equal(LocalCommerceStatus.Rejected, repeat.Result);
     }
 
+    private static Task SalvageSlotProof()
+    {
+        var account = ReadyAccount();
+        var channel = new LocalChannelState(LocalChannelKind.Town, true);
+        var gear = MakeEquip(101001101, 0, 41, LocalItemKind.Weapon, 12, 105);
+        var before = MakeAssets(account, 0, gear) with { BagExpansion = 8 };
+        var selection = new LocalSalvageSelection(Guid.NewGuid(),
+            new(account.Account, account.OwnerGuid, account.Epoch, account.Selected!.Id, channel.SelectionGeneration),
+            before.Revision, before.AccountRevision, [gear.InstanceId]);
+        var request = new LocalDisassembleCommand(1, 0, ushort.MaxValue, 30, [41]) { Assistant = selection };
+        Check.True(selection.Matches(request, account, channel, before));
+        Check.False(selection.Matches(request, account, channel, before with { BagExpansion = 0 }));
+        return Task.CompletedTask;
+    }
+
+    private static async Task DisassemblySlots(ushort expansion, bool preview)
+    {
+        var store = new InMemoryCommerceStore();
+        var templates = new MapTemplates(new() { [3037] = StackTemplate(3037) });
+        await using var session = new GameSession(8,
+            new LocalCommerceExecutor(store, new MinimalMistCommerceCatalog(), templates, new SeedOnlyExecutor()));
+        var account = ReadyAccount() with { OwnerGuid = session.Id };
+        var armor = MakeEquip(100051109, 0, 40, LocalItemKind.Equipment, 14, 105);
+        var weapon = MakeEquip(101001101, 0, 41, LocalItemKind.Weapon, 12, 105);
+        var before = MakeAssets(account, 0, armor, weapon) with { BagExpansion = expansion };
+        LocalAssetsRules.Validate(before, account);
+        store.Seed(session.Id, before);
+        await session.SubmitAsync(new MistSeedCommand([account, before, new LocalChannelState(LocalChannelKind.Town, true)]));
+        if (preview)
+        {
+            var context = new RouteContext(session, (_, _) => ValueTask.CompletedTask, (_, _) => ValueTask.CompletedTask)
+                { Client110Bridge = true, AuthenticatedAccount = account.Account };
+            var list = await DanjinAssistant.ExecuteAsync(context, account.Account, new("salvageList"), default,
+                new SalvageCatalog(_ => ("Gear", 4), _ => "Cubes", () => null));
+            Check.Equal("Ready", list.State);
+            ushort[] eligible = expansion == 0 ? [40] : [40, 41];
+            Check.True(list.Equipment!.Select(x => x.Slot).SequenceEqual(eligible));
+            if (expansion == 0) Check.Equal("背包格未开放", list.Protected!.Single().Reason);
+        }
+        var result = (LocalCommerceOutcome)(await session.SubmitAsync(
+            new LocalDisassembleCommand(1, 0, ushort.MaxValue, 30, [40, 41]))).Outcome!;
+        var saved = await store.ReadAssetsAsync(account, default);
+        if (expansion == 0)
+        {
+            Check.Equal(LocalCommerceStatus.Rejected, result.Result);
+            Check.True(LocalItemRules.SameAssets(before, saved));
+        }
+        else
+        {
+            Check.Equal(LocalCommerceStatus.Disassembled, result.Result);
+            Check.True(LocalItemRules.All(saved).Single() is { Template.TemplateId: 3037, Count: 20 });
+        }
+    }
+
     private sealed record MistSeedCommand(ImmutableArray<IModuleState> States) : SessionCommand;
 
     private sealed record MistSeedOutcome(ImmutableArray<IModuleState> StateChanges) : IModuleOutcome
@@ -930,6 +1115,83 @@ public static class Client110EquipmentBookTests
     }
 
     // ======================== Case 6: 巴卡尔融合武器全套系统 ========================
+
+    private static FakeGrowthCatalog DragonCatalog()
+    {
+        var catalog = new FakeGrowthCatalog
+        {
+            BakalRules = new([101001062], [101001061], [101001063],
+                ImmutableDictionary<int, uint>.Empty.Add(1, 101001067), [101001067],
+                [new(10327283, 100)], [new(10327283, 50)], [1, 2, 10, 20], [110, 120, 181],
+                ImmutableDictionary<byte, byte>.Empty.Add(10, 110), [10343706], [10340761])
+        };
+        catalog.Templates[101001067] = EquipTemplate(101001067, LocalItemKind.Weapon, 12, 105);
+        return catalog;
+    }
+
+    private static Task DragonConversion(bool fused, ushort expansion)
+    {
+        var first = MakeEquip(101001062, 0, 9, LocalItemKind.Weapon, 12, 105);
+        var second = MakeEquip(101001061, 0, 41, LocalItemKind.Weapon, 12, 105);
+        if (fused)
+        {
+            var film = new LocalAmalgamationState(101001067) { Group = 7 };
+            second = second with
+            {
+                Attributes = second.Attributes with { Amalgamation = film },
+                Raw119 = second.Raw119.SetItem(0x72, 1).SetItem(0x73, 2).SetItem(0x74, 120)
+            };
+        }
+        var third = MakeEquip(101001063, 0, 11, LocalItemKind.Weapon, 12, 105);
+        var account = ReadyAccount();
+        var before = MakeAssets(account, 0, first, second, third, MakeStack(10327283, 121, 101)) with { BagExpansion = expansion };
+        LocalAssetsRules.Validate(before, account);
+        var cmd = new LocalClient110BakalWeaponCraftCommand(1, 11, 9, 41, 121, 122, 123, 1);
+        LocalClient110GrowthPlan Plan() => LocalClient110GrowthRules.Plan(account, before, cmd, DragonCatalog(), 1_700_000_000, 7);
+        if (fused || expansion == 0)
+            Check.Throws<InvalidDataException>(() => Plan());
+        else
+        {
+            var rows = LocalItemRules.All(Plan().Assets);
+            Check.Equal(2, rows.Length);
+            Check.Equal(1u, rows.Single(x => x.Template.TemplateId == 10327283).Count);
+            var weapon = rows.Single(x => x.Template.Kind == LocalItemKind.Weapon);
+            Check.Equal(101001067u, weapon.Template.TemplateId);
+            Check.Bytes([1, 2, 0], weapon.Raw119.AsSpan(0x72, 3).ToArray());
+        }
+        return Task.CompletedTask;
+    }
+
+    private enum BakalChange { Repeated, Unlisted, Legacy, Normal }
+
+    private static Task BakalOption(BakalChange change)
+    {
+        uint film = change == BakalChange.Unlisted ? 101001062u : 101001067u;
+        var weapon = MakeEquip(101001101, 0, 9, LocalItemKind.Weapon, 12, 110,
+            fusion: new LocalAmalgamationState(film) { Group = 7 }, bakalOpt0: 1, bakalOpt1: 2, bakalOpt2: 120);
+        var account = ReadyAccount();
+        var before = MakeAssets(account, 0, weapon, MakeStack(10327283, 121, 101));
+        var catalog = DragonCatalog();
+        LocalAssetsRules.Validate(before, account);
+        var cmd = new LocalClient110BakalWeaponOptionChangeCommand(1, 9, 101001101, 0, 0, 10);
+        LocalClient110GrowthPlan Plan(LocalAssetsSnapshot snapshot, SessionCommand request) =>
+            LocalClient110GrowthRules.Plan(account, snapshot, request, catalog, 1_700_000_000, 7);
+        if (change == BakalChange.Legacy)
+            Check.Throws<InvalidDataException>(() => Plan(before, new LocalClient110FusionRerollCommand(1, 9, 0, 0, 121)));
+        else if (change == BakalChange.Unlisted)
+            Check.Throws<InvalidDataException>(() => Plan(before, cmd));
+        else
+        {
+            var after = Plan(before, cmd).Assets;
+            var rows = LocalItemRules.All(after);
+            Check.Equal(51u, rows.Single(r => r.Slot == 121).Count);
+            var changed = rows.Single(r => r.InstanceId == weapon.InstanceId);
+            Check.Bytes([10, 2, 120], changed.Raw119.AsSpan(0x72, 3).ToArray());
+            if (change == BakalChange.Repeated)
+                Check.Throws<InvalidDataException>(() => Plan(after, cmd with { Sequence = 2 }));
+        }
+        return Task.CompletedTask;
+    }
 
     private static Task BakalWeaponFullSuiteFlow()
     {

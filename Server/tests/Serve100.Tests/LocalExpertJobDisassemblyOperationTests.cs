@@ -8,6 +8,7 @@ internal static class LocalExpertJobDisassemblyOperationTests
         yield return("Expert disassembly freezes exact source machine products and only shared souls from commerce",()=>Run(Products));
         yield return("Expert disassembly refunds exactly one MistGear part on personal and stall machines",()=>Run(MistGear));
         yield return("Expert disassembly rejects restricted locked expired modified sources and insufficient durability",()=>Run(Guards));
+        yield return("110CN B93 craft personal and stall disassembly require an open equipment slot",()=>Run(EquipmentSlot));
     }
     private static Task Run(Action work){work();return Task.CompletedTask;}
     private static (LocalAssetsSnapshot Assets,LocalExpertJobState State,LocalItemAsset Item) Fixture()
@@ -68,6 +69,20 @@ internal static class LocalExpertJobDisassemblyOperationTests
                 new Commerce{PartCount=count},new Random(1),100,self);
             Check.Equal(1u,plan.Products.Single(p=>p.ItemId==LocalMistGearRules.MistGearPartTemplateId).Count);
             Check.Equal(count.HasValue?2u:7u,plan.Products.Single(p=>p.ItemId==3037).Count);
+        }
+    }
+    private static void EquipmentSlot()
+    {
+        var(a,state,item)=Fixture();
+        var stock=a with {BagExpansion=0,Items=[item with {Slot=41}]};
+        foreach(bool self in new[]{true,false})
+        {
+            var expert=new Expert();
+            LocalExpertJobDisassemblyOperation Plan(LocalAssetsSnapshot assets)=>
+                LocalExpertJobDisassemblyOperations.Plan(assets,state,41,expert,new Commerce(),new Random(1),100,self);
+            Check.Throws<InvalidDataException>(()=>Plan(stock));
+            Check.Equal((byte)0,expert.ObservedMachine);
+            Check.Equal(item.InstanceId,Plan(stock with {BagExpansion=8}).Debit.InstanceId);
         }
     }
     private static void Guards()

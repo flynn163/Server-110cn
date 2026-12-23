@@ -115,6 +115,12 @@ public static class LocalPlayerTradeRules
     {
         if(OfferRejection(row,count,policy,now) is {} reason)throw new InvalidDataException(reason);
     }
+    // A saved position can be structurally valid even when its expansion is closed.
+    // Both the temporary quote and the bilateral debit must use the owner's capacity.
+    public static string? OfferRejection(LocalAssetsSnapshot inventory,LocalItemAsset row,uint count,ILocalPlayerMailPolicy policy,long now)
+        =>row.Location==0&&!LocalItemQuickSlots.OpenInventory(row,inventory)
+            ?"该背包格尚未开放，无法放入交易栏。":OfferRejection(row,count,policy,now);
+
     public static string? OfferRejection(LocalItemAsset row,uint count,ILocalPlayerMailPolicy policy,long now)
     {
         if(LocalWeiyangAssetRules.IsWeiyang(row.Template))return WeiyangOfferRejection(row,count,policy);
@@ -212,7 +218,8 @@ public static class LocalPlayerTradeRules
         {
             var row=rows.SingleOrDefault(r=>r.InstanceId==offer.Source.InstanceId);
             if(row is null||!LocalItemRules.Same(row,offer.Source))throw new InvalidDataException("Player trade source changed after quotation");
-            RequireOffer(row,offer.Count,policy,now);rows.Remove(row);
+            if(OfferRejection(before,row,offer.Count,policy,now) is {} reason)throw new InvalidDataException(reason);
+            rows.Remove(row);
             if(offer.Count<row.Count)rows.Add(row with {Count=row.Count-offer.Count});
         }
         return rows;

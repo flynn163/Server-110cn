@@ -18,9 +18,13 @@ internal static class LocalRaidSharedCosts
         ulong available=0;
         foreach(var cost in costs)
         {
-            var rows=inventory[cost.Item];
-            if(rows.Any(row=>row.Template.Kind!=LocalItemKind.Stackable))
+            var candidates=inventory[cost.Item];
+            if(candidates.Any(row=>row.Template.Kind!=LocalItemKind.Stackable))
                 throw new InvalidDataException("Admission fees require ordinary stackable items");
+            // Keep locked tickets for the specific refusal. Neither a closed legacy slot nor an
+            // unrecognized item core may contribute to stock or displace a usable instance.
+            var rows=candidates.Where(row=>LocalItemQuickSlots.OpenInventory(row,assets)
+                &&(row.Attributes.Locked||LocalItemRules.OrdinaryUsable(row))).ToArray();
             // Preserve source fee order. Within a fee prefer a usable sufficient stack, then the earliest expiry.
             var ticket=rows.OrderByDescending(row=>row.Count>=cost.Count)
                 .ThenByDescending(Usable).ThenBy(row=>row.Attributes.ExpiresAt??long.MaxValue)

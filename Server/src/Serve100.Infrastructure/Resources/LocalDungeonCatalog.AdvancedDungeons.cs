@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Serve100.Game;
+using static Serve100.Game.Client110StormGuide;
 
 namespace Serve100.Infrastructure.Resources;
 
@@ -24,10 +25,7 @@ public sealed partial class LocalDungeonCatalog
     private static readonly uint[] UnknownForestRoutes = [100003392u, 100003393u];
     private static readonly ImmutableArray<uint?> NoblesseOriginalChannel80Fame = [16880u, 23788u, 27483u, null, null];
 
-    private static readonly uint[] StormWrathWeeklyRoutes = [100003221u, 100003220u, 100003294u];
-    private static readonly uint[] StormWrathNormalRoutes = [100003295u, 100003296u, 100003297u];
     public const uint DefaultClient110StormCastleAdventureFame = 47624u;
-    private static readonly uint[] StormCastleRoutes = [400002192u, 400002193u];
     private static readonly uint[] StormGuideDungeonIds = [..StormWrathWeeklyRoutes, ..StormWrathNormalRoutes, ..StormCastleRoutes];
     internal static bool IsStormWrathDungeon(uint id) => StormWrathWeeklyRoutes.Contains(id) || StormWrathNormalRoutes.Contains(id);
     internal static bool IsStormCastleDungeon(uint id) => StormCastleRoutes.Contains(id);
@@ -164,20 +162,12 @@ public sealed partial class LocalDungeonCatalog
         return (byGate.ToImmutable(), gaeBolgF4Phase4, arbitratorBuilder.ToImmutable());
     }
 
-    private static uint[]? GuideDifficultyRoutes(uint id) => id switch
-    {
-        100003221u or 100003220u or 100003294u => StormWrathWeeklyRoutes,
-        100003295u or 100003296u or 100003297u => StormWrathNormalRoutes,
-        400002192u or 400002193u => StormCastleRoutes,
-        _ => null
-    };
-
     private LocalDungeonDefinition BindSpecialGuideDungeon(
         LocalDungeonDefinition definition, IReadOnlyDictionary<uint, ImmutableArray<uint?>> fameByDungeon)
     {
         if (GuideDifficultyRoutes(definition.Id) is {} routes)
         {
-            int slot = Array.IndexOf(routes, definition.Id);
+            int slot = routes.IndexOf(definition.Id);
             var fame = fameByDungeon.GetValueOrDefault(definition.Id);
             // The Castle Adventure dungeon uses the server's variable fame row.
             // The client lookup returns 999999 while that row is missing.

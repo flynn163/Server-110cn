@@ -13,6 +13,8 @@ public static class LocalCashPackageRules
     {
         var source=LocalItemRules.All(before).SingleOrDefault(r=>r.Location==0 && r.Slot==slot)
             ??throw LocalGiftBoxRules.Reject(LocalGiftFailure.MissingSource,"Cash package source slot is empty");
+        if(!LocalItemQuickSlots.OpenInventory(source,before))
+            throw LocalGiftBoxRules.Reject(LocalGiftFailure.MissingSource,"Cash package source slot is not open");
         var character=account.Selected!;long seconds=now.ToUnixTimeSeconds();
         LocalGiftBoxRules.CheckSource(source,character,seconds,allowArcher:offer.Template.ArcherPermitted);
         if(!source.Template.CashPackage || !LocalItemRules.SameBoxSourceTemplate(source.Template,offer.Template)

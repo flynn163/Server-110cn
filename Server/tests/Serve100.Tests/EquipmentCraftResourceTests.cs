@@ -32,6 +32,10 @@ internal static partial class EquipmentCraftResourceTests
     }
     public static IEnumerable<(string,Func<Task>)> FullCases()
     {
+        var pvf=Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        var profile=Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if(File.Exists(pvf)&&File.Exists(profile))
+            yield return("110CN B53 craft actual PVF shoulder 100150950 stays bound after C19 wear and C80 reinforcement",()=>WearBoundShoulder(pvf,profile));
         yield return ("Mythology transformation actual two vouchers complete weighted groups MySQL and cold restore",MythologyTransformTests.ActualResources);
         yield return("Equipment inheritance actual100 NPC and voucher costs mythic state and eligibility",EquipmentInheritanceTests.ActualResources);
         yield return("Soul exchange actual PVF group3 complete outputs costs and placed NPC access",EpicExchangeTests.Actual);
@@ -59,6 +63,37 @@ internal static partial class EquipmentCraftResourceTests
         yield return("Sacred amplify protection10007370 actual PVF prepares free-trade preserve-level ticket and auction permission",ActualSacredAmplifyProtection);
     }
     private static Task Run(Action action){action();return Task.CompletedTask;}
+
+    private static Task WearBoundShoulder(string pvf,string profile)
+    {
+        const uint id=100150950,cube=3037;
+        using var provider=new PvfResourceProvider(pvf,profile,budgetPolicy:ResourceBudgetPolicy.Client110);
+        var commerce=new LocalCommerceCatalog(provider);commerce.Prepare();
+        var catalog=new LocalEquipmentCraftCatalog(provider,commerce);catalog.Prepare([id,cube]);
+        var items=new LocalPvfItemTemplates(provider);items.Prepare([id,cube]);
+        var shoulder=items.Get(id)!;
+        Check.True(items.BindsOnWear(shoulder)&&catalog.FindEquipment(id) is {CanReinforce:true});
+        var fixture=EquipmentSelectionTests.Fixture();
+        var account=fixture.Account with {Selected=fixture.Account.Selected! with {Town=2,Area=2,Level=110}};
+        var row=new LocalItemAsset(Guid.NewGuid(),shoulder,1,0,9,new(123456,21),new byte[119].ToImmutableArray(),[]);
+        var material=new LocalItemAsset(Guid.NewGuid(),items.Get(cube)!,11,0,121,new(0,0),new byte[119].ToImmutableArray(),[]);
+        var before=EquipmentSelectionTests.Match(account,LocalItemRules.WithItems(fixture.Assets,[row,material]) with {Gold=200000});
+        var move=new LocalAssetMove(1,0,9,id,1,3,shoulder.WornSlot,0,0,uint.MaxValue,0,0);
+        var worn=LocalAssetsRules.PlanContainerMove(before.Account,before.Assets,move,templates:items).Next;
+        var current=LocalAssetsRules.ProposedGameplayAccount(before.Account,before.Assets,before.Account.Selected!,worn);
+        var source=EquipmentSelectionTests.Item(worn,id);
+        Check.True(source.Attributes.TradeState is {BoundByWear:true,Completed:1,Limit:1});
+        var command=new LocalEquipmentCraftCommand(2,LocalEquipmentCraftMethod.Reinforce,3,shoulder.WornSlot,id,MaterialSlot:121,Npc:17);
+        var plan=LocalEquipmentCraftRules.Plan(current,worn,command,catalog,items,0);
+        Check.True(plan.Result.Succeeded);
+        Check.Equal(52250L,plan.Assets.Gold);
+        Check.True(LocalItemRules.Same(material with {Count=1},EquipmentSelectionTests.Item(plan.Assets,cube)));
+        Check.True(LocalItemRules.Same(LocalEquipmentCraftRules.WithAttributes(source,source.Attributes with {Reinforcement=1}),
+            EquipmentSelectionTests.Item(plan.Assets,id)));
+        Check.True(LocalEquipmentCraftRules.ValidateTransition(current,worn,current.Selected!,plan.Assets,catalog,items)
+            .SetEquals([source.InstanceId]));
+        return Task.CompletedTask;
+    }
 
     private static void UpgradeRemnants()
     {

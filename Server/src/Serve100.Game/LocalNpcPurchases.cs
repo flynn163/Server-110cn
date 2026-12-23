@@ -157,8 +157,9 @@ public static class LocalNpcPurchaseRules
     {
         foreach(var row in allItems.Where(r=>r.Location==location&&r.Template.TemplateId==payment.Template.TemplateId).OrderBy(r=>r.Slot))
         {
+            // NPC 兑换消耗已有材料。合法交易后转为账号绑定的实例仍可使用。
             if(row.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(row,purchasedAt.ToUnixTimeSeconds())
-                ||!LocalItemRules.SameBoxSourceTemplate(row.Template,payment.Template)||!LocalItemRules.OrdinaryNew(row))continue;
+                ||!LocalItemRules.SameBoxSourceTemplate(row.Template,payment.Template)||!LocalItemRules.OrdinaryUsable(row))continue;
             uint take=(uint)Math.Min(left,row.Count);if(take==0)continue;
             debits.Add(new(row.InstanceId,take,row));left-=take;if(left==0)break;
         }

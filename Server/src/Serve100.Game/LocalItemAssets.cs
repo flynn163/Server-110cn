@@ -591,8 +591,11 @@ public static class LocalAssetMutations
             }
         if(left>0)
         {
-            int slot=Enumerable.Range(shared?sharedSlot:firstSlot,shared?1:lastSlot-firstSlot+1)
-                .FirstOrDefault(n=>rows.All(a=>a.Location!=destination || a.Slot!=n),-1);
+            IEnumerable<int> slots=shared?[sharedSlot]
+                :destination==0&&LocalItemQuickSlots.PreferOnGrant(source.Template)
+                    ?LocalItemQuickSlots.AcquisitionSlots(source.Template,before)
+                    :Enumerable.Range(firstSlot,lastSlot-firstSlot+1);
+            int slot=slots.FirstOrDefault(n=>rows.All(a=>a.Location!=destination || a.Slot!=n),-1);
             if(slot<0)throw new InvalidDataException(DestinationFullReason);
             rows.Add(source with {Location=destination,Slot=checked((ushort)slot),Count=left});
             targets.Add(new(source.InstanceId,checked((ushort)slot),left));

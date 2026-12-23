@@ -13,6 +13,12 @@ internal static class RaidSharedAdmissionInputBoundTests
         =>LocalRaidSharedPartyTests.MeasureActualAdmission(lobby,program,count);
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return ("110CN B114 raid closed ticket does not qualify the member for joint admission",
+            ()=>LocalRaidSharedPartyTests.AdmissionStockSource(104,false));
+        yield return ("110CN B114 raid opaque ticket does not displace a spendable stack",
+            ()=>LocalRaidSharedPartyTests.AdmissionStockSource(57,true));
+        yield return ("110CN B114 raid a valid quick slot ticket still pays exactly once",
+            ()=>LocalRaidSharedPartyTests.AdmissionStockSource(3,false));
         yield return ("Shared admission selects the earliest usable split ticket and preserves all other stacks",LocalRaidSharedPartyTests.AdmissionSplitTickets);
         yield return ("Shared admission checks timed tickets at the frozen start including the expiry boundary",LocalRaidSharedPartyTests.AdmissionTimedTicket);
         yield return ("Shared admission retains all sixteen members above the former 64KiB input limit",LocalRaidSharedPartyTests.AdmissionSixteenInput);
@@ -65,6 +71,38 @@ internal static partial class LocalRaidSharedPartyTests
         Check.True(bytes<=LocalRaidSharedAdmissionRules.MaximumReceiptInputBytes);
         return(count,bytes);
     }
+    internal static async Task AdmissionStockSource(ushort slot,bool opaque)
+    {
+        var setup=await RuntimeSetup();await using var fixture=setup.F;
+        var reserved=await fixture.Raids.ReserveRuntimeAsync(setup.P[0],Guid.NewGuid());
+        var original=RuntimeRequest(reserved.Reservation!);
+        var member=original.Members[0];
+        var source=member.BeforeAssets.Items.Single() with {Slot=slot};
+        if(opaque)source=source with {Raw119=source.Raw119.SetItem(41,1)};
+        var usable=source with {Slot=58,InstanceId=Guid.NewGuid(),Raw119=new byte[119].ToImmutableArray(),Count=1};
+        var before=member.BeforeAssets with {BagExpansion=0,Items=opaque?[source,usable]:[source]};
+        var request=original with {Members=original.Members.SetItem(0,member with {BeforeAssets=before})};
+        var fees=LocalRaidSharedCosts.Select(request.Lobby.NormalEntryCosts,before,
+            request.InitializationImage.ActivatedAtUtc.ToUnixTimeSeconds());
+        if(slot==104)
+        {
+            Check.Equal(0UL,fees.Available);
+            Check.Equal(LocalRaidSharedAdmissionRules.MissingTicket,fees.Refusal);
+            Check.Throws<InvalidDataException>(()=>LocalRaidSharedAdmissionRules.Plan(request));
+            return;
+        }
+        Check.Equal(opaque?1UL:3UL,fees.Available);
+        Check.True(fees.Refusal is null);
+        var paid=opaque?usable:source;
+        Check.Equal(paid.InstanceId,fees.Chosen!.Stack!.InstanceId);
+        var plan=LocalRaidSharedAdmissionRules.Plan(request);
+        Check.Equal(paid.InstanceId,plan.Receipt.Members[0].TicketBefore.InstanceId);
+        var left=plan.Debits[0].Assets.Items.Single();
+        Check.True(LocalItemRules.Same(opaque?source:(source with {Count=2}),left));
+        var decoded=LocalRaidSharedAdmissionRules.DecodeDurableReceipt(plan.ReceiptInput);
+        LocalRaidSharedAdmissionRules.ValidateReceipt(request,decoded.Receipt);
+    }
+
     internal static async Task AdmissionSplitTickets()
     {
         var setup=await RuntimeSetup();await using var fixture=setup.F;

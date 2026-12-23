@@ -15,6 +15,18 @@ internal static partial class WatcherLifecycleTests
         yield return("Watcher one-use and reusable passes retain exact persisted source without charging stones",PassEntries);
         yield return("Watcher committed boss dummy gauge and no-card result preserve all exit options and replay",CombatNoResult);
         yield return("Watcher and Terminal Guide rechallenge accepts passes without stones and preserves fatigue gauge and source refusals",RechallengeEligibility);
+        yield return("110CN B57 dungeon Wisdom keeps the cleared room after the last 18 guide stones were spent",
+            ()=>ConfirmSpecialRetry(LocalWisdomRules.Dungeon));
+        yield return("110CN B57 dungeon Watcher keeps the cleared room after the last 27 guide stones were spent",
+            ()=>ConfirmSpecialRetry(LocalWatcherRules.Dungeon));
+        yield return("110CN B57 dungeon Terminal Guide preserves uncollected gear when another ticket cannot replace gauge",
+            ()=>ConfirmSpecialRetry(LocalWatcherRules.EndGuide));
+        yield return("110CN B62 dungeon Watcher spends a live timed pass before a retired fixed deadline",
+            ()=>WithWatcherExpiry(true,false,WatcherTimedPass));
+        yield return("110CN B62 dungeon Terminal Guide orders event stone stacks by slot when all deadlines are disabled",
+            ()=>WithWatcherExpiry(true,true,TerminalStoneOrder));
+        yield return("110CN B62 dungeon Watcher rejects expired tickets and retains reusable pass priority",
+            ()=>WithWatcherExpiry(false,false,WatcherExpiryGuards));
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
@@ -90,17 +102,21 @@ internal static partial class WatcherLifecycleTests
                 {Cleared=ImmutableDictionary<ushort,byte>.Empty.Add(LocalWatcherRules.Quest,1)},
                 WatcherGauge=endGuide?gauge:0,Progression=LocalProgressionRules.RefreshFatigue(c.Gameplay.Progression,DateTimeOffset.UtcNow)}});
             await fixture.Position(78,0,1100,300);
-            var tickets=new LocalWatcherTickets(27,new(h.Stone.TemplateId,h.Stone.ResourceHash,false),
-                [new(h.Pass.TemplateId,h.Pass.ResourceHash,false),new(h.Reusable.TemplateId,h.Reusable.ResourceHash,true)],new('F',64));
+            h.PrepareWatcherDefinition(endGuide);
+            return h;
+        }
+        private void PrepareWatcherDefinition(bool endGuide)
+        {
+            var tickets=new LocalWatcherTickets(27,new(Stone.TemplateId,Stone.ResourceHash,false),
+                [new(Pass.TemplateId,Pass.ResourceHash,false),new(Reusable.TemplateId,Reusable.ResourceHash,true)],new('F',64));
             var source=new LocalWatcherResources(new('B',64),tickets,100000,300000,
                 ImmutableDictionary<uint,int>.Empty.Add(109013264,1800),
                 endGuide?LocalWatcherRules.EndGuideIntruders:[new(109013261,0,150000),new(109013271,0,5500)]){EndGuide=endGuide};
             var start=new LocalDungeonRoom(0,0,endGuide?100003454U:100003442U,[]);
             var boss=new LocalDungeonRoom(1,0,endGuide?100003473U:100003443U,[new(endGuide?109013262U:109013264U,135,0),new(endGuide?109013275U:LocalWatcherRules.Terminal,135,3){Dummy=true}]);
-            h.Definition=new(endGuide?LocalWatcherRules.EndGuide:LocalWatcherRules.Dungeon,100,0,1,0,start)
+            Definition=new(endGuide?LocalWatcherRules.EndGuide:LocalWatcherRules.Dungeon,100,0,1,0,start)
                 {BasisLevel=135,Rooms=[start,boss],ResourceHash=new('6',64),EntryFatigueCost=8,RoomFatigueCost=0,
                     HellDungeon=true,DisableClearReward=true,SelectableDifficulties=[0],Watcher=source};
-            return h;
         }
         public LocalDungeonExecutor Entry(ILocalWatcherEquipmentCatalog? equipment=null,bool durable=true,bool useDefaultEquipment=true)
             =>new(Fixture.EntryStore,new Towns(),new Dungeons(Definition),new FoundationExecutor(),durable?Fixture.AssetsStore:null,

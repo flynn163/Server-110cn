@@ -20,6 +20,11 @@ internal static class AvatarCloneMoveTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B124 avatar can wear a clone with a suppressed fixed deadline",()=>LegacyClone(false,false));
+        yield return("110CN B124 avatar copies the appearance of a donor exempt from fixed expiry",()=>LegacyClone(true,false));
+        yield return("110CN B124 avatar can wear a relative item under full expiry suppression",()=>LegacyClone(false,true,true));
+        yield return("110CN B124 avatar still rejects an expired relative clone",()=>LegacyClone(false,true));
+        yield return("110CN B124 avatar can replace but never copy a truly expired donor",()=>LegacyClone(true,true));
         yield return("Avatar clone three grades eight parts copy visual only and preserve native actor and suffix fields",Rules);
         yield return("Native aurora avatar resource permits wear and removal without losing complete identity",AuraMoves);
         yield return("110CN slot 10 weapon clone preserves appearance in roster, town and detail rows",WeaponClone110);
@@ -108,6 +113,51 @@ internal static class AvatarCloneMoveTests
     private static ImmutableArray<LocalSpecialAssetGrant> Grants(Catalog catalog)
         =>catalog.Rows.Keys.Select(id=>new LocalSpecialAssetGrant(SpecialAssetsTests.Template(LocalSpecialItemKind.Avatar,id:id),
             new(1234567,37),new byte[153].ToImmutableArray(),Avatar:new(Guid.Empty,[],[],0))).ToImmutableArray();
+    private static Task LegacyClone(bool donor,bool relative,bool all=false)
+    {
+        var (account,assets)=AvatarServiceTestSeed.Empty();
+        var catalog=new Catalog();
+        var character=account.Selected!;
+        var inventory=LocalSpecialAssetsRules.PlanGrant(character.Gameplay,Grants(catalog))
+            .MaterializeSpecialAssets(Guid.NewGuid,()=>throw new InvalidOperationException());
+        var worn=LocalSpecialMoveRules.Plan(account,inventory,Move(100,0,0)).Next;
+        var old=worn.SpecialAssets.Items.Single(row=>row.Template.TemplateId==(donor?100u:201u));
+        var legacy=old with
+        {
+            Template=relative?old.Template with {RelativeLifetimeSeconds=3600}:old.Template with {ResourceExpiration=1},
+            Attributes=old.Attributes with {ExpiresAt=1},Core153=old.Core153.SetItem(56,1)
+        };
+        character=character with {Gameplay=worn with {SpecialAssets=worn.SpecialAssets with
+            {Items=worn.SpecialAssets.Items.Replace(old,legacy)}}};
+        account=account with {Selected=character,Characters=[character]};
+        bool fixedBefore=LocalFixedExpirationPolicy.DisableFixedExpirations;
+        bool allBefore=LocalFixedExpirationPolicy.DisableAllItemExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=true;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=all;
+            LocalSpecialAssetsRules.Validate(character.Gameplay.SpecialAssets);
+            if(!donor&&relative&&!all)
+                Check.Throws<InvalidDataException>(()=>LocalAvatarCloneMoveRules.Plan(account,Move(),catalog));
+            else
+            {
+                var plan=LocalAvatarCloneMoveRules.Plan(account,Move(),catalog);
+                var rows=plan.Character.Gameplay.SpecialAssets.Items;
+                Check.Equal(relative&&!all?0u:100u,rows.Single(x=>x.Location==3).Avatar!.Option);
+                var saved=rows.Single(x=>x.InstanceId==legacy.InstanceId);
+                Check.Equal(1L,saved.Attributes.ExpiresAt!.Value);
+                Check.Bytes(legacy.Core153.ToArray(),saved.Core153.ToArray());
+                LocalAvatarCloneMoveRules.ValidatePlan(account,assets,plan);
+            }
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations=fixedBefore;
+            LocalFixedExpirationPolicy.DisableAllItemExpirations=allBefore;
+        }
+        return Task.CompletedTask;
+    }
+
     private static Task Rules()
     {
         var catalog=new Catalog();

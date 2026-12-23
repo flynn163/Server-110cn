@@ -40,6 +40,10 @@ internal static class LocalGuildGrowthTests
         yield return("Guild point expansions preserve personal assets funds and reject skipped stale or excessive tiers",Purchases);
         yield return("Guild credit keeps points monthly contribution funds gauges and experience separate",Credit);
         yield return("Guild growth executor publishes only committed facts and replays permanent complete native requests",Executor);
+        yield return("110CN B101 guild cargo expansion cannot charge an unopened coupon stack",()=>CouponCapacity(97,0));
+        yield return("110CN B101 guild cargo expansion counts only accessible coupons across stacks",()=>CouponCapacity(97,0,true));
+        yield return("110CN B101 guild cargo expansion charges the expanded stack and preserves the surplus",()=>CouponCapacity(97,8,true));
+        yield return("110CN B101 guild cargo expansion still accepts the last open coupon slot",()=>CouponCapacity(96,0));
         yield return("Guild cargo paid tiers require real personal war points gold and complete coupon instances",UpgradeCargo);
         yield return("Local86 guild donation transfers only real character gold into its separate bounded fund",Donation);
         yield return("Guild guardian promotion charges real guild balances once and completes at the deadline",GuardianPromotion);
@@ -228,6 +232,35 @@ internal static class LocalGuildGrowthTests
         Check.Throws<InvalidDataException>(()=>LocalGuildGrowthRules.Credit(first,2,202613,10,10,0));
         Check.Throws<OverflowException>(()=>LocalGuildGrowthRules.Credit(state with{GuildPoints=uint.MaxValue},2,202611,1,0,0));
         Check.Throws<OverflowException>(()=>LocalGuildGrowthRules.Credit(state with{Experience=ulong.MaxValue},2,202611,0,0,1));
+        return Task.CompletedTask;
+    }
+    private static Task CouponCapacity(ushort slot,ushort expansion,bool split=false)
+    {
+        var (account,assets,guild)=Fixture();
+        var character=account.Selected! with{Stats=new(account.Selected.Stats.Values.Add(LocalGuildGrowthRules.PowerWarStat,2500))};
+        account=account with{Selected=character,Characters=[character]};
+        var template=new LocalItemTemplate(3261,LocalItemKind.Stackable,65,120,ushort.MaxValue,2000,0,1,ushort.MaxValue,new string('B',64));
+        var last=new LocalItemAsset(Guid.NewGuid(),template,split?1000u:2000u,0,slot,new(0,0),new byte[119].ToImmutableArray(),[]);
+        var first=last with{InstanceId=Guid.NewGuid(),Slot=65};
+        assets=assets with{Gold=2000000,BagExpansion=expansion,Items=split?[first,last]:[last]};
+        var definition=LocalGuildGrowthCatalog.Parse(GuildText,ReformText);
+        LocalAssetsRules.Validate(assets,account);
+        var state=LocalGuildProgressState.Empty(guild.Id);
+        var cargo=new LocalGuildCargoSnapshot(guild.Id,4,8,[]);
+        if(slot==97&&expansion==0)
+        {
+            Check.Throws<InvalidDataException>(()=>LocalGuildGrowthRules.UpgradeCargo(account,assets,guild,state,cargo,definition));
+            Check.Equal(2000000L,assets.Gold);
+            Check.Equal(2500L,character.Stats.Get(LocalGuildGrowthRules.PowerWarStat));
+        }
+        else
+        {
+            var plan=LocalGuildGrowthRules.UpgradeCargo(account,assets,guild,state,cargo,definition);
+            Check.True(LocalItemRules.Same(last with{Count=200},plan.Assets.Items.Single()));
+            Check.Equal(1000000L,plan.Assets.Gold);
+            Check.Equal(500L,plan.Character.Stats.Get(LocalGuildGrowthRules.PowerWarStat));
+            Check.Equal<ushort?>(16,plan.CargoCapacityNext);
+        }
         return Task.CompletedTask;
     }
     private static Task UpgradeCargo()

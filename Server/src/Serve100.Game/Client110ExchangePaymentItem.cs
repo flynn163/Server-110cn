@@ -103,6 +103,8 @@ public static class Client110ExchangePaymentItemRules
                 .SingleOrDefault(row => row.Location == 0 && row.Slot == entry.Slot);
             if (source is null)
                 throw new InvalidDataException($"Exchange payment item slot {entry.Slot} is empty");
+            if (!LocalItemQuickSlots.OpenInventory(source, before))
+                throw new InvalidDataException("Exchange payment item slot is not open");
             if (source.Attributes.Locked)
                 throw new InvalidDataException("Locked item cannot be exchanged");
             if (LocalFixedExpirationPolicy.IsExpired(source, atSeconds))

@@ -7,7 +7,7 @@ using Serve100.Protocol;
 
 namespace Serve100.Tests;
 
-internal static class Client110ActiveEventsFixTests
+internal static partial class Client110ActiveEventsFixTests
 {
     internal static IEnumerable<(string, Func<Task>)> Cases()
     {
@@ -24,6 +24,44 @@ internal static class Client110ActiveEventsFixTests
         yield return ("110CN TrainingRoom persistent E2E: C1528 chunk merge + C1529 stopwatch -> C1526/C1527 exact wire & storage", TrainingRoomPersistentEndToEnd);
         yield return ("110CN DungeonAndLife persistent E2E: C1921 build/upgrade/move/deco + C1908 tree -> N2089/N2086/N2096", DungeonAndLifePersistentEndToEnd);
         yield return ("110CN TitleBook persistent E2E: C560 animation + C404 put + N344 5-cat + C405 get/direct-equip swap N14 + 11B unlock fail", TitleBookPersistentEndToEnd);
+        yield return ("110CN B71 social add after relog leaves both request lists empty", () => FriendWriteLogin(1431));
+        yield return ("110CN B71 social accept after logout keeps the invitation", () => FriendWriteLogin(1432));
+        yield return ("110CN B71 social delete cannot follow a different account at the same epoch", () => FriendWriteLogin(1433));
+        yield return ("110CN B71 social refuse after relog keeps both request records", () => FriendWriteLogin(1434));
+        yield return ("110CN B71 social stale memo edit is discarded after waiting for the writer", () => FriendWriteLogin(1435));
+        yield return ("110CN B71 social stale group edit is discarded after waiting for the writer", () => FriendWriteLogin(1675));
+        yield return ("110CN B71 social asset revision still permits accepting a request", () => FriendWriteLogin(1432, true));
+        yield return ("110CN B69 social add drops the request list on relog during the ACK", () => FriendReplyLogin(1431, ReplyChange.Relog));
+        yield return ("110CN B69 social accept drops a private ACK after logout during peer delivery", () => FriendReplyLogin(1432, ReplyChange.Exit));
+        yield return ("110CN B69 social accept rechecks the queued ACK before the socket write", () => FriendReplyLogin(1432, ReplyChange.Queued));
+        yield return ("110CN B69 social accept stops both lists on relog during the ACK", () => FriendReplyLogin(1432, ReplyChange.Relog));
+        yield return ("110CN B69 social accept drops the final list on account change at the same epoch", () => FriendReplyLogin(1432, ReplyChange.Account));
+        yield return ("110CN B69 social accept keeps the full reply across an asset revision", () => FriendReplyLogin(1432, ReplyChange.Revision));
+        yield return ("110CN B54 social refresh stops if the login changes during the store read", () => FriendRefresh(RefreshStep.Read));
+        yield return ("110CN B54 social refresh drops private friend data after logout during groups", () => FriendRefresh(RefreshStep.Groups));
+        yield return ("110CN B54 social refresh binds requests to the original account even at the same epoch", () => FriendRefresh(RefreshStep.Friends));
+        yield return ("110CN B54 social refresh prunes both directions at the deadline while retaining later requests", () => FriendRefresh(RefreshStep.Deadline));
+        yield return ("110CN B54 social refresh keeps the full list after a normal account revision", () => FriendRefresh(RefreshStep.Revision));
+        yield return ("110CN B54 social new outgoing request survives expiry of another during the ACK", FriendRequestDelayedAck);
+        yield return ("110CN B44 social request add replies with the persisted default group", () => AccountFriendGroupReply(1431, 255));
+        yield return ("110CN B44 social request accept replies with the group used on refresh", () => AccountFriendGroupReply(1432, 5));
+        yield return ("110CN B44 social request edit uses the saved group and canonical adventure name", () => AccountFriendGroupReply(1435, 255));
+        yield return ("110CN B44 social request valid fourth group and private memo survive all three operations", async () =>
+        {
+            foreach (ushort opcode in new ushort[] { 1431, 1432, 1435 }) await AccountFriendGroupReply(opcode, 4);
+        });
+        yield return ("110CN B39 social request stale acceptance preserves a same-second reissue", () => RequestRace(1432, false));
+        yield return ("110CN B39 social request stale refusal preserves a same-second reissue", () => RequestRace(1434, false));
+        yield return ("110CN B39 social request stale cancellation preserves a same-second reissue", () => RequestRace(1434, true));
+        yield return ("110CN B39 social request expiry is evaluated under both locks", () => RequestRace(1432, false, expire: true));
+        yield return ("110CN B39 social request lookup cannot accept an unseen incoming row", () => RequestRace(1432, false, missing: true));
+        yield return ("110CN B39 social request legacy pairs retain both groups and reject unmatched rows", LegacyRequestPair);
+        yield return ("110CN B34 social friend request reaches the peer despite a lost sender ACK", () => AccountFriendNotification(1431));
+        yield return ("110CN B34 social accepted friend and request lists stay together after a failed reply", () => AccountFriendNotification(1432));
+        yield return ("110CN B34 social deletion reaches the peer despite a lost sender ACK", () => AccountFriendNotification(1433));
+        yield return ("110CN B34 social refusal clears the sender list despite a failed reply", () => AccountFriendNotification(1434));
+        yield return ("110CN B34 social cancellation clears the receiver list despite a failed reply", () => AccountFriendNotification(1434, cancel: true));
+        yield return ("110CN B34 social stopped recipient cannot suppress the sender ACK or change a retry", AccountFriendPeerFailure);
         yield return ("110CN AccountFriends persistent E2E: C1431~1435 + C1675/C1676 + N1364/N1365/N1366/N1690 full lifecycle", AccountFriendsPersistentEndToEnd);
         yield return ("110CN Tournament Shonan (100003298/100003299 mainline & 120/121 daily): multi-difficulty entry, N372/N373, C449/C450 & claim proof", TournamentMainlineAndDaily110CnEndToEnd);
         yield return ("110CN cloud audit 2026-12-05 fixes: Exile/Raid C39 trailer & C72, op18 110CN equipment/fusion materials, op19 cargo DestTemplate=0, op33 Boss clear, C332 reset, C863 silent, 100000194 awakening alias", CloudAuditFixes20261205EndToEnd);
@@ -1115,6 +1153,98 @@ internal static class Client110ActiveEventsFixTests
         Check.Equal((byte)0, sent[0].Body[0]);
         Check.Equal(3u, BinaryPrimitives.ReadUInt32LittleEndian(sent[0].Body.AsSpan(3)));
         Check.Equal(2u, BinaryPrimitives.ReadUInt32LittleEndian(sent[0].Body.AsSpan(7)));
+    }
+
+    private static async Task AccountFriendNotification(ushort opcode, bool cancel = false)
+    {
+        const long now = 1764800000;
+        var store = new InMemoryClient110AccountFriendStore();
+        var module = new Client110AccountFriendModule(store, () => DateTimeOffset.FromUnixTimeSeconds(now));
+        var handler = module.Routes().Single(r => r.Key.Opcode == opcode).Value;
+        await using var actor = new GameSession(16, new SeedStateExecutor());
+        await using var peer = new GameSession(16, new SeedStateExecutor());
+        var (self, assets) = MakeTownAccountAndAssets(actor.Id, "cloud:904", 201, "AlphaChar", "AlphaAdv", []);
+        var (other, inventory) = MakeTownAccountAndAssets(peer.Id, "cloud:905", 202, "BetaChar", "BetaAdv", []);
+        await actor.SubmitAsync(new SeedStateCommand(self, assets));
+        await peer.SubmitAsync(new SeedStateCommand(other, inventory));
+        store.RegisterAdventureName(other.Account, "BetaAdv");
+        if (opcode != 1431)
+            await store.MutatePairAsync(new(self, static () => true), other.Account, (a, b) =>
+            {
+                if (cancel)
+                {
+                    var sent = Client110AccountFriendRules.AddRequest(a, b, self.Account, "AlphaAdv", other.Account, "BetaAdv", "hi", 0, "", now);
+                    return (sent.Sender, sent.Target);
+                }
+                var request = Client110AccountFriendRules.AddRequest(b, a, other.Account, "BetaAdv", self.Account, "AlphaAdv", "hi", 0, "", now);
+                if (opcode != 1433) return (request.Target, request.Sender);
+                var pair = Client110AccountFriendRules.Accept(request.Target, request.Sender,
+                    self.Account, "AlphaAdv", other.Account, "BetaAdv", 0, "", now);
+                return (pair.Accepter, pair.Requester);
+            }, default);
+
+        var queued = new List<(WirePacket[] Frames, Func<bool> Current)>();
+        var recipient = new RouteContext(peer, (_, _) => throw new IOException("Direct send unexpected"), (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true,
+            TrySendProjection = (frames, valid, _) =>
+            {
+                queued.Add((frames.Select(f => PacketCodec.Decode(f, TransportKind.Game, PacketDirection.ServerToClient)).ToArray(), valid));
+                return true;
+            }
+        };
+        var sender = new RouteContext(actor, (_, _) => throw new IOException("Sender closed"), (_, _) => ValueTask.CompletedTask)
+            { Client110Bridge = true, OnlinePeers = () => [recipient] };
+        var body = new PacketWriter(48);
+        if (opcode == 1434) body.U8(cancel ? (byte)5 : (byte)4);
+        body.Block("BetaAdv"u8.ToArray());
+        if (opcode == 1431) body.Block("hi"u8.ToArray());
+        if (opcode is 1431 or 1432) body.U8(1).Block("memo"u8.ToArray());
+        var packet = new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, opcode, 73, false, body.Bytes(), []);
+        await Check.ThrowsAsync<IOException>(async () => await handler.HandleAsync(packet, sender, default));
+
+        var saved = await store.ReadAsync(other.Account, default);
+        Check.Equal(opcode == 1431 ? 1 : 0, saved.IncomingRequests.Length);
+        Check.Equal(0, saved.OutgoingRequests.Length);
+        Check.Equal(opcode == 1432 ? 1 : 0, saved.Friends.Length);
+        Check.Equal(1, queued.Count);
+        var (frames, current) = queued.Single();
+        ushort[] expected = opcode switch { 1432 => [1364, 1365], 1433 => [1366], _ => [1365] };
+        Check.True(frames.Select(f => f.Opcode).SequenceEqual(expected) && frames.All(f => f.Sequence == 0));
+        if (opcode != 1433) Check.Equal((byte)saved.IncomingRequests.Length, frames[^1].Body[0]);
+        if (opcode == 1432) Check.Equal((byte)1, frames[0].Body[0]);
+        Check.True(current());
+        await peer.SubmitAsync(new SeedStateCommand(other with { Epoch = other.Epoch + 1 }, inventory));
+        Check.True(!current(), "An expired account lease must not receive a queued social update");
+    }
+
+    private static async Task AccountFriendPeerFailure()
+    {
+        var store = new InMemoryClient110AccountFriendStore();
+        var handler = new Client110AccountFriendModule(store).Routes().Single(r => r.Key.Opcode == 1431).Value;
+        await using var actor = new GameSession(16, new SeedStateExecutor());
+        await using var peer = new GameSession(16, new SeedStateExecutor());
+        var (self, assets) = MakeTownAccountAndAssets(actor.Id, "cloud:904", 201, "AlphaChar", "AlphaAdv", []);
+        var (other, inventory) = MakeTownAccountAndAssets(peer.Id, "cloud:905", 202, "BetaChar", "BetaAdv", []);
+        await actor.SubmitAsync(new SeedStateCommand(self, assets));
+        await peer.SubmitAsync(new SeedStateCommand(other, inventory));
+        store.RegisterAdventureName(other.Account, "BetaAdv");
+        int attempts = 0;
+        var recipient = new RouteContext(peer, (_, _) => { attempts++; throw new IOException("Peer closed"); },
+            (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
+        var replies = new List<ushort>();
+        var sender = new RouteContext(actor, (frame, _) =>
+        {
+            replies.Add(PacketCodec.Decode(frame, TransportKind.Game, PacketDirection.ServerToClient).Opcode);
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true, OnlinePeers = () => [recipient] };
+        byte[] body = new PacketWriter(48).Block("BetaAdv"u8.ToArray()).Block("hi"u8.ToArray()).U8(1).Block("memo"u8.ToArray()).Bytes();
+        var packet = new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, 1431, 73, false, body, []);
+        Check.Equal("Client110AccountFriendAddAccepted", (await handler.HandleAsync(packet, sender, default)).Outcome);
+        Check.Equal("Client110AccountFriendAddRejected", (await handler.HandleAsync(packet, sender, default)).Outcome);
+        Check.True(replies.SequenceEqual(new ushort[] { 1431, 1365, 1431 }));
+        Check.Equal(1, attempts);
+        Check.Equal(1, (await store.ReadAsync(other.Account, default)).IncomingRequests.Length);
     }
 
     private static async Task AccountFriendsPersistentEndToEnd()

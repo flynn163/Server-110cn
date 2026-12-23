@@ -13,6 +13,11 @@ internal static partial class CommerceIntegrationTests
     {
         yield return("Gift use independent random6 selection14 avatar82 and resource-count disambiguation",RandomGiftWire);
         yield return("Gift random weighted complete pools conditions replacement and unavailable candidates",RandomGiftRules);
+        yield return("110CN B123 gift cost skips an opaque earlier stack",()=>GiftPayment(true,false));
+        yield return("110CN B123 gift cost rejects a shortfall before drawing",()=>GiftPayment(true,true));
+        yield return("110CN B123 gift cost can consume a suppressed fixed deadline",()=>GiftPayment(false,false,legacy:true));
+        yield return("110CN B123 gift cost keeps usable quick stacks first",()=>GiftPayment(false,false));
+        yield return("110CN B123 gift cost still accepts shared material slots",()=>GiftPayment(false,false,shared:true));
         yield return("Gift material repeated requirements source aggregation and atomic insufficiency",RandomGiftMaterials);
         yield return("Gift ordinary relative lifetime freezes typed expiry and core56 within absolute deletion",RandomGiftRelative);
         foreach(var test in RandomGiftCapacityCases())yield return test;
@@ -94,6 +99,52 @@ internal static partial class CommerceIntegrationTests
         Check.Throws<InvalidDataException>(()=>LocalGiftBoxRules.Plan(account,before,65,[],definition with {UsableFrom=GiftNow.ToUnixTimeSeconds()+1},GiftNow));
         Check.Equal(GiftBoxId,before.Items.Single().Template.TemplateId);return Task.CompletedTask;
     }
+    private static Task GiftPayment(bool unknown,bool shortfall,bool legacy=false,bool shared=false)
+    {
+        var (account,initial)=GiftState();
+        var template=GiftTemplate(GiftMaterialId);
+        ushort slot=3;
+        if(shared)
+        {
+            template=template with {TemplateId=3033};
+            Check.True(LocalSharedMaterialRules.TrySlot(template.TemplateId,out slot));
+        }
+        if(legacy)template=template with {ResourceExpiration=GiftNow.ToUnixTimeSeconds()-1};
+        var first=GiftRow(template,slot,2);
+        if(unknown)first=first with {Raw119=first.Raw119.SetItem(78,1)};
+        var backup=GiftRow(template,121,shortfall?1u:2u);
+        var before=initial with {Items=shared||legacy?[initial.Items[0],first]:[initial.Items[0],first,backup]};
+        var definition=RandomGift(new LocalGiftBoxRandomPool(1,[new(1,RandomReward(1))]))
+            with {Materials=[new(template.TemplateId,2)]};
+        bool saved=LocalFixedExpirationPolicy.DisableFixedExpirations;
+        try
+        {
+            if(legacy)LocalFixedExpirationPolicy.DisableFixedExpirations=true;
+            LocalAssetsRules.Validate(before,account);
+            int draws=0;
+            LocalGiftBoxPlan Open()=>LocalGiftBoxRules.Plan(account,before,65,[],definition,GiftNow,random:_=>{draws++;return 0;});
+            if(shortfall)
+            {
+                Check.Throws<InvalidDataException>(()=>Open());
+                Check.Equal(0,draws);
+            }
+            else
+            {
+                var plan=Open();
+                Check.Equal(1,draws);
+                Check.True(!plan.Assets.Items.Any(row=>row.InstanceId==(unknown?backup:first).InstanceId));
+                if(!shared&&!legacy)
+                {
+                    var kept=unknown?first:backup;
+                    Check.True(LocalItemRules.Same(kept,plan.Assets.Items.Single(row=>row.InstanceId==kept.InstanceId)));
+                }
+                Check.Equal(1u,plan.Assets.Items.Single(row=>row.Template.TemplateId==GiftStackId).Count);
+            }
+            return Task.CompletedTask;
+        }
+        finally{LocalFixedExpirationPolicy.DisableFixedExpirations=saved;}
+    }
+
     private static Task RandomGiftMaterials()
     {
         var (account,initial)=GiftState();var source=initial.Items.Single() with {Count=3};var spare=GiftRow(source.Template,66,2);

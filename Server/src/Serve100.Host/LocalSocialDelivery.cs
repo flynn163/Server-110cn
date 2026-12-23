@@ -8,7 +8,8 @@ public static class LocalSocialDelivery
     public static ValueTask SendFramesAsync(RouteContext context, IEnumerable<byte[]> frames, CancellationToken token)
         => SendFramesAsync(context, frames, token, TimeSpan.FromSeconds(5));
 
-    internal static ValueTask SendFramesAsync(RouteContext context, IEnumerable<byte[]> frames, CancellationToken token, TimeSpan fallbackTimeout)
+    internal static ValueTask SendFramesAsync(RouteContext context, IEnumerable<byte[]> frames, CancellationToken token,
+        TimeSpan fallbackTimeout, Func<SessionSnapshot, bool>? projectionCurrent = null)
     {
         ArgumentNullException.ThrowIfNull(context); ArgumentNullException.ThrowIfNull(frames);
         token.ThrowIfCancellationRequested();
@@ -25,8 +26,10 @@ public static class LocalSocialDelivery
             var current = session.Snapshot;
             var account = current.Get<LocalAccountSnapshot>();
             return current.Active && account?.Account == accountName && account?.OwnerGuid == owner
-                && account?.Epoch == epoch && account?.Selected?.Id == selected;
+                && account?.Epoch == epoch && account?.Selected?.Id == selected
+                && (projectionCurrent is null || projectionCurrent(current));
         }
+        if (projectionCurrent is not null && !Current()) return ValueTask.CompletedTask;
         if (context.TrySendProjection is { } enqueue)
         {
             // A false result belongs to this receiver: the transport already handles saturation/retirement.

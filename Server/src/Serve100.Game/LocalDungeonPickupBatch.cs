@@ -91,7 +91,12 @@ public sealed class LocalDungeonPickupExecutor(ILocalAssetsStore store,ICommandE
                     // 不能再把它当成一次未提交的被动物体死亡。
                     LocalDungeonRoom originRoom;
                     LocalDungeonDropRules.GroundOrigin source;
-                    if(nextRun.GroundDrops.TryGetValue(pickup.ObjectKey,out var boxDrop)&&LocalLostLandObjectDrops.IsBoxDrop(boxDrop))
+                    // The original snapshot still contains a box picked earlier in this batch.
+                    // After commit only its pickup receipt remains; never put it back on the ground.
+                    run.GroundDrops.TryGetValue(pickup.ObjectKey,out var boxDrop);
+                    if(boxDrop is null&&run.Definition?.Id==4000&&working.Receipts.TryGetValue(key,out var claimed))
+                        boxDrop=LocalLostLandObjectDrops.ReadClaimedBox(run,room,pickup.ObjectKey,claimed);
+                    if(boxDrop is not null&&LocalLostLandObjectDrops.IsBoxDrop(boxDrop))
                     {
                         if(boxDrop.RoomX!=room.X||boxDrop.RoomY!=room.Y)
                             throw new InvalidDataException("The object is not a reward of this room's committed ground source");

@@ -32,7 +32,7 @@ public static class LocalRandomBoxRules
         var source=Require(request.SourceSlot,definition.Source);var key=Require(request.KeySlot,definition.Key);
         var grant=LocalGiftBoxRules.Grant(definition.Reward,request.Count,now);
         var debits=ImmutableArray.Create(new LocalAssetDebit(source.InstanceId,request.Count,source),new LocalAssetDebit(key.InstanceId,request.Count,key));
-        var next=LocalAssetMutations.PlanChange(account,before,debits,[grant],new());
+        var next=LocalAssetMutations.PlanChange(account,before,debits,[grant],new(),debitTime:now);
         return new(account.Selected!,next,[new(definition.Reward.TemplateId,request.Count,definition.Reward)]){Debits=debits};
 
         LocalItemAsset Require(ushort slot,LocalItemTemplate template)
@@ -42,7 +42,7 @@ public static class LocalRandomBoxRules
             var character=account.Selected!;
             if(!LocalItemRules.SameBoxSourceTemplate(row.Template,template)||row.Count<request.Count
                 ||!LocalItemRules.OrdinaryUsable(row)||row.Attributes.Locked
-                ||row.Attributes.ExpiresAt is {} end&&end<=now.ToUnixTimeSeconds()
+                ||LocalFixedExpirationPolicy.IsExpired(row,now.ToUnixTimeSeconds())
                 ||!LocalItemQuickSlots.OpenInventory(row,before)
                 ||character.Level<template.MinimumLevel
                 ||!(character.Job<16?(template.UsableJobs&(1<<character.Job))!=0:character.Job==16&&template.UsableJobs==ushort.MaxValue))

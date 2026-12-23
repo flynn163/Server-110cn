@@ -131,6 +131,8 @@ public static partial class LocalAuctionRules
             var rows=LocalItemRules.All(before).ToList();var source=rows.SingleOrDefault(r=>r.Location==request.SourceList&&r.Slot==request.SourceSlot);
             if(source is null||source.Template.TemplateId!=request.ItemId)
                 throw new InvalidDataException("Auction source no longer matches the complete held instance");
+            if(source.Location==0&&!LocalItemQuickSlots.OpenInventory(source,before))
+                throw new InvalidDataException("Auction listing source is invalid");
             if(source.Count<request.Quantity)throw new InvalidDataException("Auction listing quantity exceeds the held stack");
             var preparedEscrow=LocalAuctionItemRules.PrepareEscrow(source,policy,now);LocalItemRules.Validate(source,before);
             if(source.Template.Kind!=LocalItemKind.Stackable&&request.Quantity!=1)throw new InvalidDataException("Auction equipment quantity is invalid");

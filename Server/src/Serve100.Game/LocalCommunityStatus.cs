@@ -2,7 +2,10 @@ using System.Collections.Immutable;
 
 namespace Serve100.Game;
 
-public sealed record LocalCommunityStatusCommand(byte Value,long Position,bool IsNew) : SessionCommand;
+public sealed record LocalCommunityStatusCommand(byte Value,long Position,bool IsNew) : SessionCommand
+{
+    public LocalChatSpeakerIdentity? Speaker {get;init;}
+}
 
 public sealed record LocalCommunityStatus(Guid Owner,long Epoch,ushort Character,long Selection,byte Value,long Position) : IModuleState
 {
@@ -25,7 +28,8 @@ public sealed record LocalCommunityStatus(Guid Owner,long Epoch,ushort Character
         if(!Valid(request.Value)||request.Position<0||!context.Snapshot.Active
             ||context.Snapshot.Get<LocalAccountSnapshot>() is not {Selected:{Id:>0} character} account
             ||context.Snapshot.Get<LocalChannelState>() is not {SelectionGeneration:>0} channel
-            ||!LocalEntryRules.Owns(account,context.SessionId)||account.Phase==LocalEntryPhase.Exited)
+            ||!LocalEntryRules.Owns(account,context.SessionId)||account.Phase==LocalEntryPhase.Exited
+            ||request.Speaker is {} speaker&&!speaker.Matches(account,context.Snapshot))
             return Result(null);
 
         var prior=Current(context.Snapshot);

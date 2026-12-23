@@ -13,12 +13,38 @@ namespace Serve100.Tests;
 /// 3. 军团本(30 PL)与七大高级地下城(30/60 PL、可交易白海票 10347350 免疲劳、旧高阶强化券优先、0 PL 拦截、DeliveryKey 幂等)；
 /// 4. 110CN 候选 Script.pvf 赛丽亚商店(NPC 2 Shop 15) 1 金币售卖无限 156 疲劳药(490000031)与巴卡尔商店(100000692)实测校验。
 /// </summary>
-public static class Client110EndgameEntryCostTests
+public static partial class Client110EndgameEntryCostTests
 {
     private static readonly string SampleHash = new('E', 64);
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B94 dungeon White Ocean closed slot cannot waive fatigue",
+            () => TicketSourceAdmission(TicketSourceCase.Closed));
+        yield return ("110CN B94 dungeon White Ocean preserves an opaque ticket and spends a valid one",
+            () => TicketSourceAdmission(TicketSourceCase.Fallback));
+        yield return ("110CN B94 dungeon unusable mandatory entry ticket preserves inventory and fatigue",
+            () => TicketSourceAdmission(TicketSourceCase.Mandatory));
+        yield return ("110CN B94 dungeon White Ocean traded quick slot ticket still waives fatigue once",
+            () => TicketSourceAdmission(TicketSourceCase.Traded));
+        yield return ("110CN B94 dungeon White Ocean optional ticket remains optional with fatigue",
+            () => TicketSourceAdmission(TicketSourceCase.NoTicket));
+        yield return ("110CN B74 dungeon queued admission notices retire on same-character reselection",
+            () => AdmissionNotices(NoticeCase.Queued));
+        yield return ("110CN B74 dungeon admission notices skip a later login before the first write",
+            () => AdmissionNotices(NoticeCase.Relogin));
+        yield return ("110CN B74 dungeon guarded admission write retires while waiting on the queue",
+            () => AdmissionNotices(NoticeCase.Waiting));
+        yield return ("110CN B74 dungeon direct admission notices stop between bag and fatigue after switching",
+            () => AdmissionNotices(NoticeCase.Switched));
+        yield return ("110CN B74 dungeon admission notices keep bag then fatigue for the charged selection",
+            () => AdmissionNotices(NoticeCase.Current));
+        yield return ("110CN B47 dungeon material entry and zero-fatigue retry share effective pass deadlines",
+            () => WithAdmissionExpiryPolicy(MaterialAdmissionExpiry));
+        yield return ("110CN B47 dungeon Wisdom retries respect the supplied time and relative expiry policy",
+            () => WithAdmissionExpiryPolicy(WisdomAdmissionExpiry));
+        yield return ("110CN B47 dungeon advanced admission checks and consumes the same free-fatigue ticket",
+            () => WithAdmissionExpiryPolicy(AdvancedAdmissionExpiry));
         yield return ("110CN Bakal raid enforces 10337790 entry ticket, deducts on start, refunds on vote abort, and does not refund on clear",
             BakalTicketDeductAndRefundFlow);
         yield return ("110CN Arbitrator (36 mist core) and StormWrath Normal (30 beryl core) enforce materials, free pass priority, and rechallenge rules",
@@ -43,6 +69,130 @@ public static class Client110EndgameEntryCostTests
             HigherDungeonDifficultyMatchedTicketsAndZeroFatigueFallback);
         yield return ("110CN Wisdom and Watcher prioritize soonest-expiring passes and event/limited time guide stones over permanent stones",
             WisdomAndWatcherEventStoneAndExpiryPassPriority);
+    }
+
+    private enum TicketSourceCase { Closed, Fallback, Mandatory, Traded, NoTicket }
+
+    private static async Task TicketSourceAdmission(TicketSourceCase scenario)
+    {
+        bool mandatory = scenario == TicketSourceCase.Mandatory;
+        bool traded = scenario == TicketSourceCase.Traded;
+        uint firstId = mandatory ? 10337790u : 10347350u;
+        var ticket = MakeStackable(firstId, 100) with { TradePolicy = traded ? new(1, false, SampleHash) : null };
+        var alternative = MakeStackable(10350759, 100);
+        var raw = new byte[119];
+        if (scenario is TicketSourceCase.Mandatory or TicketSourceCase.Fallback) raw[41] = 1;
+        var first = new LocalItemAsset(Guid.NewGuid(), ticket, 1, 0, scenario == TicketSourceCase.Closed ? (ushort)153 : (ushort)3,
+            new(0, 0) { TradeState = traded ? new(1, 1, false, SampleHash) : null }, raw.ToImmutableArray(), []);
+        var fallback = new LocalItemAsset(Guid.NewGuid(), alternative, 2, 0, 152, new(0, 0), new byte[119].ToImmutableArray(), []);
+        var templates = new SimpleItemTemplates();
+        templates.Add(ticket);
+        templates.Add(alternative);
+        var now = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.FromHours(8));
+        var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
+        var commerce = new LocalCommerceExecutor(store, new Client110BakalRaidTests.DummyCommerceCatalog(),
+            templates, new FoundationExecutor(), clock: () => now);
+        await using var session = new GameSession(8, new SeededExecutor(commerce));
+        ushort fatigue = scenario == TicketSourceCase.Closed || traded ? (ushort)0 : (ushort)156;
+        var (account, inventory) = CreateAccountAndAssets(session.Id, 3030, "SoloEntry", fatigue,
+            scenario == TicketSourceCase.NoTicket ? [] : scenario == TicketSourceCase.Fallback ? [first, fallback] : [first]);
+        var assets = inventory with { BagExpansion = 0 };
+        LocalAssetsRules.Validate(assets, account);
+        store.Seed(account, assets);
+        await session.SubmitAsync(new SeedSnapshotCommand(account, assets, null));
+        var context = new RouteContext(session, (_, _) => ValueTask.CompletedTask, (_, _) => ValueTask.CompletedTask);
+        var command = new LocalEndgameAdmissionCommand("test:b94:solo", mandatory ? "巴卡尔" : "白云溪谷", 30,
+            mandatory ? [firstId] : [], mandatory ? [] : [firstId, alternative.TemplateId], mandatory ? [] : [firstId]);
+        ulong? count = Client110EndgameEntryCostHelper.CountTicketInSnapshot(context, firstId, now);
+        bool found = Client110EndgameEntryCostHelper.HasAnyTicketInSnapshot(context,
+            mandatory ? command.RequiredTicketIds : command.OptionalTicketIds, now, out uint matched);
+        bool hasFatigue = Client110EndgameEntryCostHelper.HasFatigueInSnapshot(context, 30,
+            command.OptionalTicketIds, command.FreeFatigueTicketIds, now, command.RequiredTicketIds);
+        Check.Equal(assets, store.CurrentAssets);
+
+        // Exercise the authoritative write independently of the host's precheck.
+        var entered = (LocalCommerceOutcome)(await session.SubmitAsync(command)).Outcome!;
+        uint expected = traded ? firstId : scenario == TicketSourceCase.Fallback ? alternative.TemplateId : 0u;
+        if (scenario is TicketSourceCase.Closed or TicketSourceCase.Mandatory)
+        {
+            Check.Equal(LocalCommerceStatus.Rejected, entered.Result);
+            Check.Equal((ushort)(mandatory ? 18 : 19), entered.Error);
+            Check.Equal(assets, store.CurrentAssets);
+            Check.Equal(account, store.Account);
+        }
+        else
+        {
+            Check.Equal(LocalCommerceStatus.EndgameAdmitted, entered.Result);
+            Check.Equal(expected, entered.ConsumedTicketId);
+            Check.Equal((ushort)(traded ? 0 : 30), entered.ChargedFatigue);
+            var replay = (LocalCommerceOutcome)(await session.SubmitAsync(command)).Outcome!;
+            Check.Equal(LocalCommerceStatus.EndgameAdmitted, replay.Result);
+            Check.Equal(2L, store.CurrentAssets.Revision);
+            Check.Equal((ushort)(traded ? 0 : 126), store.Account.Selected!.Gameplay.Progression.Fatigue);
+            if (scenario == TicketSourceCase.Fallback)
+            {
+                Check.True(store.CurrentAssets.Items.Contains(first));
+                Check.True(store.CurrentAssets.Items.Contains(fallback with { Count = 1 }));
+            }
+            else Check.True(store.CurrentAssets.Items.IsEmpty);
+        }
+        Check.Equal(traded ? 1UL : 0UL, count!.Value);
+        Check.Equal(expected != 0, found);
+        Check.Equal(expected, matched);
+        Check.Equal(scenario != TicketSourceCase.Closed, hasFatigue);
+    }
+
+    private enum NoticeCase { Queued, Relogin, Waiting, Switched, Current }
+
+    private static async Task AdmissionNotices(NoticeCase scenario)
+    {
+        await using var session = new GameSession(8, new SeededExecutor(new FoundationExecutor()));
+        var (account, assets) = CreateAccountAndAssets(session.Id, 3010, "Charged", 126, []);
+        var channel = new LocalChannelState(LocalChannelKind.Town, Ready: true) { SelectionGeneration = 7 };
+        await session.SubmitAsync(new SeedSnapshotCommand(account, assets, channel));
+        var outcome = new LocalCommerceOutcome(LocalCommerceStatus.EndgameAdmitted, account, assets)
+            { ConsumedTicketId = 10350759, ChargedFatigue = 30 };
+        var sent = new List<ushort>();
+        static ushort Opcode(byte[] raw) => PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient).Opcode;
+        async ValueTask Send(byte[] frame, CancellationToken token)
+        {
+            sent.Add(Opcode(frame));
+            if (scenario == NoticeCase.Switched && sent.Count == 1)
+            {
+                var (other, inventory) = CreateAccountAndAssets(session.Id, 3011, "Other", 156, []);
+                await session.SubmitAsync(new SeedSnapshotCommand(other, inventory, channel with { SelectionGeneration = 8 }), token);
+            }
+        }
+        var context = new RouteContext(session, Send, (_, _) => ValueTask.CompletedTask);
+        Func<bool>? queued = null;
+        if (scenario == NoticeCase.Queued)
+            context = context with { TrySendBatch = (frames, guard) =>
+            {
+                Check.True(frames.Select(Opcode).SequenceEqual(new ushort[] { 13, 36 }));
+                queued = guard;
+                return true;
+            }};
+        if (scenario == NoticeCase.Waiting)
+            context = context with { SendCompletedAsync = async (frame, guard, token) =>
+            {
+                Check.True(guard?.Invoke() == true);
+                await session.SubmitAsync(new SeedSnapshotCommand(account, assets, channel with { SelectionGeneration = 8 }), token);
+                if (!guard!()) throw new LocalPlayerProjectionStaleException();
+                await Send(frame, token);
+            }};
+        var member = new Client110EndgameEntryCostHelper.MemberTarget(context, account.Account, 3010, "Charged",
+            scenario == NoticeCase.Queued ? (ushort)0 : (ushort)3);
+        if (scenario == NoticeCase.Relogin)
+            await session.SubmitAsync(new SeedSnapshotCommand(account with { Epoch = 2 }, assets with { Epoch = 2 }, channel));
+        await Client110EndgameEntryCostHelper.SyncAfterAdmissionAsync(member, outcome, default);
+        if (scenario == NoticeCase.Queued)
+        {
+            Check.True(queued?.Invoke() == true);
+            await session.SubmitAsync(new SeedSnapshotCommand(account, assets, channel with { SelectionGeneration = 8 }));
+            Check.True(!queued!(), "An old admission batch must not reach a later selection of the same character");
+        }
+        ushort[] expected = scenario switch { NoticeCase.Current => [13, 36], NoticeCase.Switched => [13], _ => [] };
+        Check.True(sent.SequenceEqual(expected), "Unexpected admission notice for the current selection");
     }
 
     private static Task LindsayExchange(string path, string profile)

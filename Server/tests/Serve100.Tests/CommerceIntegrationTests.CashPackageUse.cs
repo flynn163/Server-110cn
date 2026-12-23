@@ -11,7 +11,34 @@ internal static partial class CommerceIntegrationTests
 {
     private static IEnumerable<(string,Func<Task>)> CashPackageUseCases()
     {
+        yield return("110CN B104 shop unopened cash package cannot grant three rewards",()=>PackageSlot(97,0,false));
+        yield return("110CN B104 shop unopened saint package cannot grant mixed rewards",()=>PackageSlot(97,0,true));
+        yield return("110CN B104 shop expanded saint package grants all ten rewards",()=>PackageSlot(97,8,true));
+        yield return("110CN B104 shop quick package grants all three rewards",()=>PackageSlot(3,0,false));
         yield return("Cash package open native510 vectors and exact expiry reward contract",()=>{PackageUseVectors();return Task.CompletedTask;});
+    }
+    private static Task PackageSlot(ushort slot,ushort expansion,bool saint)
+    {
+        var catalog=CommerceTests.FixtureCatalog(cashServices:true,saintPackage:saint);
+        var offer=catalog.ResolvePackage(saint?490709585u:490709749u);
+        var now=DateTimeOffset.FromUnixTimeSeconds(1800000000);
+        var character=new LocalCharacter(1,0,"Package",0,110,1,0,new(ImmutableDictionary<string,long>.Empty),38,0,100,100,5,0,new string('A',64));
+        var account=new LocalAccountSnapshot("local",Guid.NewGuid(),1,LocalEntryPhase.TownReady,[character],character);
+        var grant=LocalGiftBoxRules.Grant(offer.Template,1,now);
+        var source=new LocalItemAsset(Guid.NewGuid(),offer.Template,1,0,slot,grant.Attributes,grant.Raw119,[]);
+        var before=new LocalAssetsSnapshot(account.OwnerGuid,account.Epoch,character.Id,character.Revision,[]){Items=[source],BagExpansion=expansion};
+        LocalAssetsRules.Validate(before,account);
+        if(slot==97&&expansion==0)
+            Check.Throws<InvalidDataException>(()=>LocalCashPackageRules.Open(account,before,slot,offer,now));
+        else
+        {
+            var next=LocalCashPackageRules.Open(account,before,slot,offer,now);
+            Check.Equal(saint?10:3,next.Items.Length);
+            Check.True(next.Items.All(i=>i.InstanceId!=source.InstanceId));
+            foreach(var expected in offer.Contents)
+                Check.Equal(expected.Count,next.Items.Single(i=>i.Template.TemplateId==expected.Template.TemplateId).Count);
+        }
+        return Task.CompletedTask;
     }
     private static void PackageUseVectors()
     {

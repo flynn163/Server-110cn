@@ -60,6 +60,7 @@ internal static class FateExchangeTcpTests
             Check.Bytes([0,0,0],(await Expected(socket,1,707,22,deadline.Token)).Body);
             await Send(socket,21,Buy(490023507,400001285,400000199),23,deadline.Token);
             Check.Bytes([0,0,0],(await Expected(socket,1,21,23,deadline.Token)).Body);
+            Check.Bytes(LocalServerNoticePackets.Announcement("购买未完成，请稍后重试。"),(await Expected(socket,0,488,23,deadline.Token)).Body);
             await Send(socket,707,U32(400001285),24,deadline.Token);
             Check.Bytes(Counts(490023506,490023509,490023510),(await Expected(socket,1,707,24,deadline.Token)).Body);
             Check.Equal(committed,await seed.ReadFactsAsync(includeOwner:false));Check.Equal(1,fixture.Server.ActiveConnections);
@@ -103,6 +104,7 @@ internal static class FateExchangeTcpTests
             // the new owner has only the permanently committed account fact.
             await Send(reconnected,21,request,30,deadline.Token);
             Check.Bytes([0,0,0],(await Expected(reconnected,1,21,30,deadline.Token)).Body);
+            Check.Bytes(LocalServerNoticePackets.Announcement("购买未完成，请稍后重试。"),(await Expected(reconnected,0,488,30,deadline.Token)).Body);
             await Send(reconnected,707,U32(400001286),32,deadline.Token);
             Check.Bytes(Counts(490023504),(await Expected(reconnected,1,707,32,deadline.Token)).Body);
             Check.Equal(committed,await seed.ReadFactsAsync(includeOwner:false));Check.Equal(1,fixture.Server.ActiveConnections);

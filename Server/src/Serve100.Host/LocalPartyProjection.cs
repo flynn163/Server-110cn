@@ -23,11 +23,12 @@ public sealed partial class LocalPartyModule
             if(delta.Before is {} before)
                 foreach(var removed in before.Members.Where(member=>delta.After?.Members.Any(next=>next.Identity==member.Identity)!=true))
                 {
+                    // Publication can trail the sender's ACK. A player already readmitted elsewhere
+                    // may have disconnected in the meantime. Only retire tickets from an older login.
+                    var key=(removed.Identity.Account,removed.Identity.Character);
                     if(!string.Equals(change.Status,"Closed",StringComparison.OrdinalIgnoreCase)
-                        &&removed.Identity.Session.Snapshot.Get<LocalAccountSnapshot>() is {Account:{Length:>0} removedAcc})
-                    {
-                        _disconnectedTickets.TryRemove((removedAcc,removed.Identity.Character),out _);
-                    }
+                        &&_disconnectedTickets.TryGetValue(key,out var ticket)&&ticket.DisconnectEpoch<removed.Identity.Epoch)
+                        _disconnectedTickets.TryRemove(new(key,ticket));
                     var recipient=Find(source,removed.Identity);
                     if(recipient?.TrySendBatch is {} send)
                     {
@@ -283,11 +284,13 @@ public sealed partial class LocalPartyModule
         return recipient.TrySendBatch(frames,()=>world.Pending(invitation));
     }
 
-    private static void Decline(LocalPartyInvitation invitation,uint rawValue,RouteContext source)
+    private void Decline(LocalPartyInvitation invitation,uint rawValue,RouteContext source)
     {
         var recipient=Find(source,invitation.Inviter);
-        recipient?.TrySendBatch?.Invoke([Frame(8,LocalPartyPeerPackets.Declined(invitation.Invitee.Character,rawValue))],
-            ()=>invitation.Inviter.IsCurrent(false)&&invitation.Invitee.IsCurrent(false));
+        if(recipient?.TrySendBatch is not {} send)return;
+        send([Frame(8,LocalPartyPeerPackets.Declined(invitation.Invitee.Character,rawValue))],
+            ()=>recipient.Client110Bridge?world.CanSendDecline(invitation)
+                :invitation.Inviter.IsCurrent(false)&&invitation.Invitee.IsCurrent(false));
     }
 
     private static IEnumerable<byte[]> Actor(RouteContext peer,RouteContext? recipient=null)
@@ -566,6 +569,7 @@ public sealed partial class LocalPartyModule
         var myPos=VisiblePoint(after,character);
         var view=ActorView(after,character);
         var oldView=ActorView(before,prior);
+        var sender=roster.Members.Single(m=>m.Identity==identity);
         foreach(var member in roster.Members)
         {
             if(member.Identity==identity)continue;
@@ -577,8 +581,11 @@ public sealed partial class LocalPartyModule
             if(LocalTownVisibility.SharedArea(peerPos,myPos))continue;
             byte[] nextMode0=LocalActorProjection.Mode0(peer,after,view);
             if(nextMode0.AsSpan().SequenceEqual(LocalActorProjection.Mode0(peer,before,oldView)))continue;
-            var receiver=member.Identity;
-            send([Frame(2,nextMode0)],()=>receiver.IsCurrent(false)&&identity.IsCurrent(false));
+            // A player can leave and rejoin the same slot without changing selection.
+            // Keep both original memberships, while allowing unrelated roster updates.
+            send([Frame(2,nextMode0)],()=>member.Identity.IsCurrent(false)&&identity.IsCurrent(false)
+                &&world.FindById(roster.Id) is {} live&&live.Generation==roster.Generation
+                &&live.Members.Any(m=>ReferenceEquals(m,sender))&&live.Members.Any(m=>ReferenceEquals(m,member)));
         }
     }
 

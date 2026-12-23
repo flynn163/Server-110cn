@@ -27,7 +27,24 @@ public interface ILocalClient110FriendDirectory
 public enum LocalClient110FriendAction { List, Add, Remove }
 public enum LocalClient110FriendStatus { Listed, Added, AlreadyAdded, Removed, RemovalMissing, Rejected, LeaseLost, PersistenceFailure }
 
-public sealed record LocalClient110FriendCommand(LocalClient110FriendAction Action, byte Server, string? Name = null) : SessionCommand;
+public readonly record struct LocalClient110FriendRecipient(string? Account, long? Epoch, ushort? Character, uint? Created, long? Selection)
+{
+    public static LocalClient110FriendRecipient Capture(SessionSnapshot snapshot)
+    {
+        var account = snapshot.Get<LocalAccountSnapshot>();
+        return new(account?.Account, account?.Epoch, account?.Selected?.Id, account?.Selected?.Created,
+            snapshot.Get<LocalChannelState>()?.SelectionGeneration);
+    }
+
+    public bool Current(GameSession session)
+        => session.Snapshot is { Active: true } live && live.Get<LocalAccountSnapshot>() is { } account
+            && LocalEntryRules.Owns(account, session.Id) && this == Capture(live);
+}
+
+public sealed record LocalClient110FriendCommand(LocalClient110FriendAction Action, byte Server, string? Name = null) : SessionCommand
+{
+    public LocalClient110FriendRecipient? Requester { get; init; }
+}
 
 public sealed record LocalClient110FriendOutcome(LocalClient110FriendStatus Status, LocalAccountSnapshot Account,
     IReadOnlyList<LocalSocialCharacter> Friends, LocalSocialCharacter? Target = null,
@@ -53,6 +70,8 @@ public sealed class LocalClient110FriendExecutor(ILocalAssetsStore assetsStore, 
             => new("LocalClient110Friends", new LocalClient110FriendOutcome(status, account, [], Reason: reason));
         if (!LocalEntryRules.Owns(account, context.SessionId))
             return Failure(LocalClient110FriendStatus.LeaseLost, "Friend list owner is retired");
+        if (request.Requester is { } original && original != LocalClient110FriendRecipient.Capture(snapshot))
+            return Failure(LocalClient110FriendStatus.Rejected, "Friend list selection changed while queued");
         var scene = LocalChannelTownScene.CaptureTown(context, account);
         bool listReady = request.Action == LocalClient110FriendAction.List
             && (account.Phase == LocalEntryPhase.TownReady
@@ -92,6 +111,11 @@ public sealed class LocalClient110FriendExecutor(ILocalAssetsStore assetsStore, 
             int index = current.FindIndex(friend => targetIdentity.Matches(friend.Account, friend.Character, request.Server));
 
             bool adding = request.Action == LocalClient110FriendAction.Add;
+            // UID lookup and name lookup can straddle a delete/recreate or rename.
+            // A mixed generation must not be persisted as two rows in the same list.
+            if (adding && index < 0 && current.Any(row => row.Character.Id == target.Character.Id
+                || LocalEntryRules.NameKey(row.Character.Name) == LocalEntryRules.NameKey(target.Character.Name)))
+                return Failure(LocalClient110FriendStatus.Rejected, "Friend identity changed during lookup");
             if (adding && index >= 0)
                 return new("LocalClient110Friends", new LocalClient110FriendOutcome(
                     LocalClient110FriendStatus.AlreadyAdded, account, current, target));

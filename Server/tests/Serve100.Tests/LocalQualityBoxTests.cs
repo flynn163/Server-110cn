@@ -53,6 +53,8 @@ internal static partial class LocalQualityBoxTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("110CN B58 craft mythic instances follow template levels and reject mismatched profiles and tails",MythicLevels);
+        yield return("110CN B58 craft level 105 mythic gear can be worn but a second mythic still cannot",MythicWear105);
         yield return("Quality81 native ten-byte request mythology1733 and native ACKs",Wire);
         yield return("Quality81 and mythology1733 mythic attribute reroll grade preservation and guards",Mythology);
         yield return("Quality81 legacy mythology target without variant metadata grade preservation",Legacy);
@@ -65,6 +67,7 @@ internal static partial class LocalQualityBoxTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN B58 craft MySQL level 105 mythic reroll rollback commit and cold read",MythicStorage105);
         yield return("Weiyang quality box uses the real Selected owner and scopes replay to its temporary area",WeiyangTownUse);
         yield return("Quality81 exact seed mutation guards title and forged proof",Rules);
         yield return("Quality81 source debit and seed same SQL rollback replay and cold reconnect",Storage);
@@ -79,6 +82,10 @@ internal static partial class LocalQualityBoxTests
     }
     public static IEnumerable<(string,Func<Task>)> FullCases()
     {
+        var pvf=Environment.GetEnvironmentVariable("DNF110_PVF_PATH");
+        var profile=Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH");
+        if(File.Exists(pvf)&&File.Exists(profile))
+            yield return("110CN B58 craft actual PVF level 105 mythic three and four option generation and C1733 reroll",()=>MythicResource105(pvf,profile));
         yield return("Actual100 quality and mythology sources full resource and target qualifiers",Actual);
         yield return("Actual100 quality silver490709514 source and level100 equipment preparation",ActualEventVariant);
         yield return("Actual100 metadata batch preserves serial sale quality mail and drop candidates at concurrency4 6 8",ActualMetadataBatch);
@@ -403,13 +410,98 @@ internal static partial class LocalQualityBoxTests
         var raw=gear.Raw119.ToArray();state.Bytes().CopyTo(raw,114);
         return gear with {Attributes=gear.Attributes with {Mythology=state},Raw119=raw.ToImmutableArray()};
     }
-    private static async Task<(QuestCinematicTests.Fixture F,MythicCatalog C)> MythicFixture(uint boxes,uint source=490017880)
+    private static Task MythicLevels()
+    {
+        var template=new MythicCatalog().Equipment;
+        var state=new LocalMythologyState(Hash,3,1,2,3);
+        foreach(byte level in new byte[]{99,100,105,110,111})
+        {
+            var gear=template with {MinimumLevel=level};
+            Check.Equal(LocalItemRules.ValidTemplate(gear),LocalMythologyRules.Valid(gear,state));
+        }
+        var row=new LocalItemAsset(Guid.NewGuid(),template with {MinimumLevel=105},1,0,9,new(12345,100){Mythology=state},
+            LocalMythologyRules.Raw(state),[]);
+        Check.True(LocalMythologyRules.SupportedNew(row));
+        foreach(var invalid in new[]{row with {Raw119=row.Raw119.SetItem(114,2)},
+            row with {Template=row.Template with {MythologyHash=new string('B',64)}},
+            row with {Template=row.Template with {MythologyOptions=4}},
+            row with {Template=row.Template with {Kind=LocalItemKind.Weapon}},
+            row with {Attributes=row.Attributes with {Mythology=null}}})
+        {
+            Check.False(LocalMythologyRules.SupportedNew(invalid));
+            Check.Throws<InvalidDataException>(()=>LocalMythologyRules.Validate(invalid));
+        }
+        return Task.CompletedTask;
+    }
+    private static Task MythicWear105()
+    {
+        var c=new MythicCatalog();c.Equipment=c.Equipment with {MinimumLevel=105};
+        var coat=MythicGear(c,DateTimeOffset.UtcNow);
+        var shoulder=coat with {Template=coat.Template with {TemplateId=1002,WornSlot=15}};
+        var (account,before)=PlanningInputs(110,coat,shoulder);
+        var first=Target(before);
+        var second=before.Items.Single(x=>x.Template.TemplateId==1002);
+        var move=new LocalAssetMove(1,0,first.Slot,1001,1,3,14,0,0,uint.MaxValue,0,0);
+        var worn=LocalAssetsRules.PlanContainerMove(account,before,move).Next;
+        Check.True(LocalItemRules.Same(first with {Location=3,Slot=14},Target(worn)));
+        var current=LocalAssetsRules.ProposedGameplayAccount(account,before,account.Selected!,worn);
+        Check.Throws<InvalidDataException>(()=>LocalAssetsRules.PlanContainerMove(current,worn,
+            new(2,0,second.Slot,1002,1,3,15,0,0,uint.MaxValue,0,0)));
+        return Task.CompletedTask;
+    }
+    private static Task MythicResource105(string pvf,string profile)
+    {
+        using var provider=new PvfResourceProvider(pvf,profile,budgetPolicy:ResourceBudgetPolicy.Client110);
+        var items=new LocalPvfItemTemplates(provider);
+        uint[] ids=[100050897,100070728,100390336,100390337];
+        items.Prepare(ids);
+        var mythology=new LocalOculusBossEquipmentCatalog(provider,items);mythology.Prepare();
+        var boxes=new LocalQualityBoxCatalog(provider);boxes.Prepare(ids,items,mythology);
+        var now=DateTimeOffset.UtcNow;
+        foreach(uint id in ids)
+        {
+            var gear=boxes.Target(id)!;
+            Check.Equal((byte)105,gear.MinimumLevel);
+            Check.Equal(id==100050897?(byte)3:(byte)4,gear.MythologyOptions);
+            var state=mythology.CreateMythology(gear,_=>0)!;
+            var grant=new LocalAssetGrant(gear,1,new(8123,gear.MaximumDurability){Mythology=state},LocalMythologyRules.Raw(state));
+            var (account,before)=PlanningInputs(110,grant,LocalGiftBoxRules.Grant(boxes.Source(15)!,2,now));
+            var target=before.Items.Single(x=>x.Template.TemplateId==id);
+            var request=new LocalQualityBoxCommand(1,target.Slot,0,Source(before).Slot,0,1733);
+            var plan=LocalQualityBoxRules.Plan(account,before,request,boxes,now.ToUnixTimeSeconds(),9);
+            LocalQualityBoxRules.ValidatePlan(account,before,plan);
+            var result=plan.Assets.Items.Single(x=>x.InstanceId==target.InstanceId);
+            LocalMythologyRules.Validate(result);
+            Check.Equal(target.Attributes.QualitySeed,result.Attributes.QualitySeed);
+            Check.Equal(gear.MythologyOptions,result.Attributes.Mythology!.Count);
+            Check.Equal(1u,Source(plan.Assets).Count);
+        }
+        return Task.CompletedTask;
+    }
+    private static async Task MythicStorage105()
+    {
+        var(f,c)=await MythicFixture(2,15,105);await using var fixture=f;
+        var before=f.Assets;var target=Target(before);
+        var request=new LocalQualityBoxCommand(1,target.Slot,0,Source(before).Slot,0,1733);
+        var plan=LocalQualityBoxRules.Plan(f.Account,before,request,c,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),9);
+        using(await f.AssetsStore.PrepareQualityBoxAsync(f.Account,before,plan,default)){}
+        Check.True(LocalItemRules.SameAssets(before,await (await f.ColdMySqlStoreAsync()).ReadAssetsAsync(f.Account,default)));
+        using(var writer=await f.AssetsStore.PrepareQualityBoxAsync(f.Account,before,plan,default))
+        {writer.Commit();f.Account=writer.ProposedAccount;f.Assets=writer.ProposedAssets;}
+        await f.Reconnect(Guid.NewGuid());
+        var saved=await (await f.ColdMySqlStoreAsync()).ReadAssetsAsync(f.Account,default);
+        Check.True(LocalItemRules.Same(Target(plan.Assets),Target(saved)));
+        Check.Equal(new LocalMythologyState(Hash,3,7,8,9),Target(saved).Attributes.Mythology);
+        Check.Equal(1u,Source(saved).Count);
+    }
+    private static async Task<(QuestCinematicTests.Fixture F,MythicCatalog C)> MythicFixture(uint boxes,uint source=490017880,byte level=100)
     {
         var f=await QuestCinematicTests.Fixture.CreateMySql();
         try
         {
-            await f.Save(f.Account.Selected! with {Level=100});
+            await f.Save(f.Account.Selected! with {Level=level});
             var c=new MythicCatalog();var now=DateTimeOffset.UtcNow;
+            c.Equipment=c.Equipment with {MinimumLevel=level};
             if(source!=490017880)c.Grade=c.Grade with {TemplateId=source};
             var next=LocalAssetsRules.PlanGrant(f.Account,f.Assets,MythicGear(c,now),LocalGiftBoxRules.Grant(source==490017880?c.Box:c.Grade,boxes,now));
             using(var writer=await f.AssetsStore.PrepareGameplayChangeAsync(f.Account,f.Assets,f.Account.Selected!,next,default))

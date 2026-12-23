@@ -26,9 +26,8 @@ public static class LocalPlayerMailValidation
             throw new InvalidDataException("Player mail is not one complete append with frozen postage");
         if(mail.Attachments.Any(a=>LocalFixedExpirationPolicy.IsExpired(a.Asset,DateTimeOffset.UtcNow.ToUnixTimeSeconds())))
             throw new InvalidDataException("Player mail attachment expired before the shared commit");
-        var expectedQuota=new LocalMailSendQuota(LocalPlayerMailRules.DayId(plan.PlannedAt),checked(
-            (sender.Gameplay.MailSendQuota.DayId==LocalPlayerMailRules.DayId(plan.PlannedAt)?sender.Gameplay.MailSendQuota.SentGold:0)+mail.Gold));
-        if(plan.Sender.Gameplay.MailSendQuota!=expectedQuota || expectedQuota.SentGold>LocalPlayerMailRules.DailyGoldLimit(sender.Level))
+        var expectedQuota=LocalPlayerMailRules.NextQuota(sender,plan.PlannedAt,mail.Gold);
+        if(expectedQuota is null || plan.Sender.Gameplay.MailSendQuota!=expectedQuota)
             throw new InvalidDataException("Player mail daily quota differs from its complete debit");
         if(plan.Assets.Gold!=before.Gold-(long)mail.Gold-plan.Fee || plan.Assets.Coin!=before.Coin || plan.Assets.Cera!=before.Cera
             || plan.Assets.AccountRevision!=before.AccountRevision || plan.Assets.BagExpansion!=before.BagExpansion
@@ -42,7 +41,8 @@ public static class LocalPlayerMailValidation
             if(escrow.Location is not (0 or LocalWeiyangAssetRules.OddInventory or LocalWeiyangAssetRules.CompassInventory))
                 throw new InvalidDataException("Player mail escrow is not a complete original bag source");
             var old=originals.SingleOrDefault(a=>a.Location==escrow.Location && a.Slot==escrow.Slot);
-            if(old is null || !sources.Add(old.InstanceId) || escrow.Count==0 || escrow.Count>old.Count || !Frozen(old,escrow))
+            if(old is null || !sources.Add(old.InstanceId) || escrow.Count==0 || escrow.Count>old.Count
+                || (old.Location==0 && !LocalItemQuickSlots.OpenInventory(old,before)) || !Frozen(old,escrow))
                 throw new InvalidDataException("Player mail escrow is not a complete original bag source");
             var remains=future.SingleOrDefault(a=>a.InstanceId==old.InstanceId);
             if(escrow.Count==old.Count ? remains is not null || escrow.InstanceId!=old.InstanceId

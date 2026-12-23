@@ -30,6 +30,15 @@ public static class Client110HostPartyTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B31 party C10 delayed application cannot become a solo invitation", () => DelayedApplication(false, ApplicationRace.Left));
+        yield return ("110CN B31 party C2148 delayed application cannot follow a member into another team", () => DelayedApplication(true, ApplicationRace.NewParty));
+        yield return ("110CN B31 party C10 delayed application rejects the same member readmitted to the same slot", () => DelayedApplication(false, ApplicationRace.Readmitted));
+        yield return ("110CN B31 party C2148 delayed application cannot change approvers after leadership transfer", () => DelayedApplication(true, ApplicationRace.Transferred));
+        yield return ("110CN B31 party C2148 application still reaches the same leader after renaming", () => DelayedApplication(true, ApplicationRace.Renamed));
+        yield return ("110CN B31 party C10 application survives an unrelated member leaving", () => DelayedApplication(false, ApplicationRace.OtherLeft));
+        yield return ("110CN B29 party C2148 conflict publishes a pruned member to the surviving leader", () => RejectedCrossMapPrune(1, false));
+        yield return ("110CN B29 party C2148 failed rejection ACK still publishes leadership succession", () => RejectedCrossMapPrune(0, true));
+        yield return ("110CN B29 party C2148 conflict without pruning leaves unrelated members quiet", () => RejectedCrossMapPrune(null, false));
         yield return ("110CN B21 party C2148 refused invitation can be retried immediately", () => CrossMapInvitation(false, true));
         yield return ("110CN B21 party C2148 failed forwarding releases the leader for a fresh application", () => CrossMapInvitation(true, true));
         yield return ("110CN B21 party C2148 duplicate preserves the original delivered invitation", () => CrossMapInvitation(false, false));
@@ -42,6 +51,23 @@ public static class Client110HostPartyTests
         yield return ("110CN B8 party C13 still applies after an unrelated party rename",()=>DelayedRemoval(RemovalRace.LeaveRenamed));
         yield return ("110CN B8 party old C11 acceptance cannot consume a replacement invitation",()=>DelayedAnswer(true));
         yield return ("110CN B8 party old C11 refusal cannot consume a replacement invitation",()=>DelayedAnswer(false));
+        yield return ("110CN B46 party queued refusal cannot clear a repeat invitation",()=>DelayedDecline(0,1,false));
+        yield return ("110CN B46 party queued refusal cannot clear a reciprocal invitation",()=>DelayedDecline(1,0,false));
+        yield return ("110CN B46 party queued refusal cannot contradict a successful join",()=>DelayedDecline(0,1,true));
+        yield return ("110CN B46 party unrelated invitation still allows the queued refusal",()=>DelayedDecline(2,1,false));
+        yield return ("110CN B51 party cross-area profile stops after the viewer is kicked",()=>QueuedProfile(ProfileChange.Kick));
+        yield return ("110CN B51 party cross-area profile cannot follow a readmitted viewer",()=>QueuedProfile(ProfileChange.ViewerRejoins));
+        yield return ("110CN B51 party cross-area profile cannot follow a readmitted sender",()=>QueuedProfile(ProfileChange.SenderRejoins));
+        yield return ("110CN B51 party cross-area profile survives a party rename",()=>QueuedProfile(ProfileChange.Rename));
+        yield return ("110CN B95 party nearby menu rejects a reselected viewer", () => DelayedMenu(MenuChange.ViewerReselected));
+        yield return ("110CN B95 party nearby menu rejects a reselected target", () => DelayedMenu(MenuChange.TargetReselected));
+        yield return ("110CN B95 party nearby menu cannot switch to a newly created team", () => DelayedMenu(MenuChange.Created));
+        yield return ("110CN B95 party nearby menu cannot follow the target out of a team", () => DelayedMenu(MenuChange.Left));
+        yield return ("110CN B95 party nearby menu retains the same team after a rename", () => DelayedMenu(MenuChange.Renamed));
+        yield return ("110CN B100 party search rejects a reselection of the same character", () => DelayedSearch(SearchChange.Reselected));
+        yield return ("110CN B100 party search rejects a later login with the same character UID", () => DelayedSearch(SearchChange.Login));
+        yield return ("110CN B100 party search cannot borrow a character selected after the request", () => DelayedSearch(SearchChange.Unselected));
+        yield return ("110CN B100 party search survives a position and revision change", () => DelayedSearch(SearchChange.Moved));
         yield return ("110CN B5 party refused N7 releases the same sender's retry and queues it only once", () => RefusedInvitation(false));
         yield return ("110CN B5 party refused N7 leaves the receiver available to another sender", () => RefusedInvitation(true));
         yield return ("110CN B5 party failed application preserves the accepting leader and original roster", () => FailedPeerList(1));
@@ -968,6 +994,158 @@ public static class Client110HostPartyTests
         Check.Equal(kick?"LocalPartyKicked":"LocalPartyLeft",(await f.SendAsync(player,opcode,kick?[slot]:[0,0,0,0],2)).Outcome);
     }
 
+    private enum ApplicationRace { Left, NewParty, Readmitted, Transferred, Renamed, OtherLeft }
+    private static async Task DelayedApplication(bool crossMap, ApplicationRace race)
+    {
+        await using var f = await PartyHostFixture.CreateAsync(true, 4);
+        for (int i = 0; i < 4; i++)
+            await f.SendAsync(i, 2, BuildUdpRegister(port: (ushort)(7901 + i)), (ushort)(100 + i));
+        var leader = f.Players[0].Identity;
+        var clicked = f.Players[1].Identity;
+        var applicant = f.Players[2].Identity;
+        var other = f.Players[3].Identity;
+        Check.True((await f.World.InviteAsync(leader, clicked, 1)).Accepted);
+        var before = (await f.World.AnswerAsync(clicked, leader.Character, true)).Roster!;
+        if (race == ApplicationRace.OtherLeft)
+            Check.True((await f.World.RejoinAsync(other, before.Id, before.Generation, 2)).Accepted);
+        ushort opcode = crossMap ? Client110PartyPackets.ExpandingPartyJoinOrInviteOpcode : (ushort)10;
+        var body = crossMap ? BuildExpandingJoinOrInvite2148(0, f.Players[1].Account.Selected!.Name)
+            : new PacketWriter(13).U16(clicked.Character).U8(0).U32(0).U32(0).U16(0).Bytes();
+        f.ClearFrames();
+        Task<RouteResult> pending;
+        // Hold the applicant's authorization, without blocking either target or the party owner.
+        await using (var held = await f.Players[2].Session.ReserveAsync())
+        {
+            pending = f.SendAsync(2, opcode, body, 1).AsTask();
+            Check.True(!pending.IsCompleted);
+            if (race == ApplicationRace.Renamed)
+                Check.True((await f.World.SetAsync(leader, before.Settings with { TitleBytes = [65] })).Accepted);
+            else if (race == ApplicationRace.OtherLeft)
+                Check.True((await f.World.LeaveAsync(other)).Accepted);
+            else if (race == ApplicationRace.Transferred)
+                Check.True((await f.World.TransferLeaderAsync(leader, before, before.Members.Single(m => m.Identity == clicked))).Accepted);
+            else
+            {
+                Check.True((await f.World.LeaveAsync(clicked)).Accepted);
+                if (race == ApplicationRace.NewParty)
+                {
+                    Check.True((await f.World.InviteAsync(other, clicked, 2)).Accepted);
+                    Check.True((await f.World.AnswerAsync(clicked, other.Character, true)).Accepted);
+                }
+                else if (race == ApplicationRace.Readmitted)
+                    Check.True((await f.World.RejoinAsync(clicked, before.Id, before.Generation, 1)).Accepted);
+            }
+        }
+        var result = await pending;
+        string prefix = crossMap ? "Client110ExpandingPartyJoinOrInvite" : "LocalParty";
+        if (race is not (ApplicationRace.Renamed or ApplicationRace.OtherLeft))
+        {
+            Check.Equal(prefix + "Rejected", result.Outcome);
+            Check.Equal((byte)0, f.Sent[2].Single(p => p.Class == 1 && p.Opcode == opcode).Body[0]);
+            Check.True(f.Players.All(p => f.World.InvitationFor(p.Session) is null));
+            Check.True(!f.Sent.SelectMany(frames => frames).Any(p => p.Class == 0 && p.Opcode == 7));
+            f.ClearFrames();
+            result = await f.SendAsync(2, opcode, body, 2);
+        }
+        Check.Equal(prefix + "Invited", result.Outcome);
+        int recipient = race switch { ApplicationRace.NewParty => 3, ApplicationRace.Left or ApplicationRace.Transferred => 1, _ => 0 };
+        var invitation = f.World.InvitationFor(f.Players[recipient].Session)!;
+        Check.Equal(applicant, invitation.Inviter);
+        Check.Equal(f.Players[recipient].Identity, invitation.Invitee);
+        Check.Equal(1, f.Sent.SelectMany(frames => frames).Count(p => p.Class == 0 && p.Opcode == 7));
+        Check.True(f.Sent[recipient].Any(p => p.Class == 0 && p.Opcode == 7));
+    }
+
+    private enum ProfileChange { Kick, ViewerRejoins, SenderRejoins, Rename }
+
+    private sealed class PartyLevelUp(PartyHostFixture fixture,int player) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
+        {
+            await fixture.Players[player].Change(c=>c with {Level=101},fixture.Store);
+            return new("SyntheticPartyLevelUp");
+        }
+    }
+
+    private static async Task QueuedProfile(ProfileChange change)
+    {
+        await using var f=await PartyHostFixture.CreateAsync(true);
+        await FormPartyAsync(f);
+        await f.Players[1].Change(c=>c with {Town=40,Area=2},f.Store);
+        var leader=f.Players[0].Identity;
+        var other=f.Players[1].Identity;
+        var roster=f.World.For(leader)!;
+        int sender=change==ProfileChange.SenderRejoins?1:0;
+        int viewer=1-sender;
+        var original=f.Contexts[viewer];
+        Func<bool>? canWrite=null;
+        f.Contexts[viewer]=original with {TrySendBatch=(frames,guard)=>
+        {
+            var notice=PacketCodec.Decode(frames.Single(),TransportKind.Game,PacketDirection.ServerToClient);
+            Check.True(notice is {Class:0,Opcode:2}&&notice.Body[0]==0);
+            Check.True(canWrite is null&&guard());
+            canWrite=guard;
+            return true;
+        }};
+        // Only the reward effect is synthetic. Retain the real party N2 until the membership change commits.
+        var claim=new PacketWriter(10).U16(34).U16(21331).U16(ushort.MaxValue).U16(1).U16(ushort.MaxValue).Bytes();
+        await f.Module.HandleAsync(ClientPacket(34,claim,42),new PartyLevelUp(f,sender),f.Contexts[sender],default);
+        f.Contexts[viewer]=original;
+        Check.True(canWrite is not null&&canWrite());
+        if(change==ProfileChange.Rename)
+            Check.True((await f.World.SetAsync(leader,roster.Settings with {TitleBytes=[65]})).Accepted);
+        else if(change==ProfileChange.Kick)
+            Check.True((await f.World.KickAsync(leader,1)).Accepted);
+        else
+        {
+            Check.True((await f.World.LeaveAsync(other)).Accepted);
+            Check.True((await f.World.InviteAsync(leader,other,0)).Accepted);
+            var returned=(await f.World.AnswerAsync(other,leader.Character,true)).Roster!;
+            Check.Equal(roster.Generation,returned.Generation);
+            Check.Equal((byte)1,returned.Members.Single(m=>m.Identity==other).Slot);
+        }
+        Check.True(leader.IsCurrent()&&other.IsCurrent());
+        Check.Equal(change==ProfileChange.Rename,canWrite!());
+    }
+
+    private static async Task DelayedDecline(int sender,int receiver,bool joinBeforeWrite)
+    {
+        await using var f=await PartyHostFixture.CreateAsync(true,3);
+        for(int i=0;i<3;i++)
+            await f.SendAsync(i,2,BuildUdpRegister(port:(ushort)(8001+i)),(ushort)(100+i));
+        byte[] Invite(int target)=>new PacketWriter(13).U16(f.Players[target].Identity.Character).U8(0).U32(123).U16(0).U32(0).Bytes();
+        Check.Equal("LocalPartyInvited",(await f.SendAsync(0,10,Invite(1),1)).Outcome);
+
+        // Retain the exact N8 guard that the connection will run again at write time.
+        var original=f.Contexts[0];
+        Func<bool>? canWrite=null;
+        f.Contexts[0]=original with {TrySendBatch=(frames,guard)=>
+        {
+            if(frames.Count==1&&PacketCodec.Decode(frames[0],TransportKind.Game,PacketDirection.ServerToClient)
+                is {Class:0,Opcode:8} refusal)
+            {
+                Check.Bytes(LocalPartyPeerPackets.Declined(f.Players[1].Identity.Character,0),refusal.Body);
+                Check.True(guard());
+                canWrite=guard;
+                return true;
+            }
+            return original.TrySendBatch!(frames,guard);
+        }};
+        var no=new PacketWriter(9).U16(f.Players[0].Identity.Character).U8(0).U32(0).U16(0x85).Bytes();
+        Check.Equal("LocalPartyDeclined",(await f.SendAsync(1,11,no,2)).Outcome);
+        f.Contexts[0]=original;
+        Check.True(canWrite is not null&&canWrite());
+
+        Check.Equal("LocalPartyInvited",(await f.SendAsync(sender,10,Invite(receiver),3)).Outcome);
+        var replacement=f.World.InvitationFor(f.Players[receiver].Session)!;
+        Check.True(f.World.Pending(replacement));
+        var yes=new PacketWriter(7).U16(f.Players[sender].Identity.Character).U8(0).U32(0).Bytes();
+        if(joinBeforeWrite)Check.Equal("LocalPartyJoined",(await f.SendAsync(receiver,11,yes,4)).Outcome);
+        Check.Equal(sender==2,canWrite!());
+        if(!joinBeforeWrite)Check.Equal("LocalPartyJoined",(await f.SendAsync(receiver,11,yes,4)).Outcome);
+        Check.Equal(2,f.World.For(f.Players[receiver].Identity)!.Members.Length);
+    }
+
     private static async Task DelayedAnswer(bool accept)
     {
         await using var f=await PartyHostFixture.CreateAsync(true);
@@ -993,6 +1171,56 @@ public static class Client110HostPartyTests
         Check.True(!f.Sent[0].Any(p=>p.Class==0&&p.Opcode is 8 or 9));
         Check.Equal("LocalPartyJoined",(await f.SendAsync(1,11,yes,2)).Outcome);
         Check.Equal(2,f.World.For(receiver)!.Members.Length);
+    }
+
+    private static async Task RejectedCrossMapPrune(int? departing, bool failReply)
+    {
+        await using var f = await PartyHostFixture.CreateAsync(true, 5);
+        for (int i = 0; i < 5; i++)
+            await f.SendAsync(i, 2, BuildUdpRegister(port: (ushort)(7801 + i)), (ushort)(100 + i));
+        var leader = f.Players[0].Identity;
+        var member = f.Players[1].Identity;
+        Check.True((await f.World.InviteAsync(leader, member, 1)).Accepted);
+        var original = (await f.World.AnswerAsync(member, leader.Character, true)).Roster!;
+        await f.Players[3].Change(c => c with { Name = "跨图目标", Town = 40, Area = 2 }, f.Store);
+        const ushort opcode = Client110PartyPackets.ExpandingPartyJoinOrInviteOpcode;
+        var body = BuildExpandingJoinOrInvite2148(0, "跨图目标");
+        Check.Equal("Client110ExpandingPartyJoinOrInviteInvited", (await f.SendAsync(2, opcode, body, 1)).Outcome);
+        var pending = f.World.InvitationFor(f.Players[3].Session);
+        Check.True(pending is not null);
+        f.ClearFrames();
+        // A new character selection is visible to the world before its own cleanup command arrives.
+        if (departing is int index)
+            await f.Players[index].Publish(new LocalChannelState(LocalChannelKind.Town) { SelectionGeneration = 2 });
+        if (failReply)
+        {
+            f.Contexts[4] = f.Contexts[4] with { SendAsync = (_, _) => throw new IOException("Synthetic rejection ACK failure") };
+            await Check.ThrowsAsync<IOException>(async () => await f.SendAsync(4, opcode, body, 2));
+        }
+        else
+        {
+            Check.Equal("Client110ExpandingPartyJoinOrInviteRejected", (await f.SendAsync(4, opcode, body, 2)).Outcome);
+            Check.Equal((byte)0, f.Sent[4].Single(p => p.Class == 1 && p.Opcode == opcode).Body[0]);
+        }
+        Check.True(ReferenceEquals(pending, f.World.InvitationFor(f.Players[3].Session)));
+        Check.True(!f.Sent.SelectMany(frames => frames).Any(p => p.Class == 0 && p.Opcode == 7));
+        if (departing is not int removed)
+        {
+            Check.True(ReferenceEquals(original, f.World.For(leader)));
+            Check.True(!f.Sent[0].Any() && !f.Sent[1].Any());
+            return;
+        }
+        int survivor = 1 - removed;
+        var current = f.World.For(f.Players[survivor].Identity)!;
+        Check.Equal(original.Generation, current.Generation);
+        Check.Equal(original.Version + 1, current.Version);
+        Check.Equal(f.Players[survivor].Session.Id, current.Leader);
+        Check.Equal((byte)survivor, current.Members.Single().Slot);
+        Check.True(f.Sent[survivor].Single(p => p.Class == 0 && p.Opcode == 9).Body.Length > 12);
+        Check.Bytes(LocalPartyP2pPackets.Host((byte)survivor), f.Sent[survivor].Single(p => p.Class == 0 && p.Opcode == 26).Body);
+        Check.Equal(7, f.Sent[survivor].Single(p => p.Class == 0 && p.Opcode == 153).Body.Length);
+        Check.True(!f.Sent[removed].Any());
+        Check.True((await f.World.PruneAsync()).Events.IsEmpty);
     }
 
     private static async Task CrossMapInvitation(bool application, bool rejectFirst)
@@ -1470,6 +1698,112 @@ public static class Client110HostPartyTests
         {
             await stranger.Session.DisposeAsync();
         }
+    }
+
+    private enum SearchChange { Reselected, Login, Unselected, Moved }
+
+    private static async Task DelayedSearch(SearchChange change)
+    {
+        await using var f = await PartyHostFixture.CreateAsync(true);
+        var viewer = f.Players[1];
+        var leader = f.Players[0].Identity;
+        var party = (await f.World.SetAsync(leader, LocalPartyPreferences.Default)).Roster!;
+        var request = BuildSearch110(viewer.Identity.Character, channel: 19, group: 1);
+        var account = viewer.Account;
+        var channel = viewer.Session.Snapshot.Get<LocalChannelState>()!;
+        if (change == SearchChange.Unselected)
+            await viewer.Publish(account with { Phase = LocalEntryPhase.CharacterList, Selected = null });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task update;
+        Task<RouteResult> pending;
+        // The change is ahead of authorization on the same player queue, but not yet visible at receipt.
+        await using (var held = await viewer.Session.ReserveAsync(deadline.Token))
+        {
+            if (change == SearchChange.Login)
+            {
+                var next = account with { Epoch = account.Epoch + 1 };
+                var assets = f.Store.Accounts[next.Account].Assets with { Epoch = next.Epoch };
+                f.Store.Accounts[next.Account] = new(next, assets);
+                update = viewer.Publish(next, assets);
+            }
+            else if (change == SearchChange.Moved)
+                update = viewer.Change(c => c with { X = 451, Revision = c.Revision + 1 }, f.Store);
+            else
+                update = viewer.Publish(account, channel with { SelectionGeneration = channel.SelectionGeneration + 1 });
+            pending = f.Module.HandleAsync(ClientPacket(1396, request, 401), null, f.Contexts[1], deadline.Token).AsTask();
+            Check.False(pending.IsCompleted);
+        }
+        await update.WaitAsync(deadline.Token);
+        var result = await pending.WaitAsync(deadline.Token);
+        if (change != SearchChange.Moved)
+        {
+            Check.Equal("LocalPartySearchRejected", result.Outcome);
+            var rejected = f.Sent[1].Single();
+            Check.True(rejected is { Class: 1, Opcode: 1396, Sequence: 401 });
+            Check.Bytes([0, 0, 0, 0], rejected.Body);
+            f.ClearFrames();
+            result = await f.SendAsync(1, 1396, request, 402);
+        }
+        Check.Equal("LocalPartySearchQueued", result.Outcome);
+        var frames = f.Sent[1];
+        Check.Equal(3, frames.Count);
+        Check.True(frames[0] is { Class: 1, Opcode: 1396 });
+        Check.Equal((ushort)(change == SearchChange.Moved ? 401 : 402), frames[0].Sequence);
+        Check.Bytes([1], frames[0].Body);
+        Check.True(frames[1] is { Class: 0, Opcode: 2 } && frames[1].Body[0] == 0);
+        Check.True(frames[2] is { Class: 0, Opcode: 9 });
+        Check.Bytes([1, 0, 1, 0], frames[2].Body[..4]);
+        Check.Equal(party.Id, BinaryPrimitives.ReadUInt16LittleEndian(frames[2].Body.AsSpan(4)));
+        Check.True(f.World.For(viewer.Identity) is null && ReferenceEquals(party, f.World.For(leader)));
+    }
+
+    private enum MenuChange { ViewerReselected, TargetReselected, Created, Left, Renamed }
+
+    private static async Task DelayedMenu(MenuChange change)
+    {
+        await using var f = await PartyHostFixture.CreateAsync(true);
+        var viewer = f.Players[0];
+        var target = f.Players[1];
+        if (change is MenuChange.Left or MenuChange.Renamed)
+            Check.True((await f.World.SetAsync(target.Identity, LocalPartyPreferences.Default)).Accepted);
+        var body = new PacketWriter(13).U16(target.Identity.Character).U8(15).U32(0).U16(1).U32(0).Bytes();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Task<RouteResult> pending;
+        Task selection = Task.CompletedTask;
+        await using (var held = await viewer.Session.ReserveAsync(deadline.Token))
+        {
+            // A selection command ahead of authorization has not published yet when the click arrives.
+            if (change == MenuChange.ViewerReselected)
+                selection = viewer.Publish(new LocalChannelState(LocalChannelKind.Town) { SelectionGeneration = 2 });
+            pending = f.Module.HandleAsync(ClientPacket(10, body, 301), null, f.Contexts[0], deadline.Token).AsTask();
+            Check.False(pending.IsCompleted);
+            if (change == MenuChange.TargetReselected)
+                await target.Publish(new LocalChannelState(LocalChannelKind.Town) { SelectionGeneration = 2 });
+            else if (change == MenuChange.Left)
+                Check.True((await f.World.LeaveAsync(target.Identity, deadline.Token)).Accepted);
+            else if (change is MenuChange.Created or MenuChange.Renamed)
+                Check.True((await f.World.SetAsync(target.Identity, LocalPartyPreferences.Default with { TitleBytes = [65] }, deadline.Token)).Accepted);
+        }
+        await selection.WaitAsync(deadline.Token);
+        var result = await pending.WaitAsync(deadline.Token);
+        if (change != MenuChange.Renamed)
+        {
+            Check.Equal("LocalNearbyMenuRejected", result.Outcome);
+            var failure = f.Sent[0].Single();
+            Check.True(failure is { Class: 1, Opcode: 10, Sequence: 301 });
+            Check.Bytes([0, 0, 0, 15], failure.Body);
+            f.ClearFrames();
+            result = await f.SendAsync(0, 10, body, 302);
+        }
+        Check.Equal("LocalNearbyMenuQueued", result.Outcome);
+        Check.Equal(0, f.Sent[1].Count);
+        Check.Equal(2, f.Sent[0].Count);
+        Check.True(f.Sent[0][0] is { Class: 1, Opcode: 10 });
+        Check.Bytes([1], f.Sent[0][0].Body);
+        var menu = f.Sent[0][1];
+        Check.True(menu is { Class: 0, Opcode: 7 });
+        ushort id = f.World.For(target.Identity)?.Id ?? ushort.MaxValue;
+        Check.Bytes([2, 0, 15, 0, 0, 0, 0, (byte)id, (byte)(id >> 8), 1, 0], menu.Body);
     }
 
     private static async Task TownClickMenu11BInspectMode0Mode3AndBakalRoutingSplit()

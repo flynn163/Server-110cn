@@ -27,7 +27,7 @@ internal static partial class DanjinAssistant
             if(row.Location!=0 || row.Slot is <9 or >64 ||
                 row.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment)) continue;
             uint id=row.Template.TemplateId;
-            var reason=LocalSalvageSelection.ProtectionReason(character,row);
+            var reason=LocalSalvageSelection.ProtectionReason(character,row,assets);
             if(reason!=null && action.Action!="salvageList")continue;
             var info=catalog.Equipment(id);
             if(info==null) reason??="缺少可用的分解配方";

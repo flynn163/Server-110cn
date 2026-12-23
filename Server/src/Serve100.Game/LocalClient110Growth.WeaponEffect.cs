@@ -32,7 +32,7 @@ public static partial class LocalClient110GrowthRules
         var rows = LocalItemRules.All(before);
         var ticket = rows.SingleOrDefault(row => row.Location == 0 && row.Slot == command.TicketSlot)
             ?? throw new InvalidDataException("Bakal weapon effect ticket is absent");
-        RequireUsableTicket(ticket, now);
+        RequireUsableTicket(ticket, before, now);
         if (ticket.Template.TemplateId != BakalWeaponEffectTicketTemplate
             || catalog.InspectStackable(ticket.Template.TemplateId) is not { Kind: Client110GrowthItemKind.BakalWeaponEffectRegistration }
             || catalog.PrepareStackableTemplate(ticket.Template.TemplateId) is not { } definition
@@ -43,7 +43,6 @@ public static partial class LocalClient110GrowthRules
             ?? throw new InvalidDataException("Bakal weapon effect target is absent");
         var rules = catalog.GetBakalWeaponRules();
         if (rules is null || !IsBakalWeaponTarget(target, rules)
-            || target.Attributes.Amalgamation is { Group: 7 } fusion && !rules.OutputWeapons.Contains(fusion.SourceTemplateId)
             || target.Attributes.Locked || LocalFixedExpirationPolicy.IsExpired(target, now)
             || !HasBakalWeaponEffectOptions(target) || !rules.UpgradeOptionPool.Contains(target.Raw119[FusionOptionOffset + 2]))
             throw new InvalidDataException("Bakal weapon effect requires a weapon with three active fusion options");

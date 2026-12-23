@@ -367,15 +367,20 @@ public static class LocalDungeonDropRules
         }
         if(receipt.Grants.IsEmpty || receipt.Grants[0] is not {} granted || granted.Slot!=result.DestinationSlot
             ||receipt.Grants.Any(row=>row.InstanceId==Guid.Empty||row.TemplateId!=drop.Reward.Template.TemplateId
-                ||row.Granted==0||!(LocalMedalInventory.GrantDestination(drop.Reward.Template,row.Location,row.Slot)
-                    ||(drop.Reward.Template.AccountCommonInventory&&row.Location==LocalItemRules.CommonInventoryLocation&&row.Slot<LocalItemRules.CommonInventorySlotCount)
-                    ||drop.Reward.Weiyang is not null&&LocalWeiyangGroundRewards.GrantDestination(drop.Reward.Template,row.Location,row.Slot)))
+                ||row.Granted==0||!PickupDestination(drop.Reward.Template,row.Location,row.Slot,drop.Reward.Weiyang is not null))
             ||receipt.Grants.Select(row=>row.InstanceId).Distinct().Count()!=receipt.Grants.Length
             ||receipt.Grants.Select(row=>row.Slot).Distinct().Count()!=receipt.Grants.Length
             ||receipt.Grants.Aggregate(0UL,(sum,row)=>sum+row.Granted)!=drop.Reward.ItemCount)
             throw new InvalidDataException("Pickup receipt lacks its actual committed inventory identity");
         return granted;
     }
+    // A common-inventory template also has an ordinary material range in the PVF.
+    // That range cannot prove delivery into the account's actual inventory.
+    private static bool PickupDestination(LocalItemTemplate template,byte location,ushort slot,bool weiyang)
+        =>template.AccountCommonInventory
+            ?location==LocalItemRules.CommonInventoryLocation&&slot<LocalItemRules.CommonInventorySlotCount
+            :LocalMedalInventory.GrantDestination(template,location,slot)
+                ||weiyang&&LocalWeiyangGroundRewards.GrantDestination(template,location,slot);
     // A death can pre-grant quest items (honey, quest receipts) in the same
     // transaction that freezes ordinary ground drops. Those grant rows only
     // fence the quest-item owner; an ordinary ground reward is still pickup

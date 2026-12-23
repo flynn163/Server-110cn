@@ -36,8 +36,7 @@ public static class LocalWatcherTicketRules
         // 3. 时间引导石：活动/期限引导石优先于永久引导石，且临近过期优先
         var debits=ImmutableArray.CreateBuilder<LocalAssetDebit>();uint remaining=tickets.Count;
         foreach(var source in rows.Where(row=>UsableStone(row))
-            .OrderBy(row=>row.Attributes.ExpiresAt.HasValue?0:1)
-            .ThenBy(row=>row.Attributes.ExpiresAt??long.MaxValue)
+            .OrderBy(row=>LocalFixedExpirationPolicy.EffectiveDeadline(row)??long.MaxValue)
             .ThenBy(row=>row.Template.TemplateId==tickets.Stone.Item?1:0)
             .ThenBy(row=>row.Slot).ThenBy(row=>row.InstanceId))
         {
@@ -57,7 +56,8 @@ public static class LocalWatcherTicketRules
                 foreach(var row in rows)
                 {
                     if(!Usable(row,pass))continue;
-                    var key=(row.Attributes.ExpiresAt.HasValue?0:1,row.Attributes.ExpiresAt??long.MaxValue,idx,row.Slot,row.InstanceId);
+                    var deadline=LocalFixedExpirationPolicy.EffectiveDeadline(row);
+                    var key=(deadline.HasValue?0:1,deadline??long.MaxValue,idx,row.Slot,row.InstanceId);
                     if(best is null||key.CompareTo(bestKey)<0){best=row;bestKey=key;}
                 }
             }
@@ -70,7 +70,7 @@ public static class LocalWatcherTicketRules
             &&row.Template.TemplateId==source.Item&&row.Template.ResourceHash==source.ResourceHash
             &&row.Count>0&&row.Count<=LocalItemRules.StackCapacity(row.Template)&&LocalItemRules.ValidTemplate(row.Template)
             &&!row.Template.FateCollection&&!row.Template.AccountCommonInventory&&!row.Template.PetConsumable
-            &&LocalItemQuickSlots.OpenInventory(row,assets)&&!row.Attributes.Locked&&LocalItemRules.OrdinaryNew(row)
+            &&LocalItemQuickSlots.OpenInventory(row,assets)&&!row.Attributes.Locked&&LocalItemRules.OrdinaryUsable(row)
             &&!LocalFixedExpirationPolicy.IsExpired(row,now);
     }
     private static bool Hash(string? value)=>value is {Length:64}&&value.All(Uri.IsHexDigit);

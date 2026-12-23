@@ -15,6 +15,10 @@ internal static class Client110ContractAndDevilServiceTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B105 contract refuses direct activation in an unopened slot",()=>ContractSlot(97,0));
+        yield return ("110CN B105 contract refuses a modified source even with a registered template",()=>ContractSlot(65,0,true));
+        yield return ("110CN B105 contract extends time by the requested quantity after expansion",()=>ContractSlot(97,8));
+        yield return ("110CN B105 contract can be used directly from a quick slot",()=>ContractSlot(3,0));
         yield return ("110CN entry & cash buy emit 77B ACK 897 and C897 Slot 3 Seven-Buff routes cleanly with 76B/80B body",
             EntryAndCashBuyEmit77BAck897AndC897Slot3SevenBuffRoutes);
         yield return ("110CN cash catalog admits registered [contract] items and packages containing contracts",
@@ -445,6 +449,30 @@ internal static class Client110ContractAndDevilServiceTests
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    private static Task ContractSlot(ushort slot,ushort expansion,bool modified=false)
+    {
+        const uint templateId=499990010u;
+        LocalContractRegistry.Register(templateId,new(LocalPremiumRules.Growth,15));
+        var template=new LocalItemTemplate(templateId,LocalItemKind.Stackable,65,120,ushort.MaxValue,10,0,1,ushort.MaxValue,SampleHash);
+        var character=MakeCharacter(1,110);
+        var account=new LocalAccountSnapshot("local",Guid.NewGuid(),1,LocalEntryPhase.TownReady,[character],character);
+        var core=new byte[119];
+        if(modified)core[50]=1;
+        var row=new LocalItemAsset(Guid.NewGuid(),template,3,0,slot,new(0,0),core.ToImmutableArray(),[]);
+        var before=new LocalAssetsSnapshot(account.OwnerGuid,account.Epoch,character.Id,character.Revision,[]){Items=[row],BagExpansion=expansion};
+        LocalAssetsRules.Validate(before,account);
+        if(modified||slot==97&&expansion==0)
+            Check.Throws<InvalidDataException>(()=>LocalContractActivation.ActivateDirectSlot(account,before,slot,2,FixedNow));
+        else
+        {
+            var (assets,proof)=LocalContractActivation.ActivateDirectSlot(account,before,slot,2,FixedNow);
+            Check.True(LocalItemRules.Same(row with{Count=1},assets.Items.Single()));
+            Check.Equal(2u,proof.ConsumedItems[row.InstanceId]);
+            Check.Equal(FixedNow.AddDays(30).ToUnixTimeSeconds(),assets.Premium.GrowthExpiresAt);
+        }
+        return Task.CompletedTask;
+    }
 
     private static LocalCharacter MakeCharacter(ushort id, byte level)
     {

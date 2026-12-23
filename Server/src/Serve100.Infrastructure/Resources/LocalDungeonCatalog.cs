@@ -220,12 +220,8 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                     &&eligibleQuests.Contains(q)&&quests.Get(q) is {} quest&&LocalQuestsRules.IsCurrentDungeonCandidate(character,quest,quests));
                 if(!existing)return Current().Mainline?.Get(gate,id,character,questHint,eligibleQuests,difficulty);
             }
-            if(GuideDifficultyRoutes(id) is {} routes)
-            {
-                if(difficulty>=routes.Length||(id!=routes[0]&&id!=routes[difficulty]))
-                    return null;
-                return advDefs.GetValueOrDefault(routes[difficulty])?.SelectDifficulty(difficulty);
-            }
+            if(Client110StormGuide.Resolve(id,difficulty) is not {} target)return null;
+            if(target!=id)return advDefs.GetValueOrDefault(target)?.SelectDifficulty(difficulty);
             if(id==GaeBolgF4DungeonId&&difficulty>=3&&Current().GaeBolgF4Phase4 is {} phase4)
                 advDungeon=phase4;
             else if(id==ArbitratorDungeonId&&Current().ArbitratorVariants is {IsDefaultOrEmpty:false} arbVariants)

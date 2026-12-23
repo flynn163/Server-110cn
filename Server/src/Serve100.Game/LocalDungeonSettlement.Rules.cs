@@ -7,6 +7,11 @@ namespace Serve100.Game;
 
 public static class LocalDungeonSettlementRules
 {
+    // Other dungeons may report zero here because a separate admission owner charges fatigue.
+    internal static bool RetryWithoutFatigue(LocalDungeonDefinition? definition)
+        =>definition?.Abaddon==true||LocalGuildDungeonRules.Supported(definition?.Id??0)
+            ||definition is {Id:LocalDungeonCommerceRules.LostLandDungeonId,EntryFatigueCost:0,RoomFatigueCost:0,MaterialEntryCost:null};
+
     public static LocalDungeonRechallengeStatus? Rechallenge(LocalCharacter character,LocalAssetsSnapshot assets,
         LocalDungeonDefinition? definition,DateTimeOffset when,bool client110Bridge=false)
     {
@@ -19,7 +24,10 @@ public static class LocalDungeonSettlementRules
             or LocalDungeonCombatRules.ArbitratorDungeonId or >=100003295u and <=100003297u
             or 400002192u or 400002193u;
         if(!knownRechallenge&&!client110Bridge)return null;
-        bool fatigueAvailable=LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression,when).Fatigue>0;
+        ushort fatigue=LocalProgressionRules.RefreshFatigue(character.Gameplay.Progression,when).Fatigue;
+        if(definition.Id==LocalOperationHopeAdmission.Dungeon)
+            return OperationHopeRetry(character.Gameplay,definition,fatigue,when);
+        bool fatigueAvailable=fatigue>0;
         if(definition.MaterialEntryCost is {} matCost)
         {
             if(matCost.TryPlanAdmission(assets,when,fatigueAvailable,out _,out _,out _))
@@ -28,12 +36,12 @@ public static class LocalDungeonSettlementRules
                 ?LocalDungeonRechallengeStatus.FatigueUnavailable
                 :LocalDungeonRechallengeStatus.EntryCostUnavailable;
         }
-        if(definition.Abaddon||LocalGuildDungeonRules.Supported(definition.Id))
+        if(RetryWithoutFatigue(definition))
             return LocalDungeonRechallengeStatus.Allowed;
         if(!fatigueAvailable)
             return LocalDungeonRechallengeStatus.FatigueUnavailable;
         if(definition.Id==LocalWisdomRules.Dungeon)
-            return LocalWisdomRules.TryEntryDebits(assets,definition.EntryTicketCount,definition.WisdomPasses,out _,definition.WisdomMaterials,definition.ExtraWisdomMaterialIds)
+            return LocalWisdomRules.TryEntryDebitsAt(assets,definition.EntryTicketCount,definition.WisdomPasses,out _,definition.WisdomMaterials,definition.ExtraWisdomMaterialIds,when)
                 ?LocalDungeonRechallengeStatus.Allowed:LocalDungeonRechallengeStatus.EntryCostUnavailable;
         if(definition.Id is LocalWatcherRules.Dungeon or LocalWatcherRules.EndGuide)
         {
@@ -44,6 +52,22 @@ public static class LocalDungeonSettlementRules
                 ?LocalDungeonRechallengeStatus.Allowed:LocalDungeonRechallengeStatus.EntryCostUnavailable;
         }
         return LocalDungeonRechallengeStatus.Allowed;
+    }
+    internal static LocalDungeonRechallengeStatus OperationHopeRetry(LocalGameplayProfile profile,
+        LocalDungeonDefinition definition,ushort fatigue,DateTimeOffset when)
+    {
+        if(fatigue==0||definition.OperationHope is {} layout&&fatigue<layout.MinimumFatigue)
+            return LocalDungeonRechallengeStatus.FatigueUnavailable;
+        if(definition.OperationHopeQuota is not {} quota)
+            return LocalDungeonRechallengeStatus.EntryCostUnavailable;
+        // A retry hint must never spend a visit or invalidate a completed card claim.
+        try
+        {
+            var remaining=LocalOperationHopeAdmission.Remaining(profile,quota,when);
+            return remaining.Daily>0&&remaining.Weekly>0
+                ?LocalDungeonRechallengeStatus.Allowed:LocalDungeonRechallengeStatus.EntryCostUnavailable;
+        }
+        catch(InvalidDataException){return LocalDungeonRechallengeStatus.EntryCostUnavailable;}
     }
     public const string SpecificPaidPolicy="PVFSpecificPaidCard/v1";
     public const string ChallengePremiumPolicyPrefix="LocalFarmingChallengeResourcePremium/v1";
@@ -775,13 +799,15 @@ public static class LocalDungeonSettlementRules
                 throw new InvalidDataException("Paid-card plan contains an unsupported ordinary item core or detail");
         }
     }
+    private static LocalDungeonPaidRewardReceiptInput PaidCardInput(LocalDungeonState run,LocalDungeonPaidCardRewardPlan reward)
+        =>new(reward.Artifact is null?"local100-paid-card-v2":"local100-paid-artifact-v1",run.FactOwner,run.FactEpoch,run.CharacterId,
+            run.RunId,ResultKey(run),0,Convert.ToBase64String(new byte[]{1,0}),reward);
     public static LocalRewardReceipt PaidCardReceipt(LocalDungeonState run,LocalDungeonSettlementReceiptResult? result=null,LocalDungeonCardLuckClaim? luck=null)
     {
         if(result?.PaidCardReward is {} reward)
         {
             ValidatePaidPlan(reward);
-            var paidInput=new LocalDungeonPaidRewardReceiptInput(reward.Artifact is null?"local100-paid-card-v2":"local100-paid-artifact-v1",run.FactOwner,run.FactEpoch,run.CharacterId,
-                run.RunId,ResultKey(run),0,Convert.ToBase64String(new byte[]{1,0}),reward);
+            var paidInput=PaidCardInput(run,reward);
             return new(PaidCardKey(run),JsonSerializer.Serialize(paidInput),JsonSerializer.Serialize(
                 new LocalDungeonPaidCardReceiptResult(reward.Cost,reward.Gold,checked((uint)reward.Items.Length+(reward.Artifact is null?0U:1U))){Luck=luck}));
         }
@@ -797,28 +823,32 @@ public static class LocalDungeonSettlementRules
         LocalDungeonCardLuckRules.ValidateClaim(result?.PaidCardReward?.Luck,claim.Luck);
         var expected=PaidCardReceipt(run,result,claim.Luck);
         if(previous.Key!=expected.Key || previous.Revision<=0 || previous.Revision>assets.Revision
-            || previous.Input!=expected.Input || previous.Result!=expected.Result || previous.Grants.IsDefault)
+            || previous.Input!=expected.Input && (result?.PaidCardReward is not {} frozen || !MatchesCardJson(PaidCardInput(run,frozen),previous.Input))
+            || previous.Result!=expected.Result || previous.Grants.IsDefault)
             throw new InvalidDataException("Paid-card claim conflicts with its original frozen entitlement");
         LocalDungeonCardArtifactRules.ValidatePaidReceipt(result?.PaidCardReward,previous.SpecialGrants);
         var items=result?.PaidCardReward?.Items??ImmutableArray<LocalDungeonPaidCardItemReward>.Empty;
+        // Paid grants use the same placement as free cards. A stack can land in
+        // a quick slot or a fixed shared-material slot outside its bag range.
         if(result?.PaidCardReward is {} surprise&&(surprise.Surprise||OrdinaryPaidSource(surprise.Policy,GroupPaidPolicy)))
         {
             ValidatePaidPlan(surprise);var item=items.Single();
-            if(previous.Grants.IsEmpty||previous.Grants.Any(grant=>grant.InstanceId==Guid.Empty||grant.Location!=0
-                    ||grant.TemplateId!=item.Template.TemplateId||grant.Granted==0
-                    ||grant.Slot<item.Template.FirstBagSlot||grant.Slot>item.Template.LastBagSlot)
+            if(previous.Grants.IsEmpty||previous.Grants.Any(grant=>grant.InstanceId==Guid.Empty
+                    ||grant.TemplateId!=item.Template.TemplateId||grant.Granted==0||grant.Granted>LocalItemRules.StackCapacity(item.Template)
+                    ||!LocalDungeonCompletionRewardRules.GrantSlot(item.Template,grant.Location,grant.Slot))
                 ||previous.Grants.Select(grant=>grant.InstanceId).Distinct().Count()!=previous.Grants.Length
+                ||previous.Grants.Select(grant=>(grant.Location,grant.Slot)).Distinct().Count()!=previous.Grants.Length
                 ||previous.Grants.Sum(grant=>(long)grant.Granted)!=item.Count)
                 throw new InvalidDataException("Paid weighted-card actual grants differ from their frozen quantity");
             return true;
         }
-        if(previous.Grants.Length!=items.Length || previous.Grants.Any(g=>g.InstanceId==Guid.Empty || g.Granted!=1 || g.Location!=0)
+        if(previous.Grants.Length!=items.Length || previous.Grants.Any(g=>g.InstanceId==Guid.Empty || g.Granted!=1)
             || previous.Grants.Select(g=>g.InstanceId).Distinct().Count()!=items.Length)
             throw new InvalidDataException("Paid-card committed grant identities are invalid");
         for(int index=0;index<items.Length;index++)
         {
             var grant=previous.Grants[index];var template=items[index].Template;
-            if(grant.TemplateId!=template.TemplateId || grant.Slot<template.FirstBagSlot || grant.Slot>template.LastBagSlot)
+            if(grant.TemplateId!=template.TemplateId || !LocalDungeonCompletionRewardRules.GrantSlot(template,grant.Location,grant.Slot))
                 throw new InvalidDataException("Paid-card committed grant differs from its frozen item plan");
         }
         return true;

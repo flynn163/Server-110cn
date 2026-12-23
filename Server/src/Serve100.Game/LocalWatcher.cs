@@ -141,7 +141,7 @@ public static partial class LocalWatcherRules
                 &&(policy.ExtraStones.IsDefaultOrEmpty||!policy.ExtraStones.Any(s=>Source(d.Expected!,s)))))
             throw new InvalidDataException("Watcher stone debit differs from its prepared cost");
         bool Source(LocalItemAsset item,LocalWatcherPass pass)=>item.InstanceId!=Guid.Empty&&item.Template.TemplateId==pass.Item
-            &&item.Template.ResourceHash==pass.ResourceHash&&item.Template.Kind==LocalItemKind.Stackable&&LocalItemRules.OrdinaryNew(item)
+            &&item.Template.ResourceHash==pass.ResourceHash&&item.Template.Kind==LocalItemKind.Stackable&&LocalItemRules.OrdinaryUsable(item)
             &&LocalItemQuickSlots.OpenInventory(item,assets)&&!item.Attributes.Locked&&item.Count>0
             &&!LocalFixedExpirationPolicy.IsExpired(item,when);
     }

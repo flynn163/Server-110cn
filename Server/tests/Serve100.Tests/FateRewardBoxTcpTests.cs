@@ -76,8 +76,11 @@ internal static class FateRewardBoxTcpTests
         await Barrier(socket,13,deadline.Token);Check.Equal(committed,await seed.ReadFactsAsync(includeOwner:false));Check.Equal(0,fixture.Sink.Count("ConnectionFailure"));
         var (freshSocket,freshOwner)=await fixture.Open(deadline.Token);Check.True(freshOwner.Id!=owner.Id);Check.Equal(committed,await seed.ReadFactsAsync(includeOwner:false));
         Check.Equal(reward.InstanceId,Assets(freshOwner).Items.Single(row=>row.Template.TemplateId==10319615).InstanceId);
-        await Send(socket,160,Open(),14,deadline.Token);Check.Equal(0,await socket.ReceiveAsync(new byte[1],SocketFlags.None,deadline.Token));
+        // The new admission retires the old connection without another request.
+        // Writing into the closed socket can turn an orderly EOF into a reset.
         await owner.Completion.WaitAsync(deadline.Token);await Check.Eventually(()=>fixture.Server.ActiveConnections==1);
+        Check.Equal(0,await socket.ReceiveAsync(new byte[1],SocketFlags.None,deadline.Token));
+        await Check.ThrowsAsync<LocalEntryLeaseException>(async()=>await seed.Store.ReadAssetsAsync(owner.Snapshot.Get<LocalAccountSnapshot>()!,deadline.Token));
         await Send(freshSocket,160,Open(),10,deadline.Token);Check.Bytes([0,0,0],(await Expected(freshSocket,1,160,10,deadline.Token)).Body);
         await Barrier(freshSocket,15,deadline.Token);Check.Equal(committed,await seed.ReadFactsAsync(includeOwner:false));Check.Equal(1,Assets(freshOwner).Receipts.Count);
     }

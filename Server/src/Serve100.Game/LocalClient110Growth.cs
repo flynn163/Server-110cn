@@ -569,7 +569,7 @@ public static partial class LocalClient110GrowthRules
         {
             var ticket = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == cmd.TicketSlot)
                 ?? throw new InvalidDataException("Option growth ticket is absent");
-            RequireUsableTicket(ticket, now);
+            RequireUsableTicket(ticket, before, now);
             var meta = catalog.InspectStackable(ticket.Template.TemplateId);
             if (isTransfer)
             {
@@ -703,18 +703,18 @@ public static partial class LocalClient110GrowthRules
         var target = rows.SingleOrDefault(r => r.Location == cmd.TargetList && r.Slot == cmd.TargetSlot)
             ?? throw new InvalidDataException("Option transmit target equipment is absent");
         RequireGrowthEquipment(target, cmd.TargetItemId);
+        if (target.Location == 0 && !LocalItemQuickSlots.OpenInventory(target, before))
+            throw new InvalidDataException("Option transmit target slot is not open");
 
         var debits = ImmutableArray.CreateBuilder<LocalAssetDebit>();
         var nextGameplay = character.Gameplay;
+        var validPool = catalog.ValidCustomOptions(target.Template.TemplateId, target.Template.WornSlot);
         ushort incomingOptionId;
         if (cmd.DictionaryOptionId > 0)
         {
             if (cmd.DictionaryOptionId > ushort.MaxValue)
                 throw new InvalidDataException("Dictionary option ID exceeds native U16 range");
             incomingOptionId = (ushort)cmd.DictionaryOptionId;
-            var validPool = catalog.ValidCustomOptions(target.Template.TemplateId, target.Template.WornSlot);
-            if (!validPool.IsDefaultOrEmpty && !validPool.Contains(incomingOptionId))
-                throw new InvalidDataException("Selected dictionary option is not valid for target equipment");
             nextGameplay = LocalCustomOptionCollectionRules.ConsumeOption(nextGameplay, target.Template.WornSlot, incomingOptionId, 1);
         }
         else
@@ -728,6 +728,8 @@ public static partial class LocalClient110GrowthRules
             RequireGrowthEquipment(material, cmd.MaterialItemId);
             if (material.InstanceId == target.InstanceId || material.Attributes.Locked)
                 throw new InvalidDataException("Option transmit material is locked or identical to target");
+            if (!LocalItemQuickSlots.OpenInventory(material, before) || material.Attributes.Amalgamation is not null)
+                throw new InvalidDataException("Option transmit cannot consume fused or inaccessible equipment");
 
             incomingOptionId = ResolveEffectiveOptions(material, catalog)?.GetOption(cmd.MaterialOptionSlot) ?? 0;
             if (incomingOptionId == 0)
@@ -742,12 +744,15 @@ public static partial class LocalClient110GrowthRules
                 nextGameplay, material, catalog, excludeOptionSlot: cmd.MaterialOptionSlot);
         }
 
+        if (!validPool.IsDefaultOrEmpty && !validPool.Contains(incomingOptionId))
+            throw new InvalidDataException("Transferred option is not valid for the target equipment");
+
         long goldCost = 0;
         if (cmd.TicketSlot > 0)
         {
             var ticket = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == cmd.TicketSlot)
                 ?? throw new InvalidDataException("Option transmit ticket is absent");
-            RequireUsableTicket(ticket, now);
+            RequireUsableTicket(ticket, before, now);
             var meta = catalog.InspectStackable(ticket.Template.TemplateId);
             if (meta is not { Kind: Client110GrowthItemKind.TransmitTicket })
                 throw new InvalidDataException("Slot item is not a valid option transmit ticket");
@@ -787,13 +792,14 @@ public static partial class LocalClient110GrowthRules
         long now,
         int seed)
     {
-        if (cmd.NewEquipSlots.Length != 14 || cmd.NewEquipItemIds.Length != 14 || cmd.TicketList != 0 || cmd.TicketSlot < 0)
+        if (cmd.NewEquipSlots.Length != 14 || cmd.NewEquipItemIds.Length != 14 || cmd.TicketList != 0
+            || cmd.TicketSlot is < 0 or > ushort.MaxValue)
             throw new InvalidDataException("Invalid one-click equip change request");
 
         var rows = LocalItemRules.All(before);
         var ticket = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == (ushort)cmd.TicketSlot)
             ?? throw new InvalidDataException("Equip change ticket is absent");
-        RequireUsableTicket(ticket, now);
+        RequireUsableTicket(ticket, before, now);
         var meta = catalog.InspectStackable(ticket.Template.TemplateId);
         if (meta is not { Kind: Client110GrowthItemKind.EquipChangeTicket })
             throw new InvalidDataException("Slot item is not a valid equip change ticket");
@@ -809,6 +815,8 @@ public static partial class LocalClient110GrowthRules
             int bagSlot = cmd.NewEquipSlots[i];
             int itemId = cmd.NewEquipItemIds[i];
             if (bagSlot < 0) continue;
+            if (bagSlot > ushort.MaxValue)
+                throw new InvalidDataException("One-click equip change source slot is out of range");
 
             ushort wornSlot = checked((ushort)(12 + i));
             if (wornSlot is 13 or 24)
@@ -820,13 +828,16 @@ public static partial class LocalClient110GrowthRules
                 throw new InvalidDataException("One-click equip change item template mismatch");
             if (newEquip.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment)
                 || newEquip.Template.WornSlot != wornSlot
-                || newEquip.Attributes.Locked
+                || !LocalItemQuickSlots.OpenInventory(newEquip, before)
+                || newEquip.Attributes.Locked || LocalFixedExpirationPolicy.IsExpired(newEquip, now)
                 || !usedNewIds.Add(newEquip.InstanceId))
             {
                 throw new InvalidDataException("One-click equip change target item is invalid or duplicate");
             }
 
             var oldWorn = mutable.SingleOrDefault(r => r.Location == 3 && r.Slot == wornSlot);
+            if (oldWorn is not null && (oldWorn.Attributes.Locked || LocalFixedExpirationPolicy.IsExpired(oldWorn, now)))
+                throw new InvalidDataException("One-click equip change cannot transfer locked or expired worn equipment");
             mutable.Remove(newEquip);
             if (oldWorn is not null)
             {
@@ -985,6 +996,12 @@ public static partial class LocalClient110GrowthRules
     {
         if (cmd.TargetList is not (0 or 3) || (cmd.LockedOptionMask & ~0x0F) != 0)
             throw new InvalidDataException("Invalid option lottery target or lock mask");
+        bool single = cmd.SingleChangeSlot != byte.MaxValue || cmd.SingleChangeOptionId != 0;
+        if (single && (cmd.SingleChangeSlot > 3 || cmd.SingleChangeOptionId == 0 || cmd.IsLevelReroll
+                       || cmd.IsEquipmentLottery || cmd.LockedOptionMask != 0))
+            throw new InvalidDataException("Invalid single option crystal selection");
+        if (cmd.LockedOptionMask == 0x0F)
+            throw new InvalidDataException("At least one option must be available to reroll");
 
         var rows = LocalItemRules.All(before);
         var target = rows.SingleOrDefault(r => r.Location == cmd.TargetList && r.Slot == cmd.TargetSlot)
@@ -1038,7 +1055,7 @@ public static partial class LocalClient110GrowthRules
         {
             crystal = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == cmd.CrystalSlot)
                 ?? throw new InvalidDataException("Option lottery crystal slot is empty");
-            RequireUsableTicket(crystal, now);
+            RequireUsableTicket(crystal, before, now);
             var meta = catalog.InspectStackable(crystal.Template.TemplateId);
             if (meta is null || meta.Kind != requiredKind)
                 throw new InvalidDataException("Slot item is not a valid dimensional crystal");
@@ -1046,9 +1063,7 @@ public static partial class LocalClient110GrowthRules
         else
         {
             int lockCount = System.Numerics.BitOperations.PopCount(cmd.LockedOptionMask);
-            crystal = rows.Where(r => r.Location == 0 && r.Template.Kind == LocalItemKind.Stackable
-                    && r.Count > 0 && !r.Attributes.Locked
-                    && !LocalFixedExpirationPolicy.IsExpired(r, now)
+            crystal = rows.Where(r => UsableTicket(r, before, now)
                     && catalog.InspectStackable(r.Template.TemplateId) is { } m && m.Kind == requiredKind)
                 .OrderBy(r => catalog.InspectStackable(r.Template.TemplateId)?.SubMode == lockCount ? 0 : 1)
                 .ThenBy(r => r.Slot)
@@ -1170,7 +1185,7 @@ public static partial class LocalClient110GrowthRules
                 ulong rolledExp = Math.Max(currentOpt.OptionExp, catalog.ExpForLevel(rolledLv));
                 nextOpt = currentOpt with { OptionExp = rolledExp };
             }
-            else if (cmd.SingleChangeSlot <= 3 && cmd.SingleChangeOptionId != 0)
+            else if (single)
             {
                 // C507 Action=344 指定更改单条词条魔方
                 var validPool = catalog.ValidCustomOptions(target.Template.TemplateId, target.Template.WornSlot);
@@ -1277,16 +1292,21 @@ public static partial class LocalClient110GrowthRules
             ?? throw new InvalidDataException("MistGear target equipment template is unavailable");
         if (targetTemplate.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment))
             throw new InvalidDataException("MistGear target must be equipment");
+        if (catalog.HasCollectionCatalog && !catalog.IsCustomEpic(targetTemplate.TemplateId)
+            || catalog.InspectEquipment(targetTemplate.TemplateId) is { OnlyGrowthMaterial: true } or { HasFixedOptions: true })
+            throw new InvalidDataException("MistGear exchange requires a custom epic target");
 
         // 校验或补齐 4 条自选自定义词条
         var validPool = catalog.ValidCustomOptions(targetTemplate.TemplateId, targetTemplate.WornSlot);
+        if (validPool.IsDefaultOrEmpty || validPool.Length < 4)
+            throw new InvalidDataException("MistGear target equipment requires 4 valid custom options");
         ushort[] opts = [cmd.Option0, cmd.Option1, cmd.Option2, cmd.Option3];
         var chosen = new HashSet<ushort>();
         for (int i = 0; i < 4; i++)
         {
             if (opts[i] != 0)
             {
-                if (!validPool.IsDefaultOrEmpty && !validPool.Contains(opts[i]))
+                if (!validPool.Contains(opts[i]))
                     throw new InvalidDataException($"Selected MistGear option {opts[i]} is invalid for target equipment");
                 if (!chosen.Add(opts[i]))
                     throw new InvalidDataException("Selected MistGear options must be distinct");
@@ -1294,12 +1314,10 @@ public static partial class LocalClient110GrowthRules
         }
         if (chosen.Count < 4)
         {
-            if (validPool.IsDefaultOrEmpty || validPool.Length < 4)
-                throw new InvalidDataException("MistGear target equipment requires 4 valid custom options");
             foreach (ushort cand in validPool)
             {
                 if (chosen.Count == 4) break;
-                if (chosen.Add(cand))
+                if (cand != 0 && chosen.Add(cand))
                 {
                     for (int i = 0; i < 4; i++)
                     {
@@ -1309,10 +1327,12 @@ public static partial class LocalClient110GrowthRules
             }
         }
 
+        if (chosen.Count != 4)
+            throw new InvalidDataException("MistGear target requires four distinct nonzero options");
         bool isTicket = source.Template.Kind == LocalItemKind.Stackable;
         if (isTicket)
         {
-            RequireUsableTicket(source, now);
+            RequireUsableTicket(source, before, now);
             var meta = catalog.InspectStackable(source.Template.TemplateId);
             if (meta is not { Kind: Client110GrowthItemKind.MistGearTicket or Client110GrowthItemKind.MistGearMaterial })
                 throw new InvalidDataException("Source stackable is not a MistGear exchange ticket");
@@ -1429,7 +1449,7 @@ public static partial class LocalClient110GrowthRules
             ?? throw new InvalidDataException("Weapon clone transform ticket is absent");
         if (cmd.TicketItemId != 0 && ticket.Template.TemplateId != cmd.TicketItemId)
             throw new InvalidDataException("Weapon clone transform ticket template mismatch");
-        RequireUsableTicket(ticket, now);
+        RequireUsableTicket(ticket, before, now);
 
         var meta = catalog.InspectStackable(ticket.Template.TemplateId);
         var expectedKind = cmd.IsSkin ? Client110GrowthItemKind.SkinCloneTransform : Client110GrowthItemKind.WeaponCloneTransform;
@@ -1507,8 +1527,11 @@ public static partial class LocalClient110GrowthRules
         var source = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == (ushort)cmd.Slot)
             ?? throw new InvalidDataException("Collection extract source equipment is absent");
         RequireGrowthEquipment(source, cmd.ItemId);
-        if (source.Attributes.Locked)
-            throw new InvalidDataException("Collection extract source equipment is locked");
+        if (!LocalItemQuickSlots.OpenInventory(source, before) || source.Attributes.Locked
+            || LocalFixedExpirationPolicy.IsExpired(source, now))
+            throw new InvalidDataException("Collection extract source equipment is unavailable");
+        if (source.Attributes.Amalgamation is not null)
+            throw new InvalidDataException("Separate the fusion before extracting custom options");
         if (!LocalCustomOptionCollectionRules.IsCustomCollectibleEquipment(source, catalog))
             throw new InvalidDataException("Equipment does not carry extractable custom options");
 
@@ -1625,12 +1648,15 @@ public static partial class LocalClient110GrowthRules
             throw new InvalidDataException("Growth requires a single weapon or equipment item");
     }
 
-    private static void RequireUsableTicket(LocalItemAsset row, long now)
+    private static bool UsableTicket(LocalItemAsset row, LocalAssetsSnapshot before, long now)
+        => row.Template.Kind == LocalItemKind.Stackable && row.Count > 0
+            && LocalItemQuickSlots.OpenInventory(row, before) && LocalItemRules.OrdinaryUsable(row)
+            && !LocalFixedExpirationPolicy.IsExpired(row, now);
+
+    private static void RequireUsableTicket(LocalItemAsset row, LocalAssetsSnapshot before, long now)
     {
-        if (row.Template.Kind != LocalItemKind.Stackable || row.Count == 0 || row.Attributes.Locked)
-            throw new InvalidDataException("Growth ticket is absent, locked or depleted");
-        if (LocalFixedExpirationPolicy.IsExpired(row, now))
-            throw new InvalidDataException("Growth ticket has expired");
+        if (!UsableTicket(row, before, now))
+            throw new InvalidDataException("Growth ticket is unavailable in the current inventory");
     }
 }
 
@@ -1699,13 +1725,15 @@ public sealed class LocalClient110GrowthExecutor(
 
             // DNF.exe 实证: C2092 byte[19]==0(0x140875bf0 右按钮「应用转换属性」)应用新词条,
             // byte[19]==1(0x140875af0->0x1408761b0 左按钮「应用当前属性」/关窗)保留旧词条。
-            if (command is LocalClient110BakalWeaponFlameApplyCommand applyCmd
-                && applyCmd.ApplyNewOption == 0
-                && applyCmd.CandidateOption2 == 0
-                && context.Snapshot.Get<LocalBakalPendingRoll>() is { } pendingRoll)
+            if (command is LocalClient110BakalWeaponFlameApplyCommand applyCmd)
             {
+                var pendingRoll = context.Snapshot.Get<LocalBakalPendingRoll>();
+                if (pendingRoll is null || pendingRoll.WeaponInstanceId == Guid.Empty
+                    || pendingRoll.Owner?.Matches(account, context.Snapshot.Get<LocalChannelState>()) != true)
+                    throw new InvalidDataException("No Bakal flame roll belongs to the current selection");
                 command = applyCmd with
                 {
+                    ExpectedRoll = pendingRoll,
                     CandidateOption0 = pendingRoll.CandidateOption0,
                     CandidateOption1 = pendingRoll.CandidateOption1,
                     CandidateOption2 = pendingRoll.CandidateOption2
@@ -1724,13 +1752,19 @@ public sealed class LocalClient110GrowthExecutor(
                 if (command is LocalClient110BakalWeaponFlameRollCommand or LocalClient110BakalWeaponAutoRollCommand)
                 {
                     var weaponRow = LocalItemRules.All(plan.Assets)
-                        .FirstOrDefault(r => r.Location == plan.Result.ResultList && r.Slot == plan.Result.ResultSlot);
+                        .SingleOrDefault(r => r.Location == plan.Result.ResultList && r.Slot == plan.Result.ResultSlot)
+                        ?? throw new InvalidDataException("Rolled Bakal weapon is absent");
                     nextPending = new LocalBakalPendingRoll(
-                        weaponRow?.InstanceId ?? Guid.Empty,
+                        weaponRow.InstanceId,
                         plan.Result.ResultItemId,
                         plan.Result.CandidateOption0,
                         plan.Result.CandidateOption1,
-                        plan.Result.CandidateOption2);
+                        plan.Result.CandidateOption2)
+                    {
+                        Owner = new(account.Account, account.OwnerGuid, account.Epoch, account.Selected!.Id,
+                            context.Snapshot.Get<LocalChannelState>()?.SelectionGeneration ?? 0),
+                        WeaponCore = weaponRow.Raw119
+                    };
                 }
                 else if (command is LocalClient110BakalWeaponFlameApplyCommand)
                 {

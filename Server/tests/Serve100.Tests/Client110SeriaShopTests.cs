@@ -15,6 +15,8 @@ internal static class Client110SeriaShopTests
         yield return ("Seria event switch, empty shelf and invalid rows", Config);
         yield return ("Seria N108 menu, N2242 rows and C21 purchase shape", Wire);
         yield return ("Seria scene, account quota, payment and N2243 refresh", Purchase);
+        yield return ("110CN B26 shop rejects a non-box or unparseable box without publishing a partial shelf", RejectInvalidShelf);
+        yield return ("110CN B26 shop sells the prepared gift box with its source template and account quota", PreparedPurchase);
     }
 
     private const string ConfigJson = """
@@ -36,6 +38,62 @@ internal static class Client110SeriaShopTests
 
     private static LocalItemTemplate Product(uint item)
         => new(item, LocalItemKind.Stackable, 65, 120, ushort.MaxValue, 1, 0, 1, ushort.MaxValue, new string('A', 64));
+
+    private static LocalCommerceCatalog GiftCatalog(uint? second = null)
+    {
+        const uint box = CashGiftCatalogTests.Box;
+        var texts = new Dictionary<string, string>();
+        var stackable = new Dictionary<long, string>();
+        foreach (uint id in new[] { box, CashGiftCatalogTests.OtherBox, CashGiftCatalogTests.Permanent, CashGiftCatalogTests.Timed })
+        {
+            string path = $"stackable/{id}.stk";
+            stackable[id] = path;
+            var body = CashGiftCatalogTests.Definition(id);
+            texts[path] = id == CashGiftCatalogTests.OtherBox ? body[..body.IndexOf("[booster info]", StringComparison.Ordinal)] : body;
+        }
+        var indices = new Dictionary<string, IReadOnlyDictionary<long, string>>
+        {
+            ["stackable"] = stackable, ["equipment"] = new Dictionary<long, string>()
+        };
+        var catalog = LocalCommerceCatalog.Parse(texts, indices, ResourceBudgetPolicy.Client110);
+        // 合成资源通过 Parse 创建，故仅在测试中补入宿主构造时设置的 init 属性。
+        ImmutableArray<Client110SeriaProduct> rows = [new(box, 37)];
+        if (second is uint id2) rows = rows.Add(new(id2, 0));
+        typeof(LocalCommerceCatalog).GetProperty(nameof(LocalCommerceCatalog.SeriaProducts))!.SetValue(catalog, rows);
+        return catalog;
+    }
+
+    private static Task RejectInvalidShelf()
+    {
+        foreach (uint invalid in new[] { CashGiftCatalogTests.Permanent, CashGiftCatalogTests.OtherBox })
+        {
+            var catalog = GiftCatalog(invalid);
+            Check.Throws<InvalidDataException>(catalog.PrepareSeriaShop);
+            Check.True(catalog.SeriaOffers.IsEmpty);
+        }
+        return Task.CompletedTask;
+    }
+
+    private static async Task PreparedPurchase()
+    {
+        const uint id = CashGiftCatalogTests.Box;
+        var catalog = GiftCatalog();
+        catalog.PrepareSeriaShop();
+        var offer = catalog.SeriaOffers.Single();
+        var box = catalog.FindGiftBox(id) ?? throw new InvalidDataException("Seria box definition missing");
+        Check.True(ReferenceEquals(box.Template, offer.Purchase!.Product));
+        await using var f = await QuestCinematicTests.Fixture.Create("seria-prepared-box");
+        var buyer = f.Account.Selected! with { Town = 38, Area = 1 };
+        var account = f.Account with { Selected = buyer, Characters = [buyer] };
+        var before = LocalAssetsRules.PlanChange(account, f.Assets, [], [], new(Gold: 37 - f.Assets.Gold));
+        var proof = new LocalNpcPurchaseProof(new(7, id, 1, 2, uint.MaxValue), DateTimeOffset.UnixEpoch.AddDays(20000), 0);
+        var shop = new Shop(catalog.SeriaOffers);
+        var plan = LocalNpcPurchaseRules.Plan(account, before, proof, shop);
+        Check.Equal(0L, plan.Assets.Gold);
+        Check.True(LocalItemRules.All(plan.Assets).Any(x => x.Template == box.Template && x.Count == 1));
+        Check.Throws<InvalidDataException>(() => LocalNpcPurchaseRules.Plan(account, before with
+            { CashPurchases = plan.Assets.CashPurchases }, proof, shop));
+    }
 
     private static ImmutableArray<LocalNpcOffer> Shelf()
         => Client110FestivalCatalog.Parse(ConfigJson).SeriaProducts

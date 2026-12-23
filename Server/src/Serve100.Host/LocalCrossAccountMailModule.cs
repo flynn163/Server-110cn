@@ -18,10 +18,25 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                 ? new(route.Key, new Handler(this, route.Value)) : route;
     }
 
+    // Capture only identity, not an inventory revision or the entire account.
+    private readonly record struct SenderSelection(string? Account, Guid? Owner, long? Epoch, ushort? Character,
+        uint? Created, long? Selection)
+    {
+        public static SenderSelection Capture(SessionSnapshot snapshot)
+        {
+            var account = snapshot.Get<LocalAccountSnapshot>();
+            return new(account?.Account, account?.OwnerGuid, account?.Epoch, account?.Selected?.Id,
+                account?.Selected?.Created, snapshot.Get<LocalChannelState>()?.SelectionGeneration);
+        }
+        public bool Current(SessionSnapshot snapshot) => snapshot.Active && this == Capture(snapshot);
+    }
+
     private sealed class Handler(LocalCrossAccountMailModule module, IFrameHandler inner) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
+            Func<SessionSnapshot, bool>? senderCurrent = context.Client110Bridge
+                ? SenderSelection.Capture(context.Session.Snapshot).Current : null;
             LocalSocialOwners? owners = null;
             bool commitInvoked = false, sendingSuccess = false, delegated = false;
             try
@@ -46,7 +61,9 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                     throw new LocalPlayerMailRejectedException(LocalPlayerMailError.Invalid, "Player mail recipient name is invalid");
                 var destination = await module._store.FindSocialCharacterAsync(name, token)
                     ?? throw new LocalPlayerMailRejectedException(LocalPlayerMailError.RecipientMissing, "Player mail recipient does not exist");
-                var initial = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+                var afterLookup = context.Session.Snapshot;
+                if (senderCurrent is not null && !senderCurrent(afterLookup)) throw new LocalEntryLeaseException();
+                var initial = afterLookup.Get<LocalAccountSnapshot>();
                 // Existing same-account routes already own projection locking. Delegate before acquiring any gate.
                 if (initial?.Account == destination.Account.Account)
                 { delegated = true; return await inner.HandleAsync(packet, context, token); }
@@ -61,6 +78,7 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                 owners = await LocalSocialOwners.TryAcquirePeerAsync(context, recipientContext, token)
                     ?? throw new LocalPlayerMailRejectedException(LocalPlayerMailError.InvalidPhase, "Mail recipient disconnected");
                 var senderSnapshot = owners.Snapshot(context);
+                if (senderCurrent is not null && !senderCurrent(senderSnapshot)) throw new LocalEntryLeaseException();
                 var sender = await ReadOwner(context, senderSnapshot);
                 if (!LocalPlayerMailRules.CanUseMailbox(new(context.Session.Id, senderSnapshot), sender.Account, out _))
                     throw new LocalPlayerMailRejectedException(LocalPlayerMailError.InvalidPhase, "Player mail requires the selected ready town owner");
@@ -75,9 +93,11 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                     await Ack(foundBody);
                     return new("LocalPlayerMailRecipientFound");
                 }
+                var recipientSnapshot = recipientContext == null ? null : owners.Snapshot(recipientContext);
+                var recipientSelection = recipientSnapshot?.Get<LocalChannelState>()?.SelectionGeneration;
                 var recipient = recipientContext == null
                     ? await module._store.ReadSocialParticipantAsync(destination.Account, token)
-                    : await ReadOwner(recipientContext, owners.Snapshot(recipientContext));
+                    : await ReadOwner(recipientContext, recipientSnapshot!);
                 var selectedRecipient = recipient.Account.Characters.SingleOrDefault(c => c.Id == destination.Character.Id
                     && LocalEntryRules.NameKey(c.Name) == LocalEntryRules.NameKey(send.Recipient))
                     ?? throw new LocalPlayerMailRejectedException(LocalPlayerMailError.RecipientMissing, "Player mail recipient changed before reservation");
@@ -90,7 +110,7 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                     && replay.RecipientAccount == recipient.Account.Account && replay.RecipientCharacter == selectedRecipient.Id)
                 {
                     await owners.ReleaseReservationsAsync(); sendingSuccess = true;
-                    await SendSender(sender.Assets!);
+                    await SendSender(sender.Assets!, replayed: send);
                     return new("LocalPlayerMailReplayed");
                 }
                 var mail = LocalPlayerMailRules.PlanToRecipient(sender.Account, sender.Assets!, recipient.Account, selectedRecipient.Id,
@@ -125,10 +145,22 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                 {
                     // This immediate arrival hint owns no successfully-sent alarm baseline. Normal mailbox routes
                     // continue to maintain LocalMailAlarmState after their complete projections are sent.
-                    int unread = LocalMailboxRules.Project(afterRecipient.Account.Selected.Gameplay.Mailbox).Unread;
+                    var committed = afterRecipient.Account;
+                    var mailbox = committed.Selected!.Gameplay.Mailbox;
+                    var page = LocalMailboxRules.Project(mailbox);
+                    // Reservations are already released. Never bind an old absolute count to a later
+                    // selection, or let a queued arrival overwrite a newer mailbox projection.
+                    bool ArrivalCurrent(SessionSnapshot snapshot)
+                        => snapshot.Get<LocalChannelState>()?.SelectionGeneration == recipientSelection
+                            && snapshot.Get<LocalAccountSnapshot>() is { Selected: { } current } account
+                            && account.Account == committed.Account && account.OwnerGuid == committed.OwnerGuid
+                            && account.Epoch == committed.Epoch && current.Id == selectedRecipient.Id
+                            // A separate transaction can reload the same mailbox into a new object.
+                            && (ReferenceEquals(current.Gameplay.Mailbox, mailbox)
+                                || page.UnreadIds.SetEquals(LocalMailboxRules.Project(current.Gameplay.Mailbox).UnreadIds));
                     notifications.Add(LocalSocialDelivery.SendFramesAsync(recipientContext,
-                        [PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 99, 0, LocalMailPackets.AlarmCount(unread))],
-                        CancellationToken.None).AsTask());
+                        [PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 99, 0, LocalMailPackets.AlarmCount(page.Unread))],
+                        CancellationToken.None, TimeSpan.FromSeconds(5), context.Client110Bridge ? ArrivalCurrent : null).AsTask());
                 }
                 await Task.WhenAll(notifications);
                 return new("LocalPlayerMailSent");
@@ -152,9 +184,12 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                 if (!Same(current, new(account, assets))) throw new LocalEntryLeaseException();
                 return current;
             }
-            ValueTask Ack(byte[] body) => LocalSocialDelivery.SendFramesAsync(context,
-                [PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, packet.Opcode, packet.Sequence, body)], token);
-            async ValueTask SendSender(LocalAssetsSnapshot assets,LocalAssetsSnapshot? before=null)
+            ValueTask Reply(byte[][] frames) => LocalSocialDelivery.SendFramesAsync(context, frames, token,
+                TimeSpan.FromSeconds(5), senderCurrent);
+            ValueTask Ack(byte[] body) => Reply(
+                [PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, packet.Opcode, packet.Sequence, body)]);
+            async ValueTask SendSender(LocalAssetsSnapshot assets, LocalAssetsSnapshot? before = null,
+                LocalPlayerMailSendCommand? replayed = null)
             {
                 // Build the projection from the committed immutable assets, without rerunning the business request.
                 byte[][] inventory;
@@ -166,6 +201,20 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                     };
                     foreach (var (weiyangOpcode, weiyangBody) in Client110AssetsSkillsModule.BuildWeiyangInventoryChangePackets110(before, assets))
                         list.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, weiyangOpcode, packet.Sequence, weiyangBody));
+                    // A replay has no old slots for the delta. The full projection above already
+                    // includes every nonempty bag. Restore each emptied source bag only once.
+                    if (replayed is not null)
+                    {
+                        foreach (byte location in new[] { LocalWeiyangAssetRules.OddInventory, LocalWeiyangAssetRules.CompassInventory })
+                        {
+                            if (!replayed.Attachments.Any(a => a.Space == location) || assets.Items.Any(row => row.Location == location))
+                                continue;
+                            var body = location == LocalWeiyangAssetRules.OddInventory
+                                ? Client110AssetsSkillsModule.WeiyangOddBagPacket110(assets)
+                                : Client110AssetsSkillsModule.WeiyangCompassBagPacket110(assets);
+                            list.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, Client110EntryPackets.CargoNoticeOpcode, packet.Sequence, body));
+                        }
+                    }
                     inventory = list.ToArray();
                 }
                 else
@@ -175,9 +224,8 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                             .Select(body=>PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,14,packet.Sequence,body)).ToArray()
                         : [PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,13,packet.Sequence,LocalAssetsModule.BagPacket(assets))];
                 }
-                await LocalSocialDelivery.SendFramesAsync(context,
-                    [PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, packet.Opcode, packet.Sequence, LocalPlayerMailPackets.Accepted()),
-                    ..inventory], token);
+                await Reply([PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, packet.Opcode, packet.Sequence,
+                    LocalPlayerMailPackets.Accepted()), ..inventory]);
             }
             async ValueTask<RouteResult> Reject(LocalPlayerMailError error, string reason)
             {
@@ -185,11 +233,11 @@ public sealed class LocalCrossAccountMailModule(ILocalSocialTransferStore store,
                 await context.RecordResultAsync("LocalPlayerMailRejected", JsonSerializer.Serialize(new { Error = error, Reason = reason, ClientUI = "NOT_OBSERVED" }));
                 if (error == LocalPlayerMailError.MailboxFull && context.Client110Bridge)
                 {
-                    await LocalSocialDelivery.SendFramesAsync(context,
+                    await Reply(
                     [
                         PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, packet.Opcode, packet.Sequence, LocalCommercePackets.Rejected(Error(error, packet.Opcode))),
                         PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalServerNoticePackets.Opcode, packet.Sequence, LocalServerNoticePackets.Announcement("对方邮箱已满，无法发送邮件。"))
-                    ], token);
+                    ]);
                 }
                 else
                 {

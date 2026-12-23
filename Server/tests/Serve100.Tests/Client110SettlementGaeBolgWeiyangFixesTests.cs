@@ -14,10 +14,58 @@ internal static class Client110SettlementGaeBolgWeiyangFixesTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN B99 dungeon Lost Land card layout and skip keep retry open at zero fatigue",
+            LostLandRetryMenu);
+        yield return ("110CN B99 dungeon Lost Land confirms a free retry at zero fatigue",
+            () => LostLandRetryExit(0));
+        yield return ("110CN B99 dungeon Lost Land retry leaves remaining fatigue intact",
+            () => LostLandRetryExit(5));
+        yield return ("110CN B99 dungeon a charged map still requires fatigue and allows returning to town",
+            ChargedRetryAtZero);
+        yield return ("110CN B99 dungeon free retry still requires the committed clear",
+            LostLandRetryMissingProof);
+        yield return ("110CN B89 dungeon Wisdom keeps an opaque pass and spends ordinary stones once",
+            () => WisdomAdmission(121, WisdomPass(opaque: true), EntryItem(LocalWisdomRules.Ticket, 121, 19)));
+        yield return ("110CN B89 dungeon Wisdom excludes opaque stones from selector, retry and admission",
+            () => WisdomAdmission(null, EntryItem(LocalWisdomRules.Ticket, 121, 1, opaque: true), EntryItem(LocalWisdomRules.Ticket, 122, 17)));
+        yield return ("110CN B89 dungeon Wisdom skips an opaque stack before debiting an eligible one",
+            () => WisdomAdmission(122, EntryItem(LocalWisdomRules.Ticket, 121, 18, opaque: true), EntryItem(LocalWisdomRules.Ticket, 122, 18)));
+        yield return ("110CN B89 dungeon Wisdom valid traded pass still takes priority over stones",
+            () => WisdomAdmission(65, WisdomPass(traded: true), EntryItem(LocalWisdomRules.Ticket, 121, 18)));
+        yield return ("110CN B89 dungeon Wisdom ordinary stones alone still pay for admission",
+            () => WisdomAdmission(121, EntryItem(LocalWisdomRules.Ticket, 121, 18)));
+        yield return ("110CN B84 dungeon Storm Wrath guide enters the hero map and debits only once",
+            () => StormGuideEntry(100003295, 100003297, 2));
+        yield return ("110CN B84 dungeon Storm Castle adventure retry accepts the original guide request",
+            () => StormGuideEntry(400002192, 400002193, 1, retry: 400002193));
+        yield return ("110CN B84 dungeon weekly Storm Wrath guide enters adventure with weekly binding",
+            () => StormGuideEntry(100003221, 100003220, 1));
+        yield return ("110CN B84 dungeon matching direct child retry still enters",
+            () => StormGuideEntry(100003296, 100003296, 1, retry: 100003296));
+        yield return ("110CN B84 dungeon guide cannot switch retry target or bypass child permission and fame",
+            StormGuideRejections);
         yield return ("110CN settlement unlocks ResultUI with ACK72 errorCode 0x85 and emits N261 after FreeCard/CardSkip/CardTimeout for ordinary dungeons",
             SettlementUnlockErrorCodeAndN261RechallengeFlow);
         yield return ("110CN settlement allows 0-fatigue retry C72(1,0) when holding a free-fatigue entry pass and rejects without one",
             ZeroFatigueFreePassRechallengeExitFlow);
+        yield return ("110CN B52 dungeon Arbitrator retry rejects 35 mist cores and leaves 36 untouched until admission",
+            MaterialRetryRequiresFullCost);
+        yield return ("110CN B52 dungeon Storm Wrath rechecks the pass at confirmation and keeps other exits available",
+            MaterialRetryRechecksPass);
+        yield return ("110CN B79 dungeon Storm Wrath refuses a reusable pass outside the open bag",
+            () => UnusableRetryPass(reusable: true));
+        yield return ("110CN B79 dungeon Arbitrator refuses an opaque free-fatigue pass in a quick slot",
+            () => UnusableRetryPass(reusable: false));
+        yield return ("110CN B79 dungeon material debits skip closed and opaque stacks before fallback",
+            MaterialDebitSources);
+        yield return ("110CN B79 dungeon opened and quick slots still support zero-fatigue retries without prepayment",
+            UsableRetryPasses);
+        yield return ("110CN B67 dungeon Operation Hope retry checks minimum fatigue and both reset boundaries",
+            HopeRetryEligibility);
+        yield return ("110CN B67 dungeon Operation Hope keeps the cleared room when a retry is unavailable",
+            HopeRetryRefused);
+        yield return ("110CN B67 dungeon Operation Hope valid retry and town exit do not spend a second visit",
+            HopeRetryAllowed);
         yield return ("110CN GaeBolg F4 vehicle-attributed kill on 109015730 commits clear, passes receipt replay, and suppresses N31",
             GaeBolgPhase4VehicleKillClearsAndSuppressesN31);
         yield return ("110CN GaeBolg F4 C1645 handles CloseReplay and disbanded shared fallback without getting stuck",
@@ -145,22 +193,300 @@ internal static class Client110SettlementGaeBolgWeiyangFixesTests
         Check.Bytes([0, 0x85, 0, 0], ack72.Body);
     }
 
+    private static async Task StormGuideRejections()
+    {
+        await StormGuideEntry(100003295, 100003297, 2, retry: 100003295);
+        await StormGuideEntry(100003295, 100003297, 2, missingChild: true);
+        await StormGuideEntry(100003295, 100003297, 2, fame: 30997);
+    }
+
+    // Synthetic guide mapping is independent of the production resolver. Both
+    // input forms return the same child, as in the prepared resource catalog.
+    private sealed class StormGuideCatalog(uint request, LocalDungeonDefinition child) : ILocalDungeonCatalog
+    {
+        public ImmutableArray<uint> Available(int gate, byte level) => gate != 340 ? []
+            : request == child.Id ? [request] : [request, child.Id];
+        public LocalDungeonDefinition? Get(int gate, uint id, byte level)
+            => Available(gate, level).Contains(id) ? child : null;
+    }
+
+    private static async Task StormGuideEntry(uint request, uint actual, byte difficulty,
+        uint retry = 0, bool missingChild = false, uint fame = 60000)
+    {
+        bool material = actual is 100003296 or 100003297;
+        bool weekly = actual == 100003220;
+        var room = new LocalDungeonRoom(0, 0, 100009002, [new(109019002, 110, 3, BlocksRoom: true)]);
+        var child = new LocalDungeonDefinition(actual, 110, 0, 0, 0, room)
+        {
+            Rooms = [room], Difficulty = difficulty, SelectableDifficulties = [difficulty], ResourceHash = HashA,
+            Client110FameByDifficulty = actual == 400002193 ? [42821, 60000] : [0, 25407, 30998],
+            EntryFatigueCost = (ushort)(material ? 6 : weekly ? 30 : 1),
+            MaterialEntryCost = material ? new(10327283, 30, "金绿柱石", "风暴逆鳞", []) : null
+        };
+        var catalog = new StormGuideCatalog(request, child);
+        var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
+        var dungeon = new LocalDungeonExecutor(store, new GaeBolgTown(), catalog, new FoundationExecutor(), store,
+            client110Fame: (_, _, _) => fame, disableOrdinaryCheckpoints: true);
+        await using var session = new GameSession(8, new SeedWrapExecutor(new LocalDungeonSettlementExecutor(store, store, dungeon)));
+        var character = MakeCharacter(110, 5002, "StormGuide", 156) with { Revision = 1, Town = 162, Area = 1 };
+        var account = new LocalAccountSnapshot("cloud:5002", session.Id, 1, LocalEntryPhase.TownReady, [character], character);
+        var assets = new LocalAssetsSnapshot(session.Id, 1, character.Id, 1, []) { Items = [EntryItem(10327283, 121, 31)] };
+        var selector = new LocalDungeonState(session.Id, 1, character.Id, LocalDungeonPhase.Selecting, 340,
+            missingChild ? [request] : catalog.Available(340, 110));
+        var previous = retry == 0 ? LocalDungeonSettlementState.Empty
+            : new LocalDungeonSettlementState(session.Id, 1, character.Id, Guid.NewGuid(), 402) { ExitOption = 0, ExitDungeon = retry };
+        store.Seed(account, assets);
+        await session.SubmitAsync(new SeedCommand(account, assets, selector, previous));
+        var command = new LocalDungeonEnterCommand(request, true, 0) { Difficulty = difficulty };
+        var entered = (LocalDungeonOutcome)(await session.SubmitAsync(command)).Outcome!;
+        if (missingChild || retry != 0 && retry != actual || fame < 30998)
+        {
+            Check.Equal(LocalDungeonStatus.Rejected, entered.Result);
+            if (fame < 30998) Check.Equal(LocalDungeonRejection.Client110FameUnavailable, entered.Rejection);
+            Check.Equal(selector, session.Snapshot.Get<LocalDungeonState>()!);
+            Check.Equal(assets, store.CurrentAssets);
+            return;
+        }
+        Check.True(entered.Result == LocalDungeonStatus.EntryStarted, entered.Reason ?? "Expected admission");
+        Check.Equal(actual, entered.Run.Definition!.Id);
+        Check.Equal(request, entered.Run.RequestedDungeon);
+        Check.Equal(difficulty, entered.Run.Definition.Difficulty);
+        Check.Equal(LocalDungeonStatus.EntryReplay, ((LocalDungeonOutcome)(await session.SubmitAsync(command)).Outcome!).Result);
+        Check.Equal(2L, store.CurrentAssets.Revision);
+        Check.Equal(material ? 1u : 31u, store.CurrentAssets.Items.Single().Count);
+        Check.Equal((ushort)(material ? 150 : weekly ? 126 : 155), store.Account.Selected!.Gameplay.Progression.Fatigue);
+        if (weekly) Check.True(store.Account.Adventure.StormWrathWeek!.Bound.SequenceEqual(new[] { character.Id }));
+    }
+
     private static async Task ZeroFatigueFreePassRechallengeExitFlow()
     {
-        var now = new DateTimeOffset(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);
-        var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
-        Guid ownerId = Guid.NewGuid();
-        var character = MakeCharacter(110, 5002, "FreePassRetry", fatigue: 0) with { Revision = 2 };
-        var account = new LocalAccountSnapshot("cloud:5002", ownerId, 1, LocalEntryPhase.TownReady, [character], character);
-
         var passTpl = new LocalItemTemplate(10347350u, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 100, 0, 1, ushort.MaxValue, HashA);
         var matCost = new LocalMaterialEntryCost(10339423u, 36, "雾核", "均衡仲裁者",
             FreePassItemIds: [10347350u])
         {
             FreeFatiguePassItemIds = [10347350u]
         };
+        var window = CreateRetryWindow(LocalDungeonCombatRules.ArbitratorDungeonId, matCost, fatigue: 0);
+        var pass = new LocalItemAsset(Guid.NewGuid(), passTpl, 1, 0, 121, new(0, 0), ImmutableArray.Create(new byte[119]), []);
+        Check.Equal(LocalDungeonSettlementStatus.Rejected, (await window.Exit([])).Result);
+        Check.Equal(LocalDungeonSettlementStatus.Exited, (await window.Exit([pass])).Result);
+    }
+
+    private static async Task MaterialRetryRequiresFullCost()
+    {
+        var cost = new LocalMaterialEntryCost(10345004u, 36, "雾核", "均衡仲裁者", [10350579u]);
+        var window = CreateRetryWindow(LocalDungeonCombatRules.ArbitratorDungeonId, cost, fatigue: 20);
+        var template = new LocalItemTemplate(cost.MaterialItemId, LocalItemKind.Stackable, 121, 176,
+            ushort.MaxValue, 100, 0, 1, ushort.MaxValue, HashA);
+        var material = new LocalItemAsset(Guid.NewGuid(), template, 35, 0, 121, new(0, 0), ImmutableArray.Create(new byte[119]), []);
+        var rejected = await window.Exit([material]);
+        Check.Equal(LocalDungeonSettlementStatus.Rejected, rejected.Result);
+        Check.True(!rejected.Apply && rejected.Return is null && rejected.StateChanges.IsEmpty);
+        Check.Equal(window.Run.RunId, rejected.Run.RunId);
+        Check.True(rejected.Settlement is { ResultSent: true, ExitOption: null });
+
+        var enough = material with { Count = 36 };
+        var allowed = await window.Exit([enough]);
+        Check.Equal(LocalDungeonSettlementStatus.Exited, allowed.Result);
+        Check.Equal(enough, allowed.Assets!.Items.Single());
+        Check.Equal(window.Assets.Revision, allowed.Assets.Revision);
+        Check.Equal((ushort)20, allowed.Account.Selected!.Gameplay.Progression.Fatigue);
+    }
+
+    private static async Task MaterialRetryRechecksPass()
+    {
+        var cost = new LocalMaterialEntryCost(10327283u, 30, "金绿柱石", "风暴逆鳞（普通）", [10338766u]);
+        var window = CreateRetryWindow(100003295u, cost, fatigue: 20);
+        var template = new LocalItemTemplate(10338766u, LocalItemKind.Stackable, 121, 176,
+            ushort.MaxValue, 100, 0, 1, ushort.MaxValue, HashA) { PvfGiftItem = true, RelativeLifetimeSeconds = 60 };
+        long expires = RetryTime.ToUnixTimeSeconds();
+        byte[] raw = new byte[119];
+        BinaryPrimitives.WriteInt32LittleEndian(raw.AsSpan(56), checked((int)expires));
+        var pass = new LocalItemAsset(Guid.NewGuid(), template, 1, 0, 121, new(0, 0, ExpiresAt: expires), raw.ToImmutableArray(), []);
+        bool saved = LocalFixedExpirationPolicy.DisableAllItemExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableAllItemExpirations = false;
+            var before = RetryTime.AddSeconds(-1);
+            Check.Equal(LocalDungeonRechallengeStatus.Allowed, LocalDungeonSettlementRules.Rechallenge(
+                window.Account.Selected!, window.Assets with { Items = [pass] }, window.Run.Definition, before));
+            Check.Equal(LocalDungeonSettlementStatus.Exited, (await window.Exit([pass], when: before)).Result);
+            Check.Equal(LocalDungeonSettlementStatus.ChoicePreview, (await window.Exit([pass], action: 2)).Result);
+            var rejected = await window.Exit([pass]);
+            Check.Equal(LocalDungeonSettlementStatus.Rejected, rejected.Result);
+            Check.True(rejected.Return is null && rejected.StateChanges.IsEmpty);
+            foreach (byte option in new byte[] { 1, 2, 3 })
+                Check.Equal(LocalDungeonSettlementStatus.Exited, (await window.Exit([pass], option: option)).Result);
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableAllItemExpirations = saved;
+        }
+    }
+
+    private static readonly DateTimeOffset RetryTime = new(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);
+
+    private static LocalItemAsset EntryItem(uint id, ushort slot, uint count = 1, bool opaque = false)
+    {
+        var template = new LocalItemTemplate(id, LocalItemKind.Stackable, 121, 176,
+            ushort.MaxValue, 100, 0, 1, ushort.MaxValue, HashA);
+        var raw = new byte[119];
+        if (opaque) raw[41] = 1;
+        return new(Guid.NewGuid(), template, count, 0, slot, new(0, 0), raw.ToImmutableArray(), []);
+    }
+
+    private static LocalItemAsset WisdomPass(bool opaque = false, bool traded = false)
+    {
+        var pass = EntryItem(490014522, 65, opaque: opaque);
+        return pass with
+        {
+            Template = pass.Template with { FirstBagSlot = 65, LastBagSlot = 120, TradePolicy = traded ? new(1, false, HashA) : null },
+            Attributes = pass.Attributes with { TradeState = traded ? new(1, 1, false, HashA) : null }
+        };
+    }
+
+    private sealed class WisdomTicketCatalog(LocalDungeonDefinition definition) : ILocalDungeonCatalog
+    {
+        public ImmutableArray<uint> Available(int gate, byte level) => gate == LocalWisdomRules.Client110Gate ? [definition.Id] : [];
+        public LocalDungeonDefinition? Get(int gate, uint id, byte level) => Available(gate, level).Contains(id) ? definition : null;
+    }
+
+    private static async Task WisdomAdmission(ushort? chargedSlot, params LocalItemAsset[] items)
+    {
+        var room = new LocalDungeonRoom(0, 0, 100000222, [new(109010632, 100, 3) { HellPhase = 3 }]);
+        var definition = new LocalDungeonDefinition(LocalWisdomRules.Dungeon, 96, 0, 0, 0, room)
+        {
+            Rooms = [room], ResourceHash = HashA, EntryTicketCount = 18, EntryFatigueCost = 8, RoomFatigueCost = 0,
+            DisableClearReward = true, WisdomPasses = [new(490014522, 1)],
+            WisdomReward = new(LocalWisdomRules.BoostedPolicy, HashE, 999999, 0, null)
+        };
+        var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
+        var dungeon = new LocalDungeonExecutor(store, new GaeBolgTown(), new WisdomTicketCatalog(definition),
+            new FoundationExecutor(), store, disableOrdinaryCheckpoints: true);
+        await using var session = new GameSession(8, new SeedWrapExecutor(dungeon));
+        var character = MakeCharacter(110, 5002, "WisdomTicket", 156) with { Revision = 1, Town = 174, Area = 1 };
+        var account = new LocalAccountSnapshot("cloud:5002", session.Id, 1, LocalEntryPhase.TownReady, [character], character);
+        var assets = new LocalAssetsSnapshot(session.Id, 1, character.Id, 1, []) { Items = items.ToImmutableArray() };
+        LocalAssetsRules.Validate(assets, account);
+        store.Seed(account, assets);
+        await session.SubmitAsync(new SeedCommand(account, assets, LocalDungeonState.Empty));
+        var selected = (LocalDungeonOutcome)(await session.SubmitAsync(new LocalDungeonSelectCommand(definition.Id))).Outcome!;
+        Check.Equal(LocalDungeonStatus.SelectorOpened, selected.Result);
+        Check.Equal(chargedSlot is null ? 18u : 0u, selected.RequiredEntryTickets);
+        Check.Equal(chargedSlot is null ? LocalDungeonRechallengeStatus.EntryCostUnavailable : LocalDungeonRechallengeStatus.Allowed,
+            LocalDungeonSettlementRules.Rechallenge(character, assets, definition, RetryTime));
+        Check.Equal(assets, store.CurrentAssets);
+        var enter = new LocalDungeonEnterCommand(definition.Id, true, 0);
+        var result = (LocalDungeonOutcome)(await session.SubmitAsync(enter)).Outcome!;
+        if (chargedSlot is null)
+        {
+            Check.Equal(LocalDungeonStatus.Rejected, result.Result);
+            Check.Equal(LocalDungeonRejection.WisdomTicketUnavailable, result.Rejection);
+            Check.Equal(selected.Run, session.Snapshot.Get<LocalDungeonState>()!);
+            Check.Equal(assets, store.CurrentAssets);
+            Check.Equal(account, store.Account);
+            return;
+        }
+        Check.True(result.Result == LocalDungeonStatus.EntryStarted, result.Reason ?? "Expected Wisdom admission");
+        Check.Equal(LocalDungeonStatus.EntryReplay, ((LocalDungeonOutcome)(await session.SubmitAsync(enter)).Outcome!).Result);
+        Check.Equal(2L, store.CurrentAssets.Revision);
+        Check.Equal((ushort)148, store.Account.Selected!.Gameplay.Progression.Fatigue);
+        foreach (var item in items)
+        {
+            uint debit = item.Slot != chargedSlot ? 0u : item.Template.TemplateId == LocalWisdomRules.Ticket ? 18u : 1u;
+            var saved = store.CurrentAssets.Items.SingleOrDefault(row => row.InstanceId == item.InstanceId);
+            Check.True(item.Count == debit ? saved is null : saved is not null && LocalItemRules.Same(item with { Count = item.Count - debit }, saved));
+        }
+    }
+
+    private static async Task UnusableRetryPass(bool reusable)
+    {
+        var cost = reusable
+            ? new LocalMaterialEntryCost(10327283, 30, "金绿柱石", "风暴逆鳞（普通）", [])
+                { ReusableFreePassItemIds = [10338768], FreeFatiguePassItemIds = [10338768] }
+            : new LocalMaterialEntryCost(10345004, 36, "雾核", "均衡仲裁者", [10350579])
+                { FreeFatiguePassItemIds = [10350579] };
+        var window = CreateRetryWindow(reusable ? 100003295u : LocalDungeonCombatRules.ArbitratorDungeonId, cost, 0);
+        var pass = reusable ? EntryItem(10338768, 153) : EntryItem(10350579, 3, opaque: true);
+        var assets = window.Assets with { BagExpansion = 0, Items = [pass] };
+        LocalAssetsRules.Validate(assets, window.Account);
+        window = window with { Assets = assets };
+        var rejected = await window.Exit([pass]);
+        Check.Equal(LocalDungeonSettlementStatus.Rejected, rejected.Result);
+        Check.True(!rejected.Apply && rejected.Return is null && rejected.StateChanges.IsEmpty);
+        Check.Equal(LocalDungeonRechallengeStatus.FatigueUnavailable,
+            LocalDungeonSettlementRules.Rechallenge(window.Account.Selected!, assets, window.Run.Definition, RetryTime));
+        Check.Equal(LocalDungeonSettlementStatus.Exited, (await window.Exit([pass], option: 3)).Result);
+    }
+
+    private static Task MaterialDebitSources()
+    {
+        var cost = new LocalMaterialEntryCost(10345004, 36, "雾核", "均衡仲裁者", [], [490033194])
+            { FallbackMaterialItemIds = [10345005] };
+        var window = CreateRetryWindow(LocalDungeonCombatRules.ArbitratorDungeonId, cost, 20);
+        var closed = EntryItem(490033194, 153, 10);
+        var opaque = EntryItem(10345004, 121, 10, opaque: true);
+        var ordinary = EntryItem(10345004, 152, 35);
+        var assets = window.Assets with { BagExpansion = 0, Items = [closed, opaque, ordinary] };
+        LocalAssetsRules.Validate(assets, window.Account);
+        Check.True(!cost.TryPlanDebits(assets, RetryTime, out var missing) && missing.IsEmpty);
+        var fallback = EntryItem(10345005, 122, 2);
+        assets = assets with { Items = assets.Items.Add(fallback) };
+        Check.True(cost.TryPlanDebits(assets, RetryTime, out var debits));
+        var after = LocalAssetMutations.PlanChange(window.Account, assets, debits, [], new(), debitTime: RetryTime);
+        Check.True(after.Items.Contains(closed) && after.Items.Contains(opaque));
+        Check.True(after.Items.Any(row => LocalItemRules.Same(row, fallback with { Count = 1 })));
+        Check.True(after.Items.All(row => row.InstanceId != ordinary.InstanceId));
+        return Task.CompletedTask;
+    }
+
+    private static async Task UsableRetryPasses()
+    {
+        var cost = new LocalMaterialEntryCost(10327283, 30, "金绿柱石", "风暴逆鳞（普通）", [10338766])
+            { ReusableFreePassItemIds = [10338768], FreeFatiguePassItemIds = [10338768, 10338766] };
+        var window = CreateRetryWindow(100003295, cost, 0);
+        window = window with { Assets = window.Assets with { BagExpansion = 8 } };
+        foreach (var pass in new[] { EntryItem(10338768, 153), EntryItem(10338766, 3) })
+        {
+            var assets = window.Assets with { Items = [pass] };
+            Check.True(cost.TryPlanAdmission(assets, RetryTime, false, out var debits, out var free, out var reusable));
+            Check.True(free && reusable == (pass.Slot == 153));
+            Check.True(reusable ? debits.IsEmpty : debits.Single().InstanceId == pass.InstanceId);
+            var accepted = await window.Exit([pass]);
+            Check.Equal(LocalDungeonSettlementStatus.Exited, accepted.Result);
+            Check.True(LocalItemRules.Same(pass, accepted.Assets!.Items.Single()));
+        }
+    }
+
+    private sealed record RetryWindow(LocalAccountSnapshot Account, LocalDungeonState Run,
+        LocalAssetsSnapshot Assets, LocalDungeonSettlementState Settlement)
+    {
+        public async Task<LocalDungeonSettlementOutcome> Exit(ImmutableArray<LocalItemAsset> items,
+            byte action = 1, byte option = 0, DateTimeOffset? when = null)
+        {
+            var assets = Assets with { Items = items };
+            var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
+            store.Seed(Account, assets);
+            var executor = new LocalDungeonSettlementExecutor(store, store, new StubReturnExecutor(),
+                timeProvider: new FixedTimeProvider(when ?? RetryTime));
+            var command = new LocalDungeonSettlementExitCommand(action, option, action == 2 ? [action, option, 1] : [action, option]);
+            var effect = await executor.ExecuteAsync(command,
+                new(Account.OwnerGuid, new(true, 0, null, ImmutableDictionary<Type, IModuleState>.Empty
+                    .Add(typeof(LocalAccountSnapshot), Account)
+                    .Add(typeof(LocalAssetsSnapshot), assets)
+                    .Add(typeof(LocalDungeonState), Run)
+                    .Add(typeof(LocalDungeonSettlementState), Settlement))), default);
+            return (LocalDungeonSettlementOutcome)effect.Outcome!;
+        }
+    }
+
+    private static RetryWindow CreateRetryWindow(uint dungeon, LocalMaterialEntryCost? matCost, ushort fatigue)
+    {
+        Guid ownerId = Guid.NewGuid();
+        var character = MakeCharacter(110, 5002, "FreePassRetry", fatigue) with { Revision = 2 };
+        var account = new LocalAccountSnapshot("cloud:5002", ownerId, 1, LocalEntryPhase.TownReady, [character], character);
         var room = new LocalDungeonRoom(0, 0, 100009002, [new(109019002, 110, 3, BlocksRoom: true)]);
-        var def = new LocalDungeonDefinition(LocalDungeonCombatRules.ArbitratorDungeonId, 110, 0, 0, 0, room)
+        var def = new LocalDungeonDefinition(dungeon, 110, 0, 0, 0, room)
         {
             Rooms = [room],
             ResourceHash = HashA,
@@ -195,38 +521,161 @@ internal static class Client110SettlementGaeBolgWeiyangFixesTests
             .Add(LocalDungeonSettlementRules.ResultKey(run), new(LocalDungeonSettlementRules.ResultKey(run),
                 JsonSerializer.Serialize(resultInput), JsonSerializer.Serialize(resultPayload)) { Revision = 2 });
 
-        var assetsWithoutPass = new LocalAssetsSnapshot(ownerId, 1, character.Id, character.Revision, []) { Revision = 2, Receipts = receipts };
-        var passItem = new LocalItemAsset(Guid.NewGuid(), passTpl, 1, 0, 121, new(0, 0), ImmutableArray.Create(new byte[119]), []);
-        var assetsWithPass = assetsWithoutPass with { Items = [passItem] };
+        var assets = new LocalAssetsSnapshot(ownerId, 1, character.Id, character.Revision, []) { Revision = 2, Receipts = receipts };
         var settlement = new LocalDungeonSettlementState(ownerId, 1, character.Id, run.RunId, bossActor, ResultSent: true, LayoutSent: true);
+        return new(account, run, assets, settlement);
+    }
 
-        var fixedTime = new FixedTimeProvider(now);
-        var returnStub = new StubReturnExecutor();
-        var executor = new LocalDungeonSettlementExecutor(store, store, returnStub, timeProvider: fixedTime);
+    private static RetryWindow LostLandWindow(ushort fatigue, ushort cost = 0)
+    {
+        var window = CreateRetryWindow(4000, null, fatigue);
+        var definition = window.Run.Definition! with { EntryFatigueCost = cost, RoomFatigueCost = 0 };
+        var run = window.Run with { Gate = 101, Definition = definition, RewardLevel = 110 };
+        var death = RetryBossDeath(window.Account, run, window.Settlement.BossActor);
+        return window with { Run = run, Assets = window.Assets with { Receipts = window.Assets.Receipts.Add(death.Key, death) } };
+    }
 
-        // 无免疲劳通行证 + 0 疲劳 -> 拒绝
-        store.Seed(account, assetsWithoutPass);
-        var rejected = (LocalDungeonSettlementOutcome)(await executor.ExecuteAsync(
-            new LocalDungeonSettlementExitCommand(1, 0, [1, 0]),
-            new(ownerId, new(true, 0, null, ImmutableDictionary<Type, IModuleState>.Empty
-                .Add(typeof(LocalAccountSnapshot), account)
-                .Add(typeof(LocalAssetsSnapshot), assetsWithoutPass)
-                .Add(typeof(LocalDungeonState), run)
-                .Add(typeof(LocalDungeonSettlementState), settlement))),
-            default)).Outcome!;
-        Check.Equal(LocalDungeonSettlementStatus.Rejected, rejected.Result);
+    private static async Task LostLandRetryMenu()
+    {
+        var window = LostLandWindow(0);
+        var store = new Client110BakalRaidTests.InMemoryBakalMailStore();
+        store.Seed(window.Account, window.Assets);
+        var executor = new LocalDungeonSettlementExecutor(store, store, new StubReturnExecutor(),
+            timeProvider: new FixedTimeProvider(RetryTime));
+        var context = new CommandContext(window.Account.OwnerGuid, new(true, 0, null, ImmutableDictionary<Type, IModuleState>.Empty
+            .Add(typeof(LocalAccountSnapshot), window.Account)
+            .Add(typeof(LocalAssetsSnapshot), window.Assets)
+            .Add(typeof(LocalDungeonState), window.Run)
+            .Add(typeof(LocalDungeonSettlementState), window.Settlement)));
+        var layout = (LocalDungeonSettlementOutcome)(await executor.ExecuteAsync(
+            new LocalDungeonCardLayoutCommand { Client110Bridge = true }, context, default)).Outcome!;
+        Check.True(layout.Result == LocalDungeonSettlementStatus.Layout, layout.Reason ?? "Expected a valid result window");
+        Check.Equal((ushort)0, layout.MenuFatigue!.Value);
+        Check.Equal(LocalDungeonRechallengeStatus.Allowed, layout.Rechallenge);
+        var skip = (LocalDungeonSettlementOutcome)(await executor.ExecuteAsync(
+            new LocalDungeonCardSkipCommand { Client110Bridge = true }, context, default)).Outcome!;
+        Check.Equal(LocalDungeonRechallengeStatus.Allowed, skip.Rechallenge);
+        Check.Equal(window.Assets, store.CurrentAssets);
+    }
 
-        // 持有免疲劳通行证 + 0 疲劳 -> 放行并成功退图准备重开
-        store.Seed(account, assetsWithPass);
-        var allowed = (LocalDungeonSettlementOutcome)(await executor.ExecuteAsync(
-            new LocalDungeonSettlementExitCommand(1, 0, [1, 0]),
-            new(ownerId, new(true, 0, null, ImmutableDictionary<Type, IModuleState>.Empty
-                .Add(typeof(LocalAccountSnapshot), account)
-                .Add(typeof(LocalAssetsSnapshot), assetsWithPass)
-                .Add(typeof(LocalDungeonState), run)
-                .Add(typeof(LocalDungeonSettlementState), settlement))),
-            default)).Outcome!;
-        Check.Equal(LocalDungeonSettlementStatus.Exited, allowed.Result);
+    private static async Task LostLandRetryExit(ushort fatigue)
+    {
+        var window = LostLandWindow(fatigue);
+        Check.Equal(LocalDungeonSettlementStatus.ChoicePreview, (await window.Exit([], action: 2)).Result);
+        var confirmed = await window.Exit([]);
+        Check.True(confirmed.Result == LocalDungeonSettlementStatus.Exited, confirmed.Reason ?? "Expected Lost Land retry");
+        Check.Equal(4000u, confirmed.Settlement!.ExitDungeon);
+        Check.Equal((byte)0, confirmed.Settlement.ExitOption!.Value);
+        Check.Equal(fatigue, confirmed.Account.Selected!.Gameplay.Progression.Fatigue);
+        Check.Equal(window.Assets.Revision, confirmed.Assets!.Revision);
+    }
+
+    private static async Task ChargedRetryAtZero()
+    {
+        var window = LostLandWindow(0, cost: 1);
+        Check.Equal(LocalDungeonRechallengeStatus.FatigueUnavailable, LocalDungeonSettlementRules.Rechallenge(
+            window.Account.Selected!, window.Assets, window.Run.Definition, RetryTime, client110Bridge: true));
+        Check.Equal(LocalDungeonSettlementStatus.Rejected, (await window.Exit([])).Result);
+        Check.Equal(LocalDungeonSettlementStatus.Exited, (await window.Exit([], option: 3)).Result);
+    }
+
+    private static async Task LostLandRetryMissingProof()
+    {
+        var window = LostLandWindow(0);
+        var key = LocalDungeonSettlementRules.ResultKey(window.Run);
+        window = window with { Assets = window.Assets with { Receipts = window.Assets.Receipts.Remove(key) } };
+        var denied = await window.Exit([]);
+        Check.Equal(LocalDungeonSettlementStatus.Rejected, denied.Result);
+        Check.True(!denied.Apply && denied.Return is null && denied.StateChanges.IsEmpty);
+    }
+
+    private static LocalRewardReceipt RetryBossDeath(LocalAccountSnapshot account, LocalDungeonState run, ushort actor)
+    {
+        var room = run.Room!;
+        var body = new byte[74];
+        BinaryPrimitives.WriteUInt32LittleEndian(body, actor);
+        BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(4), run.CharacterId);
+        string key = LocalDungeonCombatRules.DeathKey(run, room, actor);
+        string input = LocalDungeonCombatRules.Input(account, run, room, actor, room.Monsters[0],
+            new(actor, run.CharacterId, body.ToImmutableArray()), HashA, 0);
+        var death = new LocalDungeonDeathReceiptResult(actor, 0, true, true, [room.MapId],
+            run.ClearElapsedMilliseconds, run.MonsterExperienceTotals);
+        return new(key, input, JsonSerializer.Serialize(death), 1);
+    }
+
+    private static RetryWindow HopeWindow(ushort fatigue, byte daily, byte weekly)
+    {
+        var window = CreateRetryWindow(LocalOperationHopeAdmission.Dungeon, null, fatigue);
+        var room = window.Run.Room!;
+        var quota = new LocalOperationHopeQuota(6, 30, DayOfWeek.Thursday);
+        var definition = window.Run.Definition! with
+        {
+            EntryFatigueCost = 4, UsesOrdinaryRewards = false, UsesOrdinaryMonsterDrops = false,
+            OperationHopeQuota = quota,
+            OperationHope = new([6171], [new(6171, 107001276, 10307438, 60, HashA)],
+                ImmutableDictionary<uint, LocalOperationHopeMap>.Empty, [room.MapId], 4, 4, 26, 100)
+        };
+        var run = window.Run with { Gate = LocalOperationHopeAdmission.Gate, Definition = definition, RewardLevel = 110 };
+        var character = window.Account.Selected!;
+        var entered = LocalOperationHopeAdmission.Enter(character.Gameplay, quota, run.RunId, RetryTime);
+        var usage = entered.OperationHopeEntries! with { DailyUsed = daily, WeeklyUsed = weekly };
+        character = character with { Gameplay = entered with { OperationHopeEntries = usage } };
+        var account = window.Account with { Selected = character, Characters = [character] };
+
+        // This dungeon revalidates both the boss death and its dedicated card before returning.
+        var death = RetryBossDeath(account, run, window.Settlement.BossActor);
+        var receipts = window.Assets.Receipts.Add(death.Key, death);
+        var equipment = new LocalItemTemplate(811, LocalItemKind.Equipment, 9, 64, 14, 1, 45, 1, ushort.MaxValue, HashE)
+            { WornSlotIsNative = true };
+        var material = new LocalItemTemplate(10307917, LocalItemKind.Stackable, 121, 176, ushort.MaxValue, 999, 0, 1, ushort.MaxValue, HashA);
+        var raw = new byte[119].ToImmutableArray();
+        var card = new LocalDungeonCardRewardPlan(LocalOperationHopeMission.CardPolicy, HashA, 0,
+            [new(equipment, new(123456, 45), raw, []), new(material, new(0, 0), raw, []) { StackCount = 130 }]);
+        var result = receipts[LocalDungeonSettlementRules.ResultKey(run)];
+        var payload = JsonSerializer.Deserialize<LocalDungeonSettlementReceiptResult>(result.Result)! with { FreeCardReward = card };
+        receipts = receipts.SetItem(result.Key, result with { Result = JsonSerializer.Serialize(payload) });
+        return window with { Account = account, Run = run, Assets = window.Assets with { Receipts = receipts } };
+    }
+
+    private static Task HopeRetryEligibility()
+    {
+        static LocalDungeonRechallengeStatus? Retry(RetryWindow window, DateTimeOffset when) =>
+            LocalDungeonSettlementRules.Rechallenge(window.Account.Selected!, window.Assets, window.Run.Definition, when, client110Bridge: true);
+        var daily = HopeWindow(4, 6, 12);
+        var weekly = HopeWindow(4, 1, 30);
+        var tomorrow = new DateTimeOffset(2026, 12, 9, 6, 0, 0, TimeSpan.FromHours(8));
+        var thursday = tomorrow.AddDays(1);
+        Check.Equal(LocalDungeonRechallengeStatus.FatigueUnavailable, Retry(HopeWindow(3, 1, 1), RetryTime));
+        Check.Equal(LocalDungeonRechallengeStatus.EntryCostUnavailable, Retry(daily, tomorrow.AddSeconds(-1)));
+        Check.Equal(LocalDungeonRechallengeStatus.Allowed, Retry(daily, tomorrow));
+        Check.Equal(LocalDungeonRechallengeStatus.EntryCostUnavailable, Retry(weekly, thursday.AddSeconds(-1)));
+        Check.Equal(LocalDungeonRechallengeStatus.Allowed, Retry(weekly, thursday));
+        return Task.CompletedTask;
+    }
+
+    private static async Task HopeRetryRefused()
+    {
+        foreach (var window in new[] { HopeWindow(4, 6, 12), HopeWindow(4, 1, 30), HopeWindow(3, 1, 1) })
+        {
+            var result = await window.Exit([]);
+            Check.Equal(LocalDungeonSettlementStatus.Rejected, result.Result);
+            Check.True(!result.Apply && result.Return is null && result.StateChanges.IsEmpty);
+            Check.Equal(window.Run.RunId, result.Run.RunId);
+            Check.Equal(window.Settlement, result.Settlement);
+        }
+    }
+
+    private static async Task HopeRetryAllowed()
+    {
+        var remaining = HopeWindow(4, 5, 29);
+        var allowed = await remaining.Exit([]);
+        Check.True(allowed.Result == LocalDungeonSettlementStatus.Exited, allowed.Reason ?? "Expected Operation Hope retry");
+        Check.Equal(remaining.Account.Selected!.Gameplay.OperationHopeEntries, allowed.Account.Selected!.Gameplay.OperationHopeEntries);
+        Check.Equal((ushort)4, allowed.Account.Selected.Gameplay.Progression.Fatigue);
+        Check.Equal(remaining.Assets.Revision, allowed.Assets!.Revision);
+        var exhausted = HopeWindow(4, 6, 30);
+        Check.Equal(LocalDungeonSettlementStatus.ChoicePreview, (await exhausted.Exit([], action: 2)).Result);
+        Check.Equal(LocalDungeonSettlementStatus.Exited, (await exhausted.Exit([], option: 3)).Result);
     }
 
     private static async Task GaeBolgPhase4VehicleKillClearsAndSuppressesN31()

@@ -45,7 +45,7 @@ public sealed record LocalValorTraceTrade(uint NotificationNpc,ImmutableHashSet<
         uint count = input.Count;
         long? expiry = row is null ? null : LocalFixedExpirationPolicy.EffectiveDeadline(row);
         if (input.List != 0 || row is not {Template.Kind:LocalItemKind.Stackable} || count == 0 || count > row.Count
-            || row.Attributes.Locked || (expiry is { } end && end <= proof.PurchasedAt.ToUnixTimeSeconds())
+            || !LocalItemQuickSlots.OpenInventory(row,before) || row.Attributes.Locked || (expiry is { } end && end <= proof.PurchasedAt.ToUnixTimeSeconds())
             || !trade.GoldPrices.TryGetValue(row.Template.TemplateId,out var price))
             throw new InvalidDataException("110CN valor trace gold exchange has no eligible source");
 

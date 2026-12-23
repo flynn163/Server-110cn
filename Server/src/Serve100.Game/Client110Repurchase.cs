@@ -32,6 +32,8 @@ public sealed class Client110RepurchaseLedger : IModuleState
     }
     internal Client110RepurchaseLedger Add(LocalAccountSnapshot account,LocalSellCommand sale,LocalItemAsset source,uint count,long price)
     {
+        // 整理锁只固定原背包中的物品。部分出售时保留原堆的锁，新实例不继承。
+        source=LocalInventorySortRules.WithoutBagSortLock(source);
         if(source.InstanceId==Guid.Empty||source.Location!=0||price is <0 or >int.MaxValue
             ||source.Template.Kind is not (LocalItemKind.Stackable or LocalItemKind.Equipment or LocalItemKind.Weapon)
             ||source.Template.RentalWeapon||LocalItemRules.GrantLocation(source.Template)!=0
@@ -53,7 +55,7 @@ public sealed class Client110RepurchaseLedger : IModuleState
         {
             var rows=LocalItemRules.All(before);
             uint capacity=LocalItemRules.StackCapacity(sold.Template);
-            var target=rows.Where(r=>r.Location==0&&r.Count<=capacity-sold.Count&&LocalItemRules.CanReceiveStack(r,sold))
+            var target=rows.Where(r=>LocalItemQuickSlots.OpenInventory(r,before)&&r.Count<=capacity-sold.Count&&LocalItemRules.CanReceiveStack(r,sold))
                 .OrderByDescending(r=>r.InstanceId==sold.InstanceId).ThenBy(r=>r.Slot).FirstOrDefault();
             if(target is not null)
             {
@@ -82,6 +84,8 @@ public sealed class Client110RepurchaseLedger : IModuleState
         foreach(var grant in grants)
         {
             var row=current[grant.InstanceId];
+            if(grant.Slot!=row.Slot||!LocalItemQuickSlots.OpenInventory(row,before))
+                throw new InvalidDataException("Repurchase destination is not an open inventory slot");
             if(prior.TryGetValue(grant.InstanceId,out var original)
                 ?!LocalItemRules.CanReceiveStack(original,sold)||!LocalItemRules.Same(original with {Count=checked(original.Count+grant.Granted)},row)
                 :row.InstanceId==sold.InstanceId||!LocalItemRules.Same(sold with {InstanceId=row.InstanceId,Slot=row.Slot,Count=grant.Granted},row))

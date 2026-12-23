@@ -108,10 +108,35 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
             &&invitation.Inviter.IsCurrent()&&invitation.Invitee.IsCurrent();
     }
 
+    // N8 identifies a responder but has no invitation generation. A late rejection must
+    // not clear a new invitation between these players or contradict a successful join.
+    public bool CanSendDecline(LocalPartyInvitation declined)
+    {
+        var snapshot=_owner.Snapshot;
+        var sender=declined.Inviter;var responder=declined.Invitee;
+        if(!snapshot.Active||snapshot.Get<LocalPartyWorldState>() is not {} state
+            ||!sender.IsCurrent(false)||!responder.IsCurrent(false))return false;
+        bool PendingBetween(LocalPartyIdentity from,LocalPartyIdentity to)
+            =>state.Invitations.TryGetValue(to.Session.Id,out var pending)
+                &&pending.Inviter==from&&pending.Invitee==to&&!Expired(pending,_clock);
+        return !PendingBetween(sender,responder)&&!PendingBetween(responder,sender)
+            &&state.For(sender)?.Members.Any(member=>member.Identity==responder)!=true;
+    }
+
     public Task<LocalPartyChange> SetAsync(LocalPartyIdentity identity,LocalPartyPreferences preferences,CancellationToken token=default)
         =>SubmitAsync(new Set(identity,preferences),token);
+    public Task<LocalPartyChange> SetCurrentAsync(LocalPartyIdentity identity,LocalPartyPreferences preferences,
+        LocalPartyRoster? observed,CancellationToken token=default)
+        =>SubmitAsync(new Set(identity,preferences,true,observed),token);
     public Task<LocalPartyChange> InviteAsync(LocalPartyIdentity from,LocalPartyIdentity to,uint peer,CancellationToken token=default)
         =>SubmitAsync(new Invite(from,to,peer),token);
+    public LocalPartyInviteSelection ObserveInvite(LocalPartyIdentity sender,LocalPartyIdentity target)
+    {
+        var state=_owner.Snapshot.Get<LocalPartyWorldState>();
+        return new(sender,target,state?.For(sender),state?.For(target));
+    }
+    public Task<LocalPartyChange> InviteCurrentAsync(LocalPartyInviteSelection observed,uint peer,CancellationToken token=default)
+        =>SubmitAsync(new Invite(observed.Sender,observed.Recipient,peer,observed),token);
     public Task<LocalPartyChange> WithdrawUndeliveredAsync(LocalPartyInvitation invitation)
         =>SubmitAsync(new WithdrawUndelivered(invitation),CancellationToken.None);
     public Task<LocalPartyChange> RollbackJoinAsync(LocalPartyChange joined)
@@ -178,8 +203,8 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
     }
     private static bool Expired(LocalPartyInvitation invitation,TimeProvider clock)
         =>clock.GetElapsedTime(invitation.CreatedTimestamp,clock.GetTimestamp())>=TimeSpan.FromSeconds(30);
-    private sealed record Set(LocalPartyIdentity Identity,LocalPartyPreferences Preferences) : SessionCommand;
-    private sealed record Invite(LocalPartyIdentity From,LocalPartyIdentity To,uint Peer) : SessionCommand;
+    private sealed record Set(LocalPartyIdentity Identity,LocalPartyPreferences Preferences,bool Bound=false,LocalPartyRoster? Observed=null) : SessionCommand;
+    private sealed record Invite(LocalPartyIdentity From,LocalPartyIdentity To,uint Peer,LocalPartyInviteSelection? Observed=null) : SessionCommand;
     private sealed record WithdrawUndelivered(LocalPartyInvitation Invitation) : SessionCommand;
     private sealed record RollbackJoin(LocalPartyDelta? Admission) : SessionCommand;
     private sealed record Answer(LocalPartyIdentity Receiver,ushort Inviter,bool Accepted,bool Bound=false,LocalPartyInvitation? Observed=null) : SessionCommand;
@@ -203,8 +228,8 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
             transition.Prune();
             var result=requested.Command switch
             {
-                Set set=>transition.Set(set.Identity,set.Preferences),
-                Invite invite=>transition.Invite(invite.From,invite.To,invite.Peer),
+                Set set=>transition.Set(set.Identity,set.Preferences,set.Bound,set.Observed),
+                Invite invite=>transition.Invite(invite.From,invite.To,invite.Peer,invite.Observed),
                 WithdrawUndelivered missed=>transition.WithdrawUndelivered(missed.Invitation),
                 RollbackJoin rollback=>transition.RollbackJoin(rollback.Admission),
                 Answer answer=>transition.Answer(answer.Receiver,answer.Inviter,answer.Accepted,answer.Bound,answer.Observed),
@@ -258,11 +283,13 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
             CleanInvitations();
         }
 
-        public LocalPartyChange Set(LocalPartyIdentity identity,LocalPartyPreferences preferences)
+        public LocalPartyChange Set(LocalPartyIdentity identity,LocalPartyPreferences preferences,bool bound,LocalPartyRoster? observed)
         {
             if(!identity.IsCurrent())return Reject("Party settings require the current ready ordinary town selection");
             if(!preferences.MatchesScope(identity))return Reject("Unsupported party settings for the current channel scope");
             var before=State.For(identity);
+            // An observed absence means create only. Never turn a stale edit into a new party or vice versa.
+            if(bound&&!StillSelected(observed,before,identity))return Reject("The original party membership changed");
             if(before is null)
             {
                 var created=Create(identity,preferences,[new(identity,0)]);
@@ -276,12 +303,19 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
             Publish(before,after);CleanInvitations();return new(true,"Updated",Roster:after);
         }
 
-        public LocalPartyChange Invite(LocalPartyIdentity from,LocalPartyIdentity to,uint peer)
+        public LocalPartyChange Invite(LocalPartyIdentity from,LocalPartyIdentity to,uint peer,LocalPartyInviteSelection? observed)
         {
             if(!from.IsCurrent()||!to.IsCurrent())return Reject("Invitation requires both current ready ordinary town selections");
             if(SamePlayer(from,to))return Reject("Cannot invite the same player");
             if(from.Channel!=to.Channel)return Reject("Party invitation cannot cross channels");
             var fromParty=State.For(from);var toParty=State.For(to);
+            // The player clicked by an applicant can differ from the leader who receives the prompt.
+            // Bind both memberships, while allowing settings changes and unrelated roster updates.
+            if(observed is not null&&(!observed.Target.IsCurrent()
+                ||!StillSelected(observed.SenderParty,fromParty,from)
+                ||!StillSelected(observed.TargetParty,toParty,to)
+                ||observed.Target!=to&&!StillSelected(observed.TargetParty,toParty,observed.Target)))
+                return Reject("The original party membership changed");
             var invalid=CheckParticipants(from,to,fromParty,toParty);
             if(invalid is not null)return Reject(invalid);
             if(State.Invitations.TryGetValue(to.Session.Id,out var pending))
@@ -365,6 +399,10 @@ public sealed partial class LocalPartyWorld : IAsyncDisposable
             if(roster is null)return Reject("Party capacity or id space exhausted");
             CleanInvitations();return new(true,"Joined",Roster:roster,Invitation:invitation){Admission=Events[^1]};
         }
+
+        private static bool StillSelected(LocalPartyRoster? observed,LocalPartyRoster? current,LocalPartyIdentity identity)
+            =>observed is null?current is null:current is not null&&observed.Leader==current.Leader
+                &&SameMembership(observed,current,identity);
 
         // Settings changes preserve member instances. Leaving and rejoining the very same
         // slot creates a new instance even if every identity field is equal.

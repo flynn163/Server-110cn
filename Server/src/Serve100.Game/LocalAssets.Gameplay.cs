@@ -196,8 +196,11 @@ public static partial class LocalAssetsRules
             || !automatic && !cargoHint && (target?.Template.TemplateId??0)!=request.DestinationTemplate
             || source is null && target is null || request.DestinationStack!=0 && request.DestinationStack!=target?.Count)
             throw new InvalidDataException(MoveSnapshotMismatch);
-        if(cargoHint && target is not null && !LocalItemRules.CanReceiveStack(target,source!))
+        if(cargoHint && target is not null
+            && (!LocalItemRules.CanReceiveStack(target,source!) || target.Count>=target.Template.StackLimit))
         {
+            // A full stack, even a locked one, is only an obstacle. Resolve the actual
+            // receiving slot before checking whether the destination would change a lock.
             // The native count>0 cargo ACK can move into an empty slot or add
             // to a compatible stack; it cannot swap unrelated occupied rows.
             // Validate the sender's original hint above, then select the real

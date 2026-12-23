@@ -63,6 +63,13 @@ public static class LocalEquipmentRepairRules
     }
     private static bool Ordinary(LocalItemAsset row)
     {
+        // 穿戴绑定是已有装备的交易状态，并非未知装备核心。仅对校验副本去掉
+        // 已验证的标记，实际修理和收据复核仍以原实例为准。
+        if(row.Attributes.TradeState is {BoundByWear:true})
+        {
+            if(!LocalItemTradeRules.IsValidState(row))return false;
+            row=row with {Attributes=row.Attributes with {TradeState=null}};
+        }
         var withoutSeal=row with {Attributes=row.Attributes with {MagicSeal=null}};
         if(LocalItemRules.OrdinaryNew(withoutSeal) || LocalEquipmentCraftRules.Ordinary(withoutSeal,allowMythology:true,allowUnpurified:true))
             return true;

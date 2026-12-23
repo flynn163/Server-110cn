@@ -15,6 +15,14 @@ internal static partial class PetEvolutionPersistenceTests
 
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return ("110CN B122 converter reports the stack that grew after a full one", () => ConverterDestination(10, 123));
+        yield return ("110CN B122 converter proof rejects a redirected result slot or list", () => ConverterDestination(7, 122, verify: true));
+        yield return ("110CN B122 converter still reports the first stack when it can merge", () => ConverterDestination(7, 122));
+        yield return ("110CN B121 transformation refuses a voucher outside current capacity", () => ConverterSlots(97, 121));
+        yield return ("110CN B121 transformation refuses a target outside current capacity", () => ConverterSlots(3, 153));
+        yield return ("110CN B121 transformation refuses unknown source and target cores", () => ConverterSlots(3, 121, opaque: true));
+        yield return ("110CN B121 transformation accepts open page ends and quick vouchers", () => ConverterSlots(3, 152, allow: true));
+        yield return ("110CN B121 transformation accepts both slots after expansion", () => ConverterSlots(97, 153, allow: true, expansion: 8));
         if (Environment.GetEnvironmentVariable("DNF110_PVF_PATH") is { Length: > 0 } pvf &&
             Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") is { Length: > 0 } profile)
             yield return ("110CN C874 Autumn aura ticket consumes only the selected avatar and grants one box atomically",
@@ -34,6 +42,87 @@ internal static partial class PetEvolutionPersistenceTests
         });
         yield return("Item transformation native C874 falls back to authoritative store when session snapshot is missing or stale",MissingOrStaleSessionSnapshotFallback);
         yield return("110CN C874 refuses to truncate grouped transformation inputs and weighted outputs",GroupIntegrity110);
+    }
+
+    private sealed class StackConverter : ILocalPetEvolutionCatalog
+    {
+        internal static LocalItemTemplate Template(uint id, ushort first) =>
+            new(id, LocalItemKind.Stackable, first, (ushort)(first + 55), ushort.MaxValue, 10, 0, 1, ushort.MaxValue, new string('C', 64))
+            { PvfGiftItem = true, WeaponQualification = LocalWeaponQualification.None };
+        internal static readonly LocalItemTemplate Voucher = Template(490714212, 65);
+        internal static readonly LocalItemTemplate Target = Template(71001, 121);
+        internal static readonly LocalItemTemplate Reward = Template(71002, 121);
+        public LocalPetEvolutionDefinition? GetEvolution(uint id) => id != Voucher.TemplateId ? null
+            : new(Voucher, ImmutableDictionary<uint,uint>.Empty, false)
+            {
+                EquipmentInputs = [Target.TemplateId, Reward.TemplateId],
+                EquipmentOutputs = [(Reward.TemplateId, 1)]
+            };
+        public LocalPetEvolutionTarget? GetTarget(uint id) => null;
+        public LocalItemTemplate? GetEquipmentTemplate(uint id) => id == Reward.TemplateId ? Reward : null;
+        internal static LocalItemAsset Row(LocalItemTemplate template, ushort slot, uint count = 1) =>
+            new(Guid.NewGuid(), template, count, 0, slot, new(0, 0), new byte[119].ToImmutableArray(), []);
+    }
+
+    private static Task ConverterSlots(ushort voucherSlot, ushort targetSlot, bool opaque = false, bool allow = false, ushort expansion = 0)
+    {
+        var (account, empty) = AvatarServiceTestSeed.Empty();
+        var voucher = StackConverter.Row(StackConverter.Voucher, voucherSlot);
+        var target = StackConverter.Row(StackConverter.Target, targetSlot);
+        var assets = empty with { Items = [voucher, target], BagExpansion = expansion };
+        var command = new LocalPetEvolutionCommand(1, voucherSlot, 0, 0, 146, 0, targetSlot)
+            { ExpectedTargetTemplate = target.Template.TemplateId };
+        LocalPetEvolutionPlan Plan(LocalAssetsSnapshot before) =>
+            LocalPetEvolutionRules.Plan(account, before, command, new StackConverter(), 1_800_000_000);
+        LocalAssetsRules.Validate(assets, account);
+        if (opaque)
+        {
+            foreach (var row in assets.Items)
+            {
+                var changed = row with { Raw119 = row.Raw119.SetItem(78, 1) };
+                var unknown = assets with { Items = assets.Items.Replace(row, changed) };
+                LocalAssetsRules.Validate(unknown, account);
+                Check.Throws<InvalidDataException>(() => Plan(unknown));
+            }
+        }
+        else if (!allow) Check.Throws<InvalidDataException>(() => Plan(assets));
+        else
+        {
+            var plan = Plan(assets);
+            var received = plan.Assets.Items.Single();
+            Check.Equal(StackConverter.Reward.TemplateId, received.Template.TemplateId);
+            Check.Equal(received.Slot, plan.TargetSlot);
+            Check.Equal(1u, received.Count);
+            LocalPetEvolutionRules.ValidatePlan(account, assets, plan);
+        }
+        Check.Equal(2, assets.Items.Length);
+        return Task.CompletedTask;
+    }
+
+    private static Task ConverterDestination(uint first, ushort expected, bool verify = false)
+    {
+        var (account, empty) = AvatarServiceTestSeed.Empty();
+        var earlier = StackConverter.Row(StackConverter.Reward, 122, first);
+        var later = StackConverter.Row(StackConverter.Reward, 123, 2);
+        var before = empty with { Items = [StackConverter.Row(StackConverter.Voucher, 3),
+            StackConverter.Row(StackConverter.Target, 121), earlier, later] };
+        var plan = LocalPetEvolutionRules.Plan(account, before, new(3, 3, 0, 0, 146, 0, 121),
+            new StackConverter(), 1_800_000_000);
+        Check.Equal((byte)0, plan.TargetLocation);
+        Check.Equal(expected, plan.TargetSlot);
+        Check.Equal(2, plan.Assets.Items.Length);
+        foreach (var old in new[] { earlier, later })
+        {
+            var row = plan.Assets.Items.Single(x => x.InstanceId == old.InstanceId);
+            Check.Equal(old.Count + (old.Slot == expected ? 1u : 0u), row.Count);
+        }
+        LocalPetEvolutionRules.ValidatePlan(account, before, plan);
+        if (verify)
+        {
+            Check.Throws<InvalidDataException>(() => LocalPetEvolutionRules.ValidatePlan(account, before, plan with { TargetSlot = 123 }));
+            Check.Throws<InvalidDataException>(() => LocalPetEvolutionRules.ValidatePlan(account, before, plan with { TargetLocation = 7 }));
+        }
+        return Task.CompletedTask;
     }
 
     private static Task GroupIntegrity110()

@@ -20,8 +20,46 @@ internal static partial class NpcPurchaseTests
                 :Commerce.ExecuteAsync(command,context,token);
     }
 
+    private static Task ReturnCapacity(ushort expansion,bool full,ushort originalSlot=153)
+    {
+        var original=LocalPlayerTradeTests.Item(6,originalSlot);
+        var open=LocalPlayerTradeTests.Item(4,121);
+        var owner=LocalPlayerTradeTests.Participant(1,"buyer",500,original,open);
+        var before=owner.Assets! with {BagExpansion=expansion};
+        if(full)before=before with {Items=Enumerable.Range(121,32)
+            .Select(s=>LocalPlayerTradeTests.Item(100,(ushort)s)).Append(original).ToImmutableArray()};
+        LocalAssetsRules.Validate(before,owner.Account);
+        var entry=new Client110RepurchaseEntry(1,2,50,original with {Count=2,Slot=121});
+        if(full)
+        {
+            Check.Throws<InvalidDataException>(()=>Client110RepurchaseLedger.PlanReturn(owner.Account,before,entry));
+            Check.Equal(500L,before.Gold);
+            Check.True(LocalItemRules.Same(original,before.Items.Single(x=>x.InstanceId==original.InstanceId)));
+            return Task.CompletedTask;
+        }
+        var next=Client110RepurchaseLedger.PlanReturn(owner.Account,before,entry);
+        var target=expansion==0&&originalSlot==153?open:original;
+        var other=target==original?open:original;
+        Check.Equal(450L,next.Gold);
+        Check.True(LocalItemRules.Same(target with {Count=target.Count+2},next.Items.Single(x=>x.InstanceId==target.InstanceId)));
+        Check.True(LocalItemRules.Same(other,next.Items.Single(x=>x.InstanceId==other.InstanceId)));
+        Client110RepurchaseLedger.ValidateReturn(before,next,[new(target.InstanceId,110,0,target.Slot,2)],entry);
+        return Task.CompletedTask;
+    }
+    private static Task ReturnProof()
+    {
+        var stack=LocalPlayerTradeTests.Item(6,153);
+        var before=LocalPlayerTradeTests.Participant(1,"buyer",500,stack).Assets! with {BagExpansion=0};
+        var entry=new Client110RepurchaseEntry(1,2,50,stack with {Count=2,Slot=121});
+        var proposed=before with {Gold=450,Items=[stack with {Count=8}]};
+        var grant=new LocalAssetGrantResult(stack.InstanceId,110,0,153,2);
+        Client110RepurchaseLedger.ValidateReturn(before with {BagExpansion=8},proposed with {BagExpansion=8},[grant],entry);
+        Check.Throws<InvalidDataException>(()=>Client110RepurchaseLedger.ValidateReturn(before,proposed,[grant],entry));
+        Check.Throws<InvalidDataException>(()=>Client110RepurchaseLedger.ValidateReturn(before,proposed,[grant with {Slot=121}],entry));
+        return Task.CompletedTask;
+    }
     internal enum SaleLayout { Ordinary,Partial,Split,Weapon }
-    internal static async Task RepurchaseFlow(bool mysql,bool failure,bool single=false,SaleLayout layout=SaleLayout.Ordinary)
+    internal static async Task RepurchaseFlow(bool mysql,bool failure,bool single=false,SaleLayout layout=SaleLayout.Ordinary,bool sortLock=false)
     {
         var bootstrap=new SaleBootstrap();
         await using var session=new GameSession(8,bootstrap);
@@ -60,6 +98,7 @@ internal static partial class NpcPurchaseTests
         long original=f.Assets.Gold;
         bootstrap.Fixture=f;
         bootstrap.Commerce=new LocalCommerceExecutor(f.AssetsStore,catalog,bootstrap,new FoundationExecutor());
+        if(sortLock)bootstrap.Commerce=new LocalAssetsExecutor(f.AssetsStore,bootstrap.Commerce);
         await session.SubmitAsync(new ObserveFrameCommand("SeedSale"));
         var handlers=Client110QuestsCommerceModule.BuildCommandHandlers(f.Catalog);
         var sequence=new NativeRequestSequence();
@@ -83,9 +122,23 @@ internal static partial class NpcPurchaseTests
         {
             var source=LocalItemRules.All(f.Assets).Single(i=>i.Count==(weapon?1u:5u));
             uint count=layout==SaleLayout.Partial?2u:source.Count;
+            if(sortLock)
+            {
+                var result=await session.SubmitAsync(new LocalClient110BagSortLockCommand(0,source.Slot,true));
+                Check.True(result.Outcome is LocalAssetsOutcome {Result:LocalAssetsStatus.Projected});
+                f.Sync(session);
+                var locked=LocalItemRules.All(f.Assets).Single(i=>i.InstanceId==source.InstanceId);
+                Check.Equal((byte)1,locked.Raw119[LocalInventorySortRules.Client110BagSortLockOffset]);
+                var ledger=Client110RepurchaseLedger.Current(session.Snapshot,f.Account);
+                var saleInput=new LocalSellCommand(40,0,2,[new(0,source.Slot,count)]);
+                Check.True(ledger.Add(f.Account,saleInput,locked with {Attributes=locked.Attributes with {Locked=true}},count,1).Entries.IsEmpty);
+                Check.True(ledger.Add(f.Account,saleInput,locked with
+                    {Raw119=locked.Raw119.SetItem(LocalInventorySortRules.Client110BagSortLockOffset,2)},count,1).Entries.IsEmpty);
+            }
             var line=new PacketWriter(20).U32(0).U32(2).U8(1).U8(0).U16(source.Slot).U32(count).U32((source.Slot+count)*2).Bytes();
             Check.Equal((byte)1,(await Send(22,40,line))[0]);
             Check.Equal(original+(long)catalog.SalePrice(source)*count,f.Assets.Gold);
+            if(sortLock)Check.Equal((byte)1,List()[0]);
             if(!weapon)Check.Equal(count,BinaryPrimitives.ReadUInt32LittleEndian(List().AsSpan(11)));
             ushort returnSeq=41;
             if(layout==SaleLayout.Split)
@@ -132,6 +185,7 @@ internal static partial class NpcPurchaseTests
                 Check.Equal(layout==SaleLayout.Partial?999u:1000u,stacks[0].Count);
                 Check.Equal(layout==SaleLayout.Partial?5u:4u,stacks[1].Count);
                 Check.Equal(layout==SaleLayout.Partial,source.InstanceId==stacks[1].InstanceId);
+                if(sortLock)Check.Equal((byte)1,stacks[1].Raw119[LocalInventorySortRules.Client110BagSortLockOffset]);
             }
             return;
         }

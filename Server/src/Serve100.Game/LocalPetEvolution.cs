@@ -62,18 +62,19 @@ public static class LocalPetEvolutionRules
 
     public static LocalItemAsset? FindEquipmentTarget(LocalAssetsSnapshot assets, LocalPetEvolutionDefinition definition, LocalPetEvolutionCommand request)
     {
-        var items = LocalItemRules.All(assets).Where(x => x.Location == 0
-            && (x.Template.Kind != LocalItemKind.Stackable || definition.EquipmentInputs.Contains(x.Template.TemplateId))
+        var items = LocalItemRules.All(assets).Where(x => LocalItemQuickSlots.OpenInventory(x, assets)
+            && definition.EquipmentInputs.Contains(x.Template.TemplateId)
+            && (x.Template.Kind != LocalItemKind.Stackable || LocalItemRules.OrdinaryUsable(x))
             && !x.Attributes.DisjointRestricted && !x.Attributes.BanTransportStone && !x.Attributes.EpicExchangeInstance).ToArray();
         if (request.Argument0 == 0 && request.Argument1 <= ushort.MaxValue)
         {
             var byArg1 = items.SingleOrDefault(x => x.Slot == (ushort)request.Argument1);
-            if (byArg1 is not null && definition.EquipmentInputs.Contains(byArg1.Template.TemplateId)) return byArg1;
+            if (byArg1 is not null) return byArg1;
         }
         if (request.Argument0 > 0 && request.Argument0 <= ushort.MaxValue && request.Argument1 == 0)
         {
             var byArg0 = items.SingleOrDefault(x => x.Slot == (ushort)request.Argument0);
-            if (byArg0 is not null && definition.EquipmentInputs.Contains(byArg0.Template.TemplateId)) return byArg0;
+            if (byArg0 is not null) return byArg0;
         }
         // Never substitute another item when the selected slot is stale or invalid.
         return null;
@@ -91,9 +92,9 @@ public static class LocalPetEvolutionRules
             ?? throw new InvalidDataException("Pet evolution source slot is empty");
         var definition = catalog.GetEvolution(source.Template.TemplateId)
             ?? throw new InvalidDataException("Pet evolution source is unavailable");
-        if (source.Template.Kind != LocalItemKind.Stackable || source.Template.ResourceHash != definition.Source.ResourceHash
-            || source.Attributes.Locked || LocalFixedExpirationPolicy.IsExpired(source, now)
-            || LocalFixedExpirationPolicy.EffectiveResourceExpiration(source.Template) is { } resExp && resExp <= now
+        if (source.Template.Kind != LocalItemKind.Stackable || !LocalItemRules.SameBoxSourceTemplate(source.Template, definition.Source)
+            || !LocalItemQuickSlots.OpenInventory(source, before) || !LocalItemRules.OrdinaryUsable(source)
+            || LocalFixedExpirationPolicy.IsExpired(source, now)
             || character.Level < source.Template.MinimumLevel || !LocalItemRules.PermitsJob(source.Template.UsableJobs, character.Job))
             throw new InvalidDataException("Pet evolution source identity or qualification changed");
         if (source.Template.TemplateId == AutumnAuraTicket)
@@ -149,9 +150,14 @@ public static class LocalPetEvolutionRules
             var eqAssets = LocalAssetMutations.PlanChange(account, before,
                 [new(source.InstanceId, 1, source), new(equipTarget.InstanceId, 1, equipTarget)],
                 [grant], new());
-            var resultSlot = (LocalItemRules.All(eqAssets).FirstOrDefault(row => row.InstanceId == Guid.Empty && row.Template.TemplateId == chosenId)
-                ?? LocalItemRules.All(eqAssets).First(row => row.Location == 0 && row.Template.TemplateId == chosenId)).Slot;
-            return new(request, now, character, eqAssets, catalog, 0, resultSlot, townScene);
+            // A one-item reward may merge into an existing stack. The first stack of
+            // that template can be full and is not necessarily the changed slot.
+            var previous = LocalItemRules.All(before).Where(row => row.Location == 0 && row.Template.TemplateId == chosenId)
+                .ToDictionary(row => row.InstanceId, row => row.Count);
+            var received = LocalItemRules.All(eqAssets).SingleOrDefault(row => row.Location == 0
+                && row.Template.TemplateId == chosenId && row.Count > previous.GetValueOrDefault(row.InstanceId))
+                ?? throw new InvalidDataException("Transformation result has no ordinary inventory destination");
+            return new(request, now, character, eqAssets, catalog, 0, received.Slot, townScene);
         }
         var state = character.Gameplay.SpecialAssets;
         LocalSpecialAssetsRules.Validate(state);
@@ -199,7 +205,8 @@ public static class LocalPetEvolutionRules
     public static void ValidatePlan(LocalAccountSnapshot account, LocalAssetsSnapshot before, LocalPetEvolutionPlan plan)
     {
         var expected = Plan(account, before, plan.Request, plan.Catalog, plan.UsedAt, plan.TownScene);
-        if (!LocalItemRules.SameAssets(expected.Assets, plan.Assets)
+        if (expected.TargetLocation != plan.TargetLocation || expected.TargetSlot != plan.TargetSlot
+            || !LocalItemRules.SameAssets(expected.Assets, plan.Assets)
             || !LocalAssetsRules.SameAccountFacts(account with { Selected = expected.Character }, account with { Selected = plan.Character }))
             throw new InvalidDataException("Pet evolution plan changes unrelated identities or character facts");
         LocalAssetsRules.ValidateGameplayPlan(account, before, RestoreDetails(plan.Character, account.Selected!), plan.Assets, townScene: plan.TownScene);
