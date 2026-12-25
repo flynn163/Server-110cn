@@ -38,6 +38,8 @@ public static class LocalCardUpgradeRules
         var debits = request.MaterialSlots.GroupBy(slot => slot).Select(group =>
         {
             var material = Find(group.Key);
+            if (material.Attributes.EnchantUpgradeCount != 0)
+                throw Reject("Upgraded cards cannot be used as upgrade materials");
             if (Qualify(material).Rarity != definition.Rarity || (uint)group.Count() + (group.Key == request.TargetSlot ? 1u : 0u) > material.Count)
                 throw Reject("Card material rarity or quantity differs");
             return new LocalAssetDebit(material.InstanceId, checked((uint)group.Count()), material);

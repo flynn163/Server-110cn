@@ -82,6 +82,21 @@ public partial class DpsWindow : Window
         _ = overlay.FollowAsync(game, settings, ticket);
     }
 
+    private sealed class RunClock
+    {
+        private Guid? run;
+        private long started;
+
+        public long Elapsed(DpsView view, long now)
+        {
+            // Accept a later server correction, but never rewind between snapshots of the same run.
+            long estimate = now - Math.Max(0, view.ElapsedMs);
+            if (run != view.RunId || estimate < started) started = estimate;
+            run = view.RunId;
+            return Math.Max(250, now - started);
+        }
+    }
+
     private async Task FollowAsync(Process game, Launcher110Settings settings, string ticket)
     {
         var stop = lifetime.Token;
@@ -93,8 +108,8 @@ public partial class DpsWindow : Window
             long nextOpen = 0;
             using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
             DpsView? basis = null;
-            Guid previousRun = default;
-            long nextFetch = 0, start = 0;
+            var clock = new RunClock();
+            long nextFetch = 0;
             while (await timer.WaitForNextTickAsync(stop) && !game.HasExited)
             {
                 if (!InFront(game.Id)) { HideMeter(); nextFetch = 0; continue; }
@@ -116,17 +131,12 @@ public partial class DpsWindow : Window
                     {
                         basis = null;
                     }
-                    if (basis is not null && previousRun != basis.RunId)
-                    {
-                        previousRun = basis.RunId;
-                        start = now - basis.ElapsedMs;
-                    }
                 }
                 if (stop.IsCancellationRequested || game.HasExited) break;
                 if (basis is not { Rows.Length: <= 16 }) { HideMeter(); continue; }
                 var sample = live is null || basis.Cleared ? null : await Task.Run(() => live.Sample(basis), stop);
                 if (stop.IsCancellationRequested || game.HasExited) break;
-                var view = LiveDamage.Combine(basis, sample, Math.Max(250, Environment.TickCount64 - start));
+                var view = LiveDamage.Combine(basis, sample, clock.Elapsed(basis, Environment.TickCount64));
                 string? reason = basis.Cleared ? null : live is null ? status
                     : basis.Members is not { Length: > 0 } || basis.Alive is null ? "缺少战斗数据"
                     : basis.Alive.Length == 0 ? "等待战斗" : sample is null ? "等待读取" : null;
@@ -227,6 +237,14 @@ public partial class DpsWindow : Window
     internal static void VerifyPanel()
     {
         LiveDamage.Verify();
+        var clock = new RunClock();
+        var late = new DpsView(30000, false, [], [new(1, "队员", 2)], [402], Guid.NewGuid());
+        var sample = new Dictionary<ushort, decimal> { [1] = 30000 };
+        if (LiveDamage.Combine(late, sample, clock.Elapsed(late, 100000)).Rows[0].Dps != 1000
+            || clock.Elapsed(late with { ElapsedMs = 35000 }, 101000) != 35000
+            || clock.Elapsed(late, 111000) != 45000
+            || clock.Elapsed(late with { RunId = Guid.NewGuid(), ElapsedMs = 500 }, 111500) != 500)
+            throw new InvalidOperationException("DPS must use the run clock, including before the first kill.");
         var legacy = JsonSerializer.Deserialize<DpsRow>("""{"Name":"测试","Damage":9000000000,"Percent":75,"Dps":4500000000}""")!;
         var panel = new DpsWindow();
         try

@@ -10,7 +10,14 @@ public enum LocalGmMaintenanceKind
     RestoreFatigue = 2,
     SetContract = 3,
     DeleteMails = 4,
-    EditItem = 5
+    EditItem = 5,
+    SetSkillPoints = 6,
+    SetJob = 7,
+    FillCollectBox = 8,
+    FillTalismanRunes = 9,
+    FillStorageCapacity = 10,
+    SetLevel = 11,
+    UnlockEquipmentSlots = 12
 }
 
 public sealed record LocalGmMaintenanceCommand(
@@ -36,6 +43,16 @@ public sealed record LocalGmMaintenanceCommand(
     public bool ForceDelete { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LocalGmItemEdit? ItemEdit { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Sp { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Tp { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Job { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? GrowType { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Level { get; init; }
 }
 
 public sealed record LocalGmMaintenanceAuditInput(
@@ -61,12 +78,36 @@ public sealed record LocalGmMaintenanceAuditResult(
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public uint? ItemCountBefore { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SpBefore { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? SpAfter { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TpBefore { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TpAfter { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LevelBefore { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? LevelAfter { get; init; }
 }
 
 public static class LocalGmMaintenanceRules
 {
     public const string Source = "LocalOperator";
     public const string Version = "AuthorizedGmMaintenance/v1";
+
+    /// <summary>Host 启动时绑定：按目标职业/转职阶段重建技能与属性。入参 (角色, 目标 Job, 目标 GrowType)。</summary>
+    public static Func<LocalCharacter, byte, byte, LocalCharacter>? JobChangeResolver { get; set; }
+
+    /// <summary>Host 启动时绑定：填满当前角色所有已开放收集箱页签。</summary>
+    public static Func<LocalCharacter, DateTimeOffset, (LocalGameplayProfile Profile, string Summary)>? CollectBoxFillResolver { get; set; }
+
+    /// <summary>Host 启动时绑定：向护石/符文背包发放满级护石与符文。</summary>
+    public static Func<LocalCharacter, DateTimeOffset, (LocalGameplayProfile Profile, string Summary)>? TalismanRuneFillResolver { get; set; }
+
+    /// <summary>Host 启动时绑定：调整角色等级（同步经验、成长属性与升级 SP/TP）。入参 (角色, 目标等级)。</summary>
+    public static Func<LocalCharacter, byte, (LocalCharacter Character, string Summary)>? LevelChangeResolver { get; set; }
 
     public static string ReceiptKey(Guid operationId) => $"gm-maint:{operationId:N}";
 
@@ -82,8 +123,55 @@ public static class LocalGmMaintenanceRules
             throw new InvalidDataException("Invalid bounded GM maintenance intent");
         if (command.Kind != LocalGmMaintenanceKind.EditItem && command.ItemEdit is not null)
             throw new InvalidDataException("Unrelated GM item edit fields");
+        if (command.Kind != LocalGmMaintenanceKind.SetSkillPoints && (command.Sp is not null || command.Tp is not null))
+            throw new InvalidDataException("Unrelated GM skill point fields");
+        if (command.Kind != LocalGmMaintenanceKind.SetJob && (command.Job is not null || command.GrowType is not null))
+            throw new InvalidDataException("Unrelated GM class change fields");
+        if (command.Kind != LocalGmMaintenanceKind.SetLevel && command.Level is not null)
+            throw new InvalidDataException("Unrelated GM level fields");
         switch (command.Kind)
         {
+            case LocalGmMaintenanceKind.SetLevel:
+                if (command.Level is null)
+                    throw new InvalidDataException("Level maintenance requires target level");
+                if (command.Level is < 1 or > 110)
+                    throw new InvalidDataException("Level must be within 1..110");
+                if (command.CeraDelta != 0 || command.GoldDelta != 0 || command.CoinDelta != 0
+                    || command.ContractType != 0 || command.ContractDays != 0
+                    || !command.MailIds.IsDefaultOrEmpty || command.ForceDelete)
+                    throw new InvalidDataException("Level maintenance contains unrelated fields");
+                break;
+            case LocalGmMaintenanceKind.FillCollectBox:
+            case LocalGmMaintenanceKind.FillTalismanRunes:
+            case LocalGmMaintenanceKind.FillStorageCapacity:
+            case LocalGmMaintenanceKind.UnlockEquipmentSlots:
+                if (command.CeraDelta != 0 || command.GoldDelta != 0 || command.CoinDelta != 0
+                    || command.ContractType != 0 || command.ContractDays != 0
+                    || !command.MailIds.IsDefaultOrEmpty || command.ForceDelete)
+                    throw new InvalidDataException("Fill maintenance contains unrelated fields");
+                break;
+            case LocalGmMaintenanceKind.SetJob:
+                if (command.Job is null && command.GrowType is null)
+                    throw new InvalidDataException("Class change requires Job or GrowType");
+                if (command.Job is < 0 or > 16)
+                    throw new InvalidDataException("Job must be within 0..16");
+                if (command.GrowType is { } g && (g is < 1 or > 0x35 || (g & 15) is < 1 or > 5 || (g >> 4) > 3))
+                    throw new InvalidDataException("GrowType must be packed as stage(0..3)<<4 | branch(1..5)");
+                if (command.CeraDelta != 0 || command.GoldDelta != 0 || command.CoinDelta != 0
+                    || command.ContractType != 0 || command.ContractDays != 0
+                    || !command.MailIds.IsDefaultOrEmpty || command.ForceDelete)
+                    throw new InvalidDataException("Class change contains unrelated fields");
+                break;
+            case LocalGmMaintenanceKind.SetSkillPoints:
+                if (command.Sp is null && command.Tp is null)
+                    throw new InvalidDataException("Skill point maintenance requires SP or TP");
+                if (command.Sp is < 0 or > 65535 || command.Tp is < 0 or > 65535)
+                    throw new InvalidDataException("SP/TP must be within 0..65535");
+                if (command.CeraDelta != 0 || command.GoldDelta != 0 || command.CoinDelta != 0
+                    || command.ContractType != 0 || command.ContractDays != 0
+                    || !command.MailIds.IsDefaultOrEmpty || command.ForceDelete)
+                    throw new InvalidDataException("Skill point maintenance contains unrelated fields");
+                break;
             case LocalGmMaintenanceKind.EditItem:
                 if (command.ItemEdit is not { } edit || command.CeraDelta != 0 || command.GoldDelta != 0
                     || command.CoinDelta != 0 || command.ContractType != 0 || command.ContractDays != 0
@@ -266,6 +354,149 @@ public static class LocalGmMaintenanceRules
                 {
                     Items = result.Assets.Items, Weapons = result.Assets.Weapons, LastMove = null
                 };
+                break;
+            }
+            case LocalGmMaintenanceKind.SetSkillPoints:
+            {
+                var progression = character.Gameplay.Progression;
+                int sp = command.Sp ?? progression.Sp;
+                int tp = command.Tp ?? progression.Tp;
+                nextChar = character with
+                {
+                    Gameplay = character.Gameplay with
+                    {
+                        Progression = progression with { Sp = checked((ushort)sp), Tp = checked((ushort)tp) }
+                    }
+                };
+                audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
+                    progression.Fatigue, progression.Fatigue, progression.FatigueLimit, 0, 0, 0,
+                    $"SP {progression.Sp}->{sp}，TP {progression.Tp}->{tp}")
+                { SpBefore = progression.Sp, SpAfter = sp, TpBefore = progression.Tp, TpAfter = tp };
+                nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
+                    new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { LastMove = before.LastMove };
+                break;
+            }
+            case LocalGmMaintenanceKind.SetJob:
+            {
+                byte currentJob = character.Job;
+                byte currentGrow = character.Gameplay.Progression.GrowType;
+                byte targetJob = checked((byte)(command.Job ?? currentJob));
+                byte targetGrow = checked((byte)(command.GrowType ?? currentGrow));
+                if (targetJob == currentJob && targetGrow == currentGrow)
+                    throw new InvalidDataException("目标职业与转职阶段均未改变");
+                var resolver = JobChangeResolver
+                    ?? throw new InvalidDataException("职业转职资源尚未就绪，请稍后重试");
+                nextChar = resolver(character, targetJob, targetGrow);
+                foreach (var worn in LocalItemRules.All(before))
+                {
+                    if (worn.Location != 3) continue;
+                    if (nextChar.Job > 16 || !LocalItemRules.PermitsJob(worn.Template, nextChar.Job)
+                        && !(nextChar.Job == 16 && worn.Template.UsableJobs != 0))
+                        throw new InvalidDataException($"转职失败：已穿戴装备 #{worn.Template.TemplateId} 不适用于目标职业，请先脱下");
+                }
+                var nextProgression = nextChar.Gameplay.Progression;
+                audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
+                    character.Gameplay.Progression.Fatigue, nextProgression.Fatigue, nextProgression.FatigueLimit, 0, 0, 0,
+                    $"职业 {currentJob}->{nextChar.Job}，转职阶段 {currentGrow}->{nextProgression.GrowType}，SP/TP {nextProgression.Sp}/{nextProgression.Tp}");
+                nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
+                    new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { LastMove = before.LastMove };
+                break;
+            }
+            case LocalGmMaintenanceKind.SetLevel:
+            {
+                byte targetLevel = checked((byte)command.Level!.Value);
+                if (targetLevel == character.Level)
+                    throw new InvalidDataException("目标等级与当前等级一致，无需调整");
+                var resolver = LevelChangeResolver
+                    ?? throw new InvalidDataException("角色成长目录尚未就绪，请稍后重试");
+                LocalCharacter changed;
+                string levelSummary;
+                try { (changed, levelSummary) = resolver(character, targetLevel); }
+                catch (InvalidDataException) { throw; }
+                catch (Exception error) when (error is InvalidOperationException or ArgumentOutOfRangeException or OverflowException)
+                { throw new InvalidDataException("等级调整失败：" + error.Message); }
+                nextChar = changed;
+                var nextProgression = changed.Gameplay.Progression;
+                audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
+                    character.Gameplay.Progression.Fatigue, nextProgression.Fatigue, nextProgression.FatigueLimit, 0, 0, 0,
+                    levelSummary)
+                {
+                    LevelBefore = character.Level, LevelAfter = nextChar.Level,
+                    SpBefore = character.Gameplay.Progression.Sp, SpAfter = nextProgression.Sp,
+                    TpBefore = character.Gameplay.Progression.Tp, TpAfter = nextProgression.Tp
+                };
+                nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
+                    new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { LastMove = before.LastMove };
+                break;
+            }
+            case LocalGmMaintenanceKind.FillCollectBox:
+            {
+                var resolver = CollectBoxFillResolver
+                    ?? throw new InvalidDataException("收集箱配置尚未就绪，请稍后重试");
+                var (profile, summary) = resolver(character, now);
+                nextChar = character with { Gameplay = profile };
+                var progression = character.Gameplay.Progression;
+                audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
+                    progression.Fatigue, progression.Fatigue, progression.FatigueLimit, 0, 0, 0, summary);
+                nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
+                    new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { LastMove = before.LastMove };
+                break;
+            }
+            case LocalGmMaintenanceKind.FillTalismanRunes:
+            {
+                var resolver = TalismanRuneFillResolver
+                    ?? throw new InvalidDataException("护石符文配置尚未就绪，请稍后重试");
+                var (profile, summary) = resolver(character, now);
+                nextChar = character with { Gameplay = profile };
+                var progression = character.Gameplay.Progression;
+                audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
+                    progression.Fatigue, progression.Fatigue, progression.FatigueLimit, 0, 0, 0, summary);
+                nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
+                    new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { LastMove = before.LastMove };
+                break;
+            }
+            case LocalGmMaintenanceKind.FillStorageCapacity:
+            {
+                const ushort maxPersonal = 264, maxExtended = 264, maxAccount = 256;
+                const byte maxBag = 24;
+                if (before.PersonalCargoCapacity >= maxPersonal && before.ExtendedPersonalCargoCapacity >= maxExtended
+                    && before.AccountCargoCapacity >= maxAccount && before.BagExpansion >= maxBag)
+                    throw new InvalidDataException("仓库与背包容量已经全部拉满");
+                audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
+                    character.Gameplay.Progression.Fatigue, character.Gameplay.Progression.Fatigue,
+                    character.Gameplay.Progression.FatigueLimit, 0, 0, 0,
+                    $"仓库容量已拉满：个人仓库 {before.PersonalCargoCapacity}->{maxPersonal}，扩展仓库 {before.ExtendedPersonalCargoCapacity}->{maxExtended}，账号金库 {before.AccountCargoCapacity}->{maxAccount}，背包扩展 {before.BagExpansion}->{maxBag}");
+                nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
+                    new(key, input, JsonSerializer.Serialize(audit)), nextChar) with
+                {
+                    PersonalCargoCapacity = maxPersonal,
+                    ExtendedPersonalCargoCapacity = maxExtended,
+                    AccountCargoCapacity = maxAccount,
+                    BagExpansion = maxBag,
+                    LastMove = before.LastMove
+                };
+                break;
+            }
+            case LocalGmMaintenanceKind.UnlockEquipmentSlots:
+            {
+                var quests = character.Gameplay.Quests;
+                byte beforeMask = LocalEquipmentSlotRules.UnlockMask(quests);
+                const byte fullMask = 0x01 | 0x02 | 0x10;
+                if ((beforeMask & fullMask) == fullMask)
+                    throw new InvalidDataException("辅助装备、魔法石、耳环三个槽位均已解锁");
+                var cleared = quests.Cleared.SetItem((ushort)649, 1).SetItem((ushort)650, 1).SetItem((ushort)2636, 1);
+                var active = quests.Active.Remove((ushort)649).Remove((ushort)650).Remove((ushort)2636);
+                nextChar = character with { Gameplay = character.Gameplay with { Quests = quests with { Cleared = cleared, Active = active } } };
+                var progression = character.Gameplay.Progression;
+                var parts = new List<string>(3);
+                if ((beforeMask & 0x01) == 0) parts.Add("辅助装备");
+                if ((beforeMask & 0x02) == 0) parts.Add("魔法石");
+                if ((beforeMask & 0x10) == 0) parts.Add("耳环");
+                audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
+                    progression.Fatigue, progression.Fatigue, progression.FatigueLimit, 0, 0, 0,
+                    $"已解锁装备槽位：{string.Join("、", parts)}（任务 649/650/2636 已完成）");
+                nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
+                    new(key, input, JsonSerializer.Serialize(audit)), nextChar) with { LastMove = before.LastMove };
                 break;
             }
             case LocalGmMaintenanceKind.DeleteMails:

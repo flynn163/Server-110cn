@@ -6,6 +6,22 @@ namespace Serve100.Tests;
 
 internal static partial class MySqlLocalEntryTests
 {
+    internal static async Task RestoreOriginalRaidReferences(MySqlConnection db)
+    {
+        using var sql = db.CreateCommand();
+        foreach (var legacy in MySqlSchemaDefinition.RaidTables)
+        {
+            string? constraint = MySqlSchemaDefinition.RaidCharacterConstraint(legacy.Name);
+            if (constraint is null)
+                continue;
+            sql.CommandText = $"""
+                ALTER TABLE {legacy.Name} DROP FOREIGN KEY {MySqlSchemaDefinition.CurrentRaidCharacterConstraint(constraint)},
+                    ADD CONSTRAINT {constraint} FOREIGN KEY (character_id) REFERENCES local_entry_characters (id)
+                """;
+            await sql.ExecuteNonQueryAsync();
+        }
+    }
+
     private static async Task RaidIdentityMigration()
     {
         await using var fixture = await MySqlTestDatabase.CreateAsync();
@@ -31,17 +47,7 @@ internal static partial class MySqlLocalEntryTests
             await sql.ExecuteNonQueryAsync();
         }
 
-        foreach (var legacy in MySqlSchemaDefinition.RaidTables)
-        {
-            string? constraint = MySqlSchemaDefinition.RaidCharacterConstraint(legacy.Name);
-            if (constraint is null)
-                continue;
-            sql.CommandText = $"""
-                ALTER TABLE {legacy.Name} DROP FOREIGN KEY {MySqlSchemaDefinition.CurrentRaidCharacterConstraint(constraint)},
-                    ADD CONSTRAINT {constraint} FOREIGN KEY (character_id) REFERENCES local_entry_characters (id)
-                """;
-            await sql.ExecuteNonQueryAsync();
-        }
+        await RestoreOriginalRaidReferences(db);
         sql.CommandText = """
             DROP TABLE local_raid_bidding_credits;
             DROP TRIGGER next_raid_character_identity_insert;

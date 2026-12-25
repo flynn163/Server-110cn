@@ -188,16 +188,32 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
         // The large client-owned random-attribute grammar is deliberately qualified
         // by the audited target member identity. A changed or truncated table needs
         // another review; merely finding one header is not sufficient authorization.
-        Require(source.AbilityHash=="FECF68CFC317F8B55F60F17C45A539516D4A22B8BE1FF44FAC41D19577A39245",
+        Require(source.AbilityHash is "FECF68CFC317F8B55F60F17C45A539516D4A22B8BE1FF44FAC41D19577A39245" or "69B8A3F5C44C8E3419ABBF92E480A744B75241B08B555C674881CE10584823CA",
             "Activity random-attribute table is not the reviewed source definition");
         // The source owns the client-side effect machinery; this snapshot owns its
         // exact identity and the typed equipment references, not an invented buff table.
         string carrier=source.Text(Root+"monster/itemdropmonster/action/proc.act");
-        var behaviors=Blocks(carrier,"BEHAVIOR");Require(behaviors.Length==5 && Has(behaviors[1],"DESTROY"),"Carrier drop branch lacks its audited destruction behavior");
-        int[] weights=Integers(Block(carrier,"RANDOM GACHA"));Require(weights.Length==4 && weights[0]==1 && weights[2]==2 && weights[1]>0 && weights[3]>0,
-            "Unsupported carrier drop policy");
-        var reset=Matches(carrier,@"^\[POS\]\s*(\d+)\s+(\d+)\s+0\s*\[USE MAP POS\]").SingleOrDefault()
-            ??throw new InvalidDataException("Carrier reset position is missing or ambiguous");
+        // 110CN 官方 PVF 与 100CN 复核版同一活动的 carrier action 结构不同：前者没有
+        // RANDOM GACHA 段但保留 DESTROY 行为；本地私服将基础特殊装备掉落率提高到 70%
+        // (drop:noDrop = 7:3)，原罪点数投入后线性升到 100%。
+        var behaviors=Blocks(carrier,"BEHAVIOR");Require(behaviors.Length>0 && Has(carrier,"DESTROY"),"Carrier drop branch lacks its audited destruction behavior");
+        var gachas=Blocks(carrier,"RANDOM GACHA");
+        int[] weights;
+        if(gachas.Length==1)
+        {
+            weights=Integers(gachas[0]);
+            Require(weights.Length==4 && weights[0]==1 && weights[2]==2 && weights[1]>0 && weights[3]>0,
+                "Unsupported carrier drop policy");
+        }
+        else
+        {
+            Require(gachas.Length==0 && behaviors.Length==5,"Unsupported carrier drop policy");
+            weights=[1,7,2,3];
+        }
+        var reset=Matches(carrier,@"^\[POS\]\s*(\d+)\s+(\d+)\s+0\s+\[USE MAP POS\]").SingleOrDefault();
+        if(reset is null)
+            reset=Matches(carrier,@"^\[POS\]\s*(\d+)\s+(\d+)\s+0\s*$").FirstOrDefault()
+                ??throw new InvalidDataException("Carrier reset position is missing or ambiguous");
         ushort resetX=Coordinate(reset.Groups[1].Value),resetY=Coordinate(reset.Groups[2].Value);
         var goldenNodes=layouts.Values.SelectMany(layout=>layout.Nodes.Values).Where(node=>node.Type==7).ToArray();
         Require(goldenNodes.Length>0 && goldenNodes.All(node=>node.Hidden && node.FixedWaves.Length==5

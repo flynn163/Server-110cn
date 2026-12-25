@@ -79,6 +79,7 @@
       <button type="button" class="s9-tab" data-pane="pane-inspect" role="tab" aria-selected="false">角色与资产</button>
       <button type="button" class="s9-tab" data-pane="pane-wallet" role="tab" aria-selected="false">运维与特权</button>
       <button type="button" class="s9-tab" data-pane="pane-weiyang" role="tab" aria-selected="false">未央定制玉</button>
+      <button type="button" class="s9-tab" data-pane="pane-epic" role="tab" aria-selected="false">史诗定制</button>
       <button type="button" class="s9-tab" data-pane="pane-online" role="tab" aria-selected="false">在线与公告 <span id="tab-online-badge" class="s9-badge">0</span></button>
       <button type="button" class="s9-tab" data-pane="pane-audit" role="tab" aria-selected="false">回执与审计 <span id="tab-pending-badge" class="s9-badge warn" hidden>0</span></button>
     </nav>
@@ -91,6 +92,30 @@
 
     <!-- 页签 1：物品、装备打造与批量发物 -->
     <section id="pane-items" class="s9-pane active" role="tabpanel">
+      <section class="card s9-graduation-card" id="graduation-card">
+        <div class="s9-card-head compact">
+          <div>
+            <h2>一键发送毕业装备 <span class="s9-pill small highlight">C 装 / 奶装 + 换装 + 特色毕业</span></h2>
+            <p class="hint">按聚焦角色一次发放 45 件（邮件领取即可用），并自动解锁辅助装备/魔法石/耳环三槽、补满收集箱/护石符文/仓库：① 12 件毕业装备：神界自定义史诗（毕业 4 词条 + 成长 40）、固定毕业史诗、附魔（商城优先：C 武器大龙珠/拉尔戈头肩与辅助装备/太初腰带鞋技攻，奶头肩腰带鞋舒茉技能等级；其余游戏内最高档并升满）、增幅 +18~+22（区分力量/智力/体力/精神）、武器锻造 +8、防具/首饰/特殊/巴卡尔武器贴膜、玲珑 + 输出白金徽章（身上左右槽与神兽装扮上衣/下装按 17173 2024-12 全职业白金推荐镶嵌）；② 12 件毕业增益换装（头肩/腰带/鞋打 2024 新春舒茉技能等级宝珠，臂章/魔法石镶对应 Buff 技能白金徽章）；③ 1 枚史诗满属性辟邪玉（C 4×技攻 3.0%，奶 4×增益量 2.5%）；④ 20 件特色毕业：24 年至尊称号（带宝珠）、23 年奶/换装称号（带 +2 宝珠）、海岸椰影[增益强化]、24 年至尊宠物（C 属强+23 / 奶 四维+70）+ 23 年奶尊宠物（附魔）、24 年宠物装备 3 件（C 强攻 / 奶 协力）、23 年国庆光环、稀有克隆武器装扮[80级]与稀有克隆皮肤装扮[80级]（各 2 个彩色徽章孔并镶满徽章）、23 年夏日纹章（C 盛天 / 奶 盛海）、神兽神器装扮 8 件套并镶嵌全套玲珑/白金徽章（弓箭手用星跃松鼠神器装扮）。蓝徽章下拉选物理/魔法时会同步切换主属性（力量/智力）、增幅属性与红徽章；选独立沿用角色较高四维；奶装固定按自身主属性。</p>
+          </div>
+          <div class="s9-btn-row">
+            <select id="graduation-style" aria-label="毕业装备类型" title="自动按职业判断 C 装或奶装，也可手动强制">
+              <option value="auto">自动识别（C 装 / 奶装）</option>
+              <option value="dps">强制 C 装（攻速直伤）</option>
+              <option value="support">强制 奶装（辅助）</option>
+            </select>
+            <select id="graduation-damage" aria-label="蓝色徽章伤害类型" title="输出职业选择物理/魔法/独立攻击力：物理 → 蓝徽章物攻 + 主属性力量 + 增幅力量；魔法 → 蓝徽章魔攻 + 主属性智力 + 增幅智力；独立 → 蓝徽章独立 + 沿用角色较高四维；奶系固定移速/主属性">
+              <option value="auto">自动（按四维判定物理/魔法）</option>
+              <option value="phys">物理攻击力（同步力量/增幅）</option>
+              <option value="magic">魔法攻击力（同步智力/增幅）</option>
+              <option value="indep">独立攻击力（沿用较高四维）</option>
+            </select>
+            <button id="graduation-send" type="button" class="s9-btn-primary" disabled>一键发送毕业装备</button>
+          </div>
+        </div>
+        <p id="graduation-result" class="hint"></p>
+      </section>
+
       <details id="mail-advanced" class="card s9-advanced">
         <summary>
           <span class="s9-adv-title">高级邮件与装备打造设置（发件人 / 标题 / 随信金币 / 强化 / 锻造 / 红字 / 品级）</span>
@@ -136,6 +161,22 @@
               <button type="button" class="s9-btn-ghost small" id="craft-reset">重置高级项</button>
             </div>
           </div>
+          <div class="s9-adv-group">
+            <h3>成长史诗参数（105/110 可成长史诗，自定义/固定词条均可用）</h3>
+            <div class="s9-form-grid">
+              <label>史诗模板 ID<input id="craft-epic-template" type="number" min="1" step="1" placeholder="例如 100051162"></label>
+              <label>操作<button id="craft-epic-load" type="button" class="s9-btn-ghost small">加载史诗资料</button></label>
+              <label>成长等级<input id="craft-epic-level" type="number" min="1" max="80" step="1" value="1" disabled></label>
+              <label class="s9-span-full">词条 1<select id="craft-epic-opt-1" disabled><option value="">先填写模板 ID 并加载</option></select></label>
+              <label class="s9-span-full">词条 2<select id="craft-epic-opt-2" disabled><option value="">先填写模板 ID 并加载</option></select></label>
+              <label class="s9-span-full">词条 3<select id="craft-epic-opt-3" disabled><option value="">先填写模板 ID 并加载</option></select></label>
+              <label class="s9-span-full">词条 4<select id="craft-epic-opt-4" disabled><option value="">先填写模板 ID 并加载</option></select></label>
+            </div>
+            <p id="craft-epic-hint" class="hint">加载后：自定义史诗选 4 个不同词条，固定词条成长史诗只需设成长等级（105 史诗 1–80 / 110 仙界 1–40）。在下方列表点该模板的「发邮件/成长等级」、批量待发清单或快速粘贴发物都会自动携带这组参数。</p>
+            <div class="s9-btn-row">
+              <button type="button" class="s9-btn-ghost small" id="craft-epic-clear">清除成长史诗设置</button>
+            </div>
+          </div>
         </div>
       </details>
 
@@ -178,22 +219,25 @@
       </details>
 
       <section class="card s9-catalog-card">
+        <div class="s9-catalog-body">
+          <aside class="s9-cat-tree" id="cat-tree" aria-label="物品分类树">
+            <div class="s9-tree-empty">分类加载中等候索引就绪…</div>
+          </aside>
+          <div class="s9-catalog-main">
         <div class="s9-catalog-topbar">
-          <nav id="categories" class="s9-seg-nav" aria-label="物品大类">
-            <button type="button" data-kind="" class="active">全部物品</button>
-            <button type="button" data-kind="equipment">装备</button>
-            <button type="button" data-kind="stackable">消耗品 / 材料</button>
-          </nav>
+          <div class="s9-cat-crumb-wrap">
+            <span class="s9-cat-crumb" id="cat-crumb">全部分类</span>
+            <button type="button" class="s9-btn-ghost small" id="cat-reset" hidden>清除分类</button>
+          </div>
           <div class="s9-topbar-right">
+            <label class="s9-check-inline" title="只显示当前点选角色职业可穿戴的装备（按装备 [usable job] 判定）"><input id="usable-job-only" type="checkbox" disabled> 只看当前角色可用装备</label>
             <label class="s9-check-inline" title="开启后发邮件、批量清单与充点券无需反复点浏览器确认弹窗"><input id="fast-no-confirm" type="checkbox" checked> 免弹窗快发</label>
             <label class="s9-check-inline"><input id="real-only" type="checkbox" checked> 隐藏占位模板</label>
           </div>
         </div>
 
         <form id="search-form" class="s9-search">
-          <input id="search-input" type="search" placeholder="输入物品名或精确 ID（回车搜索）" aria-label="物品名或编号">
-          <select id="filter-tag" aria-label="细分类标签"><option value="">全部细分类</option></select>
-          <select id="filter-sub" aria-label="武器子类"><option value="">全部武器子类</option></select>
+          <input id="search-input" type="search" placeholder="输入物品名或精确 ID（空格分隔多关键词，回车搜索）" aria-label="物品名或编号">
           <label class="s9-lvl-range">Lv <input id="min-level" type="number" min="0" max="200" placeholder="最低"> – <input id="max-level" type="number" min="0" max="200" placeholder="最高"></label>
           <select id="rarity" aria-label="品质">
             <option value="-1">全部品质</option>
@@ -222,6 +266,7 @@
           </select>
           <button type="submit" class="s9-btn-primary">搜索</button>
         </form>
+        <div id="recent-searches" class="s9-recent-search" hidden></div>
 
         <div id="table-batch-bar" class="s9-batch-bar" hidden>
           <span id="table-sel-count" class="s9-pill small highlight">已勾选 0 项物品</span>
@@ -256,6 +301,8 @@
             <button type="button" id="next">下一页</button>
           </div>
         </div>
+          </div>
+        </div>
       </section>
     </section>
 
@@ -276,6 +323,10 @@
         <div id="inspect-empty" class="s9-empty">尚未选择要检视的角色。点击左侧列表中的任意角色名称即可加载。</div>
         <div id="inspect-body" hidden>
           <div id="inspect-metrics" class="s9-metrics"></div>
+          <details id="inspect-fame" class="s9-fame-box" open>
+            <summary>冒险家名望明细 <span id="inspect-fame-total" class="s9-pill small"></span></summary>
+            <div id="inspect-fame-list" class="s9-fame-list"></div>
+          </details>
           <div id="inspect-contracts" class="s9-contracts"></div>
 
           <div class="s9-subtabs" role="tablist">
@@ -339,7 +390,7 @@
       <section class="card">
         <div class="s9-card-head">
           <div>
-            <h2>单角色精细运维（货币增减 / 恢复疲劳 / 账号契约）</h2>
+            <h2>单角色精细运维（货币增减 / 恢复疲劳 / 账号契约 / SP TP / 转职 / 角色复制）</h2>
             <p id="maint-target-label" class="hint">当前聚焦角色：未选择（请在左侧点击一个角色名或先勾选单个角色）</p>
           </div>
           <label class="s9-reason-box">操作备注（写入服务端审计）<input id="maint-reason" type="text" maxlength="100" placeholder="可选，如：活动补发 / 异常修复"></label>
@@ -385,6 +436,67 @@
             </div>
             <button id="maint-contract-submit" type="submit" class="s9-btn-primary" disabled>设置账号契约</button>
           </form>
+
+          <form id="maint-level-form" class="s9-maint-card">
+            <h3>角色等级调整</h3>
+            <p class="hint">设置聚焦角色等级（1–110），自动同步经验、成长属性与升级 SP/TP，并补齐新等级可学技能；在线角色需返回选角界面重新进入后生效。</p>
+            <p id="maint-level-info" class="s9-kv">当前等级：—</p>
+            <label>目标等级（1–110）<input id="maint-level" type="number" min="1" max="110" step="1" placeholder="输入目标等级"></label>
+            <button id="maint-level-submit" type="submit" class="s9-btn-primary" disabled>设置等级</button>
+          </form>
+
+          <form id="maint-skill-form" class="s9-maint-card">
+            <h3>SP / TP 技能点设置</h3>
+            <p class="hint">直接设定聚焦角色的剩余 SP / TP（0–65535，留空保持不变）；在线实时刷新技能面板，离线安全落库并留审计回执。</p>
+            <p id="maint-skill-info" class="s9-kv">当前 SP：— · TP：—</p>
+            <label>SP（0–65535）<input id="maint-sp" type="number" min="0" max="65535" step="1" placeholder="留空不改"></label>
+            <label>TP（0–65535）<input id="maint-tp" type="number" min="0" max="65535" step="1" placeholder="留空不改"></label>
+            <button id="maint-skill-submit" type="submit" class="s9-btn-primary" disabled>设置 SP / TP</button>
+          </form>
+
+          <form id="maint-job-form" class="s9-maint-card">
+            <h3>角色转职（GM 强制）</h3>
+            <p class="hint">同职业同觉醒阶段按原转职规则替换分支并返还已投入 SP/TP；跨职业或跨觉醒阶段按目标职业重建免费技能。在线角色需返回选角界面重新进入才生效；穿戴装备不适用目标职业时会拒绝。</p>
+            <p id="maint-job-info" class="s9-kv">当前职业：—</p>
+            <label>目标职业（保持当前则不修改基础职业）
+              <select id="maint-job">
+                <option value="">保持当前</option>
+              </select>
+            </label>
+            <label>目标转职分支（保持当前则只改职业或觉醒阶段）
+              <select id="maint-job-branch">
+                <option value="">保持当前</option>
+              </select>
+            </label>
+            <label>觉醒阶段
+              <select id="maint-job-stage">
+                <option value="">保持当前</option>
+                <option value="0">未觉醒（0）</option>
+                <option value="1">一次觉醒（1）</option>
+                <option value="2">二次觉醒（2）</option>
+                <option value="3">三次觉醒（3）</option>
+              </select>
+            </label>
+            <button id="maint-job-submit" type="submit" class="s9-btn-primary" disabled>执行转职</button>
+          </form>
+
+          <form id="copy-char-form" class="s9-maint-card">
+            <h3>角色复制（整角色克隆到同账号）</h3>
+            <p class="hint">将聚焦角色的等级、职业、技能、任务、穿戴、背包与仓库复制为一个同账号新角色（新角色邮箱与拍卖挂单会清空）。需要完全关闭游戏客户端（角色必须离线）后执行，完成后刷新重新打开游戏即可在选角界面看到。</p>
+            <label>新角色名（2–30 字）<input id="copy-char-name" type="text" maxlength="30" placeholder="输入新角色名"></label>
+            <button id="copy-char-submit" type="submit" class="s9-btn-primary" disabled>复制聚焦角色</button>
+          </form>
+
+          <div class="s9-maint-card">
+            <h3>一键满收集箱 / 满护石符文 / 满仓库 / 解锁三槽</h3>
+            <p class="hint">针对当前聚焦角色：收集箱一键填满所有已开放页签（晴空之岚等全部宝珠）；护石符文按当前职业与转职发放 3 个神器护石 + 9 个灿烂符文并直接穿戴到护石槽与符文槽（已有护石/符文保留，只补空位，背包满时放背包）；仓库把个人仓库、扩展仓库、账号金库与背包扩展容量全部拉满；解锁辅助装备/魔法石/耳环三个装备槽（完成任务 649/650/2636）。操作写入审计回执；在线角色建议切图或重登后查看。</p>
+            <div class="s9-btn-row">
+              <button id="maint-fill-collectbox" type="button" class="s9-btn-primary" disabled>一键满收集箱</button>
+              <button id="maint-fill-runes" type="button" class="s9-btn-primary" disabled>一键满护石符文</button>
+              <button id="maint-fill-storage" type="button" class="s9-btn-primary" disabled>一键满仓库</button>
+              <button id="maint-unlock-slots" type="button" class="s9-btn-primary" disabled>解锁装备三槽</button>
+            </div>
+          </div>
         </div>
       </section>
     </section>
@@ -406,6 +518,31 @@
           <div id="weiyang-slots" class="s9-weiyang-slots"></div>
           <p class="hint">按模板指定全部词条和颜色槽。数值使用 PVF 原生整数，须在所示范围内且不能为 0。每角色 1–100 件，装入同一封邮件，各件属性相同，需在游戏内领取。</p>
           <button id="weiyang-submit" type="submit" disabled>向所选角色发送定制邮件</button>
+        </form>
+      </section>
+    </section>
+
+    <!-- 页签 4.5：自定义史诗定制 -->
+    <section id="pane-epic" class="s9-pane" role="tabpanel" hidden>
+      <section id="epic-panel" class="card">
+        <h2>105/110 成长史诗（自定义词条 + 成长等级）</h2>
+        <p id="epic-status" class="hint" role="status">在「发物与打造」中点击任意 105/110 可成长史诗的「定制史诗 / 成长等级」按钮，或填写模板 ID 后点击「加载」。</p>
+        <form id="epic-form" class="s9-weiyang">
+          <div class="s9-weiyang-target">
+            <label for="epic-template-id">物品模板 ID
+              <input id="epic-template-id" type="number" min="1" step="1" placeholder="例如 100051162">
+            </label>
+            <label>词条池
+              <button id="epic-load" type="button" class="s9-btn-ghost small">加载词条</button>
+            </label>
+            <label for="epic-growth-level">成长等级
+              <input id="epic-growth-level" type="number" min="1" max="80" step="1" value="1" required>
+            </label>
+          </div>
+          <div id="epic-slots" class="s9-weiyang-slots"></div>
+          <div id="epic-fixed-note" class="hint" hidden></div>
+          <p class="hint">自定义史诗：从词条池选择 4 个不同词条并设置成长等级；固定词条成长史诗：仅设置成长等级（105 史诗 1–80，110 仙界 1–40）。每封邮件发放 1 件，需在游戏内领取。</p>
+          <button id="epic-submit" type="submit" disabled>向所选角色发送成长史诗</button>
         </form>
       </section>
     </section>

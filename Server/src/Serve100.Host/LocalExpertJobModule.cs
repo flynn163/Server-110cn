@@ -246,6 +246,8 @@ public static class LocalExpertJobModule
         {
             foreach(var packet in Client110AssetsSkillsModule.BuildOrdinaryBagChangePackets110(before,after))
                 yield return packet;
+            foreach(var packet in CargoChanges110(before,after))
+                yield return packet;
             if(targetList!=3)yield break;
             var old110=before.Worn.Single(row=>row.Slot==targetSlot);
             var current110=after.Worn.Single(row=>row.Slot==targetSlot);
@@ -270,15 +272,21 @@ public static class LocalExpertJobModule
             yield return (2,LocalActorProjection.Mode1(context,LocalEntryModule.View(account.Selected!),true));
     }
 
+    private static IEnumerable<(ushort Opcode,byte[] Body)> CargoChanges110(LocalAssetsSnapshot? before,LocalAssetsSnapshot after)
+    {
+        foreach(byte list in new byte[]{2,LocalItemRules.ExtendedPersonalCargoLocation,12})
+            if(Client110AssetsSkillsModule.BuildCargoChangePacket110(before,after,list) is {} body)
+                yield return (Client110EntryPackets.CargoNoticeOpcode,body);
+    }
+
     internal static async ValueTask Publish(RouteContext context,ushort sequence,LocalExpertJobOutcome outcome,CancellationToken token,ILocalExpertJobCatalog catalog,LocalAssetsSnapshot? before=null)
     {
         var character=outcome.Account.Selected!;var assets=outcome.Assets!;
         if(context.Client110Bridge)
         {
             await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(context,sequence,before,assets,token);
-            foreach(byte list in new byte[]{2,LocalItemRules.ExtendedPersonalCargoLocation,12})
-                if(Client110AssetsSkillsModule.BuildCargoChangePacket110(before,assets,list) is {} cargoBody)
-                    await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110EntryPackets.CargoNoticeOpcode,sequence,cargoBody),token);
+            foreach(var packet in CargoChanges110(before,assets))
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,packet.Opcode,sequence,packet.Body),token);
         }
         else
             await LocalAssetsModule.ProjectGameplayAsync(context,sequence,outcome.Account,assets,token);

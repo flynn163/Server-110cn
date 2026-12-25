@@ -26,7 +26,7 @@ public sealed class LocalDungeonSecondaryDropSource
 
     public sealed record Profile(string Name,ImmutableArray<decimal> Values);
     public sealed record ProbabilityRow(byte MinimumLevel,byte MaximumLevel,ImmutableArray<uint> Values);
-    public sealed record ItemDropWindow(byte Level,byte Down,byte Up);
+    public sealed record ItemDropWindow(byte Level,int Down,byte Up);
     // [control of equipment drop prob per level range] stores two unsigned
     // bounds followed by one native rate for each of the five difficulty
     // columns. Keep the bounds wider than a byte: the 100 PVF uses 0..1000
@@ -59,7 +59,7 @@ public sealed class LocalDungeonSecondaryDropSource
         public ImmutableArray<decimal> DifficultyBonus {get;init;}=[];
         public ImmutableArray<decimal> PartyBonus {get;init;}=[];
         public ImmutableArray<decimal> MonsterBonus {get;init;}=[];
-        public ImmutableArray<uint> ItemDropRefTable {get;init;}=[];
+        public ImmutableArray<int> ItemDropRefTable {get;init;}=[];
         // Freeze this native adjustment row into the rule identity. Its
         // internal shift semantics are not proven by an original server trace,
         // so no guessed rarity adjustment is applied at runtime.
@@ -132,10 +132,10 @@ public sealed class LocalDungeonSecondaryDropSource
                 PartyBonus=path.EndsWith("itemdropinfo_togclearreward.etc",StringComparison.OrdinalIgnoreCase)
                     ?[]:OptionalDecimals(text,"party member drop bonusrate",20),
                 MonsterBonus=OptionalDecimals(text,"monster type drop bonusrate",20),
-                ItemDropRefTable=OptionalUnsigned(text,"item drop ref table"),
+                ItemDropRefTable=ItemDropRefValues(text,kind==SourceKind.MonsterHell),
                 RarityControl=OptionalSigned(text,"item drop rarity control")
             };
-            snapshot=snapshot with {ItemDropWindows=ParseItemDropWindows(snapshot.ItemDropRefTable)};
+            snapshot=snapshot with {ItemDropWindows=ParseItemDropWindows(snapshot.ItemDropRefTable,kind==SourceKind.MonsterHell)};
         }
         catch(InvalidDataException error){throw new InvalidDataException(path+": "+error.Message,error);}
         if(path.EndsWith("itemdropinfo_togclearreward.etc",StringComparison.OrdinalIgnoreCase))
@@ -216,7 +216,17 @@ public sealed class LocalDungeonSecondaryDropSource
             return values[1..];
         return values;
     }
-    private static ImmutableArray<ItemDropWindow> ParseItemDropWindows(ImmutableArray<uint> values)
+    private static ImmutableArray<int> ItemDropRefValues(string text,bool hell)
+    {
+        string tag="item drop ref table";
+        if(!HasSection(text,tag))return [];
+        string[] tokens=Body(text,tag).Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+        NumberStyles style=hell?NumberStyles.AllowLeadingSign:NumberStyles.None;
+        if(tokens.Any(token=>!int.TryParse(token,style,CultureInfo.InvariantCulture,out _)))
+            throw new InvalidDataException("PVF secondary item drop window contains an invalid numeric value");
+        return tokens.Select(token=>int.Parse(token,style,CultureInfo.InvariantCulture)).ToImmutableArray();
+    }
+    private static ImmutableArray<ItemDropWindow> ParseItemDropWindows(ImmutableArray<int> values,bool hell)
     {
         if(values.IsEmpty)return [];
         if(values.Length%3!=0||values.Length/3>255)
@@ -225,11 +235,15 @@ public sealed class LocalDungeonSecondaryDropSource
         int expected=1;
         for(int at=0;at<values.Length;at+=3)
         {
-            uint level=values[at],down=values[at+1],up=values[at+2];
-            if(level!=expected||level>byte.MaxValue||down>byte.MaxValue||up>byte.MaxValue)
-                throw new InvalidDataException("PVF secondary item drop ref table is not contiguous");
-            rows.Add(new((byte)level,(byte)down,(byte)up));
-            expected=checked((int)level+1);
+            int level=values[at],down=values[at+1],up=values[at+2];
+            // The current US-derived classic Hell windows can raise the lower
+            // bound above the monster's grade (negative Down). No other
+            // source, nor the level/upper-offset field, accepts a signed value.
+            if(level!=expected||level>byte.MaxValue||down>byte.MaxValue||down<(hell?-byte.MaxValue:0)
+                ||up is <0 or >byte.MaxValue||down<0&&down+up<=0)
+                throw new InvalidDataException("PVF secondary item drop ref table is not contiguous or has an invalid offset");
+            rows.Add(new((byte)level,down,(byte)up));
+            expected=checked(level+1);
         }
         return rows.ToImmutable();
     }

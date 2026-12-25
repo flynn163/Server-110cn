@@ -8,6 +8,7 @@ public readonly record struct RecentOutboundFrameSummary(byte Class, ushort Opco
 public sealed record RouteContext(GameSession Session, Func<byte[], CancellationToken, ValueTask> SendAsync,
     Func<string,string?,ValueTask> RecordResultAsync)
 {
+    internal Client110ClearProjector? ProjectPartyClear {get;init;}
     internal LocalQuestTicketDto? ItemAction {get;init;}
     internal Guid? PreBakalLivePeerRevivalRun {get;init;}
     internal System.Collections.Immutable.ImmutableArray<LocalDungeonMonster> Client110RoomMonsters {get;init;}=[];

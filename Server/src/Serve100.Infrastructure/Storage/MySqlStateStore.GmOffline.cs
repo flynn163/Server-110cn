@@ -156,6 +156,122 @@ internal sealed partial class MySqlStateStore : ILocalGmOfflineGrantStore, ILoca
         LocalAssetsRules.Validate(assets,account);
         return(account,assets,receipts);
     }
+    public async Task<LocalGmOfflineGrantResult> CopyCharacterAsync(string accountName, ushort sourceCharacter,
+        string newName, CancellationToken token)
+    {
+        if (!LocalAccountIdentity.IsValid(accountName) || sourceCharacter == 0)
+            return new(LocalGmOfflineGrantStatus.Rejected, Reason: "账号或源角色编号无效");
+        if (!LocalEntryRules.ValidName(newName))
+            return new(LocalGmOfflineGrantStatus.Rejected, Reason: "新角色名须为 2–30 个字符且不含空白或控制字符");
+        try
+        {
+            using var write = await BeginLocalAccountWriteAsync(token, accountName);
+            var current = await ReadLocalSnapshot(write.Connection, write.Transaction, token, accountName, validateGlobalAssets: false);
+            if (current.OwnerGuid != Guid.Empty)
+                return new(LocalGmOfflineGrantStatus.Busy, Reason: "账号当前在线，请完全关闭游戏客户端后再复制角色");
+            RequireOfflineAccount(current);
+            var source = current.Characters.SingleOrDefault(c => c.Id == sourceCharacter && c.Gameplay.Initialized);
+            if (source is null)
+                return new(LocalGmOfflineGrantStatus.Rejected, Reason: "源角色不存在或尚未初始化");
+            int capacity = LocalCharacterSlots.Capacity(current.Premium);
+            if (current.Characters.Length >= capacity)
+                return new(LocalGmOfflineGrantStatus.Rejected, Reason: $"角色栏位已满（上限 {capacity}）");
+            long nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (await NameUnavailableAsync(write.Connection, write.Transaction, newName, nowSec, token))
+                return new(LocalGmOfflineGrantStatus.Rejected, Reason: $"角色名「{newName}」已被占用");
+            int slot = -1;
+            for (int index = 0; index < capacity; index++)
+            {
+                if (current.Characters.All(c => c.StorageSlot != index)) { slot = index; break; }
+            }
+            if (slot < 0)
+                return new(LocalGmOfflineGrantStatus.Rejected, Reason: "没有可用的角色栏位");
+            long before = await ReadCharacterHighWaterAsync(write, token);
+            if (before == ushort.MaxValue)
+                return new(LocalGmOfflineGrantStatus.Rejected, Reason: "角色编号已用尽");
+            long newId = before + 1;
+            using (var sequence = LocalCommand(write, """
+                UPDATE local_character_id_sequence SET high_water=@next WHERE account='local' AND high_water=@before
+                """))
+            {
+                sequence.Parameters.AddWithValue("@before", before);
+                sequence.Parameters.AddWithValue("@next", newId);
+                await RequireLocalWriteAsync(sequence, token);
+            }
+            // 新角色不带原角色的邮箱与拍卖挂单，避免复制件与原件共享邮件/挂单身份。
+            var copyGameplay = source.Gameplay with
+            {
+                Mailbox = LocalMailboxState.Empty,
+                Auction = LocalAuctionState.Empty
+            };
+            using (var create = LocalCommand(write, """
+                INSERT INTO local_entry_characters(id,account,storage_slot,name,name_key,job,level,created,revision,
+                    stats_json,resource_hash,town,area,x,y,direction,state,wire_tail,return_town,return_area,return_x,return_y,return_direction,
+                    gold,coin,personal_capacity,gameplay_json,receipts_json,bag_expansion,personal_capacity_100,extended_cargo_capacity)
+                SELECT @id,account,@slot,@name,@nameKey,job,level,@created,0,
+                    stats_json,resource_hash,town,area,x,y,direction,state,wire_tail,return_town,return_area,return_x,return_y,return_direction,
+                    gold,coin,personal_capacity,@gameplay,0x7b7d,bag_expansion,personal_capacity_100,extended_cargo_capacity
+                FROM local_entry_characters WHERE id=@source AND account=@account
+                """))
+            {
+                create.Parameters.AddWithValue("@id", newId);
+                create.Parameters.AddWithValue("@slot", slot);
+                create.Parameters.AddWithValue("@name", newName);
+                create.Parameters.AddWithValue("@nameKey", StrictUtf8.GetBytes(LocalEntryRules.NameKey(newName)));
+                create.Parameters.AddWithValue("@created", nowSec);
+                create.Parameters.AddWithValue("@gameplay", JsonSerializer.SerializeToUtf8Bytes(copyGameplay));
+                create.Parameters.AddWithValue("@source", (long)sourceCharacter);
+                create.Parameters.AddWithValue("@account", accountName);
+                await RequireLocalWriteAsync(create, token);
+            }
+            using (var receipts = LocalCommand(write, "INSERT INTO local_character_receipts(character_id,receipts_json) VALUES(@id,0x7b7d)"))
+            {
+                receipts.Parameters.AddWithValue("@id", newId);
+                await RequireLocalWriteAsync(receipts, token);
+            }
+            using (var items = LocalCommand(write, """
+                INSERT INTO local_item_assets(account,character_id,instance_id,template_json,count,location,slot,attributes_json,raw119,detail)
+                SELECT account,@newId,LOWER(HEX(RANDOM_BYTES(16))),template_json,count,location,slot,attributes_json,raw119,detail
+                FROM local_item_assets WHERE character_id=@source AND account=@account
+                """))
+            {
+                items.Parameters.AddWithValue("@newId", newId);
+                items.Parameters.AddWithValue("@source", (long)sourceCharacter);
+                items.Parameters.AddWithValue("@account", accountName);
+                await RequireLocalWriteAsync(items, token);
+            }
+            using (var weapons = LocalCommand(write, """
+                INSERT INTO local_weapon_assets(account,character_id,instance_id,template_id,quality_seed,durability,maximum_durability,
+                    minimum_level,usable_jobs,resource_hash,location,slot,raw119,attributes_json,detail,weapon_qualification_json)
+                SELECT account,@newId,LOWER(HEX(RANDOM_BYTES(16))),template_id,quality_seed,durability,maximum_durability,
+                    minimum_level,usable_jobs,resource_hash,location,slot,raw119,attributes_json,detail,weapon_qualification_json
+                FROM local_weapon_assets WHERE character_id=@source AND account=@account
+                """))
+            {
+                weapons.Parameters.AddWithValue("@newId", newId);
+                weapons.Parameters.AddWithValue("@source", (long)sourceCharacter);
+                weapons.Parameters.AddWithValue("@account", accountName);
+                await RequireLocalWriteAsync(weapons, token);
+            }
+            var proposed = await ReadLocalSnapshot(write.Connection, write.Transaction, token, accountName, validateGlobalAssets: false);
+            var copied = proposed.Characters.SingleOrDefault(c => c.Id == newId)
+                ?? throw new InvalidDataException("角色复制后未能读回新角色");
+            var copyAccount = proposed with { Selected = copied };
+            var (copyAssets, _) = await ReadAssetsAndReceipts(write.Connection, write.Transaction, copyAccount, token, fingerprintCache: false);
+            LocalAssetsRules.Validate(copyAssets, copyAccount);
+            write.Commit();
+            return new(LocalGmOfflineGrantStatus.Granted, Reason: $"已复制角色「{source.Name}」为「{newName}」(# {newId})，请重新打开游戏在选角界面查看")
+            {
+                NewCharacterId = (int)newId,
+                NewCharacterName = newName
+            };
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException or OverflowException or LocalEntryPersistenceException)
+        {
+            return new(LocalGmOfflineGrantStatus.Rejected, Reason: error.Message);
+        }
+    }
+
     private sealed record GmGrantProof(LocalGmWalletGrantCommand? Wallet,LocalGmMailGrantCommand? Mail,
         LocalItemTemplate? Template,DateTimeOffset Now,Guid Authority,long Generation,LocalGmWeiyangMailRules? Weiyang=null,
         LocalAccountSnapshot? OnlineOwner=null,LocalGiftSpecialProduct? Special=null,LocalGmMaintenanceCommand? Maintenance=null)

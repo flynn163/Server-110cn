@@ -678,6 +678,12 @@ internal static partial class LocalPartyDungeonCoordinatorTests
         }
         public async Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected,CancellationToken token)
         {await ValidateLocalCharacterAsync(expected,token);return Accounts[expected.Account].Assets;}
+        public ValueTask<IPreparedLocalPartyDungeonWrite> PreparePartyEndgameEntryAsync(Client110PartyEndgameAdmission admission,
+            ImmutableArray<LocalPartyDungeonMemberCommit> members,CancellationToken token)
+        {
+            admission.Validate(members);
+            return PreparePartyDungeonAsync(members,token);
+        }
         public ValueTask<IPreparedLocalPartyDungeonWrite> PrepareSharedPartyGameplayAsync(LocalPartyRoster roster,SessionCommand command,
             ImmutableArray<LocalGuildPartyDungeonMemberCommit> members,CancellationToken token)
         {

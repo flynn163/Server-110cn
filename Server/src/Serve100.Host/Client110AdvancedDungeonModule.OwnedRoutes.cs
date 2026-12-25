@@ -32,6 +32,56 @@ public static partial class Client110AdvancedDungeonModule
                 return new("Client110AdvancedDungeonRejected", "No selected character");
             }
 
+            var (dungeon, fame, kind) = packet.Opcode switch
+            {
+                Client110AdvancedDungeonPackets.MeisterStartOpcode => (MeisterPhase1DungeonId, MeisterMinFame, ActiveKind.Meister),
+                Client110AdvancedDungeonPackets.DcodStartOpcode => (DcodDungeonId, DcodMinFame, ActiveKind.Dcod),
+                Client110AdvancedDungeonPackets.NoblesseSemiStartOpcode => (NoblesseSemiDungeonId, NoblesseSemiMinFame, ActiveKind.NoblesseSemi),
+                Client110AdvancedDungeonPackets.WhiteCloudValleyStartOpcode => (WhiteCloudValleyDungeonId, WhiteCloudValleyMinFame, ActiveKind.WhiteCloudValley),
+                Client110AdvancedDungeonPackets.SolidarisStartOpcode => (SolidarisDungeonId, SolidarisMinFame, ActiveKind.Solidaris),
+                Client110AdvancedDungeonPackets.GaeBolgStartOpcode => (GaeBolgStageDungeonIds[0], GaeBolgRequiredFame, ActiveKind.GaeBolg),
+                _ => (0u, 0u, ActiveKind.None)
+            };
+            if (kind == ActiveKind.None)
+                return await HandleSelectedAsync(packet, context, charId, null, token);
+
+            // Reserve before even the first asynchronous quota read. No monitor is held
+            // over storage or network I/O. A duplicate must not replace the live timer.
+            var snapshot = context.Session.Snapshot;
+            var scope = runtime.ResolveMeisterScope(context, charId) with
+            {
+                AdmissionOwner = snapshot.Get<LocalAccountSnapshot>() is { Selected: { } selected } account
+                    && selected.Id == charId && LocalEntryRules.Owns(account, context.Session.Id)
+                    ? new(account.Account, account.OwnerGuid, account.Epoch, selected.Id,
+                        snapshot.Get<LocalChannelState>()?.SelectionGeneration ?? 0) : null,
+                AdmissionDungeon = dungeon, AdmissionFame = fame, AdmissionAttempt = Guid.NewGuid()
+            };
+            bool reserved = false;
+            if ((scope.AdmissionOwner is not null || snapshot.Get<LocalAssetsSnapshot>() is null)
+                && IsAdvancedManagedRosterCurrent(runtime, scope, context))
+            {
+                lock (scope.State.SyncRoot)
+                {
+                    if (!scope.State.StartInFlight && scope.State.StartCountdownCts is null
+                        && !(runtime.StartCountdownMs > 0 && scope.State.Active == kind))
+                    {
+                        scope.State.StartInFlight = true;
+                        reserved = true;
+                    }
+                }
+            }
+            if (!reserved)
+            {
+                await SendReplyAsync(context, packet.Opcode, packet.Sequence, BuildStartFailureAck(packet.Opcode, 4), token);
+                return new("Client110AdvancedStartRejected", "Already starting or party changed");
+            }
+            try { return await HandleSelectedAsync(packet, context, charId, scope, token); }
+            finally { lock (scope.State.SyncRoot) scope.State.StartInFlight = false; }
+        }
+
+        private async ValueTask<RouteResult> HandleSelectedAsync(WirePacket packet, RouteContext context, uint charId,
+            MeisterScope? start, CancellationToken token)
+        {
             var state = runtime.GetOrCreate(charId);
             uint now = runtime.NowUnix();
 
@@ -40,7 +90,7 @@ public static partial class Client110AdvancedDungeonModule
                 // ---------------- 1. 机械七战神实验室 ----------------
                 case Client110AdvancedDungeonPackets.MeisterStartOpcode:
                 {
-                    var scope = runtime.ResolveMeisterScope(context, charId);
+                    var scope = start!;
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
                         MeisterPhase1DungeonId, "机械七战神实验室", MeisterMinFame, token))
                         return new("Client110MeisterStartRejected", "Fame or weekly quota unavailable");
@@ -56,7 +106,7 @@ public static partial class Client110AdvancedDungeonModule
                     var meisterState = scope.State;
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
-                    Guid runToken = Guid.NewGuid();
+                    Guid runToken = scope.AdmissionAttempt;
                     byte[] info1;
                     byte[]? info2 = null;
                     lock (meisterState.SyncRoot)
@@ -277,7 +327,7 @@ public static partial class Client110AdvancedDungeonModule
                 // ---------------- 2. 毁坏的寂静城 ----------------
                 case Client110AdvancedDungeonPackets.DcodStartOpcode:
                 {
-                    var scope = runtime.ResolveMeisterScope(context, charId);
+                    var scope = start!;
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
                         DcodDungeonId, "毁坏的寂静城", DcodMinFame, token))
                         return new("Client110DcodStartRejected", "Fame or weekly quota unavailable");
@@ -293,7 +343,7 @@ public static partial class Client110AdvancedDungeonModule
                     var dcodState = scope.State;
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
-                    Guid runToken = Guid.NewGuid();
+                    Guid runToken = scope.AdmissionAttempt;
                     byte[] info1;
                     byte[]? info2 = null;
                     // DNF.exe 0x141402f54..0x141402f95 实证：enterDeadlineTs 实为退图/团灭「恢复时间」惩罚截止 Unix 秒，正常作战必须为 0
@@ -380,7 +430,7 @@ public static partial class Client110AdvancedDungeonModule
                 // ---------------- 3. 贵族机要：暮色 ----------------
                 case Client110AdvancedDungeonPackets.NoblesseSemiStartOpcode:
                 {
-                    var scope = runtime.ResolveMeisterScope(context, charId);
+                    var scope = start!;
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
                         NoblesseSemiDungeonId, "贵族机要：暮色", NoblesseSemiMinFame, token))
                         return new("Client110NoblesseSemiStartRejected", "Fame or weekly quota unavailable");
@@ -399,7 +449,7 @@ public static partial class Client110AdvancedDungeonModule
                         Client110EndgameEntryCostHelper.IsEnhancedNoblesseSemiTicket(t.ConsumedTicketId));
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
-                    Guid runToken = Guid.NewGuid();
+                    Guid runToken = scope.AdmissionAttempt;
                     byte[] info1;
                     byte[]? info2 = null;
                     lock (semiState.SyncRoot)
@@ -455,7 +505,7 @@ public static partial class Client110AdvancedDungeonModule
                 // ---------------- 4. 白云溪谷 ----------------
                 case Client110AdvancedDungeonPackets.WhiteCloudValleyStartOpcode:
                 {
-                    var scope = runtime.ResolveMeisterScope(context, charId);
+                    var scope = start!;
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
                         WhiteCloudValleyDungeonId, "白云溪谷", WhiteCloudValleyMinFame, token))
                         return new("Client110WcvStartRejected", "Fame or weekly quota unavailable");
@@ -469,7 +519,7 @@ public static partial class Client110AdvancedDungeonModule
                     var wcvState = scope.State;
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
-                    Guid runToken = Guid.NewGuid();
+                    Guid runToken = scope.AdmissionAttempt;
                     byte[] info1;
                     byte[]? info2 = null;
                     // DNF.exe 0x1459845c5..0x1459845ff 实证：enterDeadlineTs 为恢复惩罚截止时间，正常作战必须为 0
@@ -563,7 +613,7 @@ public static partial class Client110AdvancedDungeonModule
                 // ---------------- 5. 索利达里斯 ----------------
                 case Client110AdvancedDungeonPackets.SolidarisStartOpcode:
                 {
-                    var scope = runtime.ResolveMeisterScope(context, charId);
+                    var scope = start!;
                     if (!await CheckStartFameAndWeeklyQuotaAsync(scope, context, packet, runtime,
                         SolidarisDungeonId, "索利达里斯", SolidarisMinFame, token))
                         return new("Client110SolidarisStartRejected", "Fame or weekly quota unavailable");
@@ -577,7 +627,7 @@ public static partial class Client110AdvancedDungeonModule
                     var solState = scope.State;
                     bool useCountdown = runtime.StartCountdownMs > 0;
                     uint countdownSec = useCountdown ? (uint)Math.Max(1, (runtime.StartCountdownMs + 999) / 1000) : 0u;
-                    Guid runToken = Guid.NewGuid();
+                    Guid runToken = scope.AdmissionAttempt;
                     byte[] info1;
                     byte[]? info2 = null;
                     // DNF.exe 0x140e702de..0x140e7032f 实证：enterDeadlineTs 为恢复惩罚截止时间，正常作战必须为 0
@@ -652,7 +702,7 @@ public static partial class Client110AdvancedDungeonModule
                 // ---------------- 6. 代号：盖波加 (ch88) ----------------
                 case Client110AdvancedDungeonPackets.GaeBolgStartOpcode:
                 {
-                    var scope = runtime.ResolveMeisterScope(context, charId);
+                    var scope = start!;
                     if (FindGaeBolgFameFailure(scope) is { } failed)
                     {
                         await SendReplyAsync(context, packet.Opcode, packet.Sequence,

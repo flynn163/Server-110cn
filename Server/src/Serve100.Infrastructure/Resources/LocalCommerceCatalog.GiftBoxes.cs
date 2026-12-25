@@ -31,6 +31,19 @@ public sealed partial class LocalCommerceCatalog
             _gmSpecialItems=_gmSpecialItems.SetItem(template,product);_gmSpecialBytes+=bytes;
         }
     }
+    /// <summary>GM 直发特殊资产（护石/符文/装扮/宠物/宠物装备）：按需解析并返回完整特殊模板。</summary>
+    public LocalGiftSpecialProduct? TryPrepareGmSpecial(uint template)
+    {
+        if(FindGmSpecialItem(template) is {} existing)return existing;
+        lock(_gmSpecialGate)
+        {
+            if(FindGmSpecialItem(template) is {} cached)return cached;
+            try{PrepareGmSpecialItem(template);}
+            catch(InvalidDataException){return null;}
+            catch(IOException){return null;}
+            return FindGmSpecialItem(template);
+        }
+    }
     /// <summary>尝试将模板识别为符文或护石特殊商品；非符文/护石或无法解析时静默返回 null 并缓存负结果。</summary>
     public LocalGiftSpecialProduct? TryPrepareGmRuneOrTalisman(uint template)
     {

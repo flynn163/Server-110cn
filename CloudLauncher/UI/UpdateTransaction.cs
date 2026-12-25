@@ -11,7 +11,20 @@ internal sealed record UpdateJournal(int Schema, string Transaction, bool Commit
 internal sealed class UpdateTransaction(string clientRoot, string stateRoot, string expectedProfile = UpdateRules.Profile)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    // The journal repeats every changed file and adds per-entry metadata, including omitted JSON defaults.
+    private const int MaximumJournalBytes = 4 * UpdateRules.MaximumManifestBytes;
     private string Pending => Path.Combine(stateRoot, "pending.json");
+
+    internal FileStream Acquire()
+    {
+        if (!Directory.Exists(clientRoot)) throw new DirectoryNotFoundException("请先选择完整客户端目录。");
+        UpdateRules.RejectLinks(clientRoot, stateRoot);
+        Directory.CreateDirectory(stateRoot);
+        string lockPath = Path.Combine(stateRoot, "update.lock");
+        UpdateRules.RejectLinks(clientRoot, lockPath);
+        try { return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException error) { throw new IOException("另一个登录器正在更新或启动此客户端，请稍候。", error); }
+    }
 
     internal void CleanAbandonedDownloads()
     {
@@ -49,7 +62,7 @@ internal sealed class UpdateTransaction(string clientRoot, string stateRoot, str
     {
         UpdateRules.RejectLinks(clientRoot, Pending);
         if (!File.Exists(Pending)) return;
-        if (new FileInfo(Pending).Length > 2 * UpdateRules.MaximumManifestBytes)
+        if (new FileInfo(Pending).Length > MaximumJournalBytes)
             throw new InvalidDataException("更新恢复记录过大，请保留更新备份并联系管理员。");
         var journal = JsonSerializer.Deserialize<UpdateJournal>(File.ReadAllText(Pending), Json)
             ?? throw new InvalidDataException("更新恢复记录无效。");
@@ -152,6 +165,8 @@ internal sealed class UpdateTransaction(string clientRoot, string stateRoot, str
         using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
         {
             JsonSerializer.Serialize(stream, journal, Json);
+            if (stream.Length > MaximumJournalBytes)
+                throw new InvalidDataException("更新恢复记录过大，已停止安装。");
             stream.Flush(flushToDisk: true);
         }
         File.Move(temporary, Pending, true);

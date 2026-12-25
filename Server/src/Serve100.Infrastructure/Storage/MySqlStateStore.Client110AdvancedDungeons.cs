@@ -182,65 +182,60 @@ internal sealed partial class MySqlStateStore : IClient110AdvancedDungeonStore
         }
     }
 
-    async Task<bool> IClient110AdvancedDungeonStore.DeliverSystemMailToAccountCharacterAsync(
-        string account,
-        ushort targetCharacterId,
-        string deliveryKey,
-        LocalSystemMailDraft draft,
-        uint createdUnix,
-        CancellationToken token)
+    async ValueTask<IPreparedLocalAssetsWrite> IClient110AdvancedDungeonStore.PrepareNoblesseRewardsAsync(
+        LocalAccountSnapshot account, LocalAssetsSnapshot assets,
+        Client110NoblesseDistribution distribution, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(account) || targetCharacterId == 0)
-            return false;
         MySqlWriteTransaction? write = null;
         try
         {
             write = await _lease.BeginWriteAsync(token, IsolationLevel.RepeatableRead);
-            await LockLocalAccountAsync(write, account, token);
-            await LockAssetCharactersAsync(write, targetCharacterId, null, token);
-            var current = await ReadLocalSnapshot(write.Connection, write.Transaction, token, account, validateGlobalAssets: false);
-            var target = current.Characters.FirstOrDefault(c => c.Id == targetCharacterId);
-            if (target is null)
+            await LockLocalAccountAsync(write, account.Account, token);
+            if (account.Selected is not { } actor || !LocalEntryRules.Owns(account, account.OwnerGuid))
+                throw new LocalEntryLeaseException();
+            foreach (ushort id in distribution.Mails.Select(m => m.Recipient).Append(actor.Id).Distinct().Order())
+                await LockAssetCharactersAsync(write, id, null, token);
+            var current = await ReadSocialLocked(write, new LocalSocialParticipant(account, assets), token);
+            string boardKey = NoblesseKey(account.Account);
+            string weeklyKey = AdvWeeklyKey(account.Account);
+            var board = await ReadReturnValueAsync<Client110NoblessePersistedState>(
+                write.Connection, write.Transaction, boardKey, token) ?? Client110NoblessePersistedState.Empty;
+            var weekly = await ReadReturnValueAsync<Client110AdvancedDungeonWeeklyState>(
+                write.Connection, write.Transaction, weeklyKey, token);
+            var allocated = new HashSet<Guid>();
+            Guid Allocate()
             {
-                write.Dispose();
-                write = null;
-                return false;
+                Guid id;
+                do { id = Guid.NewGuid(); } while (!allocated.Add(id));
+                return id;
             }
 
-            var targetAccount = current with { Selected = target };
-            var beforeAssets = await ReadAssets(write.Connection, write.Transaction, targetAccount, token);
-            var delivery = LocalMailboxRules.Deliver(target.Id, target.Gameplay.Mailbox, deliveryKey, draft, createdUnix);
-            if (ReferenceEquals(delivery.Next, target.Gameplay.Mailbox))
+            // Keep the actual selected actor throughout. An offline recipient only
+            // changes its own profile, never the active actor's bag or wallet.
+            foreach (var recipient in distribution.Plan(current.Account, board).OrderBy(c => c.Id))
             {
-                // 幂等重放：该 deliveryKey 已投递过
-                write.Commit();
-                write.Dispose();
-                write = null;
-                return true;
+                var change = new LocalSocialCharacterChange(recipient, current.Assets);
+                ValidateSocialChange(current, change);
+                var next = MaterializeSocial(current, change, Allocate);
+                await SaveSocialCharacter(write, current.Account, next.Character, next.Participant.Assets, token);
+                current = next.Participant;
             }
-
-            var updatedChar = target with
-            {
-                Revision = checked(target.Revision + 1),
-                Gameplay = target.Gameplay with { Mailbox = delivery.Next }
-            };
-            var updatedAccount = targetAccount with
-            {
-                Selected = updatedChar,
-                Characters = targetAccount.Characters.Select(c => c.Id == updatedChar.Id ? updatedChar : c).ToImmutableArray()
-            };
-            var updatedAssets = BindCarrySnapshot(updatedAccount, beforeAssets with { Revision = updatedChar.Revision });
-            await SaveSocialCharacter(write, targetAccount, updatedChar, updatedAssets, token);
-            write.Commit();
-            write.Dispose();
-            write = null;
-            return true;
+            await RegisterAssetUidsAsync(write, allocated, token);
+            await SaveReturnValueAsync(write, boardKey, distribution.Consume(board), token);
+            await SaveReturnValueAsync(write, weeklyKey, distribution.RecordReward(weekly), token);
+            var saved = await ReadLocalSnapshot(write.Connection, write.Transaction, token, account.Account,
+                validateGlobalAssets: false);
+            await VerifySocialSaved(write, current, saved, token);
+            await ValidateRelatedAssetIdentitiesAsync(write.Connection, write.Transaction, saved, new(allocated, []), token);
+            token.ThrowIfCancellationRequested();
+            return new AssetsWrite(write, current.Account, current.Assets!);
         }
         catch (Exception error)
         {
             DisposeFailedLocalWrite(write, error);
+            token.ThrowIfCancellationRequested();
             if (error is MySqlException)
-                throw new LocalEntryPersistenceException("Client110AdvAccountMailDeliver", error);
+                throw new LocalEntryPersistenceException("Client110NoblesseRewardsPrepare", error);
             throw;
         }
     }

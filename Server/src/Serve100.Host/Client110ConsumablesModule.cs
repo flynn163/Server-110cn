@@ -249,6 +249,20 @@ public static class Client110ConsumablesModule
 
     private sealed class UniqueAvatar1787Handler(Action<byte, IEnumerable<uint>>? prepare) : IFrameHandler
     {
+        private static string FailureNotice(string? reason) => reason switch
+        {
+            "Unique avatar requires a ready town" => "请在城镇中使用神器装扮升级/合成功能。",
+            "Unique crystal source is absent" or "Unique crystal quantity, identity or expiration changed"
+                => "次元玄晶数量不足、已锁定或状态不可用。",
+            "Unique avatar requires unlocked permanent PVF permitted materials"
+                => "放入的装扮不满足升级/合成条件（需未锁定、永久且符合职业与合成规则）。",
+            "Unique product part, clone type, season material or ability differs from PVF"
+                => "目标神器装扮的部位、克隆类型、赛季材料或属性选项不匹配。",
+            "Unique compound requires two different rare avatars of the same part"
+                => "神器装扮合成需要放入两件不同且同部位的稀有装扮。",
+            _ => "神器装扮升级/合成失败，请检查放入的装扮与材料后重试。"
+        };
+
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             LocalUniqueAvatarRequest dto;
@@ -284,8 +298,11 @@ public static class Client110ConsumablesModule
             }
             catch (Exception ex) when (ex is InvalidDataException or IOException)
             {
-                await Client110FestivalItemsModule.SendAckAsync(context, 1787, packet.Sequence,
-                    LocalUniqueAvatarPackets.Rejected(), token);
+                await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence,
+                [
+                    (1, 1787, LocalUniqueAvatarPackets.Rejected()),
+                    (0, LocalServerNoticePackets.Opcode, LocalServerNoticePackets.Announcement(FailureNotice(ex.Message)))
+                ], token);
                 return new("Client110UniqueAvatarRejected", ex.Message);
             }
 
@@ -309,6 +326,10 @@ public static class Client110ConsumablesModule
                 bodies.Add((0, 1929, LocalUniqueAvatarPackets.Gauge(assets.UniqueAvatarGauge)));
                 bodies.Add((0, 13, Client110FestivalItemsModule.OrdinaryBagPacket188(assets)));
                 bodies.Add((0, 13, Client110FestivalItemsModule.AvatarBagPacket188(c)));
+            }
+            else
+            {
+                bodies.Add((0, LocalServerNoticePackets.Opcode, LocalServerNoticePackets.Announcement(FailureNotice(result.Reason))));
             }
 
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);

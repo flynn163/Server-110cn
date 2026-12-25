@@ -125,7 +125,7 @@ internal static class Client110CloudAuditBatch1Tests
             account = initial.ProposedAccount;
             assets = initial.ProposedAssets;
         }
-        using (var founding = await store.PrepareGuildCreateAsync(account, assets, "LiveProgressGuild", guildDefinition, token))
+        using (var founding = await store.PrepareGuildCreateAsync(account, assets, "LiveProgress", guildDefinition, token))
         {
             founding.Commit();
             account = founding.ProposedAccount;

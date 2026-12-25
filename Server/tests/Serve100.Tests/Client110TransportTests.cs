@@ -1147,7 +1147,10 @@ internal static class Client110TransportTests
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 23)), "bridge C23 auto repair route");
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 897)), "bridge C897 free hp/mp route");
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1703)), "bridge C1703 abaddon tower route");
-        Check.True(!keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1910)), "legacy midsummer 1910 isolated from 110CN farm opcode");
+        // 110CN 魔界农场（DnL）占用 Opcode 1910；确保其绑定的是 DnL 处理器而非 100 级仲夏装饰器。
+        var route1910 = routes.SingleOrDefault(r => r.Key == new RouteKey(TransportKind.Game, PacketDirection.ClientToServer, 1, 1910));
+        Check.True(route1910.Value is not null && route1910.Value.GetType().DeclaringType != typeof(LocalMidsummer2021Module),
+            "110CN farm opcode 1910 must route to DnL and never legacy midsummer");
         Check.True(keys.Contains(new(TransportKind.Game, PacketDirection.ClientToServer, 1, LocalBackgroundPackets.SelectOpcode)), "bridge C1724 character background selection route");
 
         // RouteRegistry enforces zero duplicate keys across the entire composed 110CN bridge graph.

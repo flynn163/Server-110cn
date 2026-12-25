@@ -356,7 +356,7 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                 case 16:
                     var dungeon=RequestParser.Enter(packet.Body);
                     command=new LocalDungeonEnterCommand(dungeon.Dungeon,context.Client110Bridge?Client110DungeonModule.SupportedOptions110(dungeon):LocalDungeonPackets.SupportedOptions(dungeon),dungeon.QuestHint)
-                        {Difficulty=dungeon.Difficulty,ChallengeStage=dungeon.Field5};break;
+                        {Difficulty=dungeon.Difficulty,ChallengeStage=dungeon.Field5,ClassicHellRequested=context.Client110Bridge&&Client110DungeonModule.ClassicHellMarker110(dungeon)};break;
                 case 37: LocalDungeonPackets.ReadLoaded(packet.Body);command=new LocalDungeonLoadedCommand();break;
                 case 191: var control=LocalDungeonPackets.ReadSceneControl(packet.Body);command=new LocalDungeonSceneControlCommand(control.State,control.Kind);break;
                 case 45: var destination=LocalDungeonPackets.ReadMove(packet.Body);command=new LocalDungeonMoveCommand(destination.X,destination.Y){Layer=destination.Layer,Sequence=packet.Sequence};break;

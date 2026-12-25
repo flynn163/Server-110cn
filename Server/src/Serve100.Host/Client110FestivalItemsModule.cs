@@ -772,6 +772,12 @@ public static partial class Client110FestivalItemsModule
                 byte[] stateBody = BuildSingleCollectBoxPacket(outcome.Account, character, request.Box, selectedBox, catalog, collectBoxes, clock());
                 await SendNoticeAsync(context, Client110FestivalItemsPackets.CollectBoxNoticeOpcode, packet.Sequence, stateBody, token);
                 await SendAckAsync(context, packet.Opcode, packet.Sequence, LocalCollectBoxPackets.Accepted(packet.Opcode, request), token);
+                if (outcome.Assets is { } boxAssets)
+                {
+                    uint boxFame = LocalActorProjection.ResolveClient110Fame(outcome.Account, character, boxAssets);
+                    await SendNoticeAsync(context, Client110EntryPackets.FameUpdateNoticeOpcode, packet.Sequence,
+                        Client110EntryPackets.FameUpdate(character.Id, boxFame), token);
+                }
             }
             else
             {

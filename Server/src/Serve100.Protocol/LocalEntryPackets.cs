@@ -89,6 +89,9 @@ public sealed record LocalCharacterView(ushort Id, string Name, byte Job, byte L
     public uint PocketGold {get;init;}
     public ushort PocketAvatarCount {get;init;}
     public ushort PocketCreatureCount {get;init;}
+    // Native 110CN N2 Mode 0 (0x4306826 -> userInfo+0x400):
+    // BlackDiamond=true renders #FADC64 yellow name + diamond badge (pcroompremiumreward.img frame 3).
+    public bool BlackDiamond {get;init;}
 }
 public sealed record LocalEquipmentSpecificityView(
     uint TotalOptionLevel,

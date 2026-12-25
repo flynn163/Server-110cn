@@ -116,50 +116,6 @@ internal sealed partial class MySqlStateStore : IClient110GuildPersistence
         return true;
     }
 
-    // Return-event (C1758) guild coin bonus: caps at the guild's guardian coin cap
-    // and gracefully skips (returns 0) if the character has no guild or is already capped,
-    // so non-guild/capped players are never blocked from claiming their return rewards.
-    internal async Task<uint> AwardClient110ReturnGuildCoinAsync(MySqlWriteTransaction write,
-        LocalAccountSnapshot expected, uint amount, DateTimeOffset now, CancellationToken token)
-    {
-        RequireGuildExtensionOutsideMutation();
-        if (expected.Selected is not { } character || amount == 0)
-            return 0;
-        await LockGuildOwnerAsync(write, token);
-        using var membership = LocalCommand(write, """
-            SELECT m.guild_id,CAST(JSON_UNQUOTE(JSON_EXTRACT(CONVERT(p.state_json USING utf8mb4),'$.Guardian.Level')) AS UNSIGNED)
-            FROM local_guild_members m
-            JOIN local_entry_characters c ON c.id=m.character_id
-            LEFT JOIN local_guild_progress p ON p.guild_id=m.guild_id
-            WHERE c.id=@id AND c.account=@account
-            FOR SHARE
-            """);
-        membership.Parameters.AddWithValue("@id", character.Id);
-        membership.Parameters.AddWithValue("@account", expected.Account);
-        uint guildId;
-        byte coreGuardian;
-        await using (var row = await membership.ExecuteReaderAsync(token))
-        {
-            if (!await row.ReadAsync(token))
-                return 0;
-            guildId = checked((uint)row.GetInt64(0));
-            coreGuardian = row.IsDBNull(1) ? (byte)1 : checked((byte)row.GetUInt64(1));
-        }
-        await LockGuildExtensionAsync(write, token);
-        var snapshot = Client110GuildSnapshotDocument.Read(RequireGuildExtension(
-            await ReadGuildExtensionBytesAsync(write.Connection, write.Transaction, token)));
-        var guild = Client110GuildStateStore.PrepareGuild(snapshot, guildId, now);
-        var member = Client110GuildStateStore.EnsureMember(guild, character.Id, character.Name, now);
-        uint cap = Client110GuildRules.GetGuildCoinCap(Math.Max(coreGuardian, Client110GuildStateStore.GuardianLevel(guild)));
-        uint headroom = member.GuildCoin >= cap ? 0u : cap - member.GuildCoin;
-        uint granted = Math.Min(amount, headroom);
-        if (granted == 0)
-            return 0;
-        member.GuildCoin += granted;
-        await SaveGuildExtensionAsync(write, Client110GuildSnapshotDocument.Write(snapshot), token);
-        return granted;
-    }
-
     private static T RunGuildExtensionCallback<T>(Func<T> callback)
     {
         GuildExtensionMutationActive.Value = true;

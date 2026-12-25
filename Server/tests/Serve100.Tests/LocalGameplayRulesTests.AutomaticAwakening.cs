@@ -37,6 +37,7 @@ internal static partial class LocalGameplayRulesTests
     private static IEnumerable<(string,Func<Task>)> AutomaticAwakeningCases()
     {
         yield return("Gameplay automatic awakening restores zero cost second active without free ordinary or passive skills",AutomaticAwakeningRestore);
+        yield return("Gameplay automatic awakening restores zero cost passive creator second awakening with contract and passive slot",AutomaticAwakeningCreatorPassive);
         yield return("Gameplay automatic awakening missing primary cap respects branch and removes foreign free ranks",AutomaticAwakeningForeign);
         yield return("Gameplay automatic awakening quest refund precedes automatic ranks and remains idempotent",AutomaticAwakeningQuest);
         yield return("Gameplay automatic awakening reset retains learned ranks and refuses manual refund",AutomaticAwakeningReset);
@@ -57,6 +58,35 @@ internal static partial class LocalGameplayRulesTests
         Check.True(LocalSkillsRules.Advance(0,84,profile,0x33,catalog).Skills.IsEmpty);
         Check.Equal((byte)3,LocalSkillsRules.Advance(0,95,profile,0x33,catalog).Skills.Single().Level);
         return Task.CompletedTask;
+    }
+    private static Task AutomaticAwakeningCreatorPassive()
+    {
+        var createSpace=new LocalSkillDefinition(262,false,85,5,[50],[0,0,0,0,0,0],[],[2],
+            [40,40,40,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[150,100],[],0,"SYNTHETIC")
+            {QuestDiscount=new(6413,[150,100])};
+        var theCreation=new LocalSkillDefinition(274,false,75,3,[50],[0,0,0,0,0,0],[],[2],
+            [40,40,40,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],[80],[],0,"SYNTHETIC")
+            {QuestDiscount=new(6413,[35])};
+        var catalog=new CreatorAutomaticCatalog(createSpace,theCreation);
+        var profile=AutomaticProfile() with
+        {
+            Progression=LocalProgressionState.Empty with {GrowType=0x30,Sp=99,Tp=7,Hp=100,Mp=80},
+            Skills=[new(262,4,105)]
+        };
+        var restored=LocalAutomaticAwakeningRules.RestorePage(10,110,profile,catalog,false);
+        Check.Equal(new LocalLearnedSkill(262,6,105),restored.Skills.Single());
+        var withContract=LocalAutomaticAwakeningRules.RestorePage(10,110,profile,catalog,true);
+        Check.Equal(new LocalLearnedSkill(262,7,105),withContract.Skills.Single());
+        var fresh=LocalAutomaticAwakeningRules.RestorePage(10,110,profile with {Skills=[]},catalog,true);
+        Check.Equal((byte)7,fresh.Skills.Single().Level);
+        Check.True(fresh.Skills.Single().Slot>=102);
+        return Task.CompletedTask;
+    }
+    private sealed class CreatorAutomaticCatalog(LocalSkillDefinition createSpace,LocalSkillDefinition theCreation) : ILocalSkillCatalog
+    {
+        public LocalSkillDefinition? Get(byte job,ushort id)=>job!=10?null:id switch {262=>createSpace,274=>theCreation,_=>null};
+        public ImmutableArray<LocalLearnedSkill> Initial(byte job)=>[];
+        public ImmutableArray<LocalSkillDefinition> AutomaticAwakeningSkills(byte job)=>job==10?[createSpace,theCreation]:[];
     }
     private static Task AutomaticAwakeningQuest()
     {

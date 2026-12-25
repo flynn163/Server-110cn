@@ -330,6 +330,16 @@ public sealed class LocalGuildDungeonModule(LocalPartyDungeonCoordinator coordin
                         else
                             await LocalDungeonSettlementModule.ProjectConfirmationAsync(deferred,capture,confirmationSequences.GetValueOrDefault(member.Identity.Session.Id),token);
                     }
+                    if (recipient.Client110Bridge && context.ProjectPartyClear is { } project && !liveRun.DungeonCleared
+                        && member.Identity.IsCurrent(false)
+                        && recipient.Session.Snapshot.Get<LocalDungeonState>() is { DungeonCleared: true } clearedRun
+                        && clearedRun.RunId == liveRun.RunId && clearedRun.CharacterId == member.Identity.Character)
+                    {
+                        var progress = member.ClearProgress
+                            ?? removals.SelectMany(row => row.Members).FirstOrDefault(m => m.Identity == member.Identity && m.ClearProgress is not null)?.ClearProgress
+                            ?? confirmation?.Members.FirstOrDefault(m => m.Identity == member.Identity)?.ClearProgress;
+                        await project(capture, sequence, clearedRun, progress, token);
+                    }
                     QueueFrames();
                     if(recipient.Client110Bridge&&member.Outcome is LocalDungeonPickupOutcome {Result:LocalDungeonPickupStatus.Accepted})
                         await Client110AvatarAutoPickup.SweepChainAfterManualPickupLockedAsync(recipient,token,owner._coordinator);

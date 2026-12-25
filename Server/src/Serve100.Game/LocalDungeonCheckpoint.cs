@@ -25,7 +25,7 @@ public sealed record LocalDungeonCheckpoint(string Policy,string RunJson,uint El
         SharedPartyGeneration:var shared,WeiyangEntry:null,ExileEntry:null,BlackPurgatoryEntry:null,
         EvildomWarProof:null,EvildomChallengeProof:null,AbaddonEntry:null,RubyEntry:null,GuildParty:null}
         &&id!=Guid.Empty&&shared==Guid.Empty&&run.Gate>=0&&run.Gate<1000&&run.Gate!=LocalTutorialRules.Gate
-        &&d.QuestConnections.IsEmpty&&d.UsesOrdinaryRewards&&d.UsesOrdinaryMonsterDrops
+        &&d.QuestConnections.IsEmpty&&d.UsesOrdinaryRewards&&d.UsesOrdinaryMonsterDrops&&d.HarlemHell is null
         &&d.OperationHope is null&&d.Watcher is null&&d.Tournament is null&&!d.Abaddon
         &&d.WisdomReward is null&&!LocalStormLaneRules.Supported(d.Id)&&!LocalGuildDungeonRules.Supported(d.Id)
         &&(!LocalStormWrathWeeklyRules.Supports(d.Id)||run.StormWrathWeek!=0)
@@ -48,7 +48,7 @@ public sealed record LocalDungeonCheckpoint(string Policy,string RunJson,uint El
                 (uint)Math.Min(uint.MaxValue,(now-run.StartedAtTimestamp)*1000d/Stopwatch.Frequency);
             var checkpoint=new LocalDungeonCheckpoint(Version,value,elapsed)
                 {Resource=new(definition.Id,definition.ResourceHash,definition.Difficulty,definition.MazeIndex,
-                    definition.ChallengeStage,definition.ResourceVariant,room.X,room.Y,room.MapId)};
+                    definition.ChallengeStage,definition.ResourceVariant,room.X,room.Y,room.MapId){ClassicHellActive=definition.ClassicHellActive,ClassicHellFinalReward=definition.ClassicHell?.FinalReward}};
             // Oversized optional recovery state must not reject a valid game
             // mutation or leave an older checkpoint that could resurrect it.
             // Only serialize the wrapper for exact sizing near the 1 MiB ceiling;
@@ -91,6 +91,11 @@ public sealed record LocalDungeonCheckpoint(string Policy,string RunJson,uint El
             ||prepared.Id!=original.Dungeon||prepared.Difficulty!=original.Difficulty||prepared.ChallengeStage!=original.ChallengeStage
             ||prepared.ResourceVariant!=original.ResourceVariant)
             throw new InvalidDataException("Ordinary dungeon checkpoint resource has changed");
+        if(original.ClassicHellActive)
+            prepared=LocalClassicHellRules.Activate(prepared,catalog.PrepareClassicHell(saved.Gate,prepared,saved.Seed)
+                ??throw new InvalidDataException("已保存的旧深渊房间配置已变更。"));
+        if(original.ClassicHellActive&&prepared.ClassicHell?.FinalReward!=original.ClassicHellFinalReward)
+            throw new InvalidDataException("Classic hell checkpoint reward policy changed; return to town before starting a new run");
         var room=prepared.Rooms.Prepend(prepared.Start).FirstOrDefault(r=>r.X==original.RoomX&&r.Y==original.RoomY&&r.MapId==original.MapId)
             ??throw new InvalidDataException("Ordinary dungeon checkpoint room is no longer prepared");
         if(!Supports(saved with {Definition=prepared,Room=room}))
@@ -104,6 +109,12 @@ public sealed record LocalDungeonCheckpoint(string Policy,string RunJson,uint El
 }
 
 public sealed record LocalDungeonCheckpointResource(uint Dungeon,string ResourceHash,byte Difficulty,byte MazeIndex,
-    ushort ChallengeStage,uint ResourceVariant,byte RoomX,byte RoomY,uint MapId);
+    ushort ChallengeStage,uint ResourceVariant,byte RoomX,byte RoomY,uint MapId)
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ClassicHellActive {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public LocalClassicHellFinalReward? ClassicHellFinalReward {get;init;}
+}
 
 public sealed record LocalDungeonResumeCommand(bool DiscardOnly=false):SessionCommand;

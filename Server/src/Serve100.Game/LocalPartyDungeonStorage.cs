@@ -6,9 +6,17 @@ namespace Serve100.Game;
 // database transaction. Entry and first-room fatigue share this cost writer.
 public sealed record LocalPartyDungeonMemberCommit(LocalAccountSnapshot Expected,LocalAssetsSnapshot Before,
     LocalCharacter Character,LocalAssetsSnapshot Assets);
+// When present, all active clear counters are already part of this exact write.
+// A null property inside this projection means no notice is needed for that event.
+public sealed record Client110PartyClearProgress(
+    Client110AttendanceEventsState? Attendance,
+    Client110GrowthSupportState? Growth,
+    Client110ChnWeeklyMissionState? Weekly);
+
 public sealed record LocalPartyDungeonMemberResult(LocalAccountSnapshot Account,LocalAssetsSnapshot Assets)
 {
     public LocalBattlePassGameplayProgress? BattlePassProgress {get;init;}
+    public Client110PartyClearProgress? ClearProgress {get;init;}
 }
 public interface IPreparedLocalPartyDungeonWrite : IDisposable
 {
@@ -19,6 +27,10 @@ public interface IPreparedLocalPartyDungeonWrite : IDisposable
 }
 public interface ILocalPartyDungeonStore
 {
+    ValueTask<IPreparedLocalPartyDungeonWrite> PreparePartyEndgameEntryAsync(Client110PartyEndgameAdmission admission,
+        ImmutableArray<LocalPartyDungeonMemberCommit> members,CancellationToken token)
+        =>throw new InvalidDataException("Advanced party admission transaction is unavailable");
+
     ValueTask<IPreparedLocalPartyDungeonWrite> PreparePartyDungeonEntryAsync(LocalPartyRoster roster,LocalDungeonEnterCommand command,
         ImmutableArray<LocalGuildPartyDungeonMemberCommit> members,CancellationToken token)
     {

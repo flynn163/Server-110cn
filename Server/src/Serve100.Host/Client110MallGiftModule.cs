@@ -35,6 +35,7 @@ public static partial class Client110MallGiftModule
         public ushort ServiceCharacter;
         public byte[]? LastServiceBody;
         public CrystalStamp? LastCrystal;
+        public CrystalStamp? LastBlackDiamond;
         public Guid SkillOwner;
         public long SkillEpoch;
         public ushort SkillCharacter;

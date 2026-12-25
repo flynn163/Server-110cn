@@ -105,7 +105,7 @@ public sealed class ServerOptions
             {
                 if(ip.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork||ip.Equals(IPAddress.Broadcast)||ip.GetAddressBytes()[0]>=224
                     ||!IPAddress.TryParse(AdvertisedAddress,out var published)||published.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork
-                    ||published.ToString()!=AdvertisedAddress||published.Equals(IPAddress.Loopback)||published.Equals(IPAddress.Any)
+                    ||published.ToString()!=AdvertisedAddress||published.Equals(IPAddress.Any)
                     ||published.Equals(IPAddress.Broadcast)||published.GetAddressBytes()[0] is 0 or >=224)
                     throw new InvalidOperationException("110CN direct cloud entry requires IPv4 listeners and an advertised IPv4 address other than 127.0.0.1");
             }

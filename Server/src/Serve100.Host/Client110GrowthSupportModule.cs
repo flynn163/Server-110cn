@@ -57,7 +57,8 @@ public static class Client110GrowthSupportModule
         Client110GrowthSupportCatalogData catalog,
         Client110FestivalCatalog festival,
         Func<DateTimeOffset> clock)
-        => new DungeonClearProgressHandler(inner, catalog, festival, clock);
+        => new Client110DungeonClearHandler(inner, (context, sequence, run, committed, token) =>
+            ProjectClearAsync(context, sequence, run, committed, catalog, festival, clock, token));
 
     public static IFrameHandler WrapGameplayAction(
         IFrameHandler inner,
@@ -1060,29 +1061,22 @@ public static class Client110GrowthSupportModule
         catch (NotSupportedException) { }
     }
 
-    private sealed class DungeonClearProgressHandler(
-        IFrameHandler inner,
-        Client110GrowthSupportCatalogData catalog,
-        Client110FestivalCatalog festival,
-        Func<DateTimeOffset> clock) : IFrameHandler
+    private static async ValueTask ProjectClearAsync(RouteContext context, ushort sequence, LocalDungeonState run,
+        Client110PartyClearProgress? committed, Client110GrowthSupportCatalogData catalog, Client110FestivalCatalog festival,
+        Func<DateTimeOffset> clock, CancellationToken token)
     {
-        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        if (catalog.SongOfBlade851 is not { } config || run.Definition is not { Id: > 0 } dungeon
+            || Client110GrowthSupportRules.LegionAndRaidManagedDungeonIds.Contains(dungeon.Id))
+            return;
+        if (committed is null)
         {
-            bool wasCleared = context.Session.Snapshot.Get<LocalDungeonState>()?.DungeonCleared == true;
-            var result = await inner.HandleAsync(packet, context, token);
-            if (!context.Client110Bridge || catalog.SongOfBlade851 is null)
-                return result;
-
-            var run = context.Session.Snapshot.Get<LocalDungeonState>();
-            uint dungeonId = run?.Definition?.Id ?? 0u;
-            if (!wasCleared && run?.DungeonCleared == true && dungeonId != 0u
-                && !Client110GrowthSupportRules.LegionAndRaidManagedDungeonIds.Contains(dungeonId))
-            {
-                await RecordDungeonClearAsync(
-                    context, packet.Sequence, dungeonId, catalog, festival, clock, includeProperMonsterKills: true, token);
-            }
-            return result;
+            await RecordDungeonClearAsync(context, sequence, dungeon.Id, catalog, festival, clock, includeProperMonsterKills: true, token);
+            return;
         }
+        if (committed.Growth is { } growth && context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected is { } ch
+            && growth.SongOfBlade851.FindCharacter(ch.Id) is not null)
+            await Client110FestivalItemsModule.SendNoticeAsync(context, Client110GrowthSupportPackets.SongOfBladeInfoNoticeOpcode,
+                sequence, ToSongOfBladeProgressNotice2100(growth, config, ch), token);
     }
 
     private sealed class GameplayActionProgressHandler(

@@ -83,6 +83,8 @@ dotnet Server/artifacts/bin/Serve100.Tests/release/Serve100.Tests.dll --party-lo
 
 ## 外部兼容
 
+110CN 黑钻商城候选包用例可用 `DNF110_BLACK_DIAMOND_PVF_PATH` 指定待验资源，用 `DNF110_PROFILE_PATH` 指定匹配的 110CN 配置。默认读取仓库下的 `artifacts/PvfPatch-20261209-BlackDiamond/Script.pvf` 和 `Server/Data/Client110Profile.json`。该用例要求候选包实际包含商品 105789，普通 110CN 商城不一定满足要求。
+
 普通启动及full测试前按[Setup](Setup.md)自行提供匹配的 `Server/Data/Pvf/Script.pvf`；PVF不限制固定大小和SHA256，Git提供的三个资源仍校验登记的大小和SHA256。PVF保持本地只读，不加入Git。研究专项所需额外输入按Setup准备。原始证据以冻结33文件manifest验证，不随源码发布，也不回退合成样本。
 
 ```powershell

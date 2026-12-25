@@ -53,12 +53,13 @@ public static partial class Client110AdvancedDungeonModule
                 accountName,
                 cid,
                 charName,
-                member.Peer.Session.Id == context.Session.Id ? packet.Sequence : (ushort)0));
+                member.Peer.Session.Id == context.Session.Id ? packet.Sequence : (ushort)0,
+                member.Peer.Session.Id == context.Session.Id ? scope.AdmissionOwner : null));
         }
 
         var charge = await Client110EndgameEntryCostHelper.TryChargeMembersAsync(
             targets,
-            deliveryKeyPrefix: $"adv:{contentCode}:{Guid.NewGuid():N}",
+            deliveryKeyPrefix: $"adv:{contentCode}:{scope.AdmissionAttempt:N}",
             contentName: contentName,
             fatigueCost: fatigueCost,
             requiredTickets: default,
@@ -67,7 +68,10 @@ public static partial class Client110AdvancedDungeonModule
             missingTicketAnnouncementSuffix: null,
             now: runtime.Clock(),
             token: token,
-            priorityTickets: priorityTickets);
+            isAdmissionCurrent: () => IsAdvancedManagedRosterCurrent(runtime, scope, context),
+            priorityTickets: priorityTickets,
+            party: scope.IsMultiMemberParty
+                ? new(runtime.PartyDungeons, scope.Roster!, scope.AdmissionDungeon, scope.AdmissionFame) : null);
 
         if (!charge.Success)
         {

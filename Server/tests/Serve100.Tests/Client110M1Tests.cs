@@ -295,6 +295,38 @@ internal static class Client110M1Tests
 
         byte[] dressedRoster = Client110EntryPackets.Roster([dressedHero]);
         Check.Equal(bareRoster.Length + 2 * Client110EntryPackets.EquipmentSummaryBytes, dressedRoster.Length);
+
+        // Fused weapon (slot 12 with FusionSource) emits FusionSource as 35B appearance templateId and clears linkedTemplateId,
+        // while Mode1 worn item row retains the base TemplateId for stats/tooltip/icon.
+        var fusedWeapon = new LocalEquipmentView(12, 101011250, 12345, 35, new byte[119])
+        {
+            Reinforcement = 12,
+            AmplificationType = 3,
+            AmplificationValue = 6,
+            FusionSource = 101011241,
+            LinkedTemplateId = 500600
+        };
+        byte[] fusedWeaponSummary = Client110EntryPackets.EquipmentSummary35(fusedWeapon);
+        Check.Equal(Client110EntryPackets.EquipmentSummaryBytes, fusedWeaponSummary.Length);
+        Check.Equal((byte)12, fusedWeaponSummary[0]);
+        Check.Equal(101011241u, BinaryPrimitives.ReadUInt32LittleEndian(fusedWeaponSummary.AsSpan(1, 4)));
+        Check.Equal((byte)((12 << 1) | 1), fusedWeaponSummary[9]);
+        Check.Equal(0u, BinaryPrimitives.ReadUInt32LittleEndian(fusedWeaponSummary.AsSpan(22, 4)));
+        Check.Bytes(fusedWeaponSummary, Client110AssetsPackets.Mode0EquipmentSummary(fusedWeapon));
+
+        var mode1Writer = new PacketWriter(256);
+        Client110EntryPackets.WriteMode1WornItem(mode1Writer, fusedWeapon);
+        byte[] fusedMode1Row = mode1Writer.Bytes();
+        Check.Equal((byte)12, fusedMode1Row[0]);
+        Check.Equal(101011250u, BinaryPrimitives.ReadUInt32LittleEndian(fusedMode1Row.AsSpan(1, 4)));
+
+        // Non-weapon fused equipment (e.g. slot 14 armor) keeps its base TemplateId in 35B summary.
+        var fusedArmor = new LocalEquipmentView(14, 1002004, 12345, 35, new byte[119])
+        {
+            FusionSource = 1009999
+        };
+        byte[] fusedArmorSummary = Client110EntryPackets.EquipmentSummary35(fusedArmor);
+        Check.Equal(1002004u, BinaryPrimitives.ReadUInt32LittleEndian(fusedArmorSummary.AsSpan(1, 4)));
         return Task.CompletedTask;
     }
 

@@ -170,7 +170,8 @@ public static partial class Client110FestivalItemsModule
                 return new("Client110EpicDesign" + outcome.Result, outcome.Reason);
             }
 
-            // 必须先发 110CN 188B 容器同步，再发 8B ACK507
+            // 先发 110CN 188B 容器同步供 ACK507 展示升级后的新装备，再发 8B ACK507，
+            // 最后补发设计图槽位权威 N14 对齐，防止 DNF.exe 0x1445736b0 对 Action=136 (0x88) 执行本地 -1 导致堆叠设计图双扣。
             await SendOrdinaryBag188Async(context, sequence, committedAssets, token);
             if (request.TargetList == 3)
             {
@@ -188,6 +189,7 @@ public static partial class Client110FestivalItemsModule
             }
 
             await SendAckAsync(context, Client110FestivalItemsPackets.ItemActionOpcode, sequence, LocalQuestTicketPackets.Accepted(dto), token);
+            await SendNoticeAsync(context, 14, sequence, ConsumableSlotDelta188(committedAssets, dto.Slot), token);
             await context.RecordResultAsync("Client110EpicDesign" + outcome.Result, JsonSerializer.Serialize(new
             {
                 dto.Slot,

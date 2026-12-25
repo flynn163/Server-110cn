@@ -181,6 +181,16 @@ internal static class LocalGuildGrowthMySqlTests
         Check.True(LocalGuildGrowthRules.Same(donated.Progress,(await cold.ReadGuildGrowthAsync(f.Account,token)).Progress));
         Check.True(LocalItemRules.SameAssets(f.Assets,await cold.ReadAssetsAsync(f.Account,token)));
     }
+    // Removing guild columns alone leaves an impossible hybrid with the later
+    // material and extended-cargo checks. Reuse the published pre-expansion DDL.
+    internal static string LegacyCheck(string table, string check)
+    {
+        var definition=MySqlSchemaDefinition.PreGuildProgressLocalEntry.Single(t=>t.Name==table);
+        var expression=MySqlSchemaDefinition.AccountMaterialCheck(definition,check);
+        return $"ALTER TABLE {table} DROP CHECK {check}, ADD CONSTRAINT {check} CHECK ({expression});";
+    }
+    internal static string RestoreOldItemSlots => LegacyCheck("local_item_assets","local_item_assets_chk_5")
+        + LegacyCheck("local_item_assets","local_item_assets_chk_11");
     internal static readonly string RemoveProgressSql="""
         DROP TABLE local_guild_progress_receipts;DROP TABLE local_guild_progress;
         ALTER TABLE local_entry_accounts DROP CHECK local_entry_accounts_chk_26,DROP COLUMN guild_progress_format;
@@ -282,13 +292,8 @@ internal static class LocalGuildGrowthMySqlTests
         await using(var db=await database.Factory.OpenAsync(token))
             databaseId=(await MySqlSchemaMigrations.ReadStateAsync(db,null,"",token))!.DatabaseId;
         await Sql(RemoveProgressSql+RestoreOldMemoCheck);
-        // Restore the item slot guards from before cargo expansion as well.
         var items=MySqlSchemaDefinition.PreGuildProgressLocalEntry.Single(t=>t.Name=="local_item_assets");
-        foreach(string check in new[]{"local_item_assets_chk_5","local_item_assets_chk_11"})
-        {
-            string expression=MySqlSchemaDefinition.AccountMaterialCheck(items,check);
-            await Sql($"ALTER TABLE local_item_assets DROP CHECK {check}, ADD CONSTRAINT {check} CHECK ({expression})");
-        }
+        await Sql(RestoreOldItemSlots);
         await using(var db=await database.Factory.OpenAsync(token))
         {
             // The pre-expansion slot guards require the legacy inventory upgrade path.

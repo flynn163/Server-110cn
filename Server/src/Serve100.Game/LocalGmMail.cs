@@ -28,16 +28,33 @@ public sealed record LocalGmMailGrantCommand(string Account, ushort Character, u
     public byte AmplificationType { get; init; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public ushort AmplificationValue { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public LocalGmCustomEpicMailSpec? CustomEpic { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public uint Enchantment { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public byte EnchantUpgrade { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public LocalGmAmalgamationMailSpec? Amalgamation { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<uint> Emblems { get; init; }
 
     [JsonIgnore]
-    public bool IsGoldOnly => TemplateId == 0 && Count == 0 && Gold > 0 && Weiyang is null;
+    public bool IsGoldOnly => TemplateId == 0 && Count == 0 && Gold > 0 && Weiyang is null && CustomEpic is null
+        && Enchantment == 0 && EnchantUpgrade == 0 && Amalgamation is null && (Emblems.IsDefaultOrEmpty);
     [JsonIgnore]
     public bool HasEquipmentCraft => Reinforcement != 0 || Forge != 0 || AmplificationType != 0 || AmplificationValue != 0;
     [JsonIgnore]
+    public bool HasGraduationFinish => Enchantment != 0 || EnchantUpgrade != 0 || Amalgamation is not null || !Emblems.IsDefaultOrEmpty;
+    [JsonIgnore]
     public bool HasExtendedOptions => Sender is not null || Title is not null || Body is not null || Gold != 0
-        || QualityPercent != 0 || HasEquipmentCraft;
+        || QualityPercent != 0 || HasEquipmentCraft || CustomEpic is not null || HasGraduationFinish;
 }
 public sealed record LocalGmWeiyangMailSpec(LocalWeiyangOddState State);
+/// <summary>GM 成品装备的贴膜/融合态：SourceTemplateId 为贴膜源道具，Group 7（巴卡尔武器）需两条自定义词条槽。</summary>
+public sealed record LocalGmAmalgamationMailSpec(uint SourceTemplateId, byte Group, byte Option0 = 0, byte Option1 = 0, byte Option2 = 0);
+/// <summary>GM custom epic mail: four pool option IDs plus the growth level and its precomputed OptionExp.</summary>
+public sealed record LocalGmCustomEpicMailSpec(ushort Option0, ushort Option1, ushort Option2, ushort Option3, int GrowthLevel, ulong OptionExp);
 public sealed record LocalGmMailAuditResult(long MailId, uint TemplateId, uint Count, string ResourceHash)
 {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
@@ -91,7 +108,9 @@ internal static class LocalGmMailExecution
                 : command.Weiyang is null ? items(command.TemplateId)
                 : (weiyang ?? throw new InvalidDataException("Custom odd mail resources are not ready")).Template(command.TemplateId);
             if(!command.IsGoldOnly && template is null && command.Weiyang is null
-                && specialItems?.Invoke(command.TemplateId) is { Template.Kind: LocalSpecialItemKind.RuneStone or LocalSpecialItemKind.RuneTotem } special)
+                && specialItems?.Invoke(command.TemplateId) is { } special
+                && special.Template.Kind is LocalSpecialItemKind.RuneStone or LocalSpecialItemKind.RuneTotem
+                    or LocalSpecialItemKind.Avatar or LocalSpecialItemKind.Pet or LocalSpecialItemKind.PetArtifact)
             {
                 LocalGmOfflineGrantRules.ValidateSpecialMailIntent(command, special);
                 if (LocalGmOfflineGrantRules.SpecialMailReceipt(assets, command, special) is not null)

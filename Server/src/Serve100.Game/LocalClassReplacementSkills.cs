@@ -5,6 +5,76 @@ namespace Serve100.Game;
 /// <summary>Replaces a branch at the same awakening stage using saved paid ranks.</summary>
 public static class LocalClassReplacementSkills
 {
+    /// <summary>GM 强制转职（可跨基础职业或跨觉醒阶段）：按目标职业/阶段重建免费技能，旧职业技能已购买等级折算为 SP/TP 返还。</summary>
+    public static LocalGameplayProfile SwitchJob(byte oldJob,byte newJob,byte level,LocalGameplayProfile profile,byte targetGrow,ILocalSkillCatalog catalog,bool skillMaster=false)
+    {
+        byte oldGrow=profile.Progression.GrowType;
+        if(!profile.Initialized || oldJob>catalog.MaxJob || newJob>catalog.MaxJob || level==0
+            || oldGrow>0x35 || targetGrow>0x35 || (targetGrow&15) is <1 or >5 || (targetGrow>>4)>3
+            || !catalog.SupportsBranch(newJob,(byte)(targetGrow&15)))
+            throw new LocalSkillRuleException("Unsupported class change",7);
+        LocalSkillsRules.Validate(profile.Skills);
+        var oldInitial=catalog.Initial(oldJob);LocalSkillsRules.Validate(oldInitial);
+        var newInitial=catalog.Initial(newJob);LocalSkillsRules.Validate(newInitial);
+        var oldInitialLevels=oldInitial.ToDictionary(s=>s.Id,s=>s.Level);
+        var oldGrants=catalog.AdvancementGrants(oldJob,level,oldGrow).ToDictionary(s=>s.Id,s=>s.Level);
+        var rows=new List<LocalLearnedSkill>();
+        long sp=profile.Progression.Sp,tp=profile.Progression.Tp;
+        foreach(var saved in profile.Skills)
+        {
+            var definition=catalog.Get(oldJob,saved.Id)
+                ??throw new LocalSkillRuleException("Class change skill is absent from character job",7);
+            if(definition.ExpertSkill)
+            {
+                if(oldJob==newJob)rows.Add(saved);
+                continue;
+            }
+            int commonFree=Math.Max(definition.FreeLevel,oldInitialLevels.GetValueOrDefault(saved.Id));
+            int oldFree=Math.Max(commonFree,oldGrants.GetValueOrDefault(saved.Id));
+            if(!definition.Purchasable && saved.Level>oldFree)
+                throw new LocalSkillRuleException("Class change cannot account for special paid skill ranks",7);
+            for(int rank=oldFree+1;rank<=saved.Level;rank++)
+                if(definition.UsesTp)tp=checked(tp+definition.TpCost(rank));
+                else sp=checked(sp+definition.Cost(rank,profile.Quests));
+            if(oldJob==newJob)
+            {
+                int retained=Math.Min(saved.Level,commonFree);
+                if(retained>0)rows.Add(saved with {Level=checked((byte)retained)});
+            }
+        }
+        if(tp>ushort.MaxValue)throw new LocalSkillRuleException("Class change refund exceeds TP wire capacity",18);
+        if(sp>ushort.MaxValue)throw new LocalSkillRuleException("Class change refund exceeds SP wire capacity",18);
+        var used=rows.Select(s=>s.Slot).ToHashSet();
+        foreach(var grant in newInitial.Select(s=>new LocalSkillRequirement(s.Id,s.Level))
+            .Concat(catalog.AdvancementGrants(newJob,level,targetGrow)))
+        {
+            if(grant.Id==0||grant.Level==0)throw new InvalidDataException("Invalid class change skill grant");
+            var definition=catalog.Get(newJob,grant.Id)
+                ??throw new LocalSkillRuleException("Class change skill is absent from target job",7);
+            int index=rows.FindIndex(s=>s.Id==grant.Id);
+            if(index>=0)
+            {
+                if(rows[index].Level<grant.Level)rows[index]=rows[index] with {Level=grant.Level};
+            }
+            else
+            {
+                ushort slot=Allocate(used,definition.Active,newJob);used.Add(slot);
+                rows.Add(new(grant.Id,grant.Level,slot));
+            }
+        }
+        var skills=rows.OrderBy(s=>s.Id).ToImmutableArray();LocalSkillsRules.Validate(skills);
+        var next=profile with {Skills=skills,
+            Progression=profile.Progression with {GrowType=targetGrow,Sp=(ushort)sp,Tp=(ushort)tp},
+            DuelSkills=null,SkillStyles=null};
+        return LocalAutomaticAwakeningRules.RestorePage(newJob,level,next,catalog,skillMaster);
+
+        static ushort Allocate(HashSet<ushort> used,bool active,byte job)
+        {
+            if(active)for(ushort slot=0;slot<12;slot++)if(!used.Contains(slot))return slot;
+            for(ushort slot=102;slot<=254;slot++)if(!used.Contains(slot))return slot;
+            throw new LocalSkillRuleException("No learned skill slot is available",7);
+        }
+    }
     public static LocalGameplayProfile Replace(byte job,byte level,LocalGameplayProfile profile,byte targetGrow,ILocalSkillCatalog catalog,bool skillMaster=false)
     {
         byte oldGrow=profile.Progression.GrowType;

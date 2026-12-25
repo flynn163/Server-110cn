@@ -235,16 +235,50 @@ public static class LocalSpecialAssetsRules
             && BinaryPrimitives.ReadInt32LittleEndian(row.Core153.AsSpan(56,4))==row.Attributes.ExpiresAt
         : (row.Attributes.ExpiresAt==row.Template.ResourceExpiration || LocalFixedExpirationPolicy.DisableFixedExpirations && row.Attributes.ExpiresAt is null)
             && BinaryPrimitives.ReadInt32LittleEndian(row.Core153.AsSpan(56,4))==(row.Attributes.ExpiresAt??0);
-    private static bool NewBaseline(LocalSpecialAsset row,ushort expansion)=>row.Location==Bag(row.Template.Kind,expansion).List
-        &&row.Slot>=Bag(row.Template.Kind,expansion).First&&row.Slot<=Bag(row.Template.Kind,expansion).Last
-        && !row.Attributes.Locked && row.Attributes.TitleEnchant is null && NewExpiry(row) && row.Attributes.Reinforcement==0 && row.Attributes.Forge==0
-        && row.Attributes.AmplificationType==0 && row.Attributes.AmplificationValue==0 && row.Attributes.Enchantment==0
+    // GM 直接创建的宠物可携带附魔（卡片模板 ID 写 Core153[14..17]，升级档写 [18]），
+    // 装扮可按初始孔位类型写入已镶嵌的徽章（其余字节保持新建基线）。
+    private static bool GMNewPetEnchant(LocalSpecialAsset row)
+        => row.Template.Kind==LocalSpecialItemKind.Pet && row.Attributes.Enchantment!=0 && row.Attributes.EnchantUpgradeCount<=2
+            && BinaryPrimitives.ReadUInt32LittleEndian(row.Core153.AsSpan(14,4))==row.Attributes.Enchantment
+            && row.Core153[18]==row.Attributes.EnchantUpgradeCount;
+    private static bool GMNewAvatarEmblems(LocalSpecialAsset row)
+    {
+        if(row.Template.Kind!=LocalSpecialItemKind.Avatar || row.Avatar is not {} detail) return false;
+        var initial=InitialAvatarSockets(row.Template);
+        if(detail.Sockets.Length!=initial.Length) return false;
+        int active=row.Template.InitialAvatarSocketCount*6;
+        for(int i=0;i<active;i+=6)
+        {
+            if(BinaryPrimitives.ReadUInt16LittleEndian(detail.Sockets.AsSpan(i,2))!=BinaryPrimitives.ReadUInt16LittleEndian(initial.AsSpan(i,2))) return false;
+            int emblem=BinaryPrimitives.ReadInt32LittleEndian(detail.Sockets.AsSpan(i+2,4));
+            if(emblem is not -1 and <=0) return false;
+        }
+        for(int i=active;i<initial.Length;i++)
+            if(detail.Sockets[i]!=initial[i]) return false;
+        return detail.Colors.IsEmpty && detail.Option==0;
+    }
+    private static bool NewBaselineDetails(LocalSpecialAsset row)
+    {
+        bool petEnchant=GMNewPetEnchant(row);
+        return !row.Attributes.Locked && row.Attributes.TitleEnchant is null && NewExpiry(row) && row.Attributes.Reinforcement==0 && row.Attributes.Forge==0
+        && row.Attributes.AmplificationType==0 && row.Attributes.AmplificationValue==0
+        && (petEnchant || row.Attributes.Enchantment==0 && row.Attributes.EnchantUpgradeCount==0)
         && row.Attributes.Binding==(row.Template.InitialSealed?1:0) && row.Core153[13]==row.Attributes.Binding
         && (row.Template.Kind==LocalSpecialItemKind.RuneTotem?LocalRuneAssetsRules.NewCore(row):
-            row.Core153.Where((_,i)=>i is not (>=0 and <=9) and not (11 or 12 or 13) and not (>=56 and <=59)).All(b=>b==0))
-        && (row.Avatar is null || LocalItemRules.Bytes(row.Avatar.Sockets,InitialAvatarSockets(row.Template)) && row.Avatar.Colors.IsEmpty && row.Avatar.Option==0)
+            row.Core153.Where((_,i)=>i is not (>=0 and <=9) and not (11 or 12 or 13) and not (>=56 and <=59)
+                && !(petEnchant && i is >=14 and <=18)).All(b=>b==0))
+        && (row.Avatar is null || GMNewAvatarEmblems(row))
         && (row.Pet is null || row.Pet is {NativeSerial:0,Level:1,Exp:0,Satiety:100,SatietyMicros:0,ModeFlag:0,Evolution:0,EvolutionProgress:0,TailFlag:0,SatietyClock:null});
-    public static void ValidateSpecialTransition(LocalGameplayProfile before,LocalGameplayProfile next,ImmutableHashSet<Guid>? socketed=null,bool allowRemoval=false,bool allowPetArtifactDisassembly=false)
+    }
+    private static bool NewBaseline(LocalSpecialAsset row,ushort expansion)=>row.Location==Bag(row.Template.Kind,expansion).List
+        &&row.Slot>=Bag(row.Template.Kind,expansion).First&&row.Slot<=Bag(row.Template.Kind,expansion).Last
+        && NewBaselineDetails(row);
+    private static bool NewPendingWornRune(LocalSpecialAsset row)
+        => row.Template.Kind==LocalSpecialItemKind.RuneTotem && row.Location==3 && row.Slot is >=LocalRuneAssetsRules.FirstWornSlot and <=LocalRuneAssetsRules.LastWornSlot
+            && NewBaselineDetails(row)
+        || row.Template.Kind==LocalSpecialItemKind.RuneStone && row.Location==46 && row.Slot is >=320 and <=328
+            && NewBaselineDetails(row);
+    public static void ValidateSpecialTransition(LocalGameplayProfile before,LocalGameplayProfile next,ImmutableHashSet<Guid>? socketed=null,bool allowRemoval=false,bool allowPetArtifactDisassembly=false,bool allowPendingRuneEquip=false)
     {
         Validate(before.SpecialAssets);
         if(ReferenceEquals(before.SpecialAssets,next.SpecialAssets))return;
@@ -283,7 +317,8 @@ public static class LocalSpecialAssetsRules
                 throw new InvalidDataException("Aura skin slot is not unlocked");
         }
         foreach(var row in next.SpecialAssets.Items)
-            if(!beforeIds.Contains(row.InstanceId) && (row.InstanceId!=Guid.Empty || !NewBaseline(row,next.SpecialAssets.AvatarExpansion)))
+            if(!beforeIds.Contains(row.InstanceId) && (row.InstanceId!=Guid.Empty
+                || !(NewBaseline(row,next.SpecialAssets.AvatarExpansion) || allowPendingRuneEquip && NewPendingWornRune(row))))
                 throw new InvalidDataException("Special creation must use complete pending ordinary details");
     }
     public static ImmutableArray<byte> InitialAvatarSockets(LocalSpecialTemplate template)

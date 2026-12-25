@@ -21,14 +21,7 @@ internal sealed class ClientUpdater(HttpClient http, string clientDirectory, Act
     {
         ensureIdle();
         if (leased) throw new IOException("此客户端正在更新或启动，请稍候。");
-        if (!Directory.Exists(root)) throw new DirectoryNotFoundException("请先选择完整客户端目录。");
-        UpdateRules.RejectLinks(root, State);
-        Directory.CreateDirectory(State);
-        string lockPath = Path.Combine(State, "update.lock");
-        UpdateRules.RejectLinks(root, lockPath);
-        FileStream stream;
-        try { stream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-        catch (IOException error) { throw new IOException("另一个登录器正在更新或启动此客户端，请稍候。", error); }
+        var stream = new UpdateTransaction(root, State, expectedProfile).Acquire();
         leased = true;
         return new Lease(stream, () => leased = false);
     }

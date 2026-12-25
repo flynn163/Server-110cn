@@ -57,8 +57,8 @@ public sealed class LocalSkillCatalog(PvfResourceProvider resources) : ILocalSki
                     else _unsupported[(job,id)]=$"job={job}, id={id}, path={path}: {parsed.Rejection}";
                 }
                 _automaticAwakenings[job]=_definitions.Where(p=>p.Key.Item1==job).Select(p=>p.Value)
-                    .Where(d=>d.Active&&(resources.BudgetPolicy.IsClient110&&d.FixedLevel&&d.SecondFitness.Contains(1)
-                        ||d.OrdinarySp&&d.SecondFitness.Contains(2)&&d.QuestDiscount is not null))
+                    .Where(d=>d.Active&&resources.BudgetPolicy.IsClient110&&d.FixedLevel&&d.SecondFitness.Contains(1)
+                        ||d.OrdinarySp&&d.SecondFitness.Contains(2)&&d.QuestDiscount is not null)
                     .OrderBy(d=>d.Id).ToImmutableArray();
                 _prepared.Add(job);
                 try{_ = Initial(job);}

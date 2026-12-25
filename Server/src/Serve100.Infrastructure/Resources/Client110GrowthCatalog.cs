@@ -629,13 +629,13 @@ public sealed partial class Client110GrowthCatalog : ILocalClient110GrowthCatalo
                     or "new random option lottery lock" or "new random option lottery 1lock"
                     or "new random option lottery 2lock" or "new random option lottery 3lock"
                     or "new random option change cube"
-                    => new Client110GrowthItemMeta(
-                        templateId,
-                        Client110GrowthItemKind.OptionLotteryCrystal,
-                        args.Length > 1 ? (int)args[1] : 0),
+                    => ParseCrystalMeta(templateId, tag, args, script.Section("explain")),
                 "new random option equipment lottery"
                     => new Client110GrowthItemMeta(templateId, Client110GrowthItemKind.EquipmentLotteryCrystal, args.Length > 0 ? (int)args[0] : 0),
-                "mistgear ticket" => new Client110GrowthItemMeta(templateId, Client110GrowthItemKind.MistGearTicket),
+                "mistgear ticket" => new Client110GrowthItemMeta(templateId, Client110GrowthItemKind.MistGearTicket)
+                {
+                    MistGearTargetTemplateId = _equipmentBook.Value.MistGearTicketTargets.GetValueOrDefault(templateId)
+                },
                 "weapon special skin register" when IsBakalWeaponEffectTicket(templateId, script)
                     => new Client110GrowthItemMeta(templateId, Client110GrowthItemKind.BakalWeaponEffectRegistration),
                 "transform weapon clone avartar" => new Client110GrowthItemMeta(
@@ -649,6 +649,23 @@ public sealed partial class Client110GrowthCatalog : ILocalClient110GrowthCatalo
         {
             return new Client110GrowthItemMeta(templateId, Client110GrowthItemKind.None);
         }
+    }
+
+    internal static Client110GrowthItemMeta ParseCrystalMeta(uint templateId, string tag, uint[] args, string explain)
+    {
+        int mode = args.Length > 1 ? (int)args[1] : 0;
+        bool normal = tag == "new random option lottery" && mode == 0;
+        bool special = tag == "new random option lottery include special option" && mode == 100;
+        bool locking = tag == "new random option lottery" && mode is 1 or 2 or 3
+            || tag is "new random option lottery lock" or "new random option lottery 1lock"
+                or "new random option lottery 2lock" or "new random option lottery 3lock";
+        // 仲裁者专属晶体与锁定晶体共享装备次数。普通扭曲晶体有相同动作但不同使用上限。
+        bool limited = special || locking || normal && explain.Contains("各装备最多可以变更20次", StringComparison.Ordinal);
+        return new(templateId, Client110GrowthItemKind.OptionLotteryCrystal, mode)
+        {
+            RejectTransferredOptions = normal || special,
+            OptionChangeLimit = limited ? (byte)20 : (byte)0
+        };
     }
 
     internal static bool IsBakalWeaponEffectTicket(uint templateId, GiftResourceScript script)

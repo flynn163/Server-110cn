@@ -1,0 +1,14 @@
+{
+  "functions": [
+    {
+      "rva": "0x4301710",
+      "name": "dnf110_n2_equipment_summary_35b",
+      "class_or_module": "ActorNotice",
+      "domain": "entry_assets",
+      "summary_cn": "N2 Mode0/Mode2 35B 装备外观摘要解析器：templateId 写入 [state+slot*8+0x20] 并经 0x3fdba50 传入角色外观应用函数 vtable+0x948；武器槽(slot=12)外观由 templateId 直接决定，linkedTemplateId 仅对装扮克隆(如 slot=9)生效。已融合武器(slot=12 且 FusionSource!=0)须在 35B 摘要中发送 FusionSource 作为 templateId 并将 linkedTemplateId 置 0，而 Mode1/N13/N14 的 188B 物品行继续保留基础 TemplateId。",
+      "related_opcodes": ["N2"],
+      "key_offsets": "templateId->[state+slot*8+0x20]; linkedTemplateId->[state+slot*4+0x150]; slot12 reserved2->+0x1273/+0x1274(本版本外观渲染不读取)",
+      "verified_source": "DNF.exe 110CN 反汇编 0x4301710 / 0x3fdba50 + Client110EntryPackets.cs:WriteEquipmentSummary35 (2026-12-24)"
+    }
+  ]
+}

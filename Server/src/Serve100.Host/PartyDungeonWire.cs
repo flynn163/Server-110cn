@@ -52,7 +52,7 @@ internal abstract class PartyDungeonWire
         {
             var dto = RequestParser.Enter(body);
             return new LocalDungeonEnterCommand(dto.Dungeon, Client110DungeonModule.SupportedOptions110(dto), dto.QuestHint)
-                { Difficulty = dto.Difficulty, ChallengeStage = dto.Field5 };
+                { Difficulty = dto.Difficulty, ChallengeStage = dto.Field5, ClassicHellRequested=Client110DungeonModule.ClassicHellMarker110(dto) };
         }
 
         internal override SessionCommand Move(WirePacket packet)

@@ -889,11 +889,12 @@ internal static partial class Client110ActiveEventsFixTests
         var r1921 = await dnlRoutes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1921)]
             .HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1921, 7, false, c1921Body, []), MakeCtx(), CancellationToken.None);
         Check.Equal("Client110DungeonAndLifeBuildAccepted", r1921.Outcome);
-        Check.Equal(1, sent.Count);
+        Check.Equal(2, sent.Count);
         Check.Equal(39, sent[0].Body.Length);
         Check.Equal((byte)1, sent[0].Body[0]);
         Check.True(sent[0].Body.AsSpan(1, 37).SequenceEqual(c1921Body));
         Check.Equal((byte)1, sent[0].Body[38]);
+        Check.Equal((ushort)2096, sent[1].Opcode);
     }
 
     private static async Task TrainingRoomPersistentEndToEnd()
@@ -1041,13 +1042,68 @@ internal static partial class Client110ActiveEventsFixTests
 
         sent.Clear();
         await Client110DungeonAndLifeModule.ProjectEntryAsync(Ctx(), 9, store, CancellationToken.None);
-        Check.Equal(3, sent.Count);
+        Check.Equal(9, sent.Count);
         Check.Equal((ushort)2089, sent[0].Opcode);
         Check.True(sent[0].Body.Length > 35);
+        // Verify N2089 nextGatheringSpawnTime > now (fixes -499451h countdown bug)
+        uint nextSpawn = BinaryPrimitives.ReadUInt32LittleEndian(sent[0].Body.AsSpan(4));
+        Check.True(nextSpawn > (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         Check.Equal((ushort)2086, sent[1].Opcode);
         Check.Equal(4, sent[1].Body.Length);
         Check.Equal((ushort)2096, sent[2].Opcode);
         Check.Equal(4, sent[2].Body.Length);
+        Check.Equal((ushort)2094, sent[3].Opcode);
+        Check.Equal((ushort)2084, sent[4].Opcode);
+        Check.Equal(7, sent[4].Body.Length);
+        Check.Equal((ushort)2085, sent[5].Opcode);
+        Check.Equal(3, sent[5].Body.Length);
+        Check.Equal((ushort)2087, sent[6].Opcode);
+        Check.Equal(3, sent[6].Body.Length);
+        Check.Equal((ushort)2090, sent[7].Opcode);
+        Check.Equal((ushort)2092, sent[8].Opcode);
+        Check.Equal(8, sent[8].Body.Length);
+
+        // 7. C1914 collect plant at pos 1 (objId=2 -> 10332526) -> ACK1914 + N2095 + N2086 + N2096 + N2084
+        sent.Clear();
+        var rPlant = await routes[1914].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1914, 10, false, [1, 2], []), Ctx(), CancellationToken.None);
+        Check.Equal("Client110DungeonAndLifeCollectPlantAccepted", rPlant.Outcome);
+        Check.Equal((ushort)1914, sent[0].Opcode);
+        Check.True(sent[0].Body.SequenceEqual(new byte[] { 1, 1, 2, 3 }));
+        Check.True(sent.Any(p => p.Opcode == 2095));
+        Check.True(sent.Any(p => p.Opcode == 2084));
+
+        // 8. C1915 claim daily mission 0 reward -> ACK1915 + N2084 + N2095
+        sent.Clear();
+        var rMission = await routes[1915].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1915, 11, false, [0], []), Ctx(), CancellationToken.None);
+        Check.Equal("Client110DungeonAndLifeMissionRewardAccepted", rMission.Outcome);
+        Check.True(sent[0].Body.SequenceEqual(new byte[] { 1 }));
+
+        // 9. C1911 expand storage -> ACK1911 [1, 2, 32]
+        sent.Clear();
+        var rExpand = await routes[1911].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1911, 12, false, [], []), Ctx(), CancellationToken.None);
+        Check.Equal("Client110DungeonAndLifeExpandInvenAccepted", rExpand.Outcome);
+        Check.True(sent[0].Body.SequenceEqual(new byte[] { 1, 2, 32 }));
+
+        // 10. C1917 use fountain -> ACK1917 + N2085 (dailyLike=1, totalLike=1)
+        sent.Clear();
+        byte[] pFountain = new PacketWriter(4).U8(1).U16(390).U8(0).Bytes();
+        var rFountain = await routes[1917].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1917, 13, false, pFountain, []), Ctx(), CancellationToken.None);
+        Check.Equal("Client110DungeonAndLifeUseFountainAccepted", rFountain.Outcome);
+        Check.Equal(5, sent[0].Body.Length);
+        var n2085 = sent.Single(p => p.Opcode == 2085);
+        Check.True(n2085.Body.SequenceEqual(new byte[] { 0, 1, 1 }));
+
+        // 11. C1924 plant & harvest crop -> ACK1924 + N2090 + N2095
+        sent.Clear();
+        byte[] pPlantCrop = new PacketWriter(9).U8(1).U32(0).U32(10332584).Bytes();
+        await routes[1924].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1924, 14, false, pPlantCrop, []), Ctx(), CancellationToken.None);
+        byte[] pHarvestCrop = new PacketWriter(9).U8(3).U32(0).U32(10332584).Bytes();
+        var rCrop = await routes[1924].HandleAsync(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1924, 15, false, pHarvestCrop, []), Ctx(), CancellationToken.None);
+        Check.Equal("Client110DungeonAndLifeCropsAccepted", rCrop.Outcome);
+        var finalState = await store.ReadAsync("cloud:902", CancellationToken.None);
+        Check.True(finalState.StorageItems.Any(x => x.ItemId == 10332526u && x.Count >= 3));
+        Check.True(finalState.StorageItems.Any(x => x.ItemId == 10332584u && x.Count >= 5));
+        Check.True(finalState.StorageItems.Any(x => x.ItemId == Client110DungeonAndLifeRules.SealItemId && x.Count > 500));
     }
 
     private static async Task TitleBookPersistentEndToEnd()

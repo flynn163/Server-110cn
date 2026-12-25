@@ -27,9 +27,12 @@ public static class LocalPvfGmSpecialResources
             else
             {
                 string declared=script.Section("avatar emblem socket num");
+                // GM 直接创建优先选永久且带徽章孔的模型行（第 4 行 6500 带 socket），
+                // 避免落到第 3 行无孔模型导致神兽/稀有装扮创建后没有镶嵌孔。
                 var selected=rows.Cast<Match>().Select((row,index)=>(row,index))
                     .Where(r=>r.row.Groups[1].Value=="0"&&(declared.Length==0||r.row.Groups[7].Value==declared))
-                    .OrderBy(r=>r.index==2?0:1).ThenBy(r=>r.index).FirstOrDefault();
+                    .OrderBy(r=>declared.Length==0&&r.row.Groups[7].Value!="0"?0:1)
+                    .ThenBy(r=>r.index==2?0:1).ThenBy(r=>r.index).FirstOrDefault();
                 model=selected.row is not null?checked((uint)selected.index+1):1;
             }
         }

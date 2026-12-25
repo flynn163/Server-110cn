@@ -29,6 +29,7 @@ public static partial class Client110AdvancedDungeonModule
         public ActiveKind Active = ActiveKind.None;
         public CancellationTokenSource? StartCountdownCts;
         public Guid ActiveStartToken;
+        public bool StartInFlight;
 
         public void CancelStartCountdownLocked()
         {
@@ -246,7 +247,13 @@ public static partial class Client110AdvancedDungeonModule
         bool IsMultiMemberParty,
         List<MeisterScopeMember> OnlineMembers,
         LocalPartyRoster? Roster = null,
-        byte LeaderSlot = 0);
+        byte LeaderSlot = 0)
+    {
+        public Guid AdmissionAttempt { get; init; }
+        public LocalCommerceOwnerScope? AdmissionOwner { get; init; }
+        public uint AdmissionDungeon { get; init; }
+        public uint AdmissionFame { get; init; }
+    }
 
     private sealed class RuntimeState(
         Func<DateTimeOffset> clock,

@@ -278,11 +278,24 @@ public static class LocalOculusModule
         await Notice(120,LocalEntryPackets.TownScene());
         if(outcome.Oculus is {} runningParty)
             await Notice(LocalOculusPackets.StateOpcode,RunningState(runningParty));
+        if(BuildRitualTimer110(outcome.Oculus) is {} timer1474)
+            await Notice(Client110LegionPreBakalPackets.LegionTimerNoticeOpcode,timer1474);
         if(outcome.OculusEntryCounts is {} entryCounts)
             await Notice(LocalOculusPackets.CountersOpcode,EntryCounters(entryCounts));
 
         ValueTask Notice(ushort opcode,byte[] body)=>ctx110.SendAsync(
             PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,opcode,sequence,body),token);
+    }
+
+    public static byte[]? BuildRitualTimer110(LocalOculusState? oculus)
+    {
+        if(oculus?.Ritual is not {LimitSeconds:>0} ritual)return null;
+        long nowUnix=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        long elapsed=ritual.StartedAt>0&&ritual.Frequency>0
+            ?Math.Max(0L,(long)((System.Diagnostics.Stopwatch.GetTimestamp()-ritual.StartedAt)/(double)ritual.Frequency))
+            :0L;
+        uint startUnix=checked((uint)Math.Max(0L,nowUnix-elapsed));
+        return Client110LegionPreBakalPackets.Notice1474(checked((uint)ritual.LimitSeconds),startUnix);
     }
 
     private static byte PartyChannelGroup(RouteContext context)

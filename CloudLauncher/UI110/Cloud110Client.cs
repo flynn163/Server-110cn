@@ -214,6 +214,31 @@ public sealed class Cloud110Client : IDisposable
         }
     }
 
+    internal const string UpdateFolderName = ".dnf110-updates";
+
+    internal static bool HasPendingUpdate(string directory) =>
+        Directory.Exists(directory) && File.Exists(Path.Combine(directory, UpdateFolderName, "pending.json"));
+
+    // Recovery is local even when automatic downloads are disabled or the gateway is unreachable.
+    internal static IDisposable RecoverAndLock(string directory)
+    {
+        string root = Path.GetFullPath(directory);
+        var transaction = new UpdateTransaction(root, Path.Combine(root, UpdateFolderName), UpdateRules.Profile110);
+        var lease = transaction.Acquire();
+        try
+        {
+            if (TclsSharedMemoryLauncher.IsClientRunning(root))
+                throw new InvalidOperationException("当前客户端已在运行中，请先关闭游戏。");
+            transaction.Recover();
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
     public async Task<string> CheckAndApplyUpdatesAsync(string clientDirectory, IProgress<UpdateProgress>? progress, CancellationToken token)
     {
         var updater = new ClientUpdater(
@@ -225,7 +250,7 @@ public sealed class Cloud110Client : IDisposable
                     throw new InvalidOperationException("游戏正在运行中，请先关闭 DNF.exe 再检查或安装更新。");
             },
             expectedProfile: UpdateRules.Profile110,
-            stateFolderName: ".dnf110-updates");
+            stateFolderName: UpdateFolderName);
 
         using var lease = updater.Acquire();
         try

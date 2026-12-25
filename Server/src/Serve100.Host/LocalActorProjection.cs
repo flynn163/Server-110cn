@@ -11,6 +11,21 @@ public static class LocalActorProjection
     internal static Func<ILocalClient110GrowthCatalog?>? Client110GrowthCatalogResolver;
     internal static Func<ILocalPetHatchCatalog?>? Client110PetHatchCatalogResolver;
 
+    private static bool ResolveClient110BlackDiamond(
+        RouteContext recipient,
+        SessionSnapshot subject,
+        LocalAccountSnapshot account,
+        LocalCharacterView character)
+    {
+        if (!recipient.Client110Bridge)
+            return character.BlackDiamond;
+        bool duel = LocalSkillBuilds.IsDuel(subject.Get<LocalChannelState>());
+        if (duel)
+            return false;
+        return character.BlackDiamond
+            || LocalPremiumRules.IsBlackDiamondActive(account.Premium, DateTimeOffset.UtcNow);
+    }
+
     internal static (uint PocketGold, ushort AvatarCount, ushort CreatureCount) ComputeClient110PocketCounts(
         LocalAccountSnapshot? account,
         LocalCharacter character,
@@ -26,9 +41,7 @@ public static class LocalActorProjection
         int creatures = 0;
         foreach (var row in character.Gameplay.SpecialAssets.Items)
         {
-            if (row.Attributes.ExpiresAt is { } exp && exp > 0 && exp <= nowSec)
-                continue;
-            if (row.Template.ResourceExpiration is { } resExp && resExp > 0 && resExp <= nowSec)
+            if (LocalFixedExpirationPolicy.IsExpired(row, nowSec))
                 continue;
 
             if (row.Avatar is not null && row.Location is 1 or 3)
@@ -112,7 +125,8 @@ public static class LocalActorProjection
                     ?ResolveClient110Fame(account,account.Selected,subject.Get<LocalAssetsSnapshot>())
                     :character.Fame,
                 PartyFrameId=partyFrame,
-                WeaponSkinId=weaponSkin};
+                WeaponSkinId=weaponSkin,
+                BlackDiamond=ResolveClient110BlackDiamond(recipient,subject,account,character)};
         }
         var decorated = Bind(recipient, LocalUniqueAvatarActionModule.Decorate(recipient,subject,
             LocalDisguiseModule.Decorate(subject, character)));
@@ -170,7 +184,8 @@ public static class LocalActorProjection
                     ?ResolveClient110Fame(account,account.Selected,subject.Get<LocalAssetsSnapshot>())
                     :character.Fame,
                 PartyFrameId=partyFrame,
-                WeaponSkinId=weaponSkin
+                WeaponSkinId=weaponSkin,
+                BlackDiamond=ResolveClient110BlackDiamond(recipient,subject,account,character)
             };
         }
         var baseView=includeDetails?WithActorDetails(subject,owner,character):character;

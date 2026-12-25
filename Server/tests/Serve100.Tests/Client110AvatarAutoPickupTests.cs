@@ -41,6 +41,11 @@ internal static class Client110AvatarAutoPickupTests
             OrdinaryAvatarDoesNotAutoPickupAndLeavesDropsOnGround);
         yield return ("RealPvf110AvatarGradeCatalogReadsRareAndArtifactGrades",
             RealPvf110AvatarGradeCatalogReadsRareAndArtifactGrades);
+        yield return ("UniqueAvatarPrepareInputHonorsDisableFixedExpirationsAndKeepsRelativePeriodRejected", () =>
+        {
+            UniqueAvatarPrepareInputHonorsDisableFixedExpirationsAndKeepsRelativePeriodRejected();
+            return Task.CompletedTask;
+        });
     }
 
     private static void AvatarTierEvaluationRequires8CorePartsAndSupportsRareArtifactMix()
@@ -315,7 +320,121 @@ internal static class Client110AvatarAutoPickupTests
         Check.True(pool is not null && pool.Rare.Length > 0, "Job 0 hat must have rare avatar pool in 110CN PVF");
         uint rareId = pool!.Rare[0].Template.TemplateId;
         Check.Equal((byte)3, catalog.GetGrade(rareId));
+
+        // 110CN 云服 DisableFixedExpirations=true 时，带 [expiration date] 的稀有克隆上衣 401500255 必须能通过神器装扮 PrepareInput
+        bool previousFlag = LocalFixedExpirationPolicy.DisableFixedExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations = true;
+            var fixedExpCompound = new LocalAvatarCompoundCatalog(provider);
+            var fixedExpUnique = new LocalUniqueAvatarCatalog(provider, fixedExpCompound, new LocalPlayerMailPolicy(provider, itemTemplates));
+            fixedExpUnique.Prepare(0, [401500255u]);
+            var input401500255 = fixedExpUnique.Input(401500255u);
+            Check.True(input401500255 is { Allowed: true, Grade: 3 },
+                "Fixed-[expiration date] rare clone avatar 401500255 must be allowed when DisableFixedExpirations=true");
+            Check.True(input401500255!.Template.ResourceExpiration is null,
+                "Fixed-[expiration date] rare clone avatar must strip ResourceExpiration when DisableFixedExpirations=true");
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations = previousFlag;
+        }
         return Task.CompletedTask;
+    }
+
+    private static void UniqueAvatarPrepareInputHonorsDisableFixedExpirationsAndKeepsRelativePeriodRejected()
+    {
+        static string AvatarDef(uint id, string extraTag) =>
+            $"[name]\n`TestClone{id}`\n[grade]\n3\n[attach type]\n`[trade]`\n[usable job]\n`[swordman]`\n[/usable job]\n" +
+            $"[equipment type]\n`[coat avatar]` 0\n[minimum level]\n1\n[item category]\n`clear avatar`\n[/item category]\n" +
+            "[avatar select ability]\n0 `[MAGICAL_ATTACK]` `+` 55\n[/avatar select ability]\n" + extraTag;
+
+        static string OutputAvatarDef(uint id, string slot) =>
+            $"[name]\n`Out{id}`\n[grade]\n2\n[attach type]\n`[trade]`\n[usable job]\n`[swordman]`\n[/usable job]\n" +
+            $"[equipment type]\n`[{slot} avatar]` 0\n[minimum level]\n1\n" +
+            "[avatar type select]\n7 0 0 300 0 0 0 30 0 0 660 0 0 0 0 0 0 1980 0 0 0 0 0 0 4500 0 0 2 `[A socket]` `[A socket]`\n[/avatar type select]\n" +
+            "[avatar select ability]\n0 `[MAGICAL_ATTACK]` `+` 55\n[/avatar select ability]\n";
+
+        var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["skill/abilitydatas.dat"] = "",
+            ["stackable/21.stk"] = "[stackable type]\n`[etc]` 0\n[usable job]\n`[all]`\n[/usable job]\n[stack limit]\n1000\n[minimum level]\n1\n",
+            ["stackable/899.stk"] = "[stackable type]\n`[etc]` 0\n[usable job]\n`[all]`\n[/usable job]\n[stack limit]\n1000\n[minimum level]\n1\n",
+            ["stackable/490704046.stk"] = "[stackable type]\n`[etc]` 0\n[action type]\n`[bind cube]` 5\n[usable job]\n`[all]`\n[/usable job]\n[stack limit]\n1000\n[minimum level]\n1\n",
+            ["etc/compoundavatar.etc"] = "1 `compound_sm.etc`\n"
+        };
+        var eqIndex = new Dictionary<long, string>
+        {
+            [900001] = "equipment/clone_fixed_exp.equ",
+            [900002] = "equipment/clone_usable_period.equ"
+        };
+        texts["equipment/clone_fixed_exp.equ"] = AvatarDef(900001, "[expiration date]\n`2024-02-22 06:00:00`\n");
+        texts["equipment/clone_usable_period.equ"] = AvatarDef(900002, "[usable period]\n15\n");
+
+        var stkIndex = new Dictionary<long, string>
+        {
+            [21] = "stackable/21.stk",
+            [899] = "stackable/899.stk",
+            [490704046] = "stackable/490704046.stk"
+        };
+
+        var partNames = new (string Section, string EquipSlot)[]
+        {
+            ("hat", "hat"), ("hair", "hair"), ("face", "face"), ("coat", "coat"),
+            ("pants", "pants"), ("shoes", "shoes"), ("neck", "breast"), ("belt", "waist")
+        };
+        var compoundEtc = new System.Text.StringBuilder();
+        compoundEtc.AppendLine("[rare rate]");
+        foreach (var (sec, _) in partNames) compoundEtc.AppendLine($"`{sec}` 950");
+        compoundEtc.AppendLine("[/rare rate]");
+        compoundEtc.AppendLine("[upper rare rate]");
+        foreach (var (sec, _) in partNames) compoundEtc.AppendLine($"`{sec}` 325");
+        compoundEtc.AppendLine("[/upper rare rate]");
+        uint nextOutId = 910000;
+        foreach (var (sec, eqSlot) in partNames)
+        {
+            uint r1 = nextOutId++, r2 = nextOutId++, r3 = nextOutId++, o1 = nextOutId++;
+            foreach (uint oid in new[] { r1, r2, r3, o1 })
+            {
+                string path = $"equipment/out_{oid}.equ";
+                eqIndex[oid] = path;
+                texts[path] = OutputAvatarDef(oid, eqSlot);
+            }
+            compoundEtc.AppendLine($"[{sec} avatar]");
+            compoundEtc.AppendLine($"3 {r1} 200 {r2} 300 {r3} 500 {o1} 1000");
+            compoundEtc.AppendLine($"[/{sec} avatar]");
+        }
+        texts["etc/compound_sm.etc"] = compoundEtc.ToString();
+        var indices = new Dictionary<string, IReadOnlyDictionary<long, string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["equipment"] = eqIndex,
+            ["stackable"] = stkIndex
+        };
+
+        bool previous = LocalFixedExpirationPolicy.DisableFixedExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations = true;
+            var enabledCatalog = LocalAvatarCompoundCatalog.Parse(texts, indices);
+            enabledCatalog.Prepare(0, [900001u, 900002u]);
+            var fixedOn = enabledCatalog.Input(900001u);
+            var relativeOn = enabledCatalog.Input(900002u);
+            Check.True(fixedOn is { Allowed: true, Grade: 3 } && fixedOn.Template.ResourceExpiration is null,
+                "Fixed-[expiration date] avatar must be allowed when DisableFixedExpirations=true");
+            Check.True(relativeOn is { Allowed: false, Grade: 3 },
+                "Relative [usable period] avatar must remain rejected even when DisableFixedExpirations=true");
+
+            LocalFixedExpirationPolicy.DisableFixedExpirations = false;
+            var disabledCatalog = LocalAvatarCompoundCatalog.Parse(texts, indices);
+            disabledCatalog.Prepare(0, [900001u]);
+            var fixedOff = disabledCatalog.Input(900001u);
+            Check.True(fixedOff is { Allowed: false, Grade: 3 } && fixedOff.Template.ResourceExpiration is not null,
+                "Fixed-[expiration date] avatar must remain rejected when DisableFixedExpirations=false");
+        }
+        finally
+        {
+            LocalFixedExpirationPolicy.DisableFixedExpirations = previous;
+        }
     }
 
     private static LocalCharacter MakeCharacterWithAvatars(IEnumerable<(ushort Slot, uint TemplateId)> wornAvatars)

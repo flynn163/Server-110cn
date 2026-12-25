@@ -25,6 +25,35 @@ internal static class LocalCardUpgradeTests
         await ProjectionReplacesOnlyChangedObjects();
     }
 
+    public static Task MaterialLevels()
+    {
+        const long at = 1_770_000_000;
+        var template = new LocalItemTemplate(Card,LocalItemKind.Stackable,233,288,ushort.MaxValue,1000,0,1,ushort.MaxValue,Hash)
+            {MonsterCard=true};
+        LocalItemAsset Row(ushort slot,byte level,uint count = 1) =>
+            new(Guid.NewGuid(),template,count,0,slot,new(0,0){EnchantUpgradeCount=level},
+                new byte[119].ToImmutableArray().SetItem(18,level),[]);
+        var catalog = new Catalog(twoStages:true);
+        var (account,before) = Client110ItemsAndGrowthTests.BuildTownSessionState(Guid.NewGuid(),[Row(233,0),Row(234,1,2),Row(235,2)]);
+        LocalAssetsRules.Validate(before,account);
+        foreach (ushort slot in new ushort[]{234,235})
+            Check.Throws<InvalidDataException>(() => LocalCardUpgradeRules.Plan(account,before,
+                new(1,233,[slot]),catalog,at,() => throw new Exception("Rolled with an upgraded material")));
+        Check.Throws<InvalidDataException>(() => LocalCardUpgradeRules.Plan(account,before,
+            new(1,234,[234]),catalog,at,() => throw new Exception("Rolled with an upgraded stack")));
+
+        foreach (int roll in new[]{0,99})
+        {
+            var plan = LocalCardUpgradeRules.Plan(account,before,new(1,234,[233]),catalog,at,() => roll);
+            LocalCardUpgradeRules.ValidatePlan(account,before,plan);
+            Check.Equal(roll == 0,plan.Upgraded);
+            Check.Equal(roll == 0 ? (byte)2 : (byte)1,plan.Level);
+            Check.True(plan.Assets.Items.All(item => item.InstanceId != before.Items[0].InstanceId));
+            Check.Equal(3L,plan.Assets.Items.Sum(item => (long)item.Count));
+        }
+        return Task.CompletedTask;
+    }
+
     private static async Task ProjectionReplacesOnlyChangedObjects()
     {
         var account = LocalAccountSnapshot.Empty(Guid.NewGuid());
@@ -204,9 +233,9 @@ internal static class LocalCardUpgradeTests
             command is ObserveFrameCommand ? ValueTask.FromResult(new CommandEffect("CardUpgradeTestBoot",Seed))
                 : Executor.ExecuteAsync(command,context,token);
     }
-    private sealed class Catalog : ILocalCardUpgradeCatalog
+    private sealed class Catalog(bool twoStages = false) : ILocalCardUpgradeCatalog
     {
-        public LocalCardUpgradeDefinition? Find(uint templateId) => templateId == Card ? new(3,[0,1],Hash) : null;
+        public LocalCardUpgradeDefinition? Find(uint templateId) => templateId == Card ? new(3,twoStages ? [0,1,2] : [0,1],Hash) : null;
         public byte Chance(byte rarity,int materials) => rarity == 3 && materials is >= 1 and <= 3 ? (byte)(materials == 3 ? 100 : materials * 40) : (byte)0;
     }
 }

@@ -274,6 +274,7 @@ internal static class Client110EntrySyncPipeline
                     Client110AdvancedDungeonPackets.ArbitratorGaugeNoticeOpcode, packet.Sequence,
                     Client110AdvancedDungeonPackets.N2441ArbitratorGauge(
                         checked((uint)LocalArbitratorGaugeRules.Read(selected.Gameplay)))), token);
+                await Client110WishModule.ProjectEntryAsync(effectiveContext, packet.Sequence, selected, token);
                 await effectiveContext.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0,
                     Client110GrowthPackets.EquipmentSpecificityNoticeOpcode, packet.Sequence,
                     Client110GrowthPackets.EquipmentSpecificityNotice(

@@ -111,11 +111,19 @@ public sealed partial class LocalWeiyangOddCatalog
                 string key=String(rows[n]),slot=String(rows[n+1]);
                 if(key.Length==0||!Slots.Contains(slot)||(group=="real odd data")!=(slot=="[real]"))throw new InvalidDataException("Weiyang option mounting slot is invalid");
                 var columns=rows.Skip(n+2).Take(7).Select(Int).ToImmutableArray();
-                if(stride==10)_=Int(rows[n+9]);
-                if(!definitions.TryAdd((key,slot),new(key,slot,columns,script.Source)))throw new InvalidDataException("Repeated Weiyang option dictionary key");
+                int fameTier=stride==10?Int(rows[n+9]):0;
+                if(!definitions.TryAdd((key,slot),new LocalWeiyangOddOptionDefinition(key,slot,columns,script.Source){FameTier=fameTier}))
+                    throw new InvalidDataException("Repeated Weiyang option dictionary key");
             }
         }
-        return new(separation,hp,definitions.ToImmutable(),script.Source);
+        var maxFame=ImmutableDictionary.CreateBuilder<int,int>();
+        try
+        {
+            var pairs=script.Value("max fame by tier");
+            for(int i=0;i+1<pairs.Length;i+=2)maxFame[Int(pairs[i])]=Int(pairs[i+1]);
+        }
+        catch(InvalidDataException){}
+        return new(separation,hp,definitions.ToImmutable(),script.Source){MaxFameByTier=maxFame.ToImmutable()};
     }
     private static LocalWeiyangOddDisjointResources ParseDisjointClient110(Script script)
     {

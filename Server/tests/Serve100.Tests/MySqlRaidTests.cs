@@ -60,6 +60,52 @@ internal static partial class MySqlRaidTests
         await Check.ThrowsAsync<LocalEntryLeaseException>(async()=>{await f.Store.ReadSharedRaidAdmissionAsync(f.Request,default);});
         Check.Equal(4L,f.Scalar("SELECT COUNT(*) FROM local_raid_attempts WHERE state=0"));
     }
+    private static async Task HardSirocoWeekly()
+    {
+        await using var f = await Fixture.Create(3, twoStages: true, hardSiroco: true);
+        var runtime = await CommittedRewardRuntime(f);
+        var members = f.Request.Members;
+        var counters = runtime.Participation with
+        {
+            PhaseClears = runtime.Participation.PhaseClears.SetItem(0,
+                runtime.Participation.PhaseClears[0].SetItem(members[^1].Identity.Uid, 0))
+        };
+        runtime = runtime with { Participation = counters,
+            CompletedPhases = runtime.CompletedPhases.SetItem(0, runtime.CompletedPhases[0] with { Participation = counters }) };
+        async Task AssertProgress(bool committed)
+        {
+            var cold = new MySqlStateStore(f.Lease);
+            foreach (var member in members)
+            {
+                var state = (await cold.ReadClient110ChnWeeklyMissionAsync(member.ExpectedAccount, default))!;
+                bool credited = committed && member.Identity.Uid != members[^1].Identity.Uid;
+                var slot = state.FindCharacter(member.Identity.Uid)!.Slots[2];
+                Check.Equal(credited, slot.IsCleared);
+                Check.Equal((ushort)(credited ? 1 : 0), slot.Progress);
+                Check.Equal(credited ? 2L : 1L, state.OperationSequence);
+            }
+        }
+        using (var first = await f.Store.PrepareSharedRaidCompletionAsync(new(runtime, 0), default)) first.Commit();
+        await AssertProgress(false);
+        var firstPhase = runtime.CompletedPhases[0];
+        var finalPhase = firstPhase with
+        {
+            Stage = firstPhase.Stage with { Scope = firstPhase.Stage.Scope with { StageIndex = 1, PhaseGeneration = 2 } },
+            CompletedAt = firstPhase.CompletedAt.AddMinutes(1)
+        };
+        runtime = runtime with { CompletedPhases = runtime.CompletedPhases.Add(1, finalPhase) };
+        f.Sql($"CREATE TRIGGER fail_weekly BEFORE INSERT ON local_raid_reward_entitlements FOR EACH ROW BEGIN IF NEW.character_id={members[^1].Identity.Uid} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='last participant failure'; END IF; END");
+        try { await Check.ThrowsAsync<LocalEntryPersistenceException>(async () =>
+            { using var bad = await f.Store.PrepareSharedRaidCompletionAsync(new(runtime, 1), default); }); }
+        finally { f.Sql("DROP TRIGGER fail_weekly"); }
+        await AssertProgress(false);
+        using (var committed = await f.Store.PrepareSharedRaidCompletionAsync(new(runtime, 1), default)) committed.Commit();
+        await AssertProgress(true);
+        using (var replay = await f.Store.PrepareSharedRaidCompletionAsync(new(runtime, 1), default))
+        { Check.True(replay.Replay); replay.Commit(); }
+        await AssertProgress(true);
+    }
+
     private static async Task CompletionAndClaim()
     {
         await using var f=await Fixture.Create(4);var runtime=await CommittedRewardRuntime(f);

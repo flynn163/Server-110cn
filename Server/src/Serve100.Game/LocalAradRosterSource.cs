@@ -10,7 +10,8 @@ public interface ILocalAradRosterProvider
 // Resource lookups take place before opening the account writer. Build can then
 // repeat the roster calculation from the locked characters and their actual gear.
 public sealed class LocalAradRosterSource(LocalAdventureDirectory directory,LocalAradRuntimeCatalog runtime,
-    LocalAradEconomyCatalog economy,ImmutableDictionary<uint,int> equipmentPower)
+    LocalAradEconomyCatalog economy,ImmutableDictionary<uint,int> equipmentPower,
+    ImmutableDictionary<ushort,int>? characterBasePower=null)
 {
     public static IEnumerable<uint> Equipment(LocalCharacter character)
     {
@@ -32,9 +33,18 @@ public sealed class LocalAradRosterSource(LocalAdventureDirectory directory,Loca
             uint level=economy.Level(exp);
             var member=new LocalAradMember(group,character.Id,0);
             int power=checked(((int)level-1)*runtime.LevelPower);
-            foreach(uint id in Equipment(character))
-                power=checked(power+(equipmentPower.TryGetValue(id,out int value)?value:
-                    throw new InvalidDataException("Arad equipped item changed after preparation")));
+            if(characterBasePower is not null)
+            {
+                if(!characterBasePower.TryGetValue(character.Id,out int basePower))
+                    throw new InvalidDataException("Arad character changed after preparation");
+                power=checked(power+basePower);
+            }
+            else
+            {
+                foreach(uint id in Equipment(character))
+                    power=checked(power+(equipmentPower.TryGetValue(id,out int value)?value:
+                        throw new InvalidDataException("Arad equipped item changed after preparation")));
+            }
             if(character.Gameplay.SpecialAssets.Items.Any(row=>row.Location==3&&row.Template.Kind==LocalSpecialItemKind.Avatar))
                 power=checked(power+runtime.AvatarPower);
             characters.Add(new(member,character.Name,economy.CharacterGrade,character.Job,grow,level,exp,(uint)power,

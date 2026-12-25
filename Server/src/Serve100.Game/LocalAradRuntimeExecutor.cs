@@ -21,12 +21,7 @@ public sealed class LocalAradRuntimeExecutor(ILocalAradStore store,ILocalAssetsS
         if(command is not LocalAradRuntimeCommand action)return await inner.ExecuteAsync(command,context,token);
         var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
         CommandEffect Fail(ushort error)=>new("LocalAradRuntime",new LocalAradRuntimeOutcome(error,account));
-        var run=context.Snapshot.Get<LocalDungeonState>();
-        bool backgroundRuntime=action.Request.Opcode is 1793 or 1794;
-        bool sceneAllowed=backgroundRuntime
-            ?LocalAradDailyRules.CanUseAradInDungeonBackground(account,context.Snapshot)
-            :LocalAradDailyRules.CanUseAradInLobby(account,context.Snapshot)
-                &&!(run?.Current(account)==true&&run.Phase!=LocalDungeonPhase.Idle);
+        bool sceneAllowed=LocalAradDailyRules.CanUseAradInDungeonBackground(account,context.Snapshot);
         if(!LocalEntryRules.Owns(account,context.SessionId)||account.Selected is not {} character
             ||account.Adventure.Name==null||account.AdventureEconomy is not {} shop
             ||!sceneAllowed)return Fail(3);

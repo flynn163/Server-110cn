@@ -24,6 +24,8 @@ public static partial class Client110AdvancedAndNoblesseTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN Noblesse C2004 retries a full secondary mailbox after reconnect without duplicated loot", NoblesseRewardReconnect);
+        yield return ("110CN Noblesse C2004 recognizes legacy timestamped partial deliveries and fences changed assignments", NoblesseLegacyPartial);
         yield return ("110CN Meister native vehicle skip closes phase 1 before phase 2 without waiting for a dungeon run", MeisterNativeVehicleSkipSequence);
         yield return ("110CN Noblesse battle admission rejection never acknowledges success and permits retry", NoblesseBoardBattleAdmissionAck);
         yield return ("110CN advanced ordinary-channel party start retreat and restart synchronize both members", AdvancedSemiRaidPartyStartAndRetreat);

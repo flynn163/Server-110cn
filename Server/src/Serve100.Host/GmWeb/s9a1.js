@@ -149,6 +149,20 @@ const GmBatch = (() => {
       const ampNames = ['', '体力', '精神', '力量', '智力'];
       notes.push(`红字${ampNames[options.amplificationType]} +${options.amplificationValue}`);
     }
+    if (options.customEpic !== undefined && options.customEpic !== null) {
+      const e = options.customEpic;
+      const opts = [e.option0, e.option1, e.option2, e.option3].map(v => Number(v || 0));
+      const growthOnly = opts.every(v => v === 0);
+      if (!growthOnly) {
+        if (opts.some(v => !Number.isSafeInteger(v) || v < 1 || v > 65535))
+          throw Error('自定义史诗需要 4 个有效的词条 ID（1–65535）。');
+        if (new Set(opts).size !== 4) throw Error('自定义史诗的 4 个词条不能重复。');
+      }
+      if (!Number.isSafeInteger(e.growthLevel) || e.growthLevel < 1 || e.growthLevel > 80)
+        throw Error('成长史诗成长等级须为 1–80（110 仙界史诗为 1–40）。');
+      extras.customEpic = { option0: opts[0], option1: opts[1], option2: opts[2], option3: opts[3], growthLevel: e.growthLevel };
+      notes.push(growthOnly ? `成长史诗 Lv.${e.growthLevel}` : `自定义史诗 成长Lv.${e.growthLevel} · 词条 ${opts.join('/')}`);
+    }
     return { extras, summary: notes.join(' · ') };
   }
   function createBatch(options) {
@@ -170,8 +184,13 @@ const GmBatch = (() => {
     if (options.weiyang !== undefined && options.weiyang !== null) {
       if (kind !== 'mail') throw Error('定制玉只能通过邮件发放。');
       if (goldOnly) throw Error('纯金币邮件不支持附加定制玉。');
+      if (options.customEpic) throw Error('成长史诗不能与未央定制同时设置。');
       if (options.count > 100) throw Error('定制玉每角色数量必须为 1–100 件。');
       weiyang = validateWeiyang(options.weiyangCatalog,options.templateId,options.weiyang,sourceIdentity);
+    }
+    if (options.customEpic) {
+      if (kind !== 'mail') throw Error('自定义史诗只能通过邮件发放。');
+      if (goldOnly) throw Error('纯金币邮件不支持自定义史诗。');
     }
     const effectiveTemplateId = goldOnly ? 0 : options.templateId;
     const effectiveCount = goldOnly ? 0 : options.count;
@@ -301,11 +320,12 @@ const $ = id => document.getElementById(id);
 const FAV_KEY = 's9a1-gm-fav-v1';
 const rarities = ['普通','高级','稀有','神器','史诗','勇者','传说','神话'];
 const jobNames = {
-  0:'鬼剑士(男)', 1:'格斗家(女)', 2:'神枪手(男)', 3:'魔法师(女)', 4:'圣职者(男)',
+  0:'鬼剑士(男)', 1:'格斗家(女)', 2:'神枪手(男)', 3:'魔法师(女)', 4:'光职者(男)',
   5:'神枪手(女)', 6:'暗夜使者', 7:'格斗家(男)', 8:'魔法师(男)', 9:'黑暗武士',
-  10:'缔造者', 11:'鬼剑士(女)', 12:'守护者', 13:'魔枪士', 14:'圣职者(女)', 15:'枪剑士',
+  10:'缔造者', 11:'鬼剑士(女)', 12:'守护者', 13:'魔枪士', 14:'光职者(女)', 15:'枪剑士',
   16:'弓箭手'
 };
+const awakenStageNames = ['未觉醒', '一次觉醒', '二次觉醒', '三次觉醒'];
 const tagLabels = {
   weapon:'武器', coat:'上衣', shoulder:'头肩', pants:'下装', shoes:'鞋', waist:'腰带',
   amulet:'项链', wrist:'手镯', ring:'戒指', support:'辅助装备', 'magic stone':'魔法石',
@@ -323,7 +343,25 @@ const tagLabels = {
   card:'附魔卡片', 'upgrade card':'附魔卡', 'upgrade bead':'附魔宝珠',
   emblem:'徽章', 'avatar emblem':'时装徽章', flag:'勋章',
   'flag gem':'守护珠', insignia:'勋章', gem:'守护珠', talisman:'护石', rune:'符文',
-  contract:'契约', feed:'宠物饲料', legacy:'传承'
+  contract:'契约', feed:'宠物饲料', legacy:'传承',
+  charm:'符咒', 'name tag':'名称装饰', 'support weapon':'辅助武器',
+  'upgradable legacy':'升级传承', 'town and dungeon':'城镇/地下城消耗品', 'expert town potion':'专业城镇药剂',
+  'cera package':'点券商城礼包', compass:'罗盘', disguise:'变身道具', 'auto enchant':'自动附魔', dye:'染色剂',
+  'unlimited waste':'无限消耗品', 'dungeon and life recipe':'地下城/生活设计图', 'getitem use action':'使用获得道具',
+  coupon:'兑换券', 'couple room item':'婚房道具', 'dungeon and life booster':'地下城/生活礼盒', 'cera booster':'点券礼盒',
+  'random disguise':'随机变身道具', 'guild contents':'公会内容', virtual:'虚拟道具', 'achievement item':'成就道具',
+  'avatar gift':'时装礼盒', 'random upgradable legacy':'随机升级传承', 'upgrade limit cube':'升级限制魔方',
+  'random reward item':'随机奖励道具', 'quest receive':'任务领取', 'monster tarot card':'怪物塔罗牌', set:'套装',
+  'auto use special buff':'自动特殊增益', 'unlimited town and dungeon':'无限城镇/地下城消耗品', 'booster random':'随机礼盒',
+  'waste instant item':'消耗品(即用)', 'gold kaleido':'黄金变换券', 'item upgrad buff amplify upgrade':'增幅升级券',
+  'item upgrad buff usual upgrade':'强化升级券', 'grouped random box':'组合随机礼盒', 'multi upgradable legacy':'多重升级传承',
+  'smart drop':'智能掉落', 'teleport potion':'传送药水', 'only effect':'仅效果', 'global effect':'全局效果',
+  'remodel lottery':'改造抽奖', 'stackable legacy':'堆叠传承', 'equipment effect':'装备效果', 'lucky box':'幸运礼盒',
+  'new lucky box':'新幸运礼盒', 'scale effect':'天平效果', 'town status potion':'城镇状态药水', 'apc legacy':'APC传承',
+  'material instant item':'材料(即用)', 'new lucky box gold':'新幸运礼盒(金)', 'random goblin upgradable legacy':'随机哥布林升级传承',
+  'random ss upgradable legacy':'随机SS升级传承', consumption:'消耗品', 'creature expitem':'宠物经验道具',
+  'motion usable':'动作道具', 'multi upgradable legacy bonus cera':'多重升级传承(点券)', 'npc teleport potion':'NPC传送药水',
+  'unlimited etc':'无限杂物/功能'
 };
 const subLabels = {
   ssword:'短剑', katana:'太刀', club:'钝器', hsword:'巨剑', lswd:'巨剑', msword:'巨剑',
@@ -335,7 +373,8 @@ const subLabels = {
   pike:'长枪', longlance:'长枪', halberd:'战戟', beamspear:'光枪', beam_spear:'光枪',
   javelin:'暗矛', javalin:'暗矛', lblade:'长刀', odachi:'长刀', sblade:'小太刀',
   kodachi:'小太刀', mswd:'重剑', square_sword:'重剑', coreswd:'源力剑', core_blade:'源力剑',
-  shield:'盾牌', longbow:'长弓', lyra_bow:'仙弦弓', ether_bow:'以太弓', arbalest:'玄机弓'
+  shield:'盾牌', longbow:'长弓', lyra_bow:'仙弦弓', ether_bow:'以太弓', arbalest:'玄机弓',
+  lbow:'长弓', sbow:'短弓'
 };
 const wornSlots = {
   12:'武器', 13:'称号', 14:'上衣', 15:'头肩', 16:'下装', 17:'鞋', 18:'腰带',
@@ -352,9 +391,28 @@ const directoryMessages = {
 };
 
 let state = null, kind = '', page = 0, total = 0, busy = false, searchEpoch = 0, poll = null;
+let filterTag = '', filterSub = '';
+let categoryTree = [], categoryExpanded = new Set(), categoryTreeInitialized = false;
+const TREE_EXPAND_KEY = 's9a1-gm-tree-expanded-v1';
+const TREE_FAV_KEY = 's9a1-gm-tree-fav-v1';
+const RECENT_SEARCH_KEY = 's9a1-gm-recent-search-v1';
+let treeFavorites = [], recentSearches = [];
+function readJsonStorage(key, fallback) {
+  try { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : fallback; } catch { return fallback; }
+}
+function writeJsonStorage(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* ignore quota/private mode */ }
+}
+treeFavorites = readJsonStorage(TREE_FAV_KEY, []);
+if (!Array.isArray(treeFavorites)) treeFavorites = [];
+recentSearches = readJsonStorage(RECENT_SEARCH_KEY, []);
+if (!Array.isArray(recentSearches)) recentSearches = [];
+const storedTreeExpanded = readJsonStorage(TREE_EXPAND_KEY, []);
+if (Array.isArray(storedTreeExpanded)) for (const key of storedTreeExpanded) if (typeof key === 'string') categoryExpanded.add(key);
 let directory = [], selectedIds = new Set(), selectionIdentity = null, focusedCharId = 0;
 let onlinePlayers = [], onlineMap = new Map();
 let weiyangCatalog = null, weiyangSignature = '', categoriesLoaded = false;
+let jobCatalog = null;
 let batchCart = [], questChapters = [], questChaptersLoaded = false;
 let currentInspect = null, selectedMailIds = new Set();
 let auditPage = 0, auditTotal = 0;
@@ -419,7 +477,7 @@ function switchPane(paneId, updateHash = true) {
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-selected', String(on));
   });
-  ['pane-items','pane-inspect','pane-wallet','pane-weiyang','pane-online','pane-audit'].forEach(id => {
+  ['pane-items','pane-inspect','pane-wallet','pane-weiyang','pane-epic','pane-online','pane-audit'].forEach(id => {
     const p = $(id);
     if (!p) return;
     const on = id === paneId;
@@ -430,6 +488,10 @@ function switchPane(paneId, updateHash = true) {
     history.replaceState(null, '', '#' + paneId);
   }
   if (paneId === 'pane-inspect' && focusedCharacter()) loadInspect(focusedCharacter().characterId);
+  if (paneId === 'pane-wallet') {
+    if (!jobCatalog) loadJobCatalog().catch(() => {});
+    if (focusedCharacter()) loadInspect(focusedCharacter().characterId);
+  }
   if (paneId === 'pane-online') loadOnline().catch(e => show(e.message, true));
   if (paneId === 'pane-audit') { renderRecords(); loadAudit(0).catch(e => show(e.message, true)); }
 }
@@ -622,7 +684,21 @@ async function sendItemsBatch(entries, titleLabel = '批量发物') {
     const maxQty = isEquip ? 20 : 1000000;
     if (!Number.isSafeInteger(entry.count) || entry.count < 1 || entry.count > maxQty)
       throw Error(`「${entry.name}」数量无效（${isEquip ? '装备 1–20 件' : '1–1,000,000'}）。`);
+    let autoEpic = null;
+    if (isEquip) {
+      const info = await epicOptionsOf(entry.itemId);
+      if ((info?.customEpic || info?.growthCapable) && (!craftEpic || Number(craftEpic.templateId) !== Number(entry.itemId))) {
+        autoEpic = savedEpicExtras(entry, info);
+        if (!autoEpic) {
+          openCraftEpicForItem(entry, info);
+          throw Error(info.customEpic
+            ? `「${entry.name}」是自定义史诗：已自动打开顶部“高级设置 → 自定义史诗参数”并加载模板 ${entry.itemId}，请选择 4 个词条与成长等级，再点发送。`
+            : `「${entry.name}」是 105/110 可成长史诗：已自动打开顶部“高级设置 → 自定义史诗参数”并加载模板 ${entry.itemId}，请设置成长等级，再点发送。`);
+        }
+      }
+    }
     const extras = readMailExtras(entry);
+    if (autoEpic) extras.customEpic = autoEpic;
     if (extras.forge > 0 && entry.tag !== 'weapon')
       throw Error(`「${entry.name}」不是武器，不能携带锻造等级；请先将锻造归 0。`);
     const sub = GmBatch.createBatch({
@@ -714,6 +790,175 @@ async function sendCartBatch() {
 }
 
 // ===== 高级邮件与打造读取 =====
+let craftEpic = null;
+const epicOptionsCache = new Map();
+const EPIC_CFG_KEY = 's9a1-gm-craft-epics-v1';
+function loadSavedEpics() {
+  try {
+    const value = JSON.parse(localStorage.getItem(EPIC_CFG_KEY) || '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch { return {}; }
+}
+function forgetSavedEpic(templateId) {
+  const map = loadSavedEpics();
+  const key = String(templateId || '');
+  if (!key || !(key in map)) return;
+  delete map[key];
+  try { localStorage.setItem(EPIC_CFG_KEY, JSON.stringify(map)); } catch {}
+}
+function saveCurrentCraftEpic() {
+  if (!craftEpic || !craftEpicValid()) return;
+  const { opts, level } = craftEpicSpec();
+  const map = loadSavedEpics();
+  map[String(craftEpic.templateId)] = {
+    templateId: craftEpic.templateId, name: craftEpic.name,
+    customEpic: !!craftEpic.customEpic, opts, level, growthMax: craftEpic.growthMax
+  };
+  try { localStorage.setItem(EPIC_CFG_KEY, JSON.stringify(map)); } catch {}
+}
+function savedEpicExtras(entry, info) {
+  if (!info || !(info.customEpic || info.growthCapable)) return null;
+  const saved = loadSavedEpics()[String(entry.itemId)];
+  if (!saved) return null;
+  let opts = Array.isArray(saved.opts) ? saved.opts.map(Number) : [];
+  if (info.customEpic) {
+    if (!(opts.length === 4 && opts.every(v => Number.isSafeInteger(v) && v > 0) && new Set(opts).size === 4)) return null;
+  } else {
+    const fixed = Array.isArray(info.fixedOptions) ? info.fixedOptions.map(Number) : null;
+    opts = fixed && fixed.length === 4 ? fixed : [0, 0, 0, 0];
+  }
+  const level = Number(saved.level);
+  const max = Number(info.growthMax || saved.growthMax || 0);
+  if (!Number.isSafeInteger(level) || level < 1 || !Number.isSafeInteger(max) || level > max) return null;
+  return { option0: opts[0], option1: opts[1], option2: opts[2], option3: opts[3], growthLevel: level };
+}
+function openCraftEpicForItem(entry, info) {
+  const details = $('mail-advanced');
+  if (details) details.open = true;
+  if ($('craft-epic-template')) $('craft-epic-template').value = String(entry.itemId);
+  if (info && (info.customEpic || info.growthCapable)) {
+    craftEpic = info;
+    if ($('craft-epic-level')) $('craft-epic-level').value = '1';
+    renderCraftEpic();
+  }
+  const target = $('craft-epic-template');
+  target?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  target?.focus?.();
+}
+async function epicOptionsOf(templateId) {
+  const id = Number(templateId);
+  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  if (epicOptionsCache.has(id)) return epicOptionsCache.get(id);
+  let result = null;
+  try { result = await api(`/api/s9a1/epic-options?templateId=${id}`); } catch { result = null; }
+  epicOptionsCache.set(id, result);
+  return result;
+}
+function craftEpicSpec() {
+  if (!craftEpic) return null;
+  const opts = [1, 2, 3, 4].map(i => Number($(`craft-epic-opt-${i}`)?.value || 0));
+  const level = Number($('craft-epic-level')?.value || 0);
+  return { opts, level };
+}
+function craftEpicValid() {
+  if (!craftEpic) return false;
+  const { opts, level } = craftEpicSpec();
+  const optionsOk = craftEpic.customEpic
+    ? (opts.every(v => Number.isSafeInteger(v) && v > 0) && new Set(opts).size === 4)
+    : true;
+  return optionsOk && Number.isSafeInteger(level) && level >= 1 && level <= craftEpic.growthMax;
+}
+function renderCraftEpic() {
+  const selects = [1, 2, 3, 4].map(i => $(`craft-epic-opt-${i}`));
+  const levelInput = $('craft-epic-level');
+  const hint = $('craft-epic-hint');
+  if (!craftEpic) {
+    for (const sel of selects) {
+      if (!sel) continue;
+      sel.replaceChildren(new Option('先填写模板 ID 并加载', ''));
+      sel.disabled = true;
+    }
+    if (levelInput) { levelInput.disabled = true; levelInput.value = '1'; levelInput.max = '80'; }
+    if (hint) hint.textContent = '加载后：自定义史诗选 4 个不同词条，固定词条成长史诗只需设成长等级（105 史诗 1–80 / 110 仙界 1–40）。在下方列表点该模板的「发邮件/成长等级」、批量待发清单或快速粘贴发物都会自动携带这组参数。';
+    updateAdvancedSummary();
+    return;
+  }
+  const info = craftEpic;
+  if (info.customEpic) {
+    for (let idx = 0; idx < 4; idx++) {
+      const sel = selects[idx];
+      if (!sel) continue;
+      const prev = sel.value;
+      sel.replaceChildren();
+      const ph = new Option('请选择词条', ''); ph.disabled = true; ph.selected = true; sel.append(ph);
+      for (const opt of info.options) {
+        const label = info.optionLabels?.[String(opt)] || '';
+        const o = new Option(label ? `词条 ${opt} · ${label}` : `词条 ${opt}`, String(opt));
+        if (label) o.title = label;
+        sel.append(o);
+      }
+      sel.disabled = false;
+      if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+    }
+  } else {
+    const fixed = Array.isArray(info.fixedOptions) ? info.fixedOptions.filter(v => v > 0) : [];
+    for (const sel of selects) {
+      if (!sel) continue;
+      sel.replaceChildren(new Option(fixed.length ? '固定词条（不可改）' : '默认词条（不可改）', ''));
+      sel.disabled = true;
+    }
+  }
+  if (levelInput) {
+    levelInput.disabled = false;
+    levelInput.min = '1';
+    levelInput.max = String(info.growthMax);
+    const cur = Number(levelInput.value || 0);
+    if (!Number.isSafeInteger(cur) || cur < 1 || cur > info.growthMax) levelInput.value = '1';
+  }
+  if (hint) {
+    hint.textContent = info.customEpic
+      ? `已加载自定义史诗 ${info.templateId}「${info.name}」：词条池 ${info.options.length} 个，成长等级 1–${info.growthMax}${info.isSeon ? '（110 仙界）' : '（105 史诗）'}。在下方列表对同一模板点「发邮件」、批量待发清单或快速粘贴发物会自动携带。`
+      : `已加载成长史诗 ${info.templateId}「${info.name}」：固定词条，仅设置成长等级 1–${info.growthMax}${info.isSeon ? '（110 仙界）' : '（105 史诗）'}。在下方列表对同一模板点「发邮件」、批量待发清单或快速粘贴发物会自动携带。`;
+  }
+  updateAdvancedSummary();
+}
+async function loadCraftEpic() {
+  const id = Number($('craft-epic-template')?.value || 0);
+  if (!Number.isSafeInteger(id) || id <= 0) { show('请输入有效的史诗模板 ID。', true); return; }
+  try {
+    const info = await api(`/api/s9a1/epic-options?templateId=${id}`);
+    if (info?.error) { show(info.error, true); return; }
+    if (!(info?.customEpic || info?.growthCapable)) {
+      craftEpic = null; renderCraftEpic();
+      show(info?.reason ? `该装备不支持成长等级设置：${info.reason}` : '该装备不是 105/110 可成长史诗。', true);
+      return;
+    }
+    craftEpic = info;
+    renderCraftEpic();
+    show(info.customEpic
+      ? `已加载 ${info.name}（#${info.templateId}）词条池 ${info.options.length} 个，请选择 4 个词条与成长等级。`
+      : `已加载成长史诗 ${info.name}（#${info.templateId}）：固定词条，请设置成长等级 1–${info.growthMax}。`);
+  } catch (error) { show(error.message, true); }
+}
+function applyCraftEpicExtras(res, forItem) {
+  if (!craftEpic || !forItem || forItem.kind !== 'equipment' || Number(forItem.itemId) !== Number(craftEpic.templateId)) return;
+  const { opts, level } = craftEpicSpec();
+  if (!Number.isSafeInteger(level) || level < 1 || level > craftEpic.growthMax)
+    throw Error(`成长史诗「${craftEpic.name}」成长等级须为 1–${craftEpic.growthMax}。`);
+  let finalOpts;
+  if (craftEpic.customEpic) {
+    if (!opts.every(v => Number.isSafeInteger(v) && v > 0) || new Set(opts).size !== 4)
+      throw Error(`自定义史诗「${craftEpic.name}」已加载词条池，请选择 4 个不同词条。`);
+    finalOpts = opts;
+  } else if (Array.isArray(craftEpic.fixedOptions) && craftEpic.fixedOptions.length === 4) {
+    finalOpts = craftEpic.fixedOptions.map(v => Number(v || 0));
+  } else {
+    finalOpts = [0, 0, 0, 0];
+  }
+  res.customEpic = { option0: finalOpts[0], option1: finalOpts[1], option2: finalOpts[2], option3: finalOpts[3], growthLevel: level };
+  saveCurrentCraftEpic();
+}
+
 function readMailExtras(forItem) {
   const sender = ($('mail-sender')?.value || '').trim();
   const title = ($('mail-title')?.value || '').trim();
@@ -735,6 +980,7 @@ function readMailExtras(forItem) {
     const ampT = Number($('craft-amp-type')?.value || 0);
     const ampV = Number($('craft-amp-val')?.value || 0);
     if (ampT > 0) { res.amplificationType = ampT; res.amplificationValue = ampV; }
+    applyCraftEpicExtras(res, forItem);
   }
   return res;
 }
@@ -754,6 +1000,18 @@ function updateAdvancedSummary() {
   const ampT = Number($('craft-amp-type')?.value || 0);
   if ($('craft-amp-val')) $('craft-amp-val').disabled = ampT === 0;
   if (ampT > 0) parts.push(`红字${ampLabels[ampT]}+${Number($('craft-amp-val')?.value || 0)}`);
+  if (craftEpic) {
+    const { opts, level } = craftEpicSpec();
+    if (craftEpic.customEpic) {
+      parts.push(craftEpicValid()
+        ? `自定义史诗#${craftEpic.templateId} Lv.${level} 词条${opts.join('/')}`
+        : `自定义史诗#${craftEpic.templateId}（待选词条）`);
+    } else {
+      parts.push(craftEpicValid()
+        ? `成长史诗#${craftEpic.templateId} Lv.${level}`
+        : `成长史诗#${craftEpic.templateId}（待设成长等级）`);
+    }
+  }
   if ($('mail-advanced-summary')) $('mail-advanced-summary').textContent = parts.length ? parts.join(' · ') : '默认普通邮件';
   if ($('send-gold-only')) $('send-gold-only').disabled = !canDeliver() || !selectedIds.size || !(Number.isSafeInteger(gold) && gold > 0);
   if ($('cart-extra-hint') && batchCart.length) {
@@ -885,6 +1143,8 @@ function setFocusedCharacter(charId, loadNow = true) {
     if (el.dataset?.charId) el.classList.toggle('focused', Number(el.dataset.charId) === charId);
   });
   updateFocusCard();
+  updateJobInfo();
+  if (jobCatalog) renderJobSelects(true);
   updateSendButtons();
   const ch = focusedCharacter();
   if (loadNow && ch) loadInspect(ch.characterId);
@@ -916,12 +1176,14 @@ function updateSendButtons() {
   if ($('weiyang-count')) $('weiyang-count').disabled = !ready || !customTemplate();
   $('weiyang-slots')?.querySelectorAll('select,input').forEach(input => { input.disabled = !ready || !customTemplate(); });
   if ($('weiyang-submit')) $('weiyang-submit').disabled = !ready || !selectedIds.size || !customTemplate();
+  if ($('epic-submit')) updateEpicSubmit();
   if ($('select-visible')) $('select-visible').disabled = !canSelectCharacters() || !directory.length;
   if ($('clear-selection')) $('clear-selection').disabled = busy || !selectedIds.size;
   $('characters')?.querySelectorAll('input').forEach(input => { input.disabled = !canSelectCharacters(); });
 
   if ($('cart-send')) $('cart-send').disabled = !ready || !selectedIds.size || !batchCart.length;
   if ($('cart-clear')) $('cart-clear').disabled = busy || !batchCart.length;
+  if ($('graduation-send')) $('graduation-send').disabled = !ready || !focusedCharacter() || busy;
   if ($('paste-send-now')) $('paste-send-now').disabled = !ready || !selectedIds.size || !state?.ready;
   if ($('paste-add-cart')) $('paste-add-cart').disabled = busy || !state?.ready;
   updateTableBatchBar();
@@ -939,45 +1201,222 @@ function updateSendButtons() {
   if ($('maint-wallet-submit')) $('maint-wallet-submit').disabled = !ready || !focused;
   if ($('maint-fatigue-submit')) $('maint-fatigue-submit').disabled = !ready || !focused;
   if ($('maint-contract-submit')) $('maint-contract-submit').disabled = !ready || !focused;
+  if ($('maint-level-submit')) $('maint-level-submit').disabled = !ready || !focused || busy;
+  if ($('maint-skill-submit')) $('maint-skill-submit').disabled = !ready || !focused;
+  if ($('maint-job-submit')) $('maint-job-submit').disabled = !ready || !focused;
+  if ($('usable-job-only')) {
+    $('usable-job-only').disabled = !focused;
+    if (!focused && $('usable-job-only').checked) $('usable-job-only').checked = false;
+    $('usable-job-only').title = focused
+      ? `只显示「${focused.name}」（${jobText(focused.job)}）可穿戴的装备（已按装备 usable job 过滤）`
+      : '请先在左侧点选一个角色，再启用职业可用过滤';
+  }
+  if ($('copy-char-submit')) $('copy-char-submit').disabled = !ready || !focused;
+  if ($('maint-fill-collectbox')) $('maint-fill-collectbox').disabled = !ready || !focused || busy;
+  if ($('maint-fill-runes')) $('maint-fill-runes').disabled = !ready || !focused || busy;
+  if ($('maint-fill-storage')) $('maint-fill-storage').disabled = !ready || !focused || busy;
+  if ($('maint-unlock-slots')) $('maint-unlock-slots').disabled = !ready || !focused || busy;
   if ($('notice-submit')) $('notice-submit').disabled = !state?.serverRunning || busy;
   updateMailDeleteButtons();
   updateAdvancedSummary();
   renderFavs();
 }
 
-// ===== 分类下拉加载 =====
+// ===== 分类树加载与渲染 =====
+const kindLabels = { '': '全部物品', equipment: '装备', stackable: '消耗品 / 材料' };
+const equipTagOrder = ['weapon', 'coat', 'shoulder', 'pants', 'shoes', 'waist', 'amulet', 'wrist', 'ring', 'support', 'magic stone', 'earring', 'title name', 'creature', 'artifact red', 'artifact blue', 'artifact green', 'hat avatar', 'hair avatar', 'face avatar', 'breast avatar', 'coat avatar', 'pants avatar', 'waist avatar', 'shoes avatar', 'skin avatar', 'aurora avatar', 'weapon avatar', 'skin', 'aurora', 'hair', 'hat', 'face', 'neck'];
+const stackTagOrder = ['waste', 'enchant waste', 'material', 'recipe', 'quest', 'material expert job', 'booster', 'booster selection', 'usable cera package', 'card', 'upgrade card', 'upgrade bead', 'emblem', 'avatar emblem', 'flag', 'flag gem', 'talisman', 'rune', 'contract', 'feed', 'etc', 'throw', 'legacy', 'stackable'];
+const subOrder = ['ssword', 'katana', 'club', 'hsword', 'beamsword', 'knuckle', 'gauntlet', 'claw', 'boxglove', 'tonfa', 'revolver', 'bowgun', 'automatic', 'musket', 'hcannon', 'spear', 'pole', 'rod', 'staff', 'broom', 'cross', 'rosary', 'totem', 'scythe', 'axe', 'dagger', 'twinsword', 'wand', 'chakraweapon', 'pike', 'longlance', 'halberd', 'beamspear', 'javelin', 'lblade', 'odachi', 'sblade', 'kodachi', 'mswd', 'coreswd', 'shield', 'longbow', 'lyra_bow', 'ether_bow', 'arbalest'];
+const treeKeyOf = (level, kindKey, tagKey, subKey) =>
+  level === 'k' ? `k:${kindKey}` : level === 't' ? `t:${kindKey}:${tagKey}` : `s:${kindKey}:${tagKey}:${subKey}`;
+const kindLabel = k => kindLabels[k] || tagText(k);
+
+function sortedTreeChildren(nodes, order) {
+  if (!Array.isArray(nodes) || !nodes.length) return [];
+  const rank = key => { const i = order.indexOf(key); return i < 0 ? 9999 : i; };
+  return [...nodes].sort((a, b) => rank(a.key) - rank(b.key) || (b.real - a.real) || String(a.key).localeCompare(String(b.key)));
+}
+
+function toggleTreeExpanded(key, expand) {
+  if (expand) categoryExpanded.add(key); else categoryExpanded.delete(key);
+  writeJsonStorage(TREE_EXPAND_KEY, [...categoryExpanded]);
+  renderCategoryTree();
+}
+
+function selectCategory(nextKind, nextTag = '', nextSub = '') {
+  kind = nextKind || '';
+  filterTag = nextTag || '';
+  filterSub = nextSub || '';
+  if (kind) categoryExpanded.add(treeKeyOf('k', kind));
+  if (kind && filterTag) categoryExpanded.add(treeKeyOf('t', kind, filterTag));
+  writeJsonStorage(TREE_EXPAND_KEY, [...categoryExpanded]);
+  renderCategoryTree();
+  if (state?.ready) search(0);
+}
+
+function updateCategoryCrumb() {
+  const crumb = $('cat-crumb'), reset = $('cat-reset');
+  const parts = (!kind && !filterTag && !filterSub)
+    ? ['全部分类']
+    : [kind ? kindLabel(kind) : '全部物品', ...(filterTag ? [tagText(filterTag)] : []), ...(filterSub ? [subText(filterSub)] : [])];
+  if (crumb) {
+    crumb.replaceChildren();
+    parts.forEach((part, i) => {
+      if (i) { const sep = document.createElement('span'); sep.className = 's9-cat-crumb-sep'; sep.textContent = '›'; crumb.append(sep); }
+      crumb.append(document.createTextNode(part));
+    });
+  }
+  if (reset) reset.hidden = !(kind || filterTag || filterSub);
+}
+
+function renderCategoryTree() {
+  const host = $('cat-tree');
+  if (!host) return;
+  host.replaceChildren();
+  updateCategoryCrumb();
+  if (!categoryTree.length) {
+    const empty = document.createElement('div');
+    empty.className = 's9-tree-empty';
+    empty.textContent = categoriesLoaded ? '暂无可用分类' : '分类加载中，等待索引就绪…';
+    host.append(empty);
+    return;
+  }
+  // 自动展开当前选中项所在路径
+  if (kind) categoryExpanded.add(treeKeyOf('k', kind));
+  if (kind && filterTag) categoryExpanded.add(treeKeyOf('t', kind, filterTag));
+
+  const totalReal = categoryTree.reduce((s, n) => s + (n.real || 0), 0);
+  const totalAll = categoryTree.reduce((s, n) => s + (n.total || 0), 0);
+
+  const makeRow = ({ label, count, total, active, caretText, onToggle, onSelect, favActive, onFav }) => {
+    const row = document.createElement('div');
+    row.className = 's9-tree-row' + (active ? ' active' : '');
+    const caret = document.createElement('span');
+    caret.className = 's9-tree-caret' + (caretText ? '' : ' leaf');
+    caret.textContent = caretText || '';
+    if (onToggle) {
+      caret.title = caretText === '▾' ? '折叠' : '展开';
+      caret.onclick = ev => { ev.stopPropagation(); onToggle(); };
+    }
+    const text = document.createElement('span');
+    text.className = 's9-tree-label';
+    text.textContent = label;
+    text.title = label;
+    row.append(caret, text);
+    if (onFav) {
+      const fav = document.createElement('span');
+      fav.className = 's9-tree-fav' + (favActive ? ' on' : '');
+      fav.textContent = favActive ? '★' : '☆';
+      fav.title = favActive ? '取消常用分类' : '设为常用分类';
+      fav.onclick = ev => { ev.stopPropagation(); onFav(); };
+      row.append(fav);
+    }
+    if (count !== undefined && count !== null) {
+      const cnt = document.createElement('span');
+      cnt.className = 's9-tree-count';
+      cnt.textContent = String(count);
+      cnt.title = `实际 ${count} 项` + ((total ?? 0) > count ? ` · 含占位模板共 ${total} 项` : '');
+      row.append(cnt);
+    }
+    row.onclick = ev => { if (ev.target === caret) return; onSelect(); };
+    return row;
+  };
+
+  const sameFav = (a, b) => (a.kind || '') === (b.kind || '') && (a.tag || '') === (b.tag || '') && (a.sub || '') === (b.sub || '');
+  const toggleFav = entry => {
+    if (treeFavorites.some(row => sameFav(row, entry))) treeFavorites = treeFavorites.filter(row => !sameFav(row, entry));
+    else treeFavorites.push(entry);
+    writeJsonStorage(TREE_FAV_KEY, treeFavorites);
+    renderCategoryTree();
+  };
+
+  const appendNode = (list, node, level, parentKind, parentTag) => {
+    const li = document.createElement('li');
+    const key = level === 'k' ? treeKeyOf('k', node.key)
+      : level === 't' ? treeKeyOf('t', parentKind, node.key)
+      : treeKeyOf('s', parentKind, parentTag, node.key);
+    const children = level === 'k'
+      ? sortedTreeChildren(node.children, parentKind === undefined ? (node.key === 'equipment' ? equipTagOrder : stackTagOrder) : [])
+      : level === 't' ? sortedTreeChildren(node.children, subOrder) : [];
+    const expanded = categoryExpanded.has(key);
+    const active = level === 'k' ? (kind === node.key && filterTag === '' && filterSub === '')
+      : level === 't' ? (kind === parentKind && filterTag === node.key && filterSub === '')
+      : (kind === parentKind && filterTag === parentTag && filterSub === node.key);
+    const label = level === 'k' ? kindLabel(node.key) : level === 't' ? tagText(node.key) : (subText(node.key) || node.key);
+    const favEntry = level === 'k' ? { kind: node.key, tag: '', sub: '', label }
+      : level === 't' ? { kind: parentKind, tag: node.key, sub: '', label }
+      : { kind: parentKind, tag: parentTag, sub: node.key, label };
+    const row = makeRow({
+      label, count: node.real ?? 0, total: node.total ?? 0, active,
+      caretText: children.length ? (expanded ? '▾' : '▸') : '',
+      onToggle: children.length ? () => toggleTreeExpanded(key, !expanded) : null,
+      onSelect: () => level === 'k' ? selectCategory(node.key, '', '')
+        : level === 't' ? selectCategory(parentKind, node.key, '')
+        : selectCategory(parentKind, parentTag, node.key),
+      favActive: treeFavorites.some(f => sameFav(f, favEntry)),
+      onFav: () => toggleFav(favEntry)
+    });
+    li.append(row);
+    if (children.length && expanded) {
+      const ul = document.createElement('ul');
+      ul.className = 's9-tree-children';
+      for (const child of children) appendNode(ul, child, level === 'k' ? 't' : 's', level === 'k' ? node.key : parentKind, level === 'k' ? undefined : node.key);
+      li.append(ul);
+    }
+    list.append(li);
+  };
+
+  const rootList = document.createElement('ul');
+  rootList.className = 's9-tree-list';
+  const rootLi = document.createElement('li');
+  rootLi.append(makeRow({
+    label: '全部物品', count: totalReal, total: totalAll,
+    active: !kind && !filterTag && !filterSub, caretText: '',
+    onSelect: () => selectCategory('', '', '')
+  }));
+  rootList.append(rootLi);
+  if (treeFavorites.length) {
+    const sep = document.createElement('li'); sep.className = 's9-tree-sep'; sep.textContent = '常用分类';
+    rootList.append(sep);
+    for (const f of treeFavorites) {
+      const li = document.createElement('li');
+      const active = kind === (f.kind || '') && filterTag === (f.tag || '') && filterSub === (f.sub || '');
+      li.append(makeRow({
+        label: f.label || kindLabel(f.kind), count: null, active, caretText: '',
+        onSelect: () => selectCategory(f.kind || '', f.tag || '', f.sub || ''),
+        favActive: true, onFav: () => toggleFav(f)
+      }));
+      rootList.append(li);
+    }
+  }
+  for (const kNode of categoryTree) appendNode(rootList, kNode, 'k', undefined, undefined);
+  host.append(rootList);
+}
+
 async function loadCategories() {
   if (!state?.ready) return;
   try {
     const data = await api('/api/s9a1/categories');
     if (!Array.isArray(data?.tags)) return;
     categoriesLoaded = true;
-    const tagSel = $('filter-tag');
-    if (tagSel) {
-      const prevTag = tagSel.value;
-      tagSel.replaceChildren();
-      const optAll = document.createElement('option'); optAll.value = ''; optAll.textContent = '全部细分类'; tagSel.append(optAll);
+    if (Array.isArray(data.kinds) && data.kinds.length) {
+      categoryTree = data.kinds;
+    } else {
+      const byKind = new Map();
       for (const t of data.tags) {
-        const opt = document.createElement('option');
-        opt.value = t.key;
-        opt.textContent = `${tagText(t.key)} (${t.real}/${t.total})`;
-        tagSel.append(opt);
+        if (!byKind.has(t.kind)) byKind.set(t.kind, []);
+        byKind.get(t.kind).push({ key: t.key, total: t.total, real: t.real, children: [] });
       }
-      tagSel.value = prevTag;
+      categoryTree = [...byKind.entries()].map(([k, children]) => ({
+        key: k, total: children.reduce((s, c) => s + c.total, 0), real: children.reduce((s, c) => s + c.real, 0), children
+      }));
     }
-    const subSel = $('filter-sub');
-    if (subSel && Array.isArray(data.weaponSubs)) {
-      const prevSub = subSel.value;
-      subSel.replaceChildren();
-      const subAll = document.createElement('option'); subAll.value = ''; subAll.textContent = '全部武器子类'; subSel.append(subAll);
-      for (const s of data.weaponSubs) {
-        const opt = document.createElement('option');
-        opt.value = s.key;
-        opt.textContent = `${subText(s.key)} (${s.real})`;
-        subSel.append(opt);
-      }
-      subSel.value = prevSub;
+    if (!categoryTreeInitialized) {
+      if (!categoryExpanded.size) for (const n of categoryTree) categoryExpanded.add(treeKeyOf('k', n.key));
+      writeJsonStorage(TREE_EXPAND_KEY, [...categoryExpanded]);
+      categoryTreeInitialized = true;
     }
+    renderCategoryTree();
   } catch { /* ignore when catalog warming up */ }
 }
 
@@ -1138,16 +1577,167 @@ async function createWeiyangGrant() {
   } catch (error) { show(error.message, true); }
 }
 
+// ===== 自定义史诗定制 =====
+let epicCatalog = null;
+
+function updateEpicSubmit() {
+  const btn = $('epic-submit');
+  if (!btn) return;
+  const selects = [...($('epic-slots')?.querySelectorAll('select') || [])];
+  const options = selects.map(s => Number(s.value || 0));
+  const level = Number($('epic-growth-level')?.value || 0);
+  const maxLevel = epicCatalog ? epicCatalog.growthMax : 0;
+  const isCustom = !!epicCatalog?.customEpic;
+  const optionsOk = isCustom
+    ? (options.length === 4 && options.every(v => Number.isSafeInteger(v) && v > 0) && new Set(options).size === 4)
+    : true;
+  const ok = !!epicCatalog && (epicCatalog.customEpic || epicCatalog.growthCapable) && optionsOk
+    && Number.isSafeInteger(level) && level >= 1 && level <= maxLevel;
+  btn.disabled = !ok || !selectedIds.size || busy;
+}
+
+function renderEpicPanel() {
+  const panel = $('epic-slots');
+  if (!panel) return;
+  panel.replaceChildren();
+  const info = epicCatalog;
+  const fixedNote = $('epic-fixed-note');
+  if (!info) { if (fixedNote) fixedNote.hidden = true; updateEpicSubmit(); return; }
+  if (info.customEpic) {
+    if (fixedNote) fixedNote.hidden = true;
+    for (let i = 0; i < 4; i++) {
+      const field = document.createElement('fieldset'); field.className = 's9-weiyang-slot';
+      const legend = document.createElement('legend'); legend.textContent = `第 ${i + 1} 词条`;
+      const label = document.createElement('label'); label.textContent = '词条 ID';
+      const select = document.createElement('select'); select.required = true;
+      const ph = document.createElement('option'); ph.value = ''; ph.textContent = '请选择词条'; select.append(ph);
+      for (const opt of info.options) {
+        const optLabel = info.optionLabels?.[String(opt)] || '';
+        const o = document.createElement('option'); o.value = String(opt);
+        o.textContent = optLabel ? `词条 ${opt} · ${optLabel}` : `词条 ${opt}`;
+        if (optLabel) o.title = optLabel;
+        select.append(o);
+      }
+      select.onchange = updateEpicSubmit;
+      label.append(select);
+      field.append(legend, label);
+      panel.append(field);
+    }
+  } else {
+    const fixed = Array.isArray(info.fixedOptions) ? info.fixedOptions.filter(v => v > 0) : [];
+    if (fixedNote) {
+      fixedNote.hidden = false;
+      fixedNote.textContent = fixed.length
+        ? `固定词条史诗（不可改词条）：${fixed.map(id => `词条 ${id}${info.fixedOptionLabels?.[String(id)] ? ' · ' + info.fixedOptionLabels[String(id)] : ''}`).join(' / ')}`
+        : '固定词条成长史诗：词条由装备模板固定/系统默认生成，只需设置成长等级。';
+    }
+  }
+  const levelInput = $('epic-growth-level');
+  if (levelInput) {
+    levelInput.min = '1';
+    levelInput.max = String(info.growthMax);
+    const cur = Number(levelInput.value || 0);
+    if (!Number.isSafeInteger(cur) || cur < 1 || cur > info.growthMax) levelInput.value = '1';
+  }
+  if ($('epic-status')) {
+    $('epic-status').textContent = info.customEpic
+      ? `已加载自定义史诗 ${info.templateId}「${info.name}」：词条池 ${info.options.length} 个，成长等级 1–${info.growthMax}${info.isSeon ? '（110 仙界）' : '（105 史诗）'}`
+      : `已加载成长史诗 ${info.templateId}「${info.name}」：固定词条，仅可设置成长等级 1–${info.growthMax}${info.isSeon ? '（110 仙界）' : '（105 史诗）'}`;
+  }
+  const submitBtn = $('epic-submit');
+  if (submitBtn) submitBtn.textContent = info.customEpic ? '向所选角色发送定制史诗' : '向所选角色发送成长史诗';
+  updateEpicSubmit();
+}
+
+async function openEpic(templateId, catalogInfo = null) {
+  if (!canDeliver()) return;
+  try {
+    const info = catalogInfo || await api(`/api/s9a1/epic-options?templateId=${Number(templateId)}`);
+    if (info?.error) { show(info.error, true); return; }
+    if (!(info?.customEpic || info?.growthCapable)) {
+      show(info?.reason ? `该装备不支持成长等级设置：${info.reason}` : '该装备不是 105/110 可成长史诗。', true);
+      return;
+    }
+    epicCatalog = info;
+    if ($('epic-template-id')) $('epic-template-id').value = String(info.templateId);
+    switchPane('pane-epic');
+    renderEpicPanel();
+    $('epic-panel')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  } catch (error) { show(error.message, true); }
+}
+
+async function createEpicGrant() {
+  if (!canDeliver() || !epicCatalog) return;
+  try {
+    const info = epicCatalog;
+    const selects = [...($('epic-slots')?.querySelectorAll('select') || [])];
+    let options;
+    if (info.customEpic) {
+      options = selects.map(s => Number(s.value || 0));
+      if (options.length !== 4 || options.some(v => !Number.isSafeInteger(v) || v < 1) || new Set(options).size !== 4)
+        throw Error('请选择 4 个不同的词条。');
+    } else if (Array.isArray(info.fixedOptions) && info.fixedOptions.length === 4) {
+      options = info.fixedOptions.map(v => Number(v || 0));
+    } else {
+      options = [0, 0, 0, 0];
+    }
+    const growthLevel = Number($('epic-growth-level')?.value || 0);
+    if (!Number.isSafeInteger(growthLevel) || growthLevel < 1 || growthLevel > info.growthMax)
+      throw Error(`成长等级须为 1–${info.growthMax}。`);
+    const spec = { option0: options[0], option1: options[1], option2: options[2], option3: options[3], growthLevel };
+    const batch = GmBatch.createBatch({
+      kind: 'mail', characters: selectedCharacters(), sourceIdentity: state.sourceIdentity,
+      templateId: info.templateId, name: info.name, count: 1, customEpic: spec, existing: records()
+    });
+    if (!batch.length) throw Error('请先在左侧勾选至少 1 个角色。');
+    const optionLine = info.customEpic
+      ? `成长等级 Lv.${growthLevel} · 词条 ${options.join(' / ')}`
+      : `成长等级 Lv.${growthLevel}` + (options.some(v => v > 0) ? ` · 固定词条 ${options.filter(v => v > 0).join(' / ')}` : '');
+    if (!confirm(`向 ${batch.length} 个角色各发送一封${info.customEpic ? '自定义' : '成长'}史诗邮件？\n${info.name} (#${info.templateId})\n`
+      + `${optionLine}\n${targetPreview(batch)}\n需在游戏内领取。`)) return;
+    await runBatch(batch, { useMailBatch: batch.length >= 2 });
+  } catch (error) { show(error.message, true); }
+}
+
+// ===== 最近搜索 =====
+function renderRecentSearches() {
+  const host = $('recent-searches');
+  if (!host) return;
+  host.replaceChildren();
+  if (!recentSearches.length) { host.hidden = true; return; }
+  host.hidden = false;
+  const label = document.createElement('span'); label.textContent = '最近搜索：'; host.append(label);
+  for (const term of recentSearches) {
+    const chip = document.createElement('button');
+    chip.type = 'button'; chip.className = 's9-recent-chip'; chip.textContent = term;
+    chip.title = `再次搜索：${term}`;
+    chip.onclick = () => { if ($('search-input')) $('search-input').value = term; search(0); };
+    host.append(chip);
+  }
+  const clear = document.createElement('button');
+  clear.type = 'button'; clear.className = 's9-recent-chip'; clear.textContent = '清空';
+  clear.onclick = () => { recentSearches = []; writeJsonStorage(RECENT_SEARCH_KEY, recentSearches); renderRecentSearches(); };
+  host.append(clear);
+}
+function rememberSearch(term) {
+  const t = (term || '').trim();
+  if (!t) return;
+  recentSearches = [t, ...recentSearches.filter(x => x !== t)].slice(0, 10);
+  writeJsonStorage(RECENT_SEARCH_KEY, recentSearches);
+  renderRecentSearches();
+}
+
 // ===== 物品检索与邮件发放 =====
 async function search(at = 0) {
   if (!state?.ready) { show('请等待物品索引加载完成。', true); return; }
   const epoch = ++searchEpoch;
   const pageSize = Number($('page-size')?.value) || 20;
+  const searchText = ($('search-input')?.value || '').trim();
   const query = new URLSearchParams({
-    q: ($('search-input')?.value || '').trim(),
+    q: searchText,
     kind,
-    tag: $('filter-tag')?.value || '',
-    sub: $('filter-sub')?.value || '',
+    tag: filterTag,
+    sub: filterSub,
     real: $('real-only')?.checked === false ? '0' : '1',
     sort: $('sort-by')?.value || 'id',
     limit: String(pageSize),
@@ -1156,9 +1746,14 @@ async function search(at = 0) {
     maxLevel: $('max-level')?.value || '0',
     rarity: $('rarity')?.value ?? '-1'
   });
+  if ($('usable-job-only')?.checked) {
+    const job = focusedJobId();
+    if (job !== null && job !== undefined) query.set('usableJob', String(job));
+  }
   try {
     const result = await api('/api/s9a1/items?' + query);
     if (epoch !== searchEpoch) return;
+    rememberSearch(searchText);
     page = at; total = result.total;
     const tbody = $('items');
     tbody.replaceChildren();
@@ -1200,6 +1795,11 @@ async function search(at = 0) {
       nameTd.textContent = item.name;
       if (item.placeholder) {
         const ph = document.createElement('span'); ph.className = 's9-tag-pill'; ph.textContent = '占位'; nameTd.append(' ', ph);
+      }
+      if (item.customEpic) {
+        const ep = document.createElement('span'); ep.className = 's9-tag-pill'; ep.textContent = '自定义史诗'; nameTd.append(' ', ep);
+      } else if (item.growthCapable) {
+        const ep = document.createElement('span'); ep.className = 's9-tag-pill'; ep.textContent = '可成长'; nameTd.append(' ', ep);
       }
       tr.append(nameTd);
 
@@ -1247,10 +1847,26 @@ async function search(at = 0) {
       const send = document.createElement('button');
       send.type = 'button';
       send.className = 's9-send-btn small';
-      send.textContent = custom ? '定制发放' : '发邮件';
-      send.dataset.custom = String(custom);
       send.dataset.templateId = String(item.itemId);
-      send.onclick = () => custom ? openWeiyang(item.itemId) : createGrant(item, Number(quantity.value));
+      if (item.customEpic) {
+        send.textContent = '定制史诗';
+        send.dataset.custom = 'epic';
+        send.title = '打开自定义史诗面板，选择 4 个词条与成长等级后发送';
+        send.onclick = () => openEpic(item.itemId);
+      } else if (item.growthCapable) {
+        send.textContent = '成长等级';
+        send.dataset.custom = 'growth';
+        send.title = '105/110 可成长史诗：设置成长等级后发送';
+        send.onclick = () => openEpic(item.itemId);
+      } else if (custom) {
+        send.textContent = '定制发放';
+        send.dataset.custom = 'true';
+        send.onclick = () => openWeiyang(item.itemId);
+      } else {
+        send.textContent = '发邮件';
+        send.dataset.custom = 'false';
+        send.onclick = () => createGrant(item, Number(quantity.value));
+      }
       wrap.append(send);
       if (!custom) {
         const add = document.createElement('button');
@@ -1293,6 +1909,23 @@ async function createGrant(item, count) {
     const maxQty = isEquip ? 20 : 1000000;
     if (!Number.isSafeInteger(count) || count < 1 || count > maxQty)
       throw Error(isEquip ? '装备单次数量须为 1–20 件。' : '请输入 1–1,000,000 的有效数量。');
+    if (isEquip && item.kind === 'equipment') {
+      let epicInfo = null;
+      try { epicInfo = await api(`/api/s9a1/epic-options?templateId=${item.itemId}`); } catch (err) { epicInfo = { error: err.message }; }
+      if (epicInfo?.error) throw Error(epicInfo.error);
+      if (epicInfo?.customEpic || epicInfo?.growthCapable) {
+        if (craftEpic && Number(craftEpic.templateId) === Number(item.itemId) && craftEpicValid()) {
+          // 高级设置里已加载同模板成长参数，直接按高级参数发送
+        } else {
+          await openEpic(item.itemId, epicInfo);
+          if ($('craft-epic-template')) $('craft-epic-template').value = String(item.itemId);
+          show(epicInfo.customEpic
+            ? '该装备为自定义史诗：可在“史诗定制”页选择 4 个词条与成长等级后发送，或在高级设置加载参数后回列表发送。'
+            : '该装备为可成长史诗：可在“史诗定制”页设置成长等级后发送，或在高级设置加载参数后回列表发送。');
+          return;
+        }
+      }
+    }
     const extras = readMailExtras(item);
     if (extras.forge > 0 && item.tag !== 'weapon')
       throw Error('锻造仅支持武器装备，请先将锻造归 0 后再发非武器装备。');
@@ -1418,6 +2051,65 @@ function updateMailDeleteButtons() {
   if ($('mail-sel-hint')) $('mail-sel-hint').textContent = count ? `已勾选 ${count} 封（其中可安全删除 ${safeSelected} 封）` : '';
 }
 
+// ===== 职业/转职中文目录 =====
+function branchNameOf(jobId, branchId) {
+  const job = jobCatalog?.find(j => j.id === jobId);
+  const b = job?.branches?.find(row => row.id === branchId);
+  return b?.name || `分支 ${branchId}`;
+}
+function focusedJobId() {
+  const ch = focusedCharacter();
+  const cur = currentInspect && ch && currentInspect.characterId === ch.characterId ? currentInspect : null;
+  if (cur) return cur.job;
+  return ch ? ch.job : null;
+}
+async function loadJobCatalog() {
+  try {
+    const res = await api('/api/s9a1/job-options');
+    if (res?.jobs?.length) { jobCatalog = res.jobs; renderJobSelects(); updateJobInfo(); }
+  } catch (e) { /* 服务端未就绪时下一次进入页签重试 */ }
+}
+function renderJobSelects(keepBranch = false) {
+  const jobSel = $('maint-job'), branchSel = $('maint-job-branch');
+  if (!jobSel || !branchSel) return;
+  const prevJob = jobSel.value;
+  const prevBranch = keepBranch ? branchSel.value : '';
+  jobSel.replaceChildren();
+  const keep = document.createElement('option'); keep.value = ''; keep.textContent = '保持当前（不修改基础职业）'; jobSel.append(keep);
+  const ids = jobCatalog ? jobCatalog.map(j => j.id) : Object.keys(jobNames).map(Number);
+  for (const id of ids) {
+    const o = document.createElement('option'); o.value = String(id); o.textContent = `${jobText(id)}（${id}）`; jobSel.append(o);
+  }
+  if (prevJob && [...jobSel.options].some(o => o.value === prevJob)) jobSel.value = prevJob;
+  const targetJob = jobSel.value !== '' ? Number(jobSel.value) : focusedJobId();
+  branchSel.replaceChildren();
+  const bKeep = document.createElement('option'); bKeep.value = ''; bKeep.textContent = '保持当前'; branchSel.append(bKeep);
+  const job = jobCatalog?.find(j => j.id === targetJob);
+  if (job?.branches?.length) {
+    for (const b of job.branches) {
+      const o = document.createElement('option'); o.value = String(b.id);
+      o.textContent = `${b.id} · ${b.name}${b.supported ? '' : '（未开放）'}`;
+      if (!b.supported) o.disabled = true;
+      branchSel.append(o);
+    }
+  } else if (targetJob !== null) {
+    for (let i = 1; i <= 5; i++) { const o = document.createElement('option'); o.value = String(i); o.textContent = `分支 ${i}`; branchSel.append(o); }
+  }
+  if (prevBranch && [...branchSel.options].some(o => o.value === prevBranch && !o.disabled)) branchSel.value = prevBranch;
+}
+function updateJobInfo() {
+  const el = $('maint-job-info'); if (!el) return;
+  const ch = focusedCharacter();
+  if (!ch) { el.textContent = '当前职业：请先在左侧点选一个角色'; return; }
+  const cur = currentInspect && currentInspect.characterId === ch.characterId ? currentInspect : null;
+  if (cur) {
+    const branch = cur.growType & 15, stage = cur.growType >> 4;
+    el.textContent = `当前：${jobText(cur.job)} · ${branchNameOf(cur.job, branch)}（分支 ${branch}）· ${awakenStageNames[stage] ?? '觉醒阶段 ' + stage}（${stage}）· Lv.${cur.level} · 名望 ${Number(cur.fame || 0).toLocaleString()}`;
+  } else {
+    el.textContent = `当前：${jobText(ch.job)}（正在读取分支与觉醒阶段…）`;
+  }
+}
+
 function renderInspect(data) {
   currentInspect = data;
   selectedMailIds.clear();
@@ -1429,13 +2121,15 @@ function renderInspect(data) {
     metrics.replaceChildren();
     const cards = [
       ['角色 / 账号', `${data.name} (#${data.characterId}) · ${data.account}`],
-      ['职业 / 等级', `${jobText(data.job)} · Lv.${data.level}`],
+      ['职业 / 等级', `${jobText(data.job)} · 分支 ${data.growType & 15} · 觉醒 ${data.growType >> 4} · Lv.${data.level}`],
+      ['冒险家名望', Number(data.fame ?? 0).toLocaleString()],
       ['状态 / 场景', data.online ? `在线 · ${data.scene}` : '离线'],
       ['点券 (Cera)', Number(data.cera || 0).toLocaleString()],
       ['背包金币', Number(data.gold || 0).toLocaleString()],
       ['账号金库金币', Number(data.accountCargoGold || 0).toLocaleString()],
       ['复活币', Number(data.coin || 0).toLocaleString()],
-      ['疲劳值', `${data.fatigue} / ${data.fatigueLimit}`, data.fatigueLimit > 0 ? Math.min(100, Math.round(data.fatigue * 100 / data.fatigueLimit)) : 0]
+      ['疲劳值', `${data.fatigue} / ${data.fatigueLimit}`, data.fatigueLimit > 0 ? Math.min(100, Math.round(data.fatigue * 100 / data.fatigueLimit)) : 0],
+      ['SP / TP', `${data.sp ?? 0} / ${data.tp ?? 0}`]
     ];
     for (const [k, v, pct] of cards) {
       const div = document.createElement('div'); div.className = 's9-metric';
@@ -1451,6 +2145,46 @@ function renderInspect(data) {
     }
   }
   if ($('maint-fatigue-info')) $('maint-fatigue-info').textContent = `当前疲劳：${data.fatigue} / ${data.fatigueLimit}（${data.name}）`;
+  if ($('maint-skill-info')) $('maint-skill-info').textContent = `当前 SP：${data.sp ?? 0} · TP：${data.tp ?? 0}（${data.name}）`;
+  if ($('maint-level-info')) $('maint-level-info').textContent = `当前等级：Lv.${data.level}（${data.name}${data.level >= 110 ? ' · 已满级' : ''}）`;
+  updateJobInfo();
+
+  const fameTotal = $('inspect-fame-total'), fameList = $('inspect-fame-list');
+  if (fameTotal) fameTotal.textContent = `合计 ${Number(data.fame ?? 0).toLocaleString()}`;
+  if (fameList) {
+    fameList.replaceChildren();
+    const rows = Array.isArray(data.fameBreakdown) ? data.fameBreakdown : [];
+    if (!rows.length) {
+      const empty = document.createElement('div'); empty.className = 'hint'; empty.textContent = '暂无明细数据';
+      fameList.append(empty);
+    } else {
+      let group = null, groupSum = 0, groupBox = null;
+      const flushGroup = () => {
+        if (groupBox && group) {
+          const head = document.createElement('div'); head.className = 's9-fame-group';
+          head.textContent = `${group} · 小计 ${groupSum.toLocaleString()}`;
+          groupBox.prepend(head);
+        }
+      };
+      for (const row of rows) {
+        const cat = row.category || '其他';
+        if (cat !== group) {
+          flushGroup();
+          group = cat; groupSum = 0;
+          groupBox = document.createElement('div'); groupBox.className = 's9-fame-group-box';
+          fameList.append(groupBox);
+        }
+        groupSum += Number(row.value || 0);
+        const line = document.createElement('div');
+        line.className = 's9-fame-row' + (Number(row.value || 0) === 0 ? ' zero' : '');
+        const label = document.createElement('span'); label.textContent = row.label || cat;
+        const val = document.createElement('span'); val.textContent = `${Number(row.value || 0) >= 0 ? '+' : ''}${Number(row.value || 0).toLocaleString()}`;
+        line.append(label, val);
+        groupBox.append(line);
+      }
+      flushGroup();
+    }
+  }
 
   const contracts = $('inspect-contracts');
   if (contracts) {
@@ -1892,6 +2626,7 @@ async function refreshFull() {
     const [data] = await Promise.all([
       api('/api/s9a1/characters'),
       loadWeiyangCatalog(),
+      loadJobCatalog().catch(() => {}),
       loadQuestChapters(),
       loadOnline().catch(() => {})
     ]);
@@ -2018,22 +2753,46 @@ if ($('paste-clear')) $('paste-clear').onclick = () => {
 
 // 物品筛选与搜索
 if ($('search-form')) $('search-form').onsubmit = e => { e.preventDefault(); search(0); };
-['filter-tag','filter-sub','rarity','sort-by','page-size','real-only'].forEach(id => {
+['rarity','sort-by','page-size','real-only','usable-job-only'].forEach(id => {
   if ($(id)) $(id).onchange = () => { if (state?.ready) search(0); };
 });
-if ($('categories')) $('categories').onclick = e => {
-  if (e.target.tagName !== 'BUTTON') return;
-  kind = e.target.dataset.kind;
-  $('categories').querySelectorAll('button').forEach(b => b.classList.toggle('active', b === e.target));
-  if (kind === 'stackable' && $('filter-sub')) $('filter-sub').value = '';
-  search(0);
-};
+if ($('cat-reset')) $('cat-reset').onclick = () => selectCategory('', '', '');
 if ($('previous')) $('previous').onclick = () => search(Math.max(0, page - 1));
 if ($('next')) $('next').onclick = () => search(page + 1);
 
 // 批量待发购物车
 if ($('cart-send')) $('cart-send').onclick = sendCartBatch;
 if ($('cart-clear')) $('cart-clear').onclick = () => { batchCart = []; renderCart(); };
+
+// 一键发送毕业装备（C 装/奶装按职业自动区分；全部附魔/增幅/贴膜/徽章一次完成）
+if ($('graduation-send')) $('graduation-send').onclick = async () => {
+  const ch = focusedCharacter();
+  if (!ch) { show('请先在左侧点选一个角色。', true); return; }
+  if (!canDeliver()) return;
+  const style = $('graduation-style')?.value || 'auto';
+  const damageType = $('graduation-damage')?.value || 'auto';
+  const styleAsk = style === 'dps' ? '强制 C 装（攻速直伤）' : style === 'support' ? '强制 奶装（辅助）' : '按职业自动识别 C 装/奶装';
+  const dmgAsk = damageType === 'phys' ? '物理攻击力（主属性力量 / 增幅力量）' : damageType === 'magic' ? '魔法攻击力（主属性智力 / 增幅智力）' : damageType === 'indep' ? '独立攻击力（沿用较高四维）' : '自动（按四维判定物理/魔法）';
+  if (!fastConfirm(`确定为角色「${ch.name}」(#${ch.characterId}) 一键发送整套毕业装备？\n类型：${styleAsk}\n输出属性：${dmgAsk}（奶装固定移速/自身主属性）\n共 45 件：12 件毕业装备（自定义史诗毕业词条+成长40、附魔/增幅/武器锻8/贴膜/玲珑+输出白金徽章）+ 12 件毕业增益换装（3 个技能等级宝珠 + 2 个 Buff 白金徽章）+ 1 枚史诗满属性辟邪玉 + 20 件特色毕业（24 年至尊称号带宝珠、23 年奶/换装称号带 +2 宝珠、海岸椰影[增益强化]、24 年至尊宠物+23 年奶尊宠物均附魔、24 年宠物装备 3 件、23 年国庆光环、稀有克隆武器装扮[80级]、稀有克隆皮肤装扮[80级]、23 年夏日纹章、神兽神器装扮 8 件套镶嵌徽章）。\n同时自动解锁三槽并补满收集箱/护石符文/仓库。\n以 45 封邮件发送，领取后穿戴即可。`)) return;
+  busy = true;
+  updateSendButtons();
+  if ($('batch-progress')) { $('batch-progress').hidden = false; $('batch-progress').textContent = '正在生成并发送整套毕业装备与换装…'; }
+  try {
+    const res = await api('/api/s9a1/graduation', { characterId: ch.characterId, style, damageType });
+    const failed = (res.results || []).filter(r => !r.success);
+    const summary = `已发送 ${res.sent}/${res.total} 件（毕业装备 ${res.mainTotal} + 换装 ${res.buffTotal} + 辟邪玉 1 + 特色 ${res.extrasTotal || 0}） · ${res.styleLabel} · 武器：${res.weapon} · 防具：${res.armorType} · 白金：[${res.platinum || ''}] · 换装：[${res.buffSkill || ''}] · ${res.weiyang || ''}${res.slotUnlock ? ' · ' + res.slotUnlock : ''}${(res.autoNotes && res.autoNotes.length) ? ' · ' + res.autoNotes.join('；') : ''}`;
+    if ($('graduation-result')) $('graduation-result').textContent = summary;
+    show(`毕业装备发放完成：${summary}` + (failed.length ? `\n失败 ${failed.length} 件：` + failed.map(f => `${f.slot || ''}${f.name || f.templateId || ''}：${f.error}`).join('；') : ''), failed.length > 0);
+    await loadInspect(ch.characterId);
+  } catch (error) {
+    if ($('graduation-result')) $('graduation-result').textContent = '发放失败：' + error.message;
+    show(error.message, true);
+  } finally {
+    busy = false;
+    if ($('batch-progress')) $('batch-progress').hidden = true;
+    updateSendButtons();
+  }
+};
 
 // 高级邮件与打造
 ['mail-sender','mail-title','mail-body','mail-gold','craft-quality','craft-reinforce','craft-forge','craft-amp-type','craft-amp-val']
@@ -2047,6 +2806,23 @@ document.querySelectorAll('[data-gold-preset]').forEach(btn => {
 if ($('craft-preset-top')) $('craft-preset-top').onclick = () => { $('craft-quality').value = '100'; updateAdvancedSummary(); };
 if ($('craft-preset-12')) $('craft-preset-12').onclick = () => { $('craft-quality').value = '100'; $('craft-reinforce').value = '12'; updateAdvancedSummary(); };
 if ($('craft-preset-12-8')) $('craft-preset-12-8').onclick = () => { $('craft-quality').value = '100'; $('craft-reinforce').value = '12'; $('craft-forge').value = '8'; updateAdvancedSummary(); };
+// 高级设置：自定义史诗参数
+if ($('craft-epic-load')) $('craft-epic-load').onclick = () => { loadCraftEpic(); };
+if ($('craft-epic-template')) $('craft-epic-template').onkeydown = e => {
+  if (e.key === 'Enter') { e.preventDefault(); loadCraftEpic(); }
+};
+for (const id of ['craft-epic-opt-1', 'craft-epic-opt-2', 'craft-epic-opt-3', 'craft-epic-opt-4', 'craft-epic-level']) {
+  const el = $(id);
+  if (el) { el.onchange = () => updateAdvancedSummary(); el.oninput = () => updateAdvancedSummary(); }
+}
+if ($('craft-epic-clear')) $('craft-epic-clear').onclick = () => {
+  const previous = craftEpic?.templateId;
+  if (previous) forgetSavedEpic(previous);
+  craftEpic = null;
+  if ($('craft-epic-template')) $('craft-epic-template').value = '';
+  renderCraftEpic();
+  show('已清除自定义史诗参数。');
+};
 if ($('craft-reset')) $('craft-reset').onclick = () => {
   $('mail-sender').value = ''; $('mail-title').value = ''; $('mail-body').value = ''; $('mail-gold').value = '0';
   $('craft-quality').value = ''; $('craft-reinforce').value = '0'; $('craft-forge').value = '0';
@@ -2108,9 +2884,38 @@ if ($('maint-wallet-form')) $('maint-wallet-form').onsubmit = e => {
   runMaintenance({ kind: 'WalletDelta', ceraDelta, goldDelta, coinDelta },
     `确定对角色「${ch?.name}」(#${ch?.characterId}) 执行货币变动？\n点券 ${ceraDelta >= 0 ? '+' : ''}${ceraDelta} · 金币 ${goldDelta >= 0 ? '+' : ''}${goldDelta} · 复活币 ${coinDelta >= 0 ? '+' : ''}${coinDelta}`);
 };
+// 一键满收集箱 / 满护石符文 / 满仓库
+if ($('maint-fill-collectbox')) $('maint-fill-collectbox').onclick = () => {
+  const ch = focusedCharacter(); if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }
+  runMaintenance({ kind: 'FillCollectBox' }, `确定为角色「${ch.name}」(#${ch.characterId}) 一键填满全部已开放收集箱页签（晴空之岚等全部宝珠）？\n若客户端停在选角/登录界面，会自动断开这条空闲连接并在写入后提示你重新登录；若已在游戏中则直接生效，需切图或重新进入角色后在游戏内查看。`);
+};
+if ($('maint-fill-runes')) $('maint-fill-runes').onclick = () => {
+  const ch = focusedCharacter(); if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }
+  runMaintenance({ kind: 'FillTalismanRunes' }, `确定为角色「${ch.name}」(#${ch.characterId}) 自动穿戴 3 个神器护石 + 9 个灿烂符文（按当前职业与转职匹配）？\n已有的护石/符文会保留，只补空槽位；无法辨认/超出部分放背包。在线角色需切图或重登后在护石界面查看。`);
+};
+if ($('maint-fill-storage')) $('maint-fill-storage').onclick = () => {
+  const ch = focusedCharacter(); if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }
+  runMaintenance({ kind: 'FillStorageCapacity' }, `确定为角色「${ch.name}」(#${ch.characterId}) 把仓库容量全部拉满？\n个人仓库/扩展仓库 → 264 格，账号金库 → 256 格，背包扩展 → 24。`);
+};
+if ($('maint-unlock-slots')) $('maint-unlock-slots').onclick = () => {
+  const ch = focusedCharacter(); if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }
+  runMaintenance({ kind: 'UnlockEquipmentSlots' }, `确定为角色「${ch.name}」(#${ch.characterId}) 解锁辅助装备、魔法石、耳环三个装备槽？\n（完成任务 649/650/2636；在线角色需重选角色后生效）`);
+};
 if ($('maint-fatigue-submit')) $('maint-fatigue-submit').onclick = () => {
   const ch = focusedCharacter();
   runMaintenance({ kind: 'RestoreFatigue' }, `确定将角色「${ch?.name}」(#${ch?.characterId}) 恢复至满疲劳？`);
+};
+if ($('maint-level-form')) $('maint-level-form').onsubmit = e => {
+  e.preventDefault();
+  const ch = focusedCharacter();
+  if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }
+  const level = Number($('maint-level')?.value || 0);
+  if (!Number.isSafeInteger(level) || level < 1 || level > 110) { show('目标等级须为 1–110 的整数。', true); return; }
+  const cur = currentInspect && currentInspect.characterId === ch.characterId ? currentInspect.level : null;
+  if (cur === level) { show('目标等级与当前等级一致，无需调整。', true); return; }
+  runMaintenance({ kind: 'SetLevel', level },
+    `确定将角色「${ch.name}」(#${ch.characterId}) 等级${cur ? ` ${cur} → ${level}` : ` 设为 ${level}`}？\n将同步经验、成长属性与升级 SP/TP，并补齐可学技能；在线角色需返回选角界面重新进入后生效。`)
+    .then(() => { if ($('maint-level')) $('maint-level').value = ''; });
 };
 document.querySelectorAll('[data-contract-days]').forEach(btn => {
   if (btn.dataset?.contractDays !== undefined) btn.onclick = () => { $('maint-contract-days').value = btn.dataset.contractDays; };
@@ -2124,10 +2929,123 @@ if ($('maint-contract-form')) $('maint-contract-form').onsubmit = e => {
   runMaintenance({ kind: 'SetContract', contractType, contractDays },
     `确定为账号「${ch?.account}」（经由角色 ${ch?.name}）设置 ${label} 为 ${contractDays === 0 ? '立即清空' : contractDays + ' 天'}？`);
 };
+if ($('maint-skill-form')) $('maint-skill-form').onsubmit = e => {
+  e.preventDefault();
+  const ch = focusedCharacter();
+  if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }
+  const spRaw = ($('maint-sp')?.value || '').trim();
+  const tpRaw = ($('maint-tp')?.value || '').trim();
+  if (spRaw === '' && tpRaw === '') { show('SP 和 TP 至少填写一项。', true); return; }
+  const payload = { kind: 'SetSkillPoints' };
+  const parts = [];
+  if (spRaw !== '') {
+    const sp = Number(spRaw);
+    if (!Number.isSafeInteger(sp) || sp < 0 || sp > 65535) { show('SP 须为 0–65535 的整数。', true); return; }
+    payload.sp = sp; parts.push(`SP=${sp}`);
+  }
+  if (tpRaw !== '') {
+    const tp = Number(tpRaw);
+    if (!Number.isSafeInteger(tp) || tp < 0 || tp > 65535) { show('TP 须为 0–65535 的整数。', true); return; }
+    payload.tp = tp; parts.push(`TP=${tp}`);
+  }
+  runMaintenance(payload, `确定设置角色「${ch.name}」(#${ch.characterId}) 的 ${parts.join('、')}？`).then(() => {
+    if ($('maint-sp')) $('maint-sp').value = '';
+    if ($('maint-tp')) $('maint-tp').value = '';
+  });
+};
+
+// 角色转职（GM 强制）
+if ($('maint-job')) $('maint-job').onchange = () => {
+  renderJobSelects(false);
+  const jobSel = $('maint-job'), branchSel = $('maint-job-branch');
+  const target = Number(jobSel?.value || 0);
+  const currentJob = focusedJobId();
+  if (target && currentJob !== null && target !== currentJob && branchSel) {
+    const curBranch = currentInspect && focusedCharacter() && currentInspect.characterId === focusedCharacter().characterId
+      ? (currentInspect.growType & 15) : 0;
+    const opts = [...branchSel.options].filter(o => o.value !== '' && !o.disabled);
+    const match = curBranch && opts.find(o => Number(o.value) === curBranch);
+    if (match) branchSel.value = match.value;
+    else if (opts.length) branchSel.value = opts[0].value;
+  }
+  updateJobInfo();
+};
+if ($('maint-job-form')) $('maint-job-form').onsubmit = e => {
+  e.preventDefault();
+  const ch = focusedCharacter();
+  if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }
+  const jobRaw = $('maint-job')?.value || '';
+  const branchRaw = $('maint-job-branch')?.value || '';
+  const stageRaw = $('maint-job-stage')?.value || '';
+  if (jobRaw === '' && branchRaw === '' && stageRaw === '') {
+    show('目标职业、转职分支、觉醒阶段至少选择一项。', true); return;
+  }
+  const cur = currentInspect && currentInspect.characterId === ch.characterId ? currentInspect : null;
+  const payload = { kind: 'SetJob' };
+  const parts = [];
+  let targetJob = null;
+  if (jobRaw !== '') {
+    targetJob = Number(jobRaw);
+    if (!Number.isSafeInteger(targetJob) || targetJob < 0 || targetJob > 16) { show('目标职业无效。', true); return; }
+    payload.job = targetJob; parts.push(`职业 → ${jobText(targetJob)}`);
+  }
+  if (branchRaw !== '' || stageRaw !== '') {
+    if (!cur && (branchRaw === '' || stageRaw === '')) {
+      show('尚未读取到当前角色的分支/觉醒信息，请稍候或先到「角色检视」刷新后再试。', true); return;
+    }
+    const branch = branchRaw !== '' ? Number(branchRaw) : (cur.growType & 15);
+    const stage = stageRaw !== '' ? Number(stageRaw) : (cur.growType >> 4);
+    if (!Number.isSafeInteger(branch) || branch < 1 || branch > 5 || stage < 0 || stage > 3) {
+      show('转职分支或觉醒阶段无效。', true); return;
+    }
+    payload.growType = (stage << 4) | branch;
+    const shownJob = targetJob ?? ch.job;
+    parts.push(`转职 → ${branchNameOf(shownJob, branch)}（分支 ${branch}）· ${awakenStageNames[stage] ?? '觉醒阶段 ' + stage}`);
+  } else if (targetJob !== null && cur) {
+    // 只改基础职业时保持当前分支与觉醒阶段
+    payload.growType = cur.growType;
+    parts.push(`保持 ${branchNameOf(targetJob, cur.growType & 15)} · ${awakenStageNames[cur.growType >> 4] ?? '觉醒阶段 ' + (cur.growType >> 4)}`);
+  }
+  runMaintenance(payload, `确定对角色「${ch.name}」(#${ch.characterId}) 执行转职？\n${parts.join('、')}\n在线角色需返回选角界面重新进入以刷新职业；若穿戴装备不适用于目标职业会被拒绝。`);
+};
+
+// 角色复制
+if ($('copy-char-form')) $('copy-char-form').onsubmit = async e => {
+  e.preventDefault();
+  if (!canDeliver()) return;
+  const ch = focusedCharacter();
+  if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }
+  const newName = ($('copy-char-name')?.value || '').trim();
+  if (newName.length < 2 || newName.length > 30) { show('新角色名须为 2–30 个字符。', true); return; }
+  if (!confirm(`确定将角色「${ch.name}」(#${ch.characterId}) 复制为新角色「${newName}」？\n请确认已完全关闭游戏客户端（角色必须离线），复制后邮箱与拍卖挂单会清空。`)) return;
+  busy = true; updateSendButtons();
+  try {
+    const res = await api('/api/s9a1/copy-character', { characterId: ch.characterId, newName });
+    show(res.message || `角色复制成功：新角色 #${res.newCharacterId}`);
+    if ($('copy-char-name')) $('copy-char-name').value = '';
+    await refreshFull().catch(() => {});
+  } catch (error) { show(error.message, true); }
+  finally { busy = false; updateSendButtons(); }
+};
 
 // 未央定制
 if ($('weiyang-template')) $('weiyang-template').onchange = renderWeiyangSlots;
 if ($('weiyang-form')) $('weiyang-form').onsubmit = e => { e.preventDefault(); createWeiyangGrant(); };
+
+// 自定义史诗定制
+if ($('epic-load')) $('epic-load').onclick = () => {
+  const id = Number($('epic-template-id')?.value || 0);
+  if (!Number.isSafeInteger(id) || id <= 0) { show('请输入有效的物品模板 ID。', true); return; }
+  openEpic(id);
+};
+if ($('epic-template-id')) $('epic-template-id').onkeydown = e => {
+  if (e.key === 'Enter') { e.preventDefault(); $('epic-load')?.click(); }
+};
+if ($('epic-growth-level')) {
+  $('epic-growth-level').oninput = updateEpicSubmit;
+  $('epic-growth-level').onchange = updateEpicSubmit;
+}
+if ($('epic-form')) $('epic-form').onsubmit = e => { e.preventDefault(); createEpicGrant(); };
 
 // 在线与公告
 if ($('online-refresh')) $('online-refresh').onclick = () => loadOnline().catch(e => show(e.message, true));
@@ -2179,6 +3097,8 @@ const initHash = typeof location !== 'undefined' && location.hash ? location.has
 switchPane(initHash, false);
 renderFavs();
 renderCart();
+renderRecentSearches();
+renderCategoryTree();
 updateAdvancedSummary();
 refreshFull();
 }

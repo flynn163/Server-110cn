@@ -176,6 +176,11 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
                     close.Parameters.AddWithValue("@manifest",completion.Manifest);
                     close.Parameters.AddWithValue("@day",clearBuckets.Day);close.Parameters.AddWithValue("@week",clearBuckets.Week);
                     if(await close.ExecuteNonQueryAsync(token)!=1)throw new InvalidDataException("Raid attempt completion is absent or already closed");
+                    if(member.Eligible && completion is { RaidType: 6, Mode: LocalRaidMode.Hard }
+                        && _client110WeeklyMissions is { HardSirocoEnabled: true })
+                        await RecordWeeklyClearAsync(write,member.Member.Account,member.Member.Uid,null,
+                            new(0,Client110ChnWeeklyMissionOperation.RecordDungeonClear,ExplicitDungeonType:"siroco",
+                                RaidModeKind:Client110ChnWeeklyMissionRules.RaidModeHard),completion.CompletedAt,token);
                 }
             }
             using(var save=db.CreateCommand())

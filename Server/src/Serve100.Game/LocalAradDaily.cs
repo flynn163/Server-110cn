@@ -77,8 +77,7 @@ public static class LocalAradDailyRules
         await store.ValidateLocalOwnerAsync(account,token);
         if(!request.AllowSpecialLobby&&IsSpecialLobbyReady(account,context.Snapshot))
             request=request with {AllowSpecialLobby=true};
-        if(context.Snapshot.Get<LocalDungeonState>()?.Current(account)==true||
-            context.Snapshot.Get<LocalTownRecovery>()?.Current(account)==true||Plan(account,request) is not {} plan)return Reject();
+        if(Plan(account,request) is not {} plan)return Reject();
         var assets=await assetStore.ReadAssetsAsync(account,context.Snapshot.Get<LocalAssetsSnapshot>(),token);
         LocalAssetsRules.Validate(assets,account);
         if(account.Adventure.Same(plan.State))return new("LocalAradDaily",new LocalAradDailyOutcome(account,assets,plan.Award));

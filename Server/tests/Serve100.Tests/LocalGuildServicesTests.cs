@@ -128,12 +128,18 @@ internal static class LocalGuildServicesTests
         }
         await using(var db=await database.Factory.OpenAsync(default))
         {
-            using var command=db.CreateCommand();command.CommandText=LocalGuildGrowthMySqlTests.RemoveProgressSql+"""
+            using var command=db.CreateCommand();command.CommandText=LocalGuildGrowthMySqlTests.RemoveProgressSql
+                +LocalGuildGrowthMySqlTests.RestoreOldItemSlots+"""
+                UPDATE s9a1_storage_state SET format_version=13 WHERE singleton=1;
                 DROP TABLE local_guild_services;
                 ALTER TABLE local_entry_accounts DROP CHECK local_entry_accounts_chk_25,DROP COLUMN guild_services_format;
                 """;await command.ExecuteNonQueryAsync();command.CommandText=MySqlSchemaDefinition.GuildServicesTables.Single().CreateSql;await command.ExecuteNonQueryAsync();
         }
-        var state=await MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],default);
+        Guid databaseId;
+        await using(var db=await database.Factory.OpenAsync(default))
+            databaseId=(await MySqlSchemaMigrations.ReadStateAsync(db,null,"",default))!.DatabaseId;
+        await Check.ThrowsAsync<InvalidDataException>(()=>MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],default,databaseId));
+        var state=await MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],default,databaseId,activeCloudOnly:true);
         await using(var lease=await MySqlWriteLease.AcquireAsync(database.Factory,state.DatabaseId,default))
         {
             var store=new MySqlStateStore(lease);store.BindGuildCargoPolicy(new CargoPolicy());
@@ -151,17 +157,18 @@ internal static class LocalGuildServicesTests
             using var command=db.CreateCommand();command.CommandText="SELECT notice FROM local_guild_services";Check.Equal("Preserved",(string)(await command.ExecuteScalarAsync())!);
             command.CommandText="SELECT memos_json FROM local_guild_services";
             Check.Equal("Saved",System.Text.Json.JsonSerializer.Deserialize<ImmutableDictionary<ushort,string>>((byte[])(await command.ExecuteScalarAsync())!)![account.Selected!.Id]);
-            command.CommandText=LocalGuildGrowthMySqlTests.RemoveProgressSql+LocalGuildGrowthMySqlTests.RestoreOldMemoCheck+
+            command.CommandText=LocalGuildGrowthMySqlTests.RemoveProgressSql+LocalGuildGrowthMySqlTests.RestoreOldMemoCheck
+                +LocalGuildGrowthMySqlTests.RestoreOldItemSlots+"UPDATE s9a1_storage_state SET format_version=13 WHERE singleton=1;"+
                 "ALTER TABLE local_entry_accounts DROP CHECK local_entry_accounts_chk_25,DROP COLUMN guild_services_format";await command.ExecuteNonQueryAsync();
         }
-        await Check.ThrowsAsync<InvalidDataException>(()=>MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],default,state.DatabaseId));
+        await Check.ThrowsAsync<InvalidDataException>(()=>MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],default,state.DatabaseId,activeCloudOnly:true));
         await using(var db=await database.Factory.OpenAsync(default))
         {
             using var command=db.CreateCommand();command.CommandText="SELECT notice FROM local_guild_services";Check.Equal("Preserved",(string)(await command.ExecuteScalarAsync())!);
             command.CommandText="ALTER TABLE local_entry_accounts ADD COLUMN guild_services_format tinyint NOT NULL DEFAULT '1' AFTER guild_cargo_format, ADD CONSTRAINT local_entry_accounts_chk_25 CHECK ((guild_services_format = 1));DROP TABLE local_guild_services";
             await command.ExecuteNonQueryAsync();
         }
-        await Check.ThrowsAsync<InvalidDataException>(()=>MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],default,state.DatabaseId));
+        await Check.ThrowsAsync<InvalidDataException>(()=>MySqlSchemaMigrations.PrepareAsync(database.Factory,["foundation","local-entry"],default,state.DatabaseId,activeCloudOnly:true));
     }
     private sealed class CargoPolicy:ILocalGuildCargoPolicy
     {

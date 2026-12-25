@@ -6,9 +6,17 @@ public sealed record LocalWeiyangOddSource(string Path,string Hash);
 public sealed record LocalWeiyangOddTemplate(uint TemplateId,byte SubType,byte Rarity,string AttachType,
     ImmutableArray<string> MountingSlots,LocalWeiyangOddSource Source);
 public sealed record LocalWeiyangOddOptionDefinition(string Key,string MountingSlot,
-    ImmutableArray<int> NativeColumns,LocalWeiyangOddSource Source);
+    ImmutableArray<int> NativeColumns,LocalWeiyangOddSource Source)
+{
+    /// <summary>Fame tier from odddata.etc (1=76/2=68/3=56 max fame per option); 0 when the resource has no fame column.</summary>
+    public int FameTier {get;init;}
+}
 public sealed record LocalWeiyangOddOptionResources(int OddPowerSeparation,int IncreaseHpPerOddPower,
-    ImmutableDictionary<(string Key,string Slot),LocalWeiyangOddOptionDefinition> Definitions,LocalWeiyangOddSource Source);
+    ImmutableDictionary<(string Key,string Slot),LocalWeiyangOddOptionDefinition> Definitions,LocalWeiyangOddSource Source)
+{
+    /// <summary>[max fame by tier] table (tier → maximum fame for a full-value option).</summary>
+    public ImmutableDictionary<int,int> MaxFameByTier {get;init;}=ImmutableDictionary<int,int>.Empty;
+}
 public sealed record LocalWeiyangOddOptionBand(string Key,int Minimum,int Maximum,uint Weight);
 public sealed record LocalWeiyangOddSpecialPool(ImmutableArray<int> NativeHeader,
     ImmutableArray<LocalWeiyangOddOptionBand> Bands);

@@ -133,12 +133,11 @@ internal sealed class Client110MonsterCollectionModule(Client110MonsterCollectio
             return new("Client110MonsterPieceUseRejected", (effect.Outcome as Client110MonsterCollectionOutcome)?.Reason ?? "Rejected");
         }
 
-        if (outcome.BeforeAssets is not null && outcome.Assets is not null)
-            await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(context, sequence, outcome.BeforeAssets, outcome.Assets, token);
-
         await SendPieceUpdateAndMonsterAsync(context, sequence, outcome, catalog, token);
         await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1,
             Client110FestivalItemsPackets.ItemActionOpcode, sequence, LocalQuestTicketPackets.Accepted(dto)), token);
+        if (outcome.BeforeAssets is not null && outcome.Assets is not null)
+            await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(context, sequence, outcome.BeforeAssets, outcome.Assets, token);
         return new("Client110MonsterPieceUsed", $"slot={dto.Slot}; col={outcome.UpdatedCollectionNo}");
     }
 

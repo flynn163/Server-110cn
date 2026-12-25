@@ -745,26 +745,25 @@ public static class Client110GuildHallModule
         if (!Client110GuildRules.BenefitSpecs.TryGetValue(benefitId, out var spec) || !IsCraftBenefit(spec))
             return RejectAction(5, 14, "未找到对应的制作项目。", "unknown_craft_benefit");
 
-        int removed;
+        List<uint> removedIds;
         if (spec.IsCommon)
         {
             if (grade is not (1 or 2))
                 return RejectAction(5, 14, "仅公会会长或副会长可以取消公会公共制作。", "permission_denied");
-            removed = rec.CommonBenefits.RemoveAll(e => e.BenefitId == benefitId);
+            removedIds = RemoveMatchingCraftEntries(rec.CommonBenefits, spec);
         }
         else
         {
-            removed = member.IndividualBenefits.RemoveAll(e => e.BenefitId == benefitId);
+            removedIds = RemoveMatchingCraftEntries(member.IndividualBenefits, spec);
         }
 
-        if (removed == 0)
+        if (removedIds.Count == 0)
             return RejectAction(5, 14, "当前没有正在进行的该项制作任务。", "craft_not_active");
 
-        var notices = new List<(ushort Opcode, byte[] Body)>(2)
-        {
-            (Client110GuildHallPackets.NpcBenefitNoticeOpcode, Client110GuildHallPackets.BenefitInfo(benefitId, 0, 0)),
-            (Client110GuildHallPackets.NpcBenefitAllNoticeOpcode, BuildBenefitInfoAll(rec, member))
-        };
+        var notices = new List<(ushort Opcode, byte[] Body)>(removedIds.Count + 1);
+        for (int i = 0; i < removedIds.Count; i++)
+            notices.Add((Client110GuildHallPackets.NpcBenefitNoticeOpcode, Client110GuildHallPackets.BenefitInfo(removedIds[i], 0, 0)));
+        notices.Add((Client110GuildHallPackets.NpcBenefitAllNoticeOpcode, BuildBenefitInfoAll(rec, member)));
         return new(true, 5, 0, null, $"craft_cancelled_{benefitId}", notices);
     }
 
@@ -991,6 +990,41 @@ public static class Client110GuildHallModule
 
     private static bool IsCraftBenefit(Client110GuildBenefitSpec spec)
         => spec.Kind is "pure will crystal craft" or "purified teranium craft" or "crafting item";
+
+    private static bool IsTieredNpcCraft(Client110GuildBenefitSpec spec)
+        => spec.Kind is "pure will crystal craft" or "purified teranium craft";
+
+    private static List<uint> RemoveMatchingCraftEntries(List<Client110GuildBenefitEntry> entries, Client110GuildBenefitSpec spec)
+    {
+        var removedIds = new List<uint>(1);
+        for (int i = entries.Count - 1; i >= 0; i--)
+        {
+            if (entries[i].BenefitId == spec.BenefitId)
+            {
+                removedIds.Add(entries[i].BenefitId);
+                entries.RemoveAt(i);
+            }
+        }
+
+        // 守护石(1004/1009/1014/1019/1024)与守护精灵(2001/2003/2005/2007/2009)在制作期间升级后，
+        // 客户端界面会按当前 NPC 等级对应的配方 ID 发送取消请求，需兼容取消同 NPC 同类旧等级制作任务。
+        if (removedIds.Count == 0 && IsTieredNpcCraft(spec))
+        {
+            for (int i = entries.Count - 1; i >= 0; i--)
+            {
+                uint activeId = entries[i].BenefitId;
+                if (Client110GuildRules.BenefitSpecs.TryGetValue(activeId, out var activeSpec)
+                    && activeSpec.NpcId == spec.NpcId
+                    && activeSpec.Kind == spec.Kind)
+                {
+                    removedIds.Add(activeId);
+                    entries.RemoveAt(i);
+                }
+            }
+        }
+
+        return removedIds;
+    }
 
     private static bool HasActiveCraftForNpc(List<Client110GuildBenefitEntry> entries, uint npcId, long unix)
     {

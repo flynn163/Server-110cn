@@ -293,6 +293,8 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
         Guid originalFactOwner,
         long originalFactEpoch,
         System.Collections.Immutable.ImmutableDictionary<uint,LocalDungeonGroundDrop> originalGroundDrops,
+        int originalNextGroundSlot,
+        System.Collections.Immutable.ImmutableHashSet<(byte X,byte Y)> originalPlannedMaterialRooms,
         RouteContext source,
         ushort sequence,
         Action<LocalPartyChange,RouteContext> publishPartyToActivePeers,
@@ -304,7 +306,7 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
         try
         {
             var result=await coordinator.RejoinOrdinaryAsync(
-                rejoining,partyId,expectedGeneration,preferredSlot,expectedRunId,originalFactOwner,originalFactEpoch,originalGroundDrops,token);
+                rejoining,partyId,expectedGeneration,preferredSlot,expectedRunId,originalFactOwner,originalFactEpoch,originalGroundDrops,originalNextGroundSlot,originalPlannedMaterialRooms,token);
             if(!result.Accepted||result.Roster is not {} afterRoster)
                 return (false,result.Reason);
 

@@ -295,9 +295,11 @@ public sealed partial class LocalDungeonCombatExecutor
             return null;
 
         var monster = room.Monsters[index];
+        if (LocalClassicHellRules.HasLivingEarlierPhase(run,room,actor))
+            return null;
         if (definition.Id == 100000177 && monster.Code == 0)
             return null;
-        if (monster.HellPhase > 0 && (run.Gate != 0 || definition.Id == LocalDungeonCombatRules.ArbitratorDungeonId))
+        if (monster.HellPhase > 0 && !definition.ClassicHellActive && (run.Gate != 0 || definition.Id == LocalDungeonCombatRules.ArbitratorDungeonId))
             return null;
         if (LocalStormLaneRules.Supported(definition.Id) && room.StormCleanup?.Index == index
             || LocalStormLaneRules.IsArrival(run, room, index, report))

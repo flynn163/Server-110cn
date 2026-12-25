@@ -87,7 +87,7 @@ public static partial class Client110AdvancedAndNoblesseTests
         await using var session = new GameSession(64, new Audit20261205Executor(deliveredMailKeys));
         var hero = WithFame(MakeTestCharacter(110, 168, 5, charId: 1001), 60000);
         var lowFameHero = WithFame(MakeTestCharacter(110, 168, 5, charId: 1001), 10000);
-        var acc = new LocalAccountSnapshot("adv-audit-acc", session.Id, 1, LocalEntryPhase.TownReady, [hero], hero);
+        var acc = new LocalAccountSnapshot("cloud:9001001", session.Id, 1, LocalEntryPhase.TownReady, [hero], hero);
         var assets = new LocalAssetsSnapshot(session.Id, 1, 1001, 1, []);
         await session.SubmitAsync(new SeedStateCommand(
             acc,
@@ -366,13 +366,13 @@ public static partial class Client110AdvancedAndNoblesseTests
         var subChar = WithFame(MakeTestCharacter(110, 141, 1, charId: 1002, name: "SubChar"), 30000);
         var mainChar = WithFame(MakeTestCharacter(110, 141, 1, charId: 1001, name: "MainChar"), 35000);
         await using var nobSession = new GameSession(64, new Audit20261205Executor(nobMailKeys));
-        var nobAcc = new LocalAccountSnapshot("nob-persist-acc", nobSession.Id, 1, LocalEntryPhase.TownReady, [mainChar, subChar], mainChar);
+        var nobAcc = new LocalAccountSnapshot("cloud:9001002", nobSession.Id, 1, LocalEntryPhase.TownReady, [mainChar, subChar], mainChar);
         var equipTpl = MakeEquipTpl(100051162u);
         var subAssets = new LocalAssetsSnapshot(Guid.NewGuid(), 1, 1002, 1, [])
         {
             Items = [MakeItemAsset(equipTpl, 1, location: 3, slot: 12)]
         };
-        nobStore.SeedCharacterAssets("nob-persist-acc", 1002, subAssets);
+        nobStore.SeedCharacterAssets(nobAcc.Account, 1002, subAssets);
 
         await nobSession.SubmitAsync(new SeedStateCommand(
             nobAcc,
@@ -437,7 +437,7 @@ public static partial class Client110AdvancedAndNoblesseTests
         nobOut.Clear();
         await nh2.SendAsync(2004, divideBody);
         Check.True(nobOut.Any(p => p.Class == 1 && p.Opcode == 2004 && p.Body[0] == 1), "C2004 divide must succeed");
-        var subMails = nobStore.ReadDeliveredMails("nob-persist-acc", 1002);
+        var subMails = nobStore.ReadDeliveredMails(nobAcc.Account, 1002);
         Check.True(subMails.Count >= 1 && subMails[0].Draft.Attachments.Any(a => a.Template.Kind == LocalItemKind.Equipment),
             "C2004 must deliver sub-character's assigned loot to sub-character 1002 mailbox");
 

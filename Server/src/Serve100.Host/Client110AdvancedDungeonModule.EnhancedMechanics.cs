@@ -187,18 +187,23 @@ public static partial class Client110AdvancedDungeonModule
                 continue;
             if (!visited.Add((acc.Account, selected.Id)))
                 continue;
-            try
+            // The shared entry writer already committed entry usage, but callers
+            // still need the normal post-commit count projection.
+            if (isRewardClear || !scope.IsMultiMemberParty || scope.AdmissionDungeon == 0)
             {
-                await store.MutateWeeklyAsync(
-                    acc.Account,
-                    prev => isRewardClear
-                        ? Client110AdvancedDungeonWeeklyRules.RecordClearReward(prev, currentWeek, selected.Id, dungeonId)
-                        : Client110AdvancedDungeonWeeklyRules.RecordEntry(prev, currentWeek, selected.Id, dungeonId),
-                    token);
-            }
-            catch
-            {
-                // 持久化异常不阻断当前帧流程
+                try
+                {
+                    await store.MutateWeeklyAsync(
+                        acc.Account,
+                        prev => isRewardClear
+                            ? Client110AdvancedDungeonWeeklyRules.RecordClearReward(prev, currentWeek, selected.Id, dungeonId)
+                            : Client110AdvancedDungeonWeeklyRules.RecordEntry(prev, currentWeek, selected.Id, dungeonId),
+                        token);
+                }
+                catch
+                {
+                    // 持久化异常不阻断当前帧流程
+                }
             }
 
             ushort memberSeq = member.Peer.Session.Id == senderContext.Session.Id ? sequence : (ushort)0;

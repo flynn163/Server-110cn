@@ -22,6 +22,8 @@ internal static partial class Client110PartyDungeonFixesTests
             TownRosterEmitsN26NonLeaderApplicationRedirectsAndCrossAreaGearSyncsMode0);
         yield return ("110CN Party 2026-12-10 P1-5: C166->N153 live HP% poll and N1662(13B)->C1646(4B)->ACK1646(1B/7B) mid-dungeon disconnect rejoin + clear",
             () => RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState.Current));
+        yield return ("Native special material C1646 rejoin restores member own slots and advances next room allocator",
+            () => RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState.Current,true));
         yield return ("110CN Party disconnect rejoin excludes a retired owner after same-character reselection",
             () => RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState.Reselected));
         yield return ("110CN Party disconnect rejoin excludes an obsolete account epoch",
@@ -247,6 +249,9 @@ internal static partial class Client110PartyDungeonFixesTests
                 var beforeAssets = store.Accounts[players[idx].Account.Account].Assets;
                 var nextAssets = LocalAssetMutations.PlanGrant(players[idx].Account, beforeAssets,
                     new LocalAssetGrant(enhancedTemplate, 5, new LocalItemAttributes(0, 0)));
+                nextAssets = LocalItemRules.WithItems(nextAssets, LocalItemRules.All(nextAssets)
+                    .Select(item => item.InstanceId == Guid.Empty ? item with { InstanceId = Guid.NewGuid() } : item))
+                    with { Revision = beforeAssets.Revision + 1 };
                 var nextAcc = LocalAssetsRules.ProposedGameplayAccount(players[idx].Account, beforeAssets, ch, nextAssets);
                 store.Accounts[nextAcc.Account] = new(nextAcc, nextAssets);
                 await players[idx].Publish(nextAcc, nextAssets);
@@ -281,7 +286,9 @@ internal static partial class Client110PartyDungeonFixesTests
                 new ushort[] { 12, 13, 14, 15, 16, 35, 36, 39, 42, 45, 46, 72, 117, 120, 143 }
                     .Select(op => new KeyValuePair<RouteKey, IFrameHandler>(new(TransportKind.Game, PacketDirection.ClientToServer, 1, op), innerPass)),
                 clock: () => new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero),
-                parties: world).ToDictionary(r => r.Key, r => r.Value);
+                parties: world, partyDungeons: new LocalPartyDungeonCoordinator(world, store, store, store,
+                    new LocalPartyDungeonCoordinatorTests.Towns(), new LocalPartyDungeonCoordinatorTests.DungeonCatalog()))
+                .ToDictionary(r => r.Key, r => r.Value);
 
             // 1) 队伍 A 队长 p0 发起机械七战神 Start (C1986, 消耗强化券) -> 再发起 2 人 C1991 投票 (p0 已赞成，p1 未投)
             await advRoutes[new(TransportKind.Game, PacketDirection.ClientToServer, 1, 1986)]
@@ -935,7 +942,7 @@ internal static partial class Client110PartyDungeonFixesTests
 
     private enum DisconnectState { Current, Reselected, ChangedEpoch, ReselectedAfterOffer, AckFailure }
 
-    private static async Task RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState state)
+    private static async Task RealtimeC166AndDisconnectedMidDungeonRejoinFullLifecycle(DisconnectState state,bool nativeMaterials=false)
     {
         byte[] material = Enumerable.Range(0, LocalChannelInformationPackets.CodecMaterialLength)
             .Select(i => (byte)((i * 17 + 3) & 0xFF)).ToArray();
@@ -958,7 +965,7 @@ internal static partial class Client110PartyDungeonFixesTests
         Check.Equal((ushort)20, BinaryPrimitives.ReadUInt16LittleEndian(rej7.AsSpan(1, 2)));
         Check.Equal(777u, BinaryPrimitives.ReadUInt32LittleEndian(rej7.AsSpan(3, 4)));
 
-        await using var f = await MultiPartyDungeonFixture.CreateAsync(playerCount: 2, withGuaranteedDrop: false);
+        await using var f = await MultiPartyDungeonFixture.CreateAsync(playerCount: 2, withGuaranteedDrop: false,nativeMaterials:nativeMaterials);
         byte[] c2Body = new PacketWriter(31).U8(1).Raw([127, 0, 0, 1]).Raw([127, 0, 0, 1]).U8(0x27).U8(0x10).U32(1500).Block("mac110rejoin"u8).Bytes();
         await f.Module.HandleAsync(ClientPacket(2, c2Body, 1101), null, f.Contexts[0], CancellationToken.None);
         await f.Module.HandleAsync(ClientPacket(2, c2Body, 1102), null, f.Contexts[1], CancellationToken.None);
@@ -969,6 +976,18 @@ internal static partial class Client110PartyDungeonFixesTests
         var origParty = f.Core.World.For(f.Leader)!;
         ushort partyId = origParty.Id;
         Guid origRunId = f.Players[0].Session.Snapshot.Get<LocalDungeonState>()!.RunId;
+        LocalDungeonState? personalBefore=null;
+        if(nativeMaterials)
+        {
+            var guestRun=f.Players[1].Session.Snapshot.Get<LocalDungeonState>()!;
+            Check.Equal(2,guestRun.GroundDrops.Count);
+            // Model prior personally allocated scene slots (e.g. native monster loot).
+            // Material identities remain source-bound; only the local slot namespace differs.
+            personalBefore=guestRun with {NextGroundSlot=guestRun.NextGroundSlot+7,
+                GroundDrops=guestRun.GroundDrops.ToImmutableDictionary(p=>p.Key,p=>p.Value with {SceneSlot=(ushort)(p.Value.SceneSlot+7)})};
+            await f.Players[1].Publish(personalBefore);
+            Check.True(personalBefore.NextGroundSlot>f.Players[0].Session.Snapshot.Get<LocalDungeonState>()!.NextGroundSlot);
+        }
 
         // C166 实时血量轮询：将 P1 扣血到 45/100，P0 发送 C166 -> 收到 N153 包含 P0=100%, P1=45%！
         var p1SnapAcc = f.Players[1].Session.Snapshot.Get<LocalAccountSnapshot>()!;
@@ -1143,6 +1162,14 @@ internal static partial class Client110PartyDungeonFixesTests
         var rejoinedRun = reconnectedSession.Snapshot.Get<LocalDungeonState>()!;
         Check.Equal(origRunId, rejoinedRun.RunId);
         Check.True(rejoinedRun.ReceiptOwner != Guid.Empty, "Rejoined run must preserve original ReceiptOwner for clear settlement");
+        if(nativeMaterials)
+        {
+            Check.Equal(personalBefore!.NextGroundSlot,rejoinedRun.NextGroundSlot);
+            Check.True(personalBefore.LostLandBoxesPlanned.SetEquals(rejoinedRun.LostLandBoxesPlanned));
+            Check.True(personalBefore.GroundDrops.SequenceEqual(rejoinedRun.GroundDrops));
+            foreach(var drop in rejoinedRun.GroundDrops.Values)
+                LocalNativeSpecialObjectDrops.ValidatePublished(rejoinedRun,rejoinedRun.Room!,drop);
+        }
 
         // 重连者发 C37 -> 收到 ACK37([1]) + N30 解锁栅栏
         f.ClearFrames();
@@ -1171,6 +1198,15 @@ internal static partial class Client110PartyDungeonFixesTests
         await f.SendAsync(0, 37, new byte[8], seq: 1110);
         await f.Module.HandleAsync(ClientPacket(37, new byte[8], 1111), null, reconnectedCtx, CancellationToken.None);
 
+        if(nativeMaterials)
+        {
+            var next=reconnectedSession.Snapshot.Get<LocalDungeonState>()!;
+            Check.True(next.NextGroundSlot>personalBefore!.NextGroundSlot);
+            var newlySealed=next.GroundDrops.Values.Where(d=>d.RoomX==next.Room!.X&&d.RoomY==next.Room.Y).ToArray();
+            Check.Equal(2,newlySealed.Length);
+            Check.True(newlySealed.All(d=>d.SceneSlot>=personalBefore.NextGroundSlot));
+            foreach(var drop in newlySealed)LocalNativeSpecialObjectDrops.ValidatePublished(next,next.Room!,drop);
+        }
         var bossRun = f.Coordinator.For(f.Leader)!.Run;
         ushort bossActor = LocalDungeonNavigation.ActorBase(bossRun);
         Check.True((await f.Coordinator.ExecuteAsync(f.Leader, LocalGuildPartyDungeonTests.Death(bossActor, f.Leader.Character))).Accepted);

@@ -15,7 +15,10 @@ internal sealed record LocalPartyDungeonWorldState(ImmutableDictionary<Guid,Loca
     public static LocalPartyDungeonWorldState Empty {get;}=new(ImmutableDictionary<Guid,LocalPartyDungeonCohort>.Empty);
 }
 
-public sealed record LocalPartyDungeonMemberProjection(LocalPartyIdentity Identity,IModuleOutcome Outcome);
+public sealed record LocalPartyDungeonMemberProjection(LocalPartyIdentity Identity,IModuleOutcome Outcome)
+{
+    public Client110PartyClearProgress? ClearProgress {get;init;}
+}
 public sealed record LocalPartyDungeonResult(bool Accepted,string Status,string? Reason,LocalPartyRoster? Roster,
     ImmutableArray<LocalPartyDungeonMemberProjection> Members,bool LoadingReleased=false)
 {

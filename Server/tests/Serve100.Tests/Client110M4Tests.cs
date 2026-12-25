@@ -502,7 +502,7 @@ internal static class Client110M4Tests
         Check.Equal(277, noCards.Length);
         Check.Equal(1u, BinaryPrimitives.ReadUInt32LittleEndian(noCards.AsSpan(139, 4)));
         Check.Equal((byte)0, noCards[195]);
-        Check.Equal((byte)0, noCards[196]);
+        Check.Equal((byte)1, noCards[196]); // 默认开启网吧卡背标志 (+0x153d)
         Check.True(noCards.AsSpan(221, 56).IndexOfAnyExcept((byte)0) < 0, "N35 trailing 7x8 empty groups must be zero");
 
         // 2) Solo default with 1 gold placeholder row: exact 306 bytes (277 + 29)
@@ -562,9 +562,9 @@ internal static class Client110M4Tests
         Check.Equal(15000u, BinaryPrimitives.ReadUInt32LittleEndian(full.AsSpan(270, 4)));
         Check.True(full.AsSpan(274, 16).IndexOfAnyExcept((byte)0) < 0, "Kind 1/2 empty groups");
 
-        // Section 6: @290..323 (first flag byte defaults to 0 for non-BlackDiamond ordinary gold card)
+        // Section 6: @290..323 (first flag byte defaults to 0 for non-BlackDiamond ordinary gold card, second byte=1 for PC room card back)
         Check.Equal((byte)0, full[298]);
-        Check.Equal((byte)0, full[299]);
+        Check.Equal((byte)1, full[299]);
         Check.Equal(2600u, BinaryPrimitives.ReadUInt32LittleEndian(full.AsSpan(300, 4))); // monsterTotal
 
         // Section 7: 56B trailing empty groups @324..379

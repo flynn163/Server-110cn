@@ -22,6 +22,7 @@ public sealed partial class Client110GrowthCatalog
         ImmutableDictionary<uint, Client110FusionUpgradeRule> FusionUpgrades,
         ImmutableDictionary<uint, Client110FusionExchangeRule> FusionExchanges,
         ImmutableHashSet<uint> MistGearMaterials,
+        ImmutableDictionary<uint, uint> MistGearTicketTargets,
         ImmutableDictionary<uint, Client110FusionRecipe> FusionRecipes,
         ImmutableHashSet<uint> FusionSources,
         Client110CarvingRule? CarvingRule,
@@ -133,6 +134,7 @@ public sealed partial class Client110GrowthCatalog
                 ImmutableDictionary<uint, Client110FusionUpgradeRule>.Empty,
                 ImmutableDictionary<uint, Client110FusionExchangeRule>.Empty,
                 ImmutableHashSet<uint>.Empty,
+                ImmutableDictionary<uint, uint>.Empty,
                 ImmutableDictionary<uint, Client110FusionRecipe>.Empty,
                 ImmutableHashSet<uint>.Empty,
                 null,
@@ -165,9 +167,11 @@ public sealed partial class Client110GrowthCatalog
 
         var fusionExchanges = ImmutableDictionary<uint, Client110FusionExchangeRule>.Empty;
         var mistGearMaterials = ImmutableHashSet<uint>.Empty;
+        var mistGearTicketTargets = ImmutableDictionary<uint, uint>.Empty;
         if (_resources.OptionalText("etc/epicitemexchange.etc") is { } exText)
         {
             mistGearMaterials = ParseMistGearBasicMaterials(exText);
+            mistGearTicketTargets = ParseMistGearTicketTargets(exText);
             if (_resources.OptionalText("etc/equipmentgrouping.etc") is { } grpText)
             {
                 var group6Armors = fusionRecipes.Values.Where(r => r.Group == 6).Select(r => r.DonorTemplateId);
@@ -183,7 +187,8 @@ public sealed partial class Client110GrowthCatalog
             bakalRules = ParseBakalWeaponRules(bakalText, normalLst, upgradeLst);
         }
 
-        return new(seonUpgrades, seonDowngrades, fusionUpgrades, fusionExchanges, mistGearMaterials, fusionRecipes, fusionSources, carvingRule, bakalRules);
+        return new(seonUpgrades, seonDowngrades, fusionUpgrades, fusionExchanges, mistGearMaterials,
+            mistGearTicketTargets, fusionRecipes, fusionSources, carvingRule, bakalRules);
     }
 
     // ======================== 1. 105→110 仙界装备升神 ========================
@@ -296,6 +301,24 @@ public sealed partial class Client110GrowthCatalog
                 banTransport);
         }
 
+        return result.ToImmutable();
+    }
+
+    internal static ImmutableDictionary<uint, uint> ParseMistGearTicketTargets(string epicExchangeText)
+    {
+        // 成对读取券号和装备号。缺项、非数字或重复映射不可跳过，以免后续券号错位。
+        var fields = ExtractBlock(epicExchangeText, "ticket exchange")
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (fields.Length % 2 != 0)
+            return ImmutableDictionary<uint, uint>.Empty;
+        var result = ImmutableDictionary.CreateBuilder<uint, uint>();
+        for (int i = 0; i < fields.Length; i += 2)
+        {
+            if (!uint.TryParse(fields[i], NumberStyles.None, CultureInfo.InvariantCulture, out uint ticket)
+                || !uint.TryParse(fields[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out uint target)
+                || ticket == 0 || target == 0 || !result.TryAdd(ticket, target))
+                return ImmutableDictionary<uint, uint>.Empty;
+        }
         return result.ToImmutable();
     }
 

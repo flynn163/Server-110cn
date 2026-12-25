@@ -194,7 +194,28 @@
       "code": "winter_2023_seon_omen",
       "name": "2023神界前瞻地下城活动",
       "enabled": false
+    },
+    {
+      "eventId": 521,
+      "code": "seria-special-shop",
+      "name": "赛丽亚的特别商店",
+      "enabled": true
+    },
+    {
+      "eventId": 4171,
+      "code": "decisions_unto_destiny_2",
+      "name": "命运的抉择Ⅱ",
+      "enabled": true
     }
+  ],
+  "seriaSpecialShop": [
+    { "templateId": 490033278, "gold": 100 },
+    { "templateId": 490034074, "gold": 100 },
+    { "templateId": 490033178, "gold": 100 },
+    { "templateId": 490034016, "gold": 100 },
+    { "templateId": 490034020, "gold": 100 },
+    { "templateId": 490033191, "gold": 100 },
+    { "templateId": 490033915, "gold": 100 }
   ],
   "springPackages": [
     {

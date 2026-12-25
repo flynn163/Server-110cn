@@ -622,7 +622,7 @@ public sealed class PvfResourceProvider : IResourceProvider
                     if(id<0 && category.Equals("monster",StringComparison.OrdinalIgnoreCase))id=unchecked((uint)id);
                     string entry=archive.ResolveString(BinaryPrimitives.ReadInt32LittleEndian(raw.AsSpan(at+6)));
                     if(entry.Length==0)throw new InvalidDataException("Native PVF list contains an empty path");
-                    entries.TryAdd(id,IndexPath(category,fullPaths,entry));
+                    entries.TryAdd(id,IndexPath(archive,category,fullPaths,entry));
                     at+=5;
                 }
             }
@@ -632,12 +632,20 @@ public sealed class PvfResourceProvider : IResourceProvider
                 {
                     long id=long.Parse(row.Groups[1].Value,CultureInfo.InvariantCulture);
                     if(id<0 && category.Equals("monster",StringComparison.OrdinalIgnoreCase))id=unchecked((uint)id);
-                    entries.TryAdd(id,IndexPath(category,fullPaths,row.Groups[2].Value));
+                    entries.TryAdd(id,IndexPath(archive,category,fullPaths,row.Groups[2].Value));
                 }
             }
             if(entries.Count==0)throw new InvalidDataException("PVF list has no index entries: "+sourcePath);
             SourceCurrent(archive);
             return new(sourcePath,entries.ToFrozenDictionary());
+    }
+    private static string IndexPath(PvfArchive archive,string category,bool fullPaths,string path)
+    {
+        string entry=path.Replace('\\','/');
+        if(entry.StartsWith(category+"/",StringComparison.OrdinalIgnoreCase))return entry;
+        if(!fullPaths)return category+"/"+entry;
+        string prefixed=category+"/"+entry;
+        return archive.Find(entry)<0 && archive.Find(prefixed)>=0?prefixed:entry;
     }
     private static string IndexPath(string category,bool fullPaths,string path)
     {

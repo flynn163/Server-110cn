@@ -16,6 +16,21 @@ internal static partial class LocalDungeonSelectionReturnTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return("ClassicHell normal entry never charges or replaces a room",()=>ClassicHellEntry(false,24));
+        yield return("ClassicHell ticket shortfall rejects without a debit",()=>ClassicHellEntry(true,23));
+        yield return("ClassicHell entry debits once, replays idempotently and restores the committed room",()=>ClassicHellEntry(true,24));
+        yield return("ClassicHell preserves native Timeless Rift 7530 and its checkpoint",ClassicHellNativeRift);
+        yield return("ClassicHell preserves Wisdom and Arbitrator admission owner and N28",ClassicHellNativeModern);
+        yield return("ClassicHell rejects unverified presentation without touching a ticket",()=>ClassicHellEntry(true,24,0));
+        if(Environment.GetEnvironmentVariable("CLASSIC_HELL_PVF") is {Length:>0} pvf
+            &&Environment.GetEnvironmentVariable("CLASSIC_HELL_PROFILE") is {Length:>0} profile)
+        {
+            yield return("ClassicHell real PVF admission 29 classic routes and 13 Inferno",()=>ClassicHellAllResourceRoutes(pvf,profile));
+            yield return("ClassicHell real PVF N29 binds encounter MapId and actor groups",()=>ClassicHellActualPvf(pvf,profile));
+            yield return("ClassicHell real PVF concentrated equipment qualification and signed grade windows",()=>ClassicHellActualDrops(pvf,profile));
+            yield return("ClassicHell 60070 accepts eight ordinary kills, both abyss waves, MonsterHell epic and final settlement",()=>ClassicHell60070(pvf,profile));
+        }
+        yield return("ClassicHell N28 uses the encounter coordinates, N29 permits only its declared room",ClassicHellWire);
         yield return("Ordinary dungeon checkpoint commits with entry and survives cold owner replacement",ResumeCheckpoint);
         yield return("Disabled ordinary dungeon checkpoint skips checkpoint capture and zero-fatigue move writes",DisabledOrdinaryCheckpointSkipsRoomAndLoadWrites);
         yield return("Ordinary dungeon checkpoint omits resource graphs and capacity overflow preserves gameplay while clearing stale recovery",ResumeBounds);
@@ -29,27 +44,28 @@ internal static partial class LocalDungeonSelectionReturnTests
     }
     private static readonly LocalQuestDefinition Quest=LocalQuestCatalog.Parse(100,LocalGameplayRulesTests.MeetNpc);
     private static readonly ILocalQuestCatalog Quests=new LocalGameplayRulesTests.QuestCatalog(Quest);
-    private sealed class Towns : ILocalTownRoutes
+    private sealed class Towns(int gate=2) : ILocalTownRoutes
     {
         public bool IsRoom(ushort town,ushort area)=>town==38 && area==1;
         public bool AllowsPosition(ushort town,ushort area,byte level,ushort x,ushort y)=>town==38 && area is 0 or 1 or 2 && x<1000 && y<1000;
         public bool AllowsTransition(LocalTownPoint from,LocalTownPoint to,byte level)=>from.Town==38 && from.Area==0 && to.Town==38 && to.Area==2;
         public LocalTownPoint? RoomExit(ushort town,ushort area,byte level)=>IsRoom(town,area)?new(38,0,699,284,5):null;
-        public int? DungeonGate(ushort town,ushort area)=>town==38 && area==2?2:null;
+        public int? DungeonGate(ushort town,ushort area)=>town==38 && area==2?gate:null;
     }
     private sealed class Dungeons : ILocalDungeonCatalog
     {
         public ImmutableArray<uint> Available(int gate,byte level)=>gate==2?[3U]:[];
         public LocalDungeonDefinition? Get(int gate,uint id,byte level)=>gate==2 && id==3?new(3,1,0,0,0,new(0,0,100,[])):null;
     }
-    private sealed record Seed : SessionCommand;
+    private sealed record Seed(uint Tickets=0) : SessionCommand;
     private sealed record FixtureState(byte State,LocalTownPoint? ReturnPoint=null) : SessionCommand;
-    private sealed class Executor(SqliteStateStore store,bool mastery=false,bool resume=false,ILocalDungeonCatalog? catalog=null,bool disableOrdinaryCheckpoints=false) : ICommandExecutor
+    private sealed class Executor(SqliteStateStore store,bool mastery=false,bool resume=false,ILocalDungeonCatalog? catalog=null,bool disableOrdinaryCheckpoints=false,
+        Func<ICommandExecutor,ICommandExecutor>? extend=null,int gate=2) : ICommandExecutor
     {
-        private readonly ICommandExecutor _inner=new LocalRevivalExecutor(store,
-            new LocalDungeonExecutor(store,new Towns(),catalog??new Dungeons(),
+        private readonly ICommandExecutor _inner=(extend??(executor=>executor))(new LocalRevivalExecutor(store,
+            new LocalDungeonExecutor(store,new Towns(gate),catalog??new Dungeons(),
                 new LocalAssetsExecutor(store,new LocalEntryExecutor(store,new LocalEntryTests.SyntheticTemplates(),new Towns())),
-                assetsStore:resume?store:null,disableOrdinaryCheckpoints:disableOrdinaryCheckpoints));
+                assetsStore:resume?store:null,disableOrdinaryCheckpoints:disableOrdinaryCheckpoints)));
         public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
         {
             if(command is FixtureState state)
@@ -60,7 +76,7 @@ internal static partial class LocalDungeonSelectionReturnTests
                 var next=before with {Selected=selected,Characters=before.Characters.Select(c=>c.Id==selected.Id?selected:c).ToImmutableArray()};
                 return new("Fixture",Prepared:new EntryWrite(await store.PrepareSaveAsync(before,next,false,token)));
             }
-            if(command is not Seed)return await _inner.ExecuteAsync(command,context,token);
+            if(command is not Seed seed)return await _inner.ExecuteAsync(command,context,token);
             var account=context.Snapshot.Get<LocalAccountSnapshot>()!;
             var assets=await store.ReadAssetsAsync(account,token);
             var profile=new LocalGameplayProfile([new(1,1,0)],new(13,7,2,0,91,156,20261012,37,23),
@@ -70,7 +86,13 @@ internal static partial class LocalDungeonSelectionReturnTests
                 ExperiencePresentation=new(5317313722UL,[1000000UL,1040000UL,1081600UL])}};
             var selectedCharacter=account.Selected! with {Level=mastery?(byte)100:account.Selected.Level,Gameplay=profile};
             var template=new LocalItemTemplate(100,LocalItemKind.Weapon,9,64,12,1,45,1,ushort.MaxValue,new('A',64)){WornSlotIsNative=true};
-            var planned=LocalAssetMutations.PlanChange(account,assets,[],[new(template,1,new(1234567,45))],new(Gold:321,Coin:7-assets.Coin),new("fixture:earned","opaque-input","opaque-result"));
+            var grants=new List<LocalAssetGrant>{new(template,1,new(1234567,45))};
+            if(seed.Tickets>0)
+            {
+                var ticket=new LocalItemTemplate(3330,LocalItemKind.Stackable,121,176,ushort.MaxValue,1000,0,1,ushort.MaxValue,new('B',64));
+                grants.Add(new(ticket,seed.Tickets,new(0,0)));
+            }
+            var planned=LocalAssetMutations.PlanChange(account,assets,[],grants.ToImmutableArray(),new(Gold:321,Coin:7-assets.Coin),new("fixture:earned","opaque-input","opaque-result"));
             return new("Fixture",Prepared:new SeedWrite(await store.PrepareGameplayChangeAsync(account,assets,selectedCharacter,planned,token),context.SessionId));
         }
     }
@@ -93,7 +115,7 @@ internal static partial class LocalDungeonSelectionReturnTests
             new LocalDungeonSettlementState(Account.OwnerGuid,Account.Epoch,Account.Selected!.Id,Guid.NewGuid(),402,true)
                 {ExitOption=2,ExitDungeon=3,ExitGate=2,ExitBody="old-confirmation"}];
     }
-    private static async Task Initialize(GameSession session)
+    private static async Task Initialize(GameSession session,uint tickets=0)
     {
         foreach(var (command,status) in new (SessionCommand,string)[]{(new LocalLoginCommand(),"LoggedIn"),(new LocalListCommand(),"List"),
             (new LocalCreateCommand(0,"选图回城"),"Created"),(new LocalSelectCommand(0),"Selected"),
@@ -101,7 +123,7 @@ internal static partial class LocalDungeonSelectionReturnTests
             // New characters start in the home room (Area1); qualify the outdoor
             // origin through the real room-return command before changing gate.
             (new LocalRoomReturnCommand(),"RoomReturned"),(new LocalTownChangeCommand(38,2,84,249,5,38,0),"TownAreaChanged"),
-            (new FixtureState(0,new(38,0,699,284,5)),"PositionSaved"),(new Seed(),"Fixture")})
+            (new FixtureState(0,new(38,0,699,284,5)),"PositionSaved"),(new Seed(tickets),"Fixture")})
         {
             var result=await session.SubmitAsync(command);
             Check.True(command is Seed?result.Outcome is SeedOutcome:result.Outcome is LocalEntryOutcome,

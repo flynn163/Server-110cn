@@ -7,11 +7,11 @@ namespace Serve100.Host;
 
 public sealed record Client110ChnWeeklyMissionSupport(Client110ChnWeeklyMissionCatalogData Catalog)
 {
-    public static Client110ChnWeeklyMissionSupport Load(PvfResourceProvider pvf, LocalPvfItemTemplates templates)
+    public static Client110ChnWeeklyMissionSupport Load(PvfResourceProvider pvf, LocalPvfItemTemplates templates, bool hardSirocoEnabled = false)
     {
         try
         {
-            return new(Client110ChnWeeklyMissionCatalog.Load(pvf, templates));
+            return new(Client110ChnWeeklyMissionCatalog.Load(pvf, templates) with { HardSirocoEnabled = hardSirocoEnabled });
         }
         catch (FileNotFoundException)
         {
@@ -52,7 +52,8 @@ public static class Client110ChnWeeklyMissionModule
         IFrameHandler inner,
         Client110ChnWeeklyMissionCatalogData catalog,
         Func<DateTimeOffset> clock)
-        => new DungeonClearProgressHandler(inner, catalog, clock);
+        => new Client110DungeonClearHandler(inner, (context, sequence, run, committed, token) =>
+            ProjectClearAsync(context, sequence, run, committed, catalog, clock, token));
 
     internal static async ValueTask<RouteResult> HandleEventReward680Async(
         Client110EventRewardRequest request,
@@ -84,7 +85,7 @@ public static class Client110ChnWeeklyMissionModule
 
         var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(2)
         {
-            (0, Client110ChnWeeklyMissionPackets.NoticeOpcode, BuildNotice1956(outcome.State, selected.Id)),
+            (0, Client110ChnWeeklyMissionPackets.NoticeOpcode, BuildNotice1956(outcome.State, selected.Id, catalog)),
             (1, Client110FestivalItemsPackets.EventRewardOpcode,
                 outcome.Accepted
                     ? Client110FestivalItemsPackets.EventRewardAccepted45(request.EventId)
@@ -108,54 +109,39 @@ public static class Client110ChnWeeklyMissionModule
         return new(tag, outcome.Reason);
     }
 
-    internal static async ValueTask RecordDungeonClearAsync(
-        RouteContext context,
-        ushort sequence,
-        uint dungeonId,
-        bool isWeiyangDungeon,
-        bool isChallengeMode,
-        byte rubyFloor,
-        string? explicitDungeonType,
-        int raidModeKind,
-        Client110ChnWeeklyMissionCatalogData catalog,
-        Func<DateTimeOffset> clock,
+    private static async ValueTask ProjectClearAsync(RouteContext context, ushort sequence, LocalDungeonState run,
+        Client110PartyClearProgress? committed, Client110ChnWeeklyMissionCatalogData catalog, Func<DateTimeOffset> clock,
         CancellationToken token)
     {
-        if (!context.Client110Bridge || !catalog.IsEnabled)
+        if (!catalog.IsEnabled || run.Definition is not { Id: > 0 })
             return;
         var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
         if (account?.Selected is not { Gameplay.Initialized: true } selected || !LocalEntryRules.Owns(account, context.Session.Id))
             return;
-
-        var outcome = await SubmitAsync(
-            context,
-            new Client110ChnWeeklyMissionCommand(
-                sequence,
-                Client110ChnWeeklyMissionOperation.RecordDungeonClear,
-                DungeonId: dungeonId,
-                IsWeiyangDungeon: isWeiyangDungeon,
-                IsChallengeMode: isChallengeMode,
-                RubyFloor: rubyFloor,
-                ExplicitDungeonType: explicitDungeonType,
-                RaidModeKind: raidModeKind),
-            clock,
-            token);
-
-        if (outcome.Accepted && outcome.ProgressChanged)
+        var state = committed?.Weekly;
+        if (committed is null)
         {
-            await Client110FestivalItemsModule.SendNoticeAsync(
-                context,
-                Client110ChnWeeklyMissionPackets.NoticeOpcode,
-                sequence,
-                BuildNotice1956(outcome.State, selected.Id),
-                token);
+            var outcome = await SubmitAsync(context, Client110ChnWeeklyMissionRules.DungeonClear(sequence, run), clock, token);
+            if (outcome.Accepted && outcome.ProgressChanged)
+                state = outcome.State;
         }
+        if (state is not null)
+            await Client110FestivalItemsModule.SendNoticeAsync(context, Client110ChnWeeklyMissionPackets.NoticeOpcode,
+                sequence, BuildNotice1956(state, selected.Id, catalog), token);
     }
 
-    internal static byte[] BuildNotice1956(Client110ChnWeeklyMissionState state, ushort characterId)
+    internal static byte[] BuildNotice1956(Client110ChnWeeklyMissionState state, ushort characterId,
+        Client110ChnWeeklyMissionCatalogData? catalog = null)
     {
         var normalized = state.Normalize();
         var currentChar = normalized.FindCharacter(characterId);
+        // Allow the native picker to open for this character only. The saved participant
+        // and all unaffected slots stay reserved and are revalidated on C1824.
+        if (catalog is not null && Client110ChnWeeklyMissionRules.NeedsReselection(currentChar, catalog))
+        {
+            normalized = normalized with { Characters = normalized.Characters.Remove(currentChar!) };
+            currentChar = null;
+        }
 
         var slots = new Client110ChnWeeklyMissionSlotWire[Client110ChnWeeklyMissionPackets.SlotCount];
         if (currentChar is not null)
@@ -182,6 +168,20 @@ public static class Client110ChnWeeklyMissionModule
             Category: currentChar?.Category ?? 0,
             Slots: slots,
             Participants: participants));
+    }
+
+    private static async ValueTask SendReselectionMessageAsync(RouteContext context, ushort sequence,
+        Client110ChnWeeklyMissionCharacterState? entry, Client110ChnWeeklyMissionCatalogData catalog, CancellationToken token)
+    {
+        string text = Client110ChnWeeklyMissionRules.HardSirocoUnavailable;
+        if (entry is not null)
+        {
+            string ids = string.Join("、", entry.Slots.Select(slot =>
+                catalog.GetMission(slot.MissionId)?.Type == 12 ? "改选" : slot.MissionId.ToString()));
+            text += $"请保留第{entry.Category}阶段其余任务（{ids}），已完成进度保留。";
+        }
+        await Client110FestivalItemsModule.SendNoticeAsync(context, LocalServerNoticePackets.Opcode,
+            sequence, LocalServerNoticePackets.Announcement(text), token);
     }
 
     private sealed class Select1824Handler(
@@ -235,7 +235,7 @@ public static class Client110ChnWeeklyMissionModule
                     packet.Sequence,
                     [
                         (1, Client110ChnWeeklyMissionPackets.CommandOpcode, Client110ChnWeeklyMissionPackets.Accepted1824(0)),
-                        (0, Client110ChnWeeklyMissionPackets.NoticeOpcode, BuildNotice1956(outcome.State, selected.Id))
+                        (0, Client110ChnWeeklyMissionPackets.NoticeOpcode, BuildNotice1956(outcome.State, selected.Id, catalog))
                     ],
                     token);
             }
@@ -255,10 +255,14 @@ public static class Client110ChnWeeklyMissionModule
                     packet.Sequence,
                     [
                         (1, Client110ChnWeeklyMissionPackets.CommandOpcode, Client110ChnWeeklyMissionPackets.Rejected1824((ushort)Math.Clamp(outcome.ErrorCode, 1, ushort.MaxValue))),
-                        (0, Client110ChnWeeklyMissionPackets.NoticeOpcode, BuildNotice1956(outcome.State, selected.Id))
+                        (0, Client110ChnWeeklyMissionPackets.NoticeOpcode, BuildNotice1956(outcome.State, selected.Id, catalog))
                     ],
                     token);
             }
+
+            if (!outcome.Accepted && (outcome.Reason == Client110ChnWeeklyMissionRules.HardSirocoUnavailable ||
+                Client110ChnWeeklyMissionRules.NeedsReselection(outcome.State.FindCharacter(selected.Id), catalog)))
+                await SendReselectionMessageAsync(context, packet.Sequence, outcome.State.FindCharacter(selected.Id), catalog, token);
 
             string tag = outcome.Accepted ? "Client110ChnWeeklyMissionSelected" : "Client110ChnWeeklyMissionRejected";
             await context.RecordResultAsync(tag, JsonSerializer.Serialize(new
@@ -301,47 +305,13 @@ public static class Client110ChnWeeklyMissionModule
                     context,
                     Client110ChnWeeklyMissionPackets.NoticeOpcode,
                     packet.Sequence,
-                    BuildNotice1956(outcome.State, selected.Id),
+                    BuildNotice1956(outcome.State, selected.Id, catalog),
                     token);
+                var entry = outcome.State.FindCharacter(selected.Id);
+                if (Client110ChnWeeklyMissionRules.NeedsReselection(entry, catalog))
+                    await SendReselectionMessageAsync(context, packet.Sequence, entry, catalog, token);
                 return result;
             });
-            return result;
-        }
-    }
-
-    private sealed class DungeonClearProgressHandler(
-        IFrameHandler inner,
-        Client110ChnWeeklyMissionCatalogData catalog,
-        Func<DateTimeOffset> clock) : IFrameHandler
-    {
-        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
-        {
-            bool wasCleared = context.Session.Snapshot.Get<LocalDungeonState>()?.DungeonCleared == true;
-            var result = await inner.HandleAsync(packet, context, token);
-            if (!context.Client110Bridge || !catalog.IsEnabled)
-                return result;
-
-            var run = context.Session.Snapshot.Get<LocalDungeonState>();
-            uint dungeonId = run?.Definition?.Id ?? 0u;
-            if (!wasCleared && run?.DungeonCleared == true && dungeonId != 0u)
-            {
-                bool isWeiyang = run.WeiyangEntry is not null;
-                byte rubyFloor = run.RubyEntry?.Floor
-                    ?? (LocalRubyCurse.Supported(dungeonId) ? LocalRubyCurse.Floor(dungeonId) : (byte)0);
-                bool isChallenge = run.EvildomChallengeProof is not null;
-                await RecordDungeonClearAsync(
-                    context,
-                    packet.Sequence,
-                    dungeonId,
-                    isWeiyang,
-                    isChallenge,
-                    rubyFloor,
-                    explicitDungeonType: null,
-                    raidModeKind: 0,
-                    catalog,
-                    clock,
-                    token);
-            }
             return result;
         }
     }

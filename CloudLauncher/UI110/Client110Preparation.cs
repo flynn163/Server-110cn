@@ -73,34 +73,19 @@ public static class Client110Preparation
         string manifestPath = Path.Combine(backupRoot, "backup-manifest.json");
         Directory.CreateDirectory(backupRoot);
 
-        var existing = File.Exists(manifestPath)
-            ? JsonSerializer.Deserialize<BackupManifest>(File.ReadAllText(manifestPath), Json)
-            : null;
-        var movedAce = new HashSet<string>(existing?.MovedAceComponents ?? [], StringComparer.OrdinalIgnoreCase);
-
-        var actions = new List<string>();
-        foreach (string rel in AceRelativePaths)
+        var actions = AceRelativePaths.Where(rel => PathExists(Path.Combine(root, rel))).ToArray();
+        if (actions.Length == 0) return "未发现 ACE 残留组件，客户端已就绪";
+        var existing = File.Exists(manifestPath) ? ReadBackup(manifestPath) : [];
+        var manifest = new BackupManifest(2, DateTimeOffset.UtcNow, existing.Concat(actions).ToArray());
+        string temporary = manifestPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
         {
-            string src = Path.Combine(root, rel);
-            if (!PathExists(src)) continue;
-            string dst = Path.Combine(backupRoot, "ace", rel);
-            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
-            if (PathExists(dst))
-                DeletePath(dst);
-            MovePath(src, dst);
-            movedAce.Add(rel);
-            actions.Add(rel);
+            File.WriteAllText(temporary, JsonSerializer.Serialize(manifest, Json));
+            MoveComponents(root, Path.Combine(backupRoot, "ace"), actions,
+                () => File.Move(temporary, manifestPath, overwrite: true));
         }
-
-        if (movedAce.Count > 0)
-        {
-            var manifest = new BackupManifest(2, DateTimeOffset.UtcNow, movedAce.ToArray());
-            File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest, Json));
-        }
-
-        return actions.Count == 0
-            ? "未发现 ACE 残留组件，客户端已就绪"
-            : "已移出 ACE 组件（" + string.Join("、", actions) + "），原文件已备份至 .dnf110-backup";
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        return "已移出 ACE 组件（" + string.Join("、", actions) + "），原文件已备份至 .dnf110-backup";
     }
 
     public static string RestoreAce(string clientDirectory)
@@ -116,27 +101,56 @@ public static class Client110Preparation
         if (!File.Exists(manifestPath))
             return "未找到 ACE 备份记录，无需还原";
 
-        var manifest = JsonSerializer.Deserialize<BackupManifest>(File.ReadAllText(manifestPath), Json)
-            ?? throw new InvalidDataException("备份清单损坏。");
+        var restored = ReadBackup(manifestPath);
+        // Older launchers may also have stored unrelated backups in this directory.
+        MoveComponents(Path.Combine(backupRoot, "ace"), root, restored, () => File.Delete(manifestPath));
+        return "已无损还原 ACE 组件：" + string.Join("、", restored);
+    }
 
-        var restored = new List<string>();
-        foreach (string rel in manifest.MovedAceComponents)
+    private static string[] ReadBackup(string path)
+    {
+        var manifest = JsonSerializer.Deserialize<BackupManifest>(File.ReadAllText(path), Json);
+        if (manifest is not { Schema: 2, MovedAceComponents: { Length: > 0 } entries }
+            || entries.Distinct(StringComparer.OrdinalIgnoreCase).Count() != entries.Length
+            || entries.Any(rel => !AceRelativePaths.Contains(rel, StringComparer.OrdinalIgnoreCase)))
+            throw new InvalidDataException("备份清单不完整或版本不匹配，已保留原文件。");
+        foreach (string rel in entries)
+            if (!PathExists(Path.Combine(Path.GetDirectoryName(path)!, "ace", rel)))
+                throw new IOException("缺少备份文件，已保留原文件和清单：" + rel);
+        return entries;
+    }
+
+    private static void MoveComponents(string source, string destination, string[] entries, Action commit)
+    {
+        foreach (string rel in entries)
+            if (PathExists(Path.Combine(destination, rel)))
+                throw new IOException("目标已存在，请先核对并保留现有文件：" + rel);
+
+        int moved = 0;
+        try
         {
-            string backupItem = Path.Combine(backupRoot, "ace", rel);
-            string target = Path.Combine(root, rel);
-            if (!PathExists(backupItem)) continue;
-            if (PathExists(target)) DeletePath(target);
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            MovePath(backupItem, target);
-            restored.Add(rel);
+            foreach (string rel in entries)
+            {
+                string target = Path.Combine(destination, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                MovePath(Path.Combine(source, rel), target);
+                moved++;
+            }
+            commit();
         }
-
-        File.Delete(manifestPath);
-        try { Directory.Delete(backupRoot, recursive: true); } catch (IOException) { }
-
-        return restored.Count == 0
-            ? "未发现需要还原的 ACE 备份文件"
-            : "已无损还原 ACE 组件：" + string.Join("、", restored);
+        catch (Exception error)
+        {
+            List<Exception> failures = [error];
+            while (moved > 0)
+            {
+                string rel = entries[--moved];
+                try { MovePath(Path.Combine(destination, rel), Path.Combine(source, rel)); }
+                catch (Exception rollback) { failures.Add(rollback); }
+            }
+            if (failures.Count > 1)
+                throw new IOException("组件移动未完成，部分文件未能移回。请保留客户端和备份目录。", new AggregateException(failures));
+            throw;
+        }
     }
 
     private static bool PathExists(string path) => File.Exists(path) || Directory.Exists(path);
@@ -145,11 +159,5 @@ public static class Client110Preparation
     {
         if (Directory.Exists(src)) Directory.Move(src, dst);
         else File.Move(src, dst);
-    }
-
-    private static void DeletePath(string path)
-    {
-        if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
-        else if (File.Exists(path)) File.Delete(path);
     }
 }

@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Serve100.Game;
+using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
 namespace Serve100.Host;
@@ -117,6 +118,15 @@ public sealed record LocalGmCharacterInspection(
     public string Revision { get; init; } = "";
     public string AccountRevision { get; init; } = "";
     public LocalGmInspectSpecialItem[] SpecialItems { get; init; } = [];
+    public ushort Sp { get; init; }
+    public ushort Tp { get; init; }
+    public uint Fame { get; init; }
+    public LocalFameBreakdownRow[] FameBreakdown { get; init; } = [];
+    public long Strength { get; init; }
+    public long Intelligence { get; init; }
+    public long Vitality { get; init; }
+    public long Spirit { get; init; }
+    public byte EquipmentSlotMask { get; init; }
 }
 
 public sealed record LocalGmAdminReply(string Status, string? Reason = null)
@@ -135,6 +145,10 @@ public sealed record LocalGmAdminReply(string Status, string? Reason = null)
     public LocalGmCharacterInspection? Inspection { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LocalGmMaintenanceAuditResult? MaintenanceResult { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int NewCharacterId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NewCharacterName { get; init; }
 }
 
 public sealed partial class LocalGmOperatorService
@@ -178,6 +192,7 @@ public sealed partial class LocalGmOperatorService
             "kick" => KickPlayer(request),
             "inspect" => await InspectCharacterAsync(request, token),
             "maintenance" => await ExecuteMaintenanceAsync(request, token),
+            "copyCharacter" => await CopyCharacterAsync(request, token),
             _ => new("Rejected", "未知的管理命令：" + request.Op)
         };
     }
@@ -313,7 +328,7 @@ public sealed partial class LocalGmOperatorService
             if (opt.OptionExp > 0)
             {
                 if (growth110 is not null)
-                    parts.Add($"词条Lv.{growth110.LevelForExp(opt.OptionExp)}");
+                    parts.Add($"词条Lv.{growth110.LevelForExp(opt.OptionExp, row.Template.MinimumLevel >= 110)}");
                 else
                     parts.Add($"词条EXP:{opt.OptionExp}");
             }
@@ -428,6 +443,7 @@ public sealed partial class LocalGmOperatorService
                 atts);
         }).ToArray();
 
+        var fameBreakdown = fameCatalog?.ComputeFameBreakdown(account, selected, assets, _collectBoxes);
         var inspection = new LocalGmCharacterInspection(
             account.Account,
             selected.Id,
@@ -456,6 +472,16 @@ public sealed partial class LocalGmOperatorService
         {
             Revision = assets.Revision.ToString(CultureInfo.InvariantCulture),
             AccountRevision = assets.AccountRevision.ToString(CultureInfo.InvariantCulture),
+            Sp = selected.Gameplay.Progression.Sp,
+            Tp = selected.Gameplay.Progression.Tp,
+            Fame = fameBreakdown?.Total ?? 0,
+            FameBreakdown = fameBreakdown?.Rows.ToArray() ?? [],
+            Strength = selected.Stats.Values.GetValueOrDefault("strength"),
+            Intelligence = selected.Stats.Values.GetValueOrDefault("intelligence"),
+            Vitality = selected.Stats.Values.GetValueOrDefault("vitality"),
+            Spirit = selected.Stats.Values.GetValueOrDefault("spirit"),
+            EquipmentSlotMask = (byte)(LocalEquipmentSlotRules.UnlockMask(selected.Gameplay.Quests)
+                | (selected.Gameplay.AuraSkinUnlocked ? 8 : 0) | (selected.Gameplay.PetSkinUnlocked ? 32 : 0)),
             SpecialItems = selected.Gameplay.SpecialAssets.Items
                 .Where(x => x.Template.Kind is LocalSpecialItemKind.Avatar or LocalSpecialItemKind.Pet or LocalSpecialItemKind.PetArtifact)
                 .OrderBy(x => x.Location).ThenBy(x => x.Slot).Select(row =>
@@ -470,6 +496,36 @@ public sealed partial class LocalGmOperatorService
         return new("Ok") { Inspection = inspection };
     }
 
+    private async Task<LocalGmAdminReply> CopyCharacterAsync(LocalGmAdminRequest request, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(request.Account) || request.CharacterId == 0 || string.IsNullOrWhiteSpace(request.Text))
+            return new("Rejected", "缺少源角色、账号或新角色名");
+        if (!policy.CanOperate(request.Account))
+            return new("Forbidden", "此账号未授权运营维护");
+        if (playerConnections is not null && playerConnections.CurrentPlayers().Any(v => v.Account.Account == request.Account))
+            return new("Rejected", "请完全关闭游戏客户端（角色必须离线）后再复制角色");
+        if (offlineStore is null)
+            return new("Rejected", "离线维护存储未启用");
+        await maintenanceGate.WaitAsync(token);
+        try
+        {
+            var result = await offlineStore.CopyCharacterAsync(request.Account, request.CharacterId,
+                request.Text.Trim(), token);
+            if (result.Status == LocalGmOfflineGrantStatus.Busy)
+                return new("Rejected", "账号当前在线或正在写入，请完全关闭游戏客户端后重试");
+            if (result.Status != LocalGmOfflineGrantStatus.Granted)
+                return new("Rejected", result.Reason ?? "角色复制失败");
+            log.LogInformation("OperatorCopyCharacter {Account} {Source} -> {NewId} {NewName}",
+                request.Account, request.CharacterId, result.NewCharacterId, result.NewCharacterName);
+            return new("Ok", result.Reason) { NewCharacterId = result.NewCharacterId, NewCharacterName = result.NewCharacterName };
+        }
+        catch (Exception error) when (error is InvalidDataException or JsonException or OverflowException or LocalEntryPersistenceException)
+        {
+            return new("Rejected", error.Message);
+        }
+        finally { maintenanceGate.Release(); }
+    }
+
     private async Task<LocalGmAdminReply> ExecuteMaintenanceAsync(LocalGmAdminRequest request, CancellationToken token)
     {
         if (request.Maintenance is not { } intent)
@@ -479,6 +535,7 @@ public sealed partial class LocalGmOperatorService
         if (!policy.CanOperate(intent.Account))
             return new("Forbidden", "此账号未授权运营维护");
         bool offlineEditAttempted = false;
+        bool detachedIdleSession = false;
         await maintenanceGate.WaitAsync(token);
         try
         {
@@ -494,9 +551,31 @@ public sealed partial class LocalGmOperatorService
                     return new("Rejected", "请先让整个账号退出游戏，再刷新角色信息") { OperationId = intent.OperationId };
                 var session = owners[0];
                 var acc = session.Snapshot.Get<LocalAccountSnapshot>()!;
-                var beforePremium = acc.Premium;
                 if (acc.Selected?.Id != intent.Character)
-                    return new("Rejected", "账号当前在线但未选中目标角色，请先切到目标角色或退出登录再操作");
+                {
+                    var liveForAccount = playerConnections?.CurrentPlayers()
+                        .Where(v => v.Account.Account == intent.Account).ToArray() ?? [];
+                    if (liveForAccount.Length > 0)
+                    {
+                        string who = string.Join("、", liveForAccount.Select(v =>
+                            $"{v.Account.Selected?.Name ?? "?"}(#{v.Identity.Uid})"));
+                        return new("Rejected", $"账号当前在线角色为 {who}，不是目标角色；请先切到目标角色或退回选角界面后再操作") { OperationId = intent.OperationId };
+                    }
+                    // 账号只停在登录/选角界面（未进入任何角色）：断开这条空闲连接并等待它释放账号，
+                    // 随后走离线维护写入目标角色，避免“在线但未选中目标角色”挡掉全部 GM 操作。
+                    log.LogInformation("OperatorMaintenanceDetachIdleSession {OperationId} {Account} {Character} {Kind} {Phase}",
+                        intent.OperationId, intent.Account, intent.Character, intent.Kind, acc.Phase);
+                    session.Cancel();
+                    try { await session.Completion.WaitAsync(TimeSpan.FromSeconds(4), token); }
+                    catch (TimeoutException)
+                    {
+                        return new("Rejected", "账号的登录/选角会话未能及时断开，请关闭客户端后重试") { OperationId = intent.OperationId };
+                    }
+                    detachedIdleSession = true;
+                }
+                else
+                {
+                var beforePremium = acc.Premium;
                 var first = (await session.SubmitAsync(intent, token)).Outcome as LocalGmOutcome
                     ?? throw new InvalidDataException("Unexpected maintenance owner result");
                 if (first.Result is not (LocalGmStatus.Granted or LocalGmStatus.Replay))
@@ -534,11 +613,39 @@ public sealed partial class LocalGmOperatorService
                                 client110Bridge,
                                 session.Snapshot.Get<LocalDungeonState>(),
                                 session.Snapshot.Get<LocalHpMpRecoveryReceipt>()));
+                            if (client110Bridge && intent.ContractType == LocalPremiumRules.BlackDiamond
+                                && onlineContext is not null && first.Account.Selected is { } bdChar)
+                            {
+                                var run = session.Snapshot.Get<LocalDungeonState>();
+                                bool inDungeon = run is not null && run.Owner == first.Account.OwnerGuid && run.Epoch == first.Account.Epoch
+                                    && run.CharacterId == bdChar.Id && run.Phase is LocalDungeonPhase.Loading or LocalDungeonPhase.Ready;
+                                if (!inDungeon)
+                                {
+                                    pushFrames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, 0,
+                                        LocalActorProjection.Mode0(onlineContext, session.Snapshot, LocalEntryModule.View(bdChar))));
+                                }
+                            }
+                        }
+                        if (intent.Kind == LocalGmMaintenanceKind.SetSkillPoints && first.Account.Selected is { } skillCharacter)
+                        {
+                            var duel = LocalSkillBuilds.IsDuel(session.Snapshot.Get<LocalChannelState>());
+                            var shown = LocalSkillBuilds.Display(skillCharacter, duel);
+                            pushFrames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 19, 0,
+                                LocalSkillsModule.SkillsBody(shown, _skills)));
+                            foreach (var combo in LocalSkillsModule.ComboProjection(shown, _skills))
+                                pushFrames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, combo.Opcode, 0, combo.Body));
                         }
                         pushFrames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, LocalServerNoticePackets.Opcode, 0,
-                            LocalServerNoticePackets.Announcement(intent.Kind == LocalGmMaintenanceKind.SetContract
-                                ? $"GM 已更新角色状态（{audit.Summary}）。"
-                                : $"GM 已更新角色状态（{audit.Summary}），切图或重选角色后完全刷新。")));
+                            LocalServerNoticePackets.Announcement(intent.Kind switch
+                            {
+                                LocalGmMaintenanceKind.SetContract or LocalGmMaintenanceKind.SetSkillPoints =>
+                                    $"GM 已更新角色状态（{audit.Summary}）。",
+                                LocalGmMaintenanceKind.SetJob =>
+                                    $"GM 已完成转职（{audit.Summary}），请返回选角界面重新进入角色使新职业生效。",
+                                LocalGmMaintenanceKind.SetLevel =>
+                                    $"GM 已调整等级（{audit.Summary}），请返回选角界面重新进入角色后生效。",
+                                _ => $"GM 已更新角色状态（{audit.Summary}），切图或重选角色后完全刷新。"
+                            })));
 
                         if (live is not null && playerConnections is not null)
                         {
@@ -563,14 +670,22 @@ public sealed partial class LocalGmOperatorService
                 log.LogInformation("OperatorMaintenanceOnline {OperationId} {Account} {Character} {Kind} {Summary}",
                     intent.OperationId, intent.Account, intent.Character, intent.Kind, audit.Summary);
                 return new(first.Status) { OperationId = intent.OperationId, ReadBack = true, MaintenanceResult = audit };
+                }
             }
 
             if (offlineStore is null)
                 return new("Rejected", "离线维护存储未启用") { OperationId = intent.OperationId };
             offlineEditAttempted = intent.Kind == LocalGmMaintenanceKind.EditItem;
-            var offline = await offlineStore.ExecuteMaintenanceAsync(intent, token);
+            LocalGmOfflineGrantResult offline;
+            var releaseDeadline = DateTimeOffset.UtcNow.AddSeconds(detachedIdleSession ? 6 : 4);
+            while (true)
+            {
+                offline = await offlineStore.ExecuteMaintenanceAsync(intent, token);
+                if (offline.Status != LocalGmOfflineGrantStatus.Busy || DateTimeOffset.UtcNow >= releaseDeadline) break;
+                await Task.Delay(120, token);
+            }
             if (offline.Status == LocalGmOfflineGrantStatus.Busy)
-                return new("Rejected", "账号刚上线，请重试原操作") { OperationId = intent.OperationId };
+                return new("Rejected", detachedIdleSession ? "已断开选角/登录界面连接，但账号仍未释放，请稍后重试" : "账号刚上线，请重试原操作") { OperationId = intent.OperationId };
             if (offline.Status == LocalGmOfflineGrantStatus.Rejected)
                 return new("Rejected", offline.Reason) { OperationId = intent.OperationId };
             if (offline.Status is not (LocalGmOfflineGrantStatus.Granted or LocalGmOfflineGrantStatus.Replay)
@@ -581,6 +696,8 @@ public sealed partial class LocalGmOperatorService
                 return new("Unconfirmed", "离线维护回执缺失") { OperationId = intent.OperationId };
             var offlineAudit = JsonSerializer.Deserialize<LocalGmMaintenanceAuditResult>(offlineReceipt.Result)
                 ?? throw new InvalidDataException("Committed offline maintenance audit is absent");
+            if (detachedIdleSession)
+                offlineAudit = offlineAudit with { Summary = offlineAudit.Summary + "；已自动断开选角/登录界面的空闲连接，请重新登录游戏查看" };
             log.LogInformation("OperatorMaintenanceOffline {OperationId} {Account} {Character} {Kind} {Summary}",
                 intent.OperationId, intent.Account, intent.Character, intent.Kind, offlineAudit.Summary);
             return new(offline.Status.ToString()) { OperationId = intent.OperationId, ReadBack = true, MaintenanceResult = offlineAudit };

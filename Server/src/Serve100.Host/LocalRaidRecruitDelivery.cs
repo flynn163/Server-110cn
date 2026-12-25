@@ -59,13 +59,15 @@ public sealed partial class LocalRaidRecruitDelivery:IConnectionLifecycle,IAsync
     private readonly IConnectionLifecycle _inner;
     private readonly int _queueCapacity;
     private readonly TimeSpan _sendTimeout;
+    private readonly IClient110ChnWeeklyMissionStore? _weeklyMissions;
     private bool _stopping;
     private Task? _stopTask;
     public LocalRaidRecruitDelivery(LocalPlayerConnections players,LocalRaidRecruiting recruiting,IConnectionLifecycle inner,
-        int queueCapacity=32,TimeSpan? sendTimeout=null)
+        int queueCapacity=32,TimeSpan? sendTimeout=null,IClient110ChnWeeklyMissionStore? weeklyMissions=null)
     {
         if(queueCapacity is <1 or >1024)throw new ArgumentOutOfRangeException(nameof(queueCapacity));
         _players=players;_recruiting=recruiting;_inner=inner;_queueCapacity=queueCapacity;
+        _weeklyMissions=weeklyMissions;
         _sendTimeout=sendTimeout??TimeSpan.FromSeconds(15);
         if(_sendTimeout<=TimeSpan.Zero||_sendTimeout>TimeSpan.FromMinutes(1))throw new ArgumentOutOfRangeException(nameof(sendTimeout));
         ConnectionRecruiters.AddOrUpdate(players,recruiting);

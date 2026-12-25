@@ -164,6 +164,7 @@ internal static class ClientUpdateVerification
             handler.Status = HttpStatusCode.OK;
             using (updater.Acquire()) await updater.UpdateAsync(null, CancellationToken.None);
             check(File.ReadAllBytes(Path.Combine(root, "Script.pvf")).SequenceEqual(next), "successful retry after interruption");
+            VerifyLargeJournal(root, check);
 
             foreach (string address in new[] { "http://other.invalid/", "http://user@fixture.invalid/", "http://fixture.invalid/elsewhere/", "http://fixture.invalid/?x=1" })
             {
@@ -213,6 +214,33 @@ internal static class ClientUpdateVerification
     private sealed class InlineProgress(Action<UpdateProgress> report) : IProgress<UpdateProgress>
     {
         public void Report(UpdateProgress value) => report(value);
+    }
+
+    private static void VerifyLargeJournal(string root, Action<bool, string> check)
+    {
+        var files = Enumerable.Range(0, 4096).Select(i =>
+            new UpdateFile($"ImagePacks2/{new string('x', 115)}{i:D4}.npk", 1, new string('A', 64))).ToArray();
+        var manifest = new UpdateManifest(1, UpdateRules.Profile110, "1.0.1", files);
+        UpdateRules.Validate(manifest, UpdateRules.Profile110);
+        var pending = new UpdateJournal(1, Guid.NewGuid().ToString("N"), true, manifest,
+            files.Select(file => new UpdateChange(file, true)).ToArray());
+        string state = Path.Combine(root, ".dnf110-updates");
+        var transaction = new UpdateTransaction(root, state, UpdateRules.Profile110);
+        using var lease = transaction.Acquire();
+        string path = Path.Combine(state, "pending.json");
+        byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(pending, Json);
+        check(JsonSerializer.SerializeToUtf8Bytes(manifest, Json).Length <= UpdateRules.MaximumManifestBytes
+            && bytes.Length > 2 * UpdateRules.MaximumManifestBytes, "full-size manifest expands in the recovery journal");
+        File.WriteAllBytes(path, bytes);
+        transaction.Recover();
+        check(!File.Exists(path), "restart accepts a large committed 110 journal and removes its marker");
+        using (var oversized = File.Create(path)) oversized.SetLength(4L * UpdateRules.MaximumManifestBytes + 1);
+        try
+        {
+            transaction.Recover();
+            throw new InvalidOperationException("Oversized journal accepted.");
+        }
+        catch (InvalidDataException) { check(File.Exists(path), "oversized journal retained for investigation"); }
     }
 
     private sealed class UpdateHandler(UpdateManifest manifest, Dictionary<string, byte[]> blobs) : HttpMessageHandler

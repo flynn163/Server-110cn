@@ -462,7 +462,9 @@ public static class Client110HostM7Tests
 
     private static async Task EntryProjectionEmitsN108N1018And13ByteN2105Once()
     {
-        var catalog = Client110FestivalCatalog.LoadFromDirectory(Path.Combine(Program.Root, "Data", "110CN"));
+        // Production resolves this file next to the executable, even with a separate --root.
+        var catalog = Client110FestivalCatalog.LoadFromDirectory(Path.Combine(AppContext.BaseDirectory, "Data", "110CN"));
+        Check.True(!catalog.IsEmpty, "Host output must include the 110CN festival catalog");
         var beadItem = Harness.MakeStackable(slot: 65, templateId: 490708100u, count: 1u);
         var collectBoxState = new LocalCollectBoxState(
             Selected: 10,
@@ -498,6 +500,8 @@ public static class Client110HostM7Tests
                 n108.Body.AsSpan(paramOffset + 1 + Client110FestivalItemsPackets.EventParamEntryBytes)));
         Check.Equal((ushort)expectedEvents.Length, BinaryPrimitives.ReadUInt16LittleEndian(n108.Body));
         Check.Equal(Client110FestivalItemsPackets.FestivalLotteryEventId, BinaryPrimitives.ReadUInt16LittleEndian(n108.Body.AsSpan(2)));
+        Check.Equal(1, Enumerable.Range(0, expectedEvents.Length).Count(index =>
+            BinaryPrimitives.ReadUInt16LittleEndian(n108.Body.AsSpan(2 + 15 * index)) == Client110FestivalItemsPackets.ExchangePaymentItemEventId));
         Check.Equal(1, Enumerable.Range(0, expectedEvents.Length).Count(index =>
             BinaryPrimitives.ReadUInt16LittleEndian(n108.Body.AsSpan(2 + 15 * index)) == Client110DumplingHouseState.EventId));
 

@@ -33,7 +33,7 @@ public sealed partial class GmWebCatalog
         if (input.Length > MaximumCacheBytes) throw new InvalidDataException("GM 物品索引超过 256 MiB 上限");
         var cache = await JsonSerializer.DeserializeAsync<CatalogCache>(input, cancellationToken: token)
             ?? throw new InvalidDataException("GM 物品索引为空");
-        if (cache.Version is not (1 or 2) || cache.PvfSha256 != pvfSha256 || cache.ProfileSha256 != Fingerprint(profile)
+        if (cache.Version != 3 || cache.PvfSha256 != pvfSha256 || cache.ProfileSha256 != Fingerprint(profile)
             || cache.SidecarSha256 != Fingerprint(Sidecar(pvf)))
             throw new InvalidDataException("GM 物品索引与当前 PVF 或解码输入不匹配，请重新生成索引");
         if (cache.Items is null || cache.Items.Length > 1_000_000 || cache.Items.Any(row => row is null
@@ -53,7 +53,7 @@ public sealed partial class GmWebCatalog
     {
         ValidateOutput(path, pvf, profile);
         ValidateWeiyang(weiyang, items);
-        return WriteCacheCoreAsync(path, new CatalogCache(1, pvfSha256, Fingerprint(profile), Fingerprint(Sidecar(pvf)), items)
+        return WriteCacheCoreAsync(path, new CatalogCache(3, pvfSha256, Fingerprint(profile), Fingerprint(Sidecar(pvf)), items)
             { Weiyang = weiyang }, token);
     }
 
@@ -98,7 +98,7 @@ public sealed partial class GmWebCatalog
         ValidateOutput(output, config.PvfPath, config.ClientProfilePath);
         string hash = Fingerprint(config.PvfPath);
         if (hash == "missing") throw new FileNotFoundException("GM catalog requires the matching PVF");
-        var identity = new CatalogCache(1, hash, Fingerprint(config.ClientProfilePath), Fingerprint(Sidecar(config.PvfPath)), []);
+        var identity = new CatalogCache(3, hash, Fingerprint(config.ClientProfilePath), Fingerprint(Sidecar(config.PvfPath)), []);
         var catalog = new GmWebCatalog();
         await catalog.LoadAsync(config.PvfPath, config.ClientProfilePath, hash, default, includeWeiyang: true, budgetPolicy: config.ResourceBudget);
         if (!catalog.Ready) throw new InvalidDataException(catalog.Error ?? "GM catalog failed to load");

@@ -174,7 +174,11 @@ public sealed record Client110AttendanceEventsCommand(
     Client110AttendanceOperation Operation,
     int Arg0 = 0,
     int Arg1 = 0,
-    int AddOnlineSeconds = 0) : SessionCommand;
+    int AddOnlineSeconds = 0) : SessionCommand
+{
+    internal bool SettlesOnlineTime => Operation is Client110AttendanceOperation.Sync
+        or Client110AttendanceOperation.HoneyTime313Sync or Client110AttendanceOperation.HoneyTime313Claim;
+}
 
 public sealed record Client110AttendanceEventsPlan(
     Client110AttendanceEventsCommand Request,
@@ -187,6 +191,16 @@ public sealed record Client110AttendanceEventsPlan(
     bool MailDelivered,
     bool BattlePassChanged,
     bool AccountCargoUpgraded = false);
+
+// Advance the elapsed-time cursor in the same session publication as the accepted
+// command. A rejected claim or rolled-back write must leave its interval pending.
+public sealed record Client110AttendanceClock(Guid Owner, long Epoch, DateTimeOffset Through) : IModuleState
+{
+    public int Elapsed(LocalAccountSnapshot account, DateTimeOffset now)
+        => account.OwnerGuid == Owner && account.Epoch == Epoch
+            ? (int)Math.Clamp((now - Through).TotalSeconds, 0, 86400 * 2)
+            : 0;
+}
 
 public sealed record Client110AttendanceEventsOutcome(
     bool Accepted,
@@ -202,9 +216,16 @@ public sealed record Client110AttendanceEventsOutcome(
     uint CharacterFatigueMileage = 0) : IModuleOutcome
 {
     public string Status => Accepted ? "Applied" : "Rejected";
-    public ImmutableArray<IModuleState> StateChanges => Account is not null && Assets is not null && (AssetsChanged || MailDelivered || BattlePassChanged || AccountCargoUpgraded)
-        ? [Account, Assets]
-        : [];
+    internal Client110AttendanceClock? Cursor { get; init; }
+    public ImmutableArray<IModuleState> StateChanges
+    {
+        get
+        {
+            ImmutableArray<IModuleState> updates = Account is not null && Assets is not null
+                && (AssetsChanged || MailDelivered || BattlePassChanged || AccountCargoUpgraded) ? [Account, Assets] : [];
+            return Accepted && Cursor is not null ? updates.Add(Cursor) : updates;
+        }
+    }
 }
 
 public interface IClient110AttendanceEventsStore
@@ -271,10 +292,19 @@ public static class Client110AttendanceEventsRules
         var state = (raw ?? Client110AttendanceEventsState.Empty).Normalize();
         long today = DayPeriod(now);
         long thisWeek = ThursdayWeekPeriod(now);
-        int clampedAddSec = Math.Clamp(addOnlineSeconds, 0, 14400);
+        int secondsToday = checked((int)(now.ToUnixTimeSeconds() - today));
+        int clampedAddSec = Math.Clamp(addOnlineSeconds, 0, Math.Min(14400, secondsToday));
 
-        // 1. HoneyTime 313 跨日重置 & 在线秒数推进
+        // Split the interval at 06:00. Finish yesterday's cumulative day first,
+        // without carrying its duration or claimed tiers into today's rewards.
         var honey = state.HoneyTime313;
+        int fullDailySeconds = ComputeFullHoneyDailySeconds(catalog.HoneyTime313);
+        if (honey.DayPeriod == today - 86400 && honey.LastPeriodCountDay != honey.DayPeriod
+            && addOnlineSeconds > secondsToday && fullDailySeconds > 0
+            && honey.DailyOnlineSeconds + Math.Min(14400, addOnlineSeconds - secondsToday) >= fullDailySeconds)
+        {
+            honey = honey with { PeriodDays = Math.Min(365, honey.PeriodDays + 1), LastPeriodCountDay = honey.DayPeriod };
+        }
         if (honey.DayPeriod != today)
         {
             honey = honey with
@@ -289,7 +319,6 @@ public static class Client110AttendanceEventsRules
             int nextSec = Math.Min(86400, checked(honey.DailyOnlineSeconds + clampedAddSec));
             honey = honey with { DailyOnlineSeconds = nextSec };
         }
-        int fullDailySeconds = ComputeFullHoneyDailySeconds(catalog.HoneyTime313);
         if (fullDailySeconds > 0 && honey.DailyOnlineSeconds >= fullDailySeconds && honey.LastPeriodCountDay != today)
         {
             honey = honey with
@@ -331,6 +360,19 @@ public static class Client110AttendanceEventsRules
                     AttendedThisWeek = false
                 };
             }
+        }
+
+        // A pre-fix bonus could reserve a future week that was later marked
+        // twice. Restore missing marks only, never change paid reward counters.
+        if (weekly.TotalAttendedWeeks > weekly.AttendedWeekIndices.Length)
+        {
+            for (byte week = 1; week <= durationWeeks && weekly.AttendedWeekIndices.Length < weekly.TotalAttendedWeeks; week++)
+                if (!weekly.AttendedWeekIndices.Contains(week))
+                    weekly = weekly with
+                    {
+                        AttendedWeekIndices = weekly.AttendedWeekIndices.Add(week),
+                        WeeklyClaimedMask = weekly.WeeklyClaimedMask | (1u << week)
+                    };
         }
 
         // 3. BattlePass 社区助力跨赛季归一化
@@ -380,6 +422,10 @@ public static class Client110AttendanceEventsRules
         var character = account.Selected ?? throw new InvalidDataException("Attendance event requires a selected character");
         var previous = (previousRaw ?? Client110AttendanceEventsState.Empty).Normalize();
         var current = NormalizeForTime(previous, catalog, battlePass, now, request.AddOnlineSeconds);
+        // A different activity can commit just after 06:00, before the owner has
+        // submitted its pending online interval. Preserve the old day's counters.
+        if (!request.SettlesOnlineTime)
+            current = current with { HoneyTime313 = previous.HoneyTime313 };
         long today = DayPeriod(now);
         long nowSec = now.ToUnixTimeSeconds();
         long nextSeq = checked(current.OperationSequence + 1);
@@ -603,7 +649,8 @@ public static class Client110AttendanceEventsRules
                 int rewardIndex = w.TotalAttendedWeeks;
                 rewards.Add((cfg.WeeklyRewards[rewardIndex], WeeklyMailTitle, WeeklyMailBody, $"weekly2208:week:{nextSeq}:{rewardIndex + 1}", false));
                 int nextTotal = w.TotalAttendedWeeks + 1;
-                byte markWeek = isBonus ? FindNextUnmarkedWeek(w.WeeklyClaimedMask, duration, currentWeek) : (byte)currentWeek;
+                byte markWeek = isBonus || (w.WeeklyClaimedMask & (1u << currentWeek)) != 0
+                    ? FindNextUnmarkedWeek(w.WeeklyClaimedMask, duration, currentWeek) : (byte)currentWeek;
                 uint nextWeeklyMask = w.WeeklyClaimedMask | (1u << markWeek);
                 var nextIndices = w.AttendedWeekIndices.Contains(markWeek)
                     ? w.AttendedWeekIndices
@@ -1018,6 +1065,17 @@ public sealed class Client110AttendanceEventsExecutor(
             LocalAssetsRules.Validate(before, account);
             currentState = await eventsStore.ReadClient110AttendanceEventsAsync(account, token);
 
+            var cursor = context.Snapshot.Get<Client110AttendanceClock>();
+            if (req.SettlesOnlineTime)
+            {
+                if (cursor is null || cursor.Owner != account.OwnerGuid || cursor.Epoch != account.Epoch)
+                    cursor = new Client110AttendanceClock(account.OwnerGuid, account.Epoch, now);
+                int elapsed = cursor.Elapsed(account, now);
+                req = req with { AddOnlineSeconds = elapsed };
+                if (elapsed > 0)
+                    cursor = cursor with { Through = cursor.Through.AddSeconds(Math.Floor((now - cursor.Through).TotalSeconds)) };
+            }
+
             var plan = Client110AttendanceEventsRules.Plan(
                 account,
                 before,
@@ -1040,7 +1098,7 @@ public sealed class Client110AttendanceEventsExecutor(
                         Account: account,
                         Before: before,
                         Assets: before,
-                        CharacterFatigueMileage: plan.Next.GetCharacterFatigueMileage(account.Selected.Id)));
+                        CharacterFatigueMileage: plan.Next.GetCharacterFatigueMileage(account.Selected.Id)) { Cursor = cursor });
             }
 
             var write = await eventsStore.PrepareClient110AttendanceEventsAsync(account, before, plan, token);
@@ -1056,7 +1114,7 @@ public sealed class Client110AttendanceEventsExecutor(
                     MailDelivered: plan.MailDelivered,
                     BattlePassChanged: plan.BattlePassChanged,
                     AccountCargoUpgraded: plan.AccountCargoUpgraded,
-                    CharacterFatigueMileage: plan.Next.GetCharacterFatigueMileage(account.Selected.Id));
+                    CharacterFatigueMileage: plan.Next.GetCharacterFatigueMileage(account.Selected.Id)) { Cursor = cursor };
                 return new CommandEffect(
                     "Client110AttendanceEvents",
                     Prepared: new LocalDungeonPreparedEffect(

@@ -66,7 +66,10 @@ public static partial class Program
                     sp.GetService<ILocalQuestCatalog>(),
                     unlockSpecialChannelQuests:!options.Client110StrictEndgameGates,
                     connections:sp.GetService<LocalPlayerConnections>(),
-                    growth110:sp.GetService<ILocalClient110GrowthCatalog>());
+                    growth110:sp.GetService<ILocalClient110GrowthCatalog>(),
+                    skills:sp.GetService<ILocalSkillCatalog>(),
+                    fameCatalog:sp.GetService<Client110FameCatalog>(),
+                    collectBoxes:sp.GetService<ILocalCollectBoxes>());
             });
             // Every durable local contract is served by the same MySqlStateStore owner.
             foreach(var storeContract in new[]{
@@ -174,8 +177,14 @@ public static partial class Program
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
             builder.Services.AddSingleton(sp => Client110NightmareCloisterSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
-            builder.Services.AddSingleton(sp => Client110ChnWeeklyMissionSupport.Load(
-                sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
+            builder.Services.AddSingleton(sp =>
+            {
+                var support = Client110ChnWeeklyMissionSupport.Load(
+                    sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>(),
+                    gameplay.RaidLobbiesEnabled && gameplay.ClientDelegatedCombatEnabled && CanCompleteHardSiroco(sp));
+                sp.GetRequiredService<MySqlStateStore>().BindClient110WeeklyMissions(support.Catalog);
+                return support;
+            });
             builder.Services.AddSingleton(sp => Client110ExchangePaymentItemSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>()));
         }
@@ -183,7 +192,7 @@ public static partial class Program
             builder.Services.AddSingleton(sp => Client110MainMissionSupport.Load(
                 sp.GetRequiredService<PvfResourceProvider>(), sp.GetRequiredService<LocalPvfItemTemplates>(),
                 sp.GetRequiredService<Client110FameCatalog>(), sp.GetService<ILocalCollectBoxes>()));
-        builder.Services.AddSingleton(sp=>new Client110FameCatalog(sp.GetService<PvfResourceProvider>(),sp.GetService<ILocalClient110GrowthCatalog>()));
+        builder.Services.AddSingleton(sp=>new Client110FameCatalog(sp.GetService<PvfResourceProvider>(),sp.GetService<ILocalClient110GrowthCatalog>(),sp.GetService<Client110AccountFlagCatalog>(),sp.GetService<ILocalWeiyangOddCatalog>()));
         builder.Services.AddSingleton(sp=>Client110LegionBakalCatalog.Load(sp.GetService<IResourceProvider>()));
         builder.Services.AddSingleton(sp=>
         {
@@ -553,7 +562,8 @@ public static partial class Program
                     sp.GetRequiredService<LocalPlayerConnections>(),options.MaximumConnections,options.SessionQueueCapacity,
                     gameplay.ClientDelegatedCombatEnabled?sp.GetRequiredService<ILocalRaidSharedRuntimeServices>():null));
                 builder.Services.AddSingleton(sp=>new LocalRaidRecruitDelivery(sp.GetRequiredService<LocalPlayerConnections>(),
-                    sp.GetRequiredService<LocalRaidRecruiting>(),sp.GetRequiredService<LocalDeathLifecycle>(),options.SendQueueCapacity));
+                    sp.GetRequiredService<LocalRaidRecruiting>(),sp.GetRequiredService<LocalDeathLifecycle>(),options.SendQueueCapacity,
+                    weeklyMissions:sp.GetService<IClient110ChnWeeklyMissionStore>()));
                 builder.Services.AddSingleton<ILocalRaidRewardStore>(sp=>
                 {
                     var store=sp.GetRequiredService<MySqlStateStore>();store.BindRaidRewardCatalog(sp.GetRequiredService<ILocalRaidSourceRewardCatalog>());
@@ -603,6 +613,7 @@ public static partial class Program
             guildPartyStore:sp.GetRequiredService<ILocalGuildPartyDungeonStore>(),guildStore:sp.GetRequiredService<ILocalGuildDungeonStore>(),
             guildCatalog:sp.GetRequiredService<ILocalGuildDungeonCatalog>(),
             client110Fame:LocalActorProjection.ResolveClient110Fame,
+            specialMaterialItems:sp.GetRequiredService<ILocalItemTemplates>().Get,
             weiyang:gameplay.ClientDelegatedCombatEnabled?new(
                 sp.GetRequiredService<ILocalWeiyangDungeonCatalog>(),sp.GetRequiredService<ILocalWeiyangRuntimeCatalog>(),
                 sp.GetRequiredService<ILocalWeiyangOddCatalog>(),sp.GetRequiredService<ILocalWeiyangAssetCatalog>()):null));
@@ -738,8 +749,268 @@ public static partial class Program
         if(gameplay.LocalAccountEnabled)builder.Services.AddHostedService<OfflineReceiptArchiveService>();
     }
 
+    private static bool CanCompleteHardSiroco(IServiceProvider sp)
+    {
+        try
+        {
+            return sp.GetRequiredService<ILocalRaidLobbyCatalog>().Get(6) is { ChannelType: 67, HardEntryCosts.IsDefaultOrEmpty: false }
+                && sp.GetRequiredService<ILocalRaidStageCatalog>().TryGet(6, LocalRaidMode.Hard, out _)
+                && sp.GetRequiredService<ILocalRaidSourceRewardCatalog>().Get(6, LocalRaidMode.Hard) is { UnavailableReason: null, Phases.IsDefaultOrEmpty: false };
+        }
+        catch (InvalidDataException)
+        {
+            // A catalog can supply ordinary raids without a complete hard-mode source.
+            return false;
+        }
+    }
+
     private static Client110SupplementalCatalog BindClient110BridgeGlobals(IServiceProvider sp,bool bridge110,bool strictEndgameGates)
     {
+        if (sp.GetService<ILocalSkillCatalog>() is { } gmSkills && sp.GetService<ILocalProgressionCatalog>() is { } gmProgression)
+        {
+            LocalGmMaintenanceRules.JobChangeResolver = (character, targetJob, targetGrow) =>
+            {
+                if (!character.Gameplay.Initialized || character.Level == 0
+                    || character.Level > gmProgression.EffectiveMaxLevel
+                    || targetJob > gmSkills.MaxJob || targetJob is 9 or 10)
+                    throw new InvalidDataException("角色或目标职业不支持转职");
+                byte currentGrow = character.Gameplay.Progression.GrowType;
+                LocalGameplayProfile nextProfile;
+                bool sameBranchStage = targetJob == character.Job && currentGrow != 0
+                    && (currentGrow >> 4) == (targetGrow >> 4) && (targetGrow & 15) is >= 1 and <= 5;
+                if (sameBranchStage)
+                {
+                    if (currentGrow == targetGrow)
+                        throw new InvalidDataException("目标转职与当前一致");
+                    nextProfile = LocalClassReplacementSkills.Replace(character.Job, character.Level,
+                        character.Gameplay, targetGrow, gmSkills);
+                }
+                else
+                {
+                    nextProfile = LocalClassReplacementSkills.SwitchJob(character.Job, targetJob,
+                        character.Level, character.Gameplay, targetGrow, gmSkills);
+                }
+                var stats = gmProgression.Growth(targetJob, character.Level, targetGrow, character.Stats);
+                return character with { Job = targetJob, Gameplay = nextProfile, Stats = stats };
+            };
+            LocalGmMaintenanceRules.LevelChangeResolver = (character, targetLevel) =>
+            {
+                byte maxLevel = gmProgression.EffectiveMaxLevel;
+                if (!character.Gameplay.Initialized || character.Level == 0 || character.Level > maxLevel
+                    || targetLevel == 0 || targetLevel > maxLevel)
+                    throw new InvalidDataException("角色或目标等级无效");
+                if (targetLevel == character.Level)
+                    throw new InvalidDataException("目标等级与当前等级一致，无需调整");
+                var progression = character.Gameplay.Progression;
+                byte grow = progression.GrowType;
+                ulong experience = targetLevel <= 1 ? 0 : checked((ulong)gmProgression.ThresholdForNext((byte)(targetLevel - 1)));
+                long sp = progression.Sp, tp = progression.Tp;
+                if (targetLevel > character.Level)
+                {
+                    for (int level = character.Level + 1; level <= targetLevel; level++)
+                    {
+                        sp += gmProgression.SkillPointsAtLevel(checked((byte)level));
+                        tp += gmProgression.TraitPointsAtLevel(checked((byte)level));
+                    }
+                }
+                else
+                {
+                    for (int level = targetLevel + 1; level <= character.Level; level++)
+                    {
+                        sp -= gmProgression.SkillPointsAtLevel(checked((byte)level));
+                        tp -= gmProgression.TraitPointsAtLevel(checked((byte)level));
+                    }
+                    sp = Math.Max(0, sp);
+                    tp = Math.Max(0, tp);
+                }
+                if (sp > ushort.MaxValue || tp > ushort.MaxValue)
+                    throw new InvalidDataException("等级调整后 SP/TP 超出原生上限");
+                var profile = character.Gameplay with
+                {
+                    Progression = progression with { Experience = experience, Sp = (ushort)sp, Tp = (ushort)tp }
+                };
+                if (targetLevel > character.Level)
+                {
+                    try { profile = LocalSkillsRules.Advance(character.Job, targetLevel, profile, grow, gmSkills); }
+                    catch (Exception error) when (error is InvalidOperationException or InvalidDataException)
+                    { throw new InvalidDataException("等级调整时技能进阶失败：" + error.Message); }
+                }
+                var stats = gmProgression.Growth(character.Job, targetLevel, grow, character.Stats);
+                var next = character with { Level = targetLevel, Stats = stats, Gameplay = profile };
+                string summary = $"等级 {character.Level}->{targetLevel}（经验 {progression.Experience}->{experience}，SP/TP {progression.Sp}/{progression.Tp}->{sp}/{tp}）";
+                return (next, summary);
+            };
+        }
+        if (sp.GetService<ILocalCollectBoxes>() is { } gmCollectBoxes && sp.GetService<ILocalItemTemplates>() is { } gmItems)
+        {
+            LocalGmMaintenanceRules.CollectBoxFillResolver = (character, now) =>
+            {
+                var existing = character.Gameplay.CollectBox ?? LocalCollectBoxState.Empty;
+                var beads = ImmutableArray.CreateBuilder<LocalCollectBoxBead>();
+                int filledBoxes = 0;
+                foreach (var box in gmCollectBoxes.Boxes.Where(b => b.Enabled))
+                {
+                    filledBoxes++;
+                    for (int pos = 0; pos < box.Slots.Length; pos++)
+                    {
+                        int rawId = box.Slots[pos];
+                        if (rawId <= 0) continue;
+                        uint tid = checked((uint)rawId);
+                        var template = gmItems.Get(tid);
+                        if (template is null || template.Kind != LocalItemKind.Stackable) continue;
+                        ushort slot = checked((ushort)Math.Min(template.FirstBagSlot + pos, template.LastBagSlot));
+                        // 收集箱宝珠是角色档案里的持久实例，必须有稳定且唯一的实例 ID：
+                        // 留 Guid.Empty 会被存档层判定为“待物化资产”并重新分配 GUID，
+                        // 导致维护后的候选角色与落库角色不一致而被校验拒绝。
+                        var row = new LocalItemAsset(Guid.NewGuid(), template, 1, 0, slot,
+                            new LocalItemAttributes(0, 0), new byte[119].ToImmutableArray(), ImmutableArray<byte>.Empty);
+                        beads.Add(new LocalCollectBoxBead(box.Index, checked((byte)pos), row));
+                    }
+                }
+                if (filledBoxes == 0 || beads.Count == 0)
+                    throw new InvalidDataException("当前没有可用的收集箱页签或宝珠配置");
+                byte selected = existing.Selected;
+                if (!gmCollectBoxes.Boxes.Any(b => b.Enabled && b.Index == selected))
+                    selected = gmCollectBoxes.Boxes.Where(b => b.Enabled).Max(b => b.Index);
+                var profile = character.Gameplay with
+                {
+                    CollectBox = new LocalCollectBoxState(selected, beads.ToImmutable())
+                };
+                LocalCollectBoxRules.ValidateState(profile.CollectBox);
+                return (profile, $"收集箱已填满：{filledBoxes} 个页签共 {beads.Count} 颗宝珠（当前展示页签 {selected}）");
+            };
+        }
+        if (sp.GetService<LocalRuneSynthesisCatalog>() is { } gmRunes)
+        {
+            LocalGmMaintenanceRules.TalismanRuneFillResolver = (character, now) =>
+            {
+                if (gmRunes.Candidates.IsEmpty) gmRunes.Prepare();
+                var candidates = gmRunes.Candidates;
+                byte grow = character.Job is 9 or 10 ? (byte)0 : (byte)(character.Gameplay.Progression.GrowType & 15);
+                var rows = character.Gameplay.SpecialAssets.Items.ToList();
+                var occupied = rows.Select(r => (r.Location, r.Slot)).ToHashSet();
+                var usedTalismanSkills = rows
+                    .Where(r => r.Location == 3 && r.Slot is >= 34 and <= 36 && r.Template.Kind == LocalSpecialItemKind.RuneTotem)
+                    .Select(r => r.Template.Rune?.SkillIndex ?? 0).Where(x => x > 0).ToHashSet();
+                var freeTalismanSlots = Enumerable.Range(34, 3).Select(i => (ushort)i)
+                    .Where(slot => !occupied.Contains(((byte)3, slot))).ToList();
+                var talismans = candidates
+                    .Where(c => c.Product.Template.Kind == LocalSpecialItemKind.RuneTotem
+                        && c.Job == character.Job && c.GrowType == grow && c.Rarity == 3
+                        && !usedTalismanSkills.Contains(c.SkillIndex))
+                    .GroupBy(c => c.SkillIndex)
+                    .Select(g => g.OrderByDescending(c => c.Group).ThenByDescending(c => c.TemplateId).First())
+                    .OrderBy(c => c.SkillIndex)
+                    .Take(freeTalismanSlots.Count)
+                    .ToArray();
+                if (talismans.Length == 0 && usedTalismanSkills.Count == 0)
+                    throw new InvalidDataException("当前职业暂无可发放的神器护石（转职后或该职业未配置护石符文）");
+
+                void AddRow(LocalSpecialAssetGrant grant, byte location, ushort slot)
+                {
+                    occupied.Add((location, slot));
+                    rows.Add(new LocalSpecialAsset(Guid.Empty, grant.Template, location, slot, grant.Attributes, grant.Core153,
+                        grant.Avatar, grant.Pet, grant.Artifact) { Rune = grant.Rune, RuneStone = grant.RuneStone });
+                }
+                ushort NextBagSlot(ushort first, ushort last)
+                {
+                    for (ushort slot = first; slot <= last; slot++)
+                        if (!occupied.Contains(((byte)46, slot))) return slot;
+                    throw new InvalidDataException("护石/符文背包已满，无法放置剩余奖励");
+                }
+                bool JobOk(LocalSpecialTemplate tpl) => tpl.UsableJobs != 0
+                    && (character.Job < 16 ? (tpl.UsableJobs & (1 << character.Job)) != 0 : tpl.UsableJobs == ushort.MaxValue);
+
+                int equippedTalismans = 0, equippedRunes = 0, bagItems = 0;
+                for (int i = 0; i < talismans.Length; i++)
+                {
+                    var talisman = talismans[i];
+                    ushort slot = freeTalismanSlots[i];
+                    var campChoices = candidates
+                        .Where(c => c.Product.Template.Kind == LocalSpecialItemKind.RuneStone
+                            && c.Job == character.Job && c.GrowType == grow
+                            && c.SkillIndex == talisman.SkillIndex && c.Rarity == 3
+                            && c.Product.Template.RuneStone is not null)
+                        .GroupBy(c => c.Product.Template.RuneStone!.Camp)
+                        .Select(g => g.OrderByDescending(c => c.TemplateId).First())
+                        .OrderBy(c => c.Product.Template.RuneStone!.Camp)
+                        .Select(c => c.Product.Template.RuneStone!.Camp)
+                        .ToArray();
+                    var grant = campChoices.Length >= 3
+                        ? LocalGiftSpecialRewards.Create(talisman.Product, 0, now, qualitySeed: 1,
+                            runeSelection: new Serve100.Game.LocalGiftBoxRuneSelection(talisman.Product.Template.TemplateId,
+                                campChoices[0], campChoices[1], campChoices[2]))
+                        : LocalGiftSpecialRewards.Create(talisman.Product, 0, now, qualitySeed: 1);
+                    if (character.Level >= grant.Template.MinimumLevel && JobOk(grant.Template))
+                    {
+                        AddRow(grant, 3, slot);
+                        equippedTalismans++;
+                    }
+                    else
+                    {
+                        AddRow(grant, 46, NextBagSlot(0, 79));
+                        bagItems++;
+                    }
+                }
+
+                var wornTalismans = rows
+                    .Where(r => r.Location == 3 && r.Slot is >= 34 and <= 36 && r.Template.Kind == LocalSpecialItemKind.RuneTotem
+                        && r.Template.Rune is not null)
+                    .ToArray();
+                foreach (var talisman in wornTalismans)
+                {
+                    ushort slot = talisman.Slot;
+                    uint skillIndex = talisman.Template.Rune!.SkillIndex;
+                    int groupStart = 320 + 3 * (slot - 34);
+                    var usedCamps = new HashSet<byte>();
+                    var freeSockets = new List<ushort>(3);
+                    for (int j = 0; j < 3; j++)
+                    {
+                        ushort socket = (ushort)(groupStart + j);
+                        var existing = rows.FirstOrDefault(r => r.Location == 46 && r.Slot == socket);
+                        if (existing is null) freeSockets.Add(socket);
+                        else if (existing.Template.RuneStone is { } stoneDetail) usedCamps.Add(stoneDetail.Camp);
+                    }
+                    if (freeSockets.Count == 0) continue;
+                    var stones = candidates
+                        .Where(c => c.Product.Template.Kind == LocalSpecialItemKind.RuneStone
+                            && c.Job == character.Job && c.GrowType == grow
+                            && c.SkillIndex == skillIndex && c.Rarity == 3
+                            && c.Product.Template.RuneStone is { } st && !usedCamps.Contains(st.Camp))
+                        .GroupBy(c => c.Product.Template.RuneStone!.Camp)
+                        .Select(g => g.OrderByDescending(c => c.TemplateId).First())
+                        .OrderBy(c => c.Product.Template.RuneStone!.Camp)
+                        .Take(freeSockets.Count)
+                        .ToArray();
+                    int socketIndex = 0;
+                    foreach (var stone in stones)
+                    {
+                        var grant = LocalGiftSpecialRewards.Create(stone.Product, 0, now);
+                        if (socketIndex < freeSockets.Count
+                            && character.Level >= grant.Template.MinimumLevel && JobOk(grant.Template))
+                        {
+                            AddRow(grant, 46, freeSockets[socketIndex++]);
+                            equippedRunes++;
+                        }
+                        else
+                        {
+                            AddRow(grant, 46, NextBagSlot(80, 319));
+                            bagItems++;
+                        }
+                    }
+                }
+                if (equippedTalismans == 0 && equippedRunes == 0 && bagItems == 0)
+                    throw new InvalidDataException("护石与符文已全部穿戴，无需补充");
+                var profile = character.Gameplay with
+                {
+                    SpecialAssets = character.Gameplay.SpecialAssets with { Items = rows.ToImmutableArray() }
+                };
+                LocalSpecialAssetsRules.ValidateSpecialTransition(character.Gameplay, profile, allowPendingRuneEquip: true);
+                string summary = $"护石符文已自动穿戴：新增 {equippedTalismans} 个神器护石、补满 {equippedRunes} 个灿烂符文"
+                    + (bagItems > 0 ? $"，另有 {bagItems} 件放入背包" : "");
+                return (profile, summary);
+            };
+        }
         if(bridge110)
         {
             var fameCatalog=sp.GetRequiredService<Client110FameCatalog>();

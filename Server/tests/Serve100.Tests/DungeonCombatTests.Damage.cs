@@ -74,6 +74,17 @@ internal static partial class DungeonCombatTests
         Row(4,0x111,12,666,0);
         var death = new LocalDungeonDeathCommand(45,12,[..body]);
         var first = LocalDungeonDamage.AfterKill(run,death) ?? throw new Exception("missing damage");
+        var names = new Dictionary<ushort,string>{{12,"甲"},{23,"乙"}};
+        var jobs = new Dictionary<ushort,byte>{{12,0},{23,1}};
+        long AtSecond(int seconds) => run.StartedAtTimestamp + Stopwatch.Frequency * seconds;
+        var beforeKill = Host.DungeonDamageService.CurrentView(run, null, names, jobs, AtSecond(30));
+        Check.True(beforeKill is { ElapsedMs: 30000, Cleared: false, Rows.Length: 0 });
+        var atKill = first with { ElapsedMs = 35000 };
+        var later = Host.DungeonDamageService.CurrentView(run, atKill, names, jobs, AtSecond(45));
+        Check.True(later.ElapsedMs == 45000 && later.Rows[0].Dps == 200000000 && atKill.ElapsedMs == 35000);
+        var cleared = Host.DungeonDamageService.CurrentView(run with { DungeonCleared = true, ClearElapsedMilliseconds = 50000 },
+            atKill, names, jobs, AtSecond(70));
+        Check.True(cleared is { Cleared: true, ElapsedMs: 50000 } && cleared.Rows[0].Dps == 180000000);
         var view = first.View(new Dictionary<ushort,string>{{12,"甲"},{23,"乙"}}, 2000,true);
         if (view.Rows.Length!=2 || view.Rows[0]!=new DungeonDamageRow("甲",9000000000,75,4500000000)
             || view.Rows[1]!=new DungeonDamageRow("乙",3000000000,25,1500000000)) throw new Exception("damage projection");

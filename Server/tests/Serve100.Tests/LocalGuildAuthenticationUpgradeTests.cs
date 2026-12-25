@@ -36,7 +36,10 @@ internal static class LocalGuildAuthenticationUpgradeTests
         }
         await using var db=await database.Factory.OpenAsync(token);
         using var sql=db.CreateCommand();
-        sql.CommandText=LocalGuildGrowthMySqlTests.RemoveProgressSql+LocalGuildGrowthMySqlTests.RestoreOldMemoCheck;
+        // The original services schema predates the format-6 identity triggers.
+        await LocalGuildTests.RestoreEmptyLegacyWeapons(db);
+        sql.CommandText=LocalGuildGrowthMySqlTests.RemoveProgressSql+LocalGuildGrowthMySqlTests.RestoreOldMemoCheck
+            +LocalGuildGrowthMySqlTests.RestoreOldItemSlots+"UPDATE s9a1_storage_state SET format_version=5 WHERE singleton=1;";
         await sql.ExecuteNonQueryAsync(token);
         foreach(string name in new[]{"local_entry_accounts","local_guild_services","local_item_assets"})
             await MySqlSchemaValidator.ValidateTableAsync(db,MySqlSchemaDefinition.PreGuildProgressLocalEntry.Single(table=>table.Name==name),token);
@@ -45,6 +48,9 @@ internal static class LocalGuildAuthenticationUpgradeTests
         var state=(await MySqlSchemaMigrations.ReadStateAsync(db,null,"",token))!;
         var extended=await MySqlSchemaMigrations.EnableCloudAuthenticationAsync(database.Factory,state.DatabaseId,token);
         Check.Equal(state with{Modules=CloudAccountSchema.Manifest},extended);
+        // Registering the module does not authorise a writer on the old inventory layout.
+        Check.Equal(extended,await MySqlSchemaMigrations.PrepareAsync(database.Factory,extended.Modules.Split(','),
+            token,state.DatabaseId,activeCloudOnly:true));
         await MySqlSchemaMigrations.ValidateBusinessTablesAsync(db,extended.Modules,token);
         Check.Equal(extended,await MySqlSchemaMigrations.EnableCloudAuthenticationAsync(database.Factory,state.DatabaseId,token));
         sql.CommandText="SELECT COUNT(*) FROM accounts";Check.Equal(0L,Convert.ToInt64(await sql.ExecuteScalarAsync(token)));
@@ -69,7 +75,10 @@ internal static class LocalGuildAuthenticationUpgradeTests
         await MySqlReleaseInitialization.InitializeAsync(database.Factory,prepared.DatabaseId,token);
         await MySqlStorageActivation.ActivateFreshCloudAsync(database.Factory,prepared.DatabaseId,token);
         await using var db=await database.Factory.OpenAsync(token);using var sql=db.CreateCommand();
-        sql.CommandText=LocalGuildGrowthMySqlTests.RemoveProgressSql+LocalGuildGrowthMySqlTests.RestoreOldMemoCheck;
+        // The original services schema predates the format-6 identity triggers.
+        await LocalGuildTests.RestoreEmptyLegacyWeapons(db);
+        sql.CommandText=LocalGuildGrowthMySqlTests.RemoveProgressSql+LocalGuildGrowthMySqlTests.RestoreOldMemoCheck
+            +LocalGuildGrowthMySqlTests.RestoreOldItemSlots+"UPDATE s9a1_storage_state SET format_version=5 WHERE singleton=1;";
         await sql.ExecuteNonQueryAsync(token);
         foreach(string name in new[]{"local_entry_accounts","local_guild_services","local_item_assets"})
             await MySqlSchemaValidator.ValidateTableAsync(db,MySqlSchemaDefinition.PreGuildProgressLocalEntry.Single(table=>table.Name==name),token);
@@ -79,6 +88,9 @@ internal static class LocalGuildAuthenticationUpgradeTests
         Check.Equal(1L,state.WriterGeneration);Check.Equal(MySqlReleaseInitialization.Manifest,state.Modules);
         var extended=await MySqlSchemaMigrations.EnableCloudAuthenticationAsync(database.Factory,state.DatabaseId,token);
         Check.Equal(state with{Modules=CloudAccountSchema.Manifest},extended);
+        // Registering the module does not authorise a writer on the old inventory layout.
+        Check.Equal(extended,await MySqlSchemaMigrations.PrepareAsync(database.Factory,extended.Modules.Split(','),
+            token,state.DatabaseId,activeCloudOnly:true));
         await MySqlSchemaMigrations.ValidateBusinessTablesAsync(db,extended.Modules,token);
         Check.Equal(extended,await MySqlSchemaMigrations.EnableCloudAuthenticationAsync(database.Factory,state.DatabaseId,token));
         sql.CommandText="SELECT COUNT(*) FROM local_entry_accounts WHERE account='local' AND cera=1000000";

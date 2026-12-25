@@ -1,0 +1,321 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using Serve100.Game;
+
+namespace Serve100.Infrastructure.Resources;
+
+/// <summary>
+/// 95 版本哈林深渊掉落目录（覆盖哈林普通深渊、星空裂缝、超·星空裂缝 7191）。
+/// 史诗池严格取自 PVF <c>etc/helldropepicitemtable.etc</c> 的 <c>[drop area] 54</c>（哈林深渊区域），
+/// 并结合官方 95 哈林深渊材料表（异形碎片、天空之愿、苍穹碎片、史诗灵魂、哈林深渊晶石、星空深渊灵石礼盒、苍穹卡片册）。
+/// </summary>
+public sealed class LocalHarlemHellDropCatalog
+{
+    public const string Policy = "HarlemHellDrops/v1;pvf-area54-weighted-epics;ordinary-celestial-super-rift";
+    private const string HellDropTablePath = "etc/helldropepicitemtable.etc";
+    private const int HarlemDropAreaId = 54;
+    private const uint ProbabilityDenominator = 10_000;
+
+    public sealed record EpicEntry(LocalItemTemplate Template, uint Weight);
+
+    private readonly ImmutableArray<EpicEntry> _epics;
+    private readonly ulong _totalEpicWeight;
+    private readonly ImmutableDictionary<uint, LocalItemTemplate> _materials;
+    private readonly string _levelingInvitationHash;
+
+    public string Hash { get; }
+    public int EpicCount => _epics.Length;
+
+    private LocalHarlemHellDropCatalog(
+        string hash,
+        ImmutableArray<EpicEntry> epics,
+        ulong totalEpicWeight,
+        ImmutableDictionary<uint, LocalItemTemplate> materials)
+    {
+        Hash = hash;
+        _levelingInvitationHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{hash}|inv50_95")));
+        _epics = epics;
+        _totalEpicWeight = totalEpicWeight;
+        _materials = materials;
+    }
+
+    private static readonly uint[] MaterialIds =
+    [
+        LocalHarlemHellRules.AberrantFragmentItemId,
+        LocalHarlemHellRules.SkyWishItemId,
+        LocalHarlemHellRules.SkyFragmentItemId,
+        LocalHarlemHellRules.EpicSoulItemId,
+        LocalHarlemHellRules.SkyCardAlbumItemId,
+        LocalHarlemHellRules.HarlemHellCrystalItemId,
+        LocalHarlemHellRules.CelestialStoneBoxItemId,
+        LocalHarlemHellRules.CelestialStoneItemId,
+        LocalHarlemHellRules.InvitationItemId
+    ];
+
+    public static LocalHarlemHellDropCatalog? Prepare(
+        PvfResourceProvider resources,
+        LocalPvfItemTemplates items)
+    {
+        string text;
+        string sourceHash;
+        try
+        {
+            text = resources.ReadText(HellDropTablePath, resources.BudgetPolicy.MaxScriptBytes);
+            sourceHash = resources.Probe(HellDropTablePath).Sha256;
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (InvalidDataException) { return null; }
+
+        var rawPairs = ParseAreaEpicPairs(text, HarlemDropAreaId);
+        var neededItems = new HashSet<uint>(MaterialIds);
+        foreach (var (itemId, _) in rawPairs)
+            neededItems.Add(itemId);
+        items.Prepare(neededItems);
+
+        return Build(sourceHash, rawPairs, id =>
+        {
+            try { return items.Get(id); }
+            catch (InvalidDataException) { return null; }
+        });
+    }
+
+    internal static LocalHarlemHellDropCatalog? Parse(
+        string hellDropTableText,
+        Func<uint, LocalItemTemplate?> resolveItem)
+    {
+        var rawPairs = ParseAreaEpicPairs(hellDropTableText, HarlemDropAreaId);
+        string sourceHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(hellDropTableText)));
+        return Build(sourceHash, rawPairs, resolveItem);
+    }
+
+    private static ImmutableArray<(uint ItemId, uint Weight)> ParseAreaEpicPairs(string text, int targetArea)
+    {
+        var areaMatch = Regex.Match(
+            text,
+            $@"(?ims)\[drop area\]\s*{targetArea}\b[\s\S]*?\[drop epic item list\]\s*([\s\S]*?)(?:\[/drop epic item list\]|\[drop area\]|\z)",
+            RegexOptions.CultureInvariant);
+        if (!areaMatch.Success)
+            return [];
+
+        var tokens = Regex.Matches(areaMatch.Groups[1].Value, @"\b(\d+)\b", RegexOptions.CultureInvariant);
+        if (tokens.Count < 3)
+            return [];
+
+        // 首项为原生列表标志位（通常为 1），之后为 (itemId, weight) 成对排列。
+        int startIndex = tokens.Count % 2 == 1 ? 1 : 0;
+        var builder = ImmutableArray.CreateBuilder<(uint, uint)>((tokens.Count - startIndex) / 2);
+        for (int i = startIndex; i + 1 < tokens.Count; i += 2)
+        {
+            if (!uint.TryParse(tokens[i].Value, NumberStyles.None, CultureInfo.InvariantCulture, out uint itemId) || itemId == 0)
+                continue;
+            if (!uint.TryParse(tokens[i + 1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out uint weight) || weight == 0)
+                continue;
+            builder.Add((itemId, weight));
+        }
+        return builder.ToImmutable();
+    }
+
+    private static LocalHarlemHellDropCatalog? Build(
+        string sourceHash,
+        ImmutableArray<(uint ItemId, uint Weight)> rawPairs,
+        Func<uint, LocalItemTemplate?> resolveItem)
+    {
+        var epics = ImmutableArray.CreateBuilder<EpicEntry>(rawPairs.Length);
+        ulong totalWeight = 0;
+        foreach (var (itemId, weight) in rawPairs)
+        {
+            if (resolveItem(itemId) is not { Kind: LocalItemKind.Weapon or LocalItemKind.Equipment } template)
+                continue;
+            if (!LocalItemRules.ValidTemplate(template) || LocalDungeonDropRules.HasLifetime(template))
+                continue;
+            // 仅保留 95 级哈林/泰波尔斯史诗（若池中不含 95 级则回落保留全部合法史诗）
+            if (template.MinimumLevel < 95 && rawPairs.Length > 32)
+                continue;
+            totalWeight = checked(totalWeight + weight);
+            epics.Add(new EpicEntry(template, weight));
+        }
+
+        // 若单测夹具只提供低等级史诗模板，回落收录全部有效装备模板
+        if (epics.Count == 0)
+        {
+            foreach (var (itemId, weight) in rawPairs)
+            {
+                if (resolveItem(itemId) is not { Kind: LocalItemKind.Weapon or LocalItemKind.Equipment } template)
+                    continue;
+                if (!LocalItemRules.ValidTemplate(template) || LocalDungeonDropRules.HasLifetime(template))
+                    continue;
+                totalWeight = checked(totalWeight + weight);
+                epics.Add(new EpicEntry(template, weight));
+            }
+        }
+
+        var materials = ImmutableDictionary.CreateBuilder<uint, LocalItemTemplate>();
+        foreach (uint matId in MaterialIds)
+        {
+            if (resolveItem(matId) is { Kind: LocalItemKind.Stackable } mat && LocalItemRules.ValidTemplate(mat))
+                materials[matId] = mat;
+        }
+
+        if (epics.Count == 0 && materials.Count == 0)
+            return null;
+
+        string identity = $"{Policy}\n{HellDropTablePath}|{sourceHash.ToUpperInvariant()}|epics={epics.Count}|mats={materials.Count}";
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)));
+        return new LocalHarlemHellDropCatalog(hash, epics.ToImmutable(), totalWeight, materials.ToImmutable());
+    }
+
+    /// <summary>
+    /// 50~95 级剧情图与普通白图领主击杀追加深渊派对邀请函（3330）掉落：
+    /// 每次击杀领主掉落 1~3 个（等概率，平均 1 把 2 个），取代旧 independent_drop.etc 的低概率白图掉落。
+    /// </summary>
+    public LocalDungeonDropReward? RollLevelingInvitationDrop(
+        LocalDungeonState run,
+        ushort actor,
+        LocalDungeonMonster monster)
+    {
+        if (run.RunId == Guid.Empty
+            || run.Definition is not { DisableDrops: false } definition
+            || definition.ActiveHarlemHellMode != LocalHarlemHellRules.ModeNone
+            || LocalHarlemHellRules.IsSuperCelestialRift(definition.Id)
+            || monster.Type != 3
+            || !monster.BlocksRoom
+            || monster.Dummy
+            || monster.AiScriptIndex is not null
+            || monster.HellPhase != 0)
+        {
+            return null;
+        }
+
+        byte dungeonLevel = definition.BasisLevel > 0
+            ? definition.BasisLevel
+            : (definition.MinimumLevel > 0 ? definition.MinimumLevel : monster.Level);
+        if (dungeonLevel is < 50 or > 95)
+            return null;
+
+        if (!_materials.TryGetValue(LocalHarlemHellRules.InvitationItemId, out var tpl))
+            return null;
+
+        var random = new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, actor, monster, _levelingInvitationHash);
+        uint count = 1u + checked((uint)random.Next(3)); // 1..3，期望 = 2.0
+        return new LocalDungeonDropReward(0, tpl) { StackCount = count, PvfDungeonReward = true };
+    }
+
+    public ImmutableArray<LocalDungeonDropReward> Roll(
+        LocalDungeonState run,
+        ushort actor,
+        LocalDungeonMonster monster,
+        LocalDungeonEquipmentGenerationParameters? generation = null)
+    {
+        if (run.RunId == Guid.Empty
+            || run.Definition is not { DisableDrops: false } definition
+            || definition.ActiveHarlemHellMode == LocalHarlemHellRules.ModeNone
+            || !monster.BlocksRoom
+            || monster.Dummy
+            || monster.AiScriptIndex is not null)
+        {
+            return [];
+        }
+
+        byte mode = definition.ActiveHarlemHellMode;
+        if (mode is LocalHarlemHellRules.ModeOrdinaryHell or LocalHarlemHellRules.ModeCelestialRift)
+        {
+            // 仅在深渊 Phase 2 怪死亡时掉落深渊奖励
+            if (monster.HellPhase != 2)
+                return [];
+        }
+        else if (mode == LocalHarlemHellRules.ModeSuperCelestialRift)
+        {
+            // 超·星空裂缝：在 (2,0) 宇宙恶魔 Boss 死亡时掉落全部深渊奖励
+            if (monster.Type != 3 && !LocalHarlemHellRules.IsSuperRiftBoss(monster.Code))
+                return [];
+        }
+        else
+        {
+            return [];
+        }
+
+        var random = new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, actor, monster, Hash);
+        var rewards = ImmutableArray.CreateBuilder<LocalDungeonDropReward>(8);
+
+        void AddMaterial(uint itemId, uint minCount, uint maxCount, uint chancePer10000 = ProbabilityDenominator)
+        {
+            if (!_materials.TryGetValue(itemId, out var tpl))
+                return;
+            if (chancePer10000 < ProbabilityDenominator && random.Next(ProbabilityDenominator) >= chancePer10000)
+                return;
+            uint count = minCount == maxCount
+                ? minCount
+                : minCount + checked((uint)random.Next(maxCount - minCount + 1));
+            if (count > 0)
+                rewards.Add(new LocalDungeonDropReward(0, tpl) { StackCount = count, PvfDungeonReward = true });
+        }
+
+        void TryAddEpic(uint chancePer10000, uint salt)
+        {
+            if (_epics.IsEmpty || _totalEpicWeight == 0)
+                return;
+            if (chancePer10000 < ProbabilityDenominator && random.Next(ProbabilityDenominator) >= chancePer10000)
+                return;
+            ulong pick = random.Next(_totalEpicWeight);
+            LocalItemTemplate? chosen = null;
+            foreach (var entry in _epics)
+            {
+                if (pick < entry.Weight)
+                {
+                    chosen = entry.Template;
+                    break;
+                }
+                pick -= entry.Weight;
+            }
+            chosen ??= _epics[^1].Template;
+
+            ushort durability = chosen.MaximumDurability;
+            if (generation is { DamagedEquipmentRatio: < 100 } && durability > 0)
+            {
+                var durDraw = new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, checked((ushort)(actor + salt)), monster, generation.BindInitialDurability(Hash));
+                durability = generation.RollInitialDurability(durability, durDraw.Next);
+            }
+            uint qualitySeed = generation is not null
+                ? generation.RollQuality(0, new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, checked((ushort)(actor + salt)), monster, generation.Hash).Next)
+                : checked((uint)random.Next(999_999_998) + 1);
+            rewards.Add(new LocalDungeonDropReward(0, chosen, qualitySeed, durability));
+        }
+
+        if (mode == LocalHarlemHellRules.ModeOrdinaryHell)
+        {
+            AddMaterial(LocalHarlemHellRules.AberrantFragmentItemId, 3, 6);
+            AddMaterial(LocalHarlemHellRules.HarlemHellCrystalItemId, 1, 1, chancePer10000: 1500);
+            AddMaterial(LocalHarlemHellRules.EpicSoulItemId, 1, 1, chancePer10000: 1000);
+            AddMaterial(LocalHarlemHellRules.CelestialStoneItemId, 1, 1, chancePer10000: 1200);
+            TryAddEpic(chancePer10000: 1500, salt: 1);
+        }
+        else if (mode == LocalHarlemHellRules.ModeCelestialRift)
+        {
+            bool isRareTayberrs = monster.Code is 107000276u or 107000277u;
+            AddMaterial(LocalHarlemHellRules.SkyWishItemId, 4, 7);
+            AddMaterial(LocalHarlemHellRules.AberrantFragmentItemId, 3, 5);
+            AddMaterial(LocalHarlemHellRules.SkyFragmentItemId, 2, 4, chancePer10000: isRareTayberrs ? 8000u : 3500u);
+            AddMaterial(LocalHarlemHellRules.EpicSoulItemId, 1, 1, chancePer10000: 1200);
+            AddMaterial(LocalHarlemHellRules.CelestialStoneBoxItemId, 1, 1, chancePer10000: 800);
+            AddMaterial(LocalHarlemHellRules.SkyCardAlbumItemId, 1, 1, chancePer10000: 500);
+            TryAddEpic(chancePer10000: isRareTayberrs ? 4000u : 2000u, salt: 1);
+        }
+        else if (mode == LocalHarlemHellRules.ModeSuperCelestialRift)
+        {
+            bool isSpecialBoss = monster.Code == LocalHarlemHellRules.SuperRiftSpecialBossCode;
+            AddMaterial(LocalHarlemHellRules.SkyWishItemId, 12, 18);
+            AddMaterial(LocalHarlemHellRules.SkyFragmentItemId, 8, 14);
+            AddMaterial(LocalHarlemHellRules.AberrantFragmentItemId, 6, 10);
+            AddMaterial(LocalHarlemHellRules.EpicSoulItemId, 1, 2, chancePer10000: 3000);
+            AddMaterial(LocalHarlemHellRules.CelestialStoneBoxItemId, 1, 1, chancePer10000: 2000);
+            AddMaterial(LocalHarlemHellRules.SkyCardAlbumItemId, 1, 1, chancePer10000: 1200);
+            TryAddEpic(chancePer10000: isSpecialBoss ? ProbabilityDenominator : 6500u, salt: 1);
+            TryAddEpic(chancePer10000: isSpecialBoss ? 4000u : 2000u, salt: 2);
+        }
+
+        return rewards.ToImmutable();
+    }
+}

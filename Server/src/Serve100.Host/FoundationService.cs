@@ -267,11 +267,13 @@ internal sealed class FoundationService(TcpServer server,IStateStore store,IReso
                             exile.Modes.Length,purgatory.Modes.Length,blackExileRewards.Prepare(rewardDefinitions));
                         WorldPhase("BlackExile");
                     }
-                    fateLayouts=fate is null?0:RunLegacyCatalog(isClient110,log,"Fate",()=>fate.Prepare(),0);
-                    fateExchangeCount=fateExchange is null?0:RunLegacyCatalog(isClient110,log,"FateExchange",()=>fateExchange.Prepare(fate?.Definition),0);
-                    fateRewardBoxCount=fateRewardBoxes is null?0:RunLegacyCatalog(isClient110,log,"FateRewardBoxes",()=>fateRewardBoxes.Prepare(fateExchange?.Definition),0);
-                    WorldPhase("Fate");
                 }
+                // 命运的抉择Ⅱ(4171) 资源在 110CN 官方 PVF 中已存在（补齐索引后可解析），
+                // 110CN 也必须准备命运目录，否则活动打开时服务端没有 Definition。
+                fateLayouts=fate is null?0:RunLegacyCatalog(isClient110,log,"Fate",()=>fate.Prepare(),0);
+                fateExchangeCount=fateExchange is null?0:RunLegacyCatalog(isClient110,log,"FateExchange",()=>fateExchange.Prepare(fate?.Definition),0);
+                fateRewardBoxCount=fateRewardBoxes is null?0:RunLegacyCatalog(isClient110,log,"FateRewardBoxes",()=>fateRewardBoxes.Prepare(fateExchange?.Definition),0);
+                WorldPhase("Fate");
                 dungeonExperience?.Prepare();
                 WorldPhase("DungeonExperience");
                 bool oculusEquipmentReady=false;

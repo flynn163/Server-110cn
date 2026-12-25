@@ -2686,7 +2686,8 @@ public static partial class Client110LegionPreBakalTests
             var dungeonRoutes = Client110DungeonModule.Routes(entryModule.Routes(), quests);
             var legionRoutes = Client110LegionPreBakalModule.Routes(
                 dungeonRoutes, catalog, strictGates: false, rewardGranter: null,
-                itemTemplates: templates, parties: partyWorld, preBakalStartCountdownMs: preBakalStartCountdownMs);
+                itemTemplates: templates, parties: partyWorld, preBakalStartCountdownMs: preBakalStartCountdownMs,
+                partyDungeons: new LocalPartyDungeonCoordinator(partyWorld, sharedStore, sharedStore, sharedStore, towns, dungeonCatalog));
             var routeMap = legionRoutes
                 .Where(kv => kv.Key is { Transport: TransportKind.Game, Direction: PacketDirection.ClientToServer, Class: 1 })
                 .ToDictionary(kv => kv.Key.Opcode, kv => kv.Value);
@@ -2883,13 +2884,41 @@ public static partial class Client110LegionPreBakalTests
         public void RequireNpc(LocalCharacter character, uint npc) => throw new InvalidDataException("Unused");
     }
 
-    private sealed class InMemoryRewardMailStore : ILocalEntryStore, ILocalAssetsStore
+    private sealed class InMemoryRewardMailStore : ILocalEntryStore, ILocalAssetsStore, ILocalPartyDungeonStore
     {
         private readonly Dictionary<Guid, LocalAccountSnapshot> _accountsByOwner = [];
         private readonly Dictionary<ushort, LocalAssetsSnapshot> _assetsByChar = [];
         public LocalAccountSnapshot Account { get; private set; } = null!;
         public LocalAssetsSnapshot CurrentAssets => _assetsByChar[Account.Selected!.Id];
         public LocalAssetsSnapshot AssetsFor(ushort characterId) => _assetsByChar[characterId];
+
+        public ValueTask<IPreparedLocalPartyDungeonWrite> PreparePartyEndgameEntryAsync(Client110PartyEndgameAdmission admission,
+            ImmutableArray<LocalPartyDungeonMemberCommit> members, CancellationToken token)
+        {
+            admission.Validate(members);
+            return PreparePartyDungeonAsync(members, token);
+        }
+
+        public ValueTask<IPreparedLocalPartyDungeonWrite> PreparePartyDungeonAsync(
+            ImmutableArray<LocalPartyDungeonMemberCommit> members, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            var proposed = members.Select(m =>
+            {
+                var assets = MaterializeAssets(m.Before, m.Assets);
+                var account = LocalAssetsRules.ProposedGameplayAccount(m.Expected, m.Before, m.Character, assets);
+                return new LocalPartyDungeonMemberResult(account, assets);
+            }).ToImmutableArray();
+            return ValueTask.FromResult<IPreparedLocalPartyDungeonWrite>(new PartyWrite(this, proposed));
+        }
+
+        private sealed class PartyWrite(InMemoryRewardMailStore store, ImmutableArray<LocalPartyDungeonMemberResult> members)
+            : IPreparedLocalPartyDungeonWrite
+        {
+            public ImmutableArray<LocalPartyDungeonMemberResult> ProposedMembers => members;
+            public void Commit() { foreach (var member in members) store.Seed(member.Account, member.Assets); }
+            public void Dispose() { }
+        }
 
         public void Seed(LocalAccountSnapshot account, LocalAssetsSnapshot assets)
         {

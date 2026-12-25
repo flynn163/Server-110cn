@@ -256,7 +256,9 @@ internal static class LocalAradRuntimeTests
             Check.Equal(5,economy.GradeWeights.Length);
             Check.True(catalog.Regions[1].LimitedMaps.SequenceEqual(new[]{20001,20002,20003,20004,20040}));
             Check.Equal(100001,catalog.Regions[1].KingFirst);
-            Check.Bytes([0,3,0],await Request(1800,1,[0,1]));
+            // A single native block may contain a non-zero tail. An extra
+            // block remains invalid and must not open the panel.
+            Check.Bytes([0,3,0],await Request(1800,1,new byte[9]));
             Check.Bytes([0,195,0],await Request(1800,2,[255]));
             await Sql("CREATE TRIGGER arad_test_fail BEFORE UPDATE ON local_account_adventure FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test opening rollback'");
             Check.Bytes([0,3,0],await Request(1800,3,[0]));
@@ -269,9 +271,11 @@ internal static class LocalAradRuntimeTests
         if(client110)
         {
             var saved=Current();
-            Check.Bytes([1],await Request(1800,4,[0],rosterNotices));
+            // The session was initialized by the first committed opening.
+            // An echo must only receive its ACK, not another roster burst.
+            Check.Bytes([1],await Request(1800,4,[0]));
             Check.True(saved.Same(Current()));
-            Check.Bytes([1],await Request(1800,5,[0],rosterNotices));
+            Check.Bytes([1],await Request(1800,5,[0,1]));
             Check.True(saved.Same(Current()));
             socket.Close();
             await fixture.Reconnect(Guid.NewGuid());
@@ -476,13 +480,13 @@ internal static class LocalAradRuntimeTests
         Check.Equal((ushort)0, nextOutcome.Error);
         Check.True(store.CommittedAccount.Adventure.Arad.Battle is { Dungeon: 2 });
 
-        // 活跃副本中：C1800/C1876 仍受大厅限制拒绝
+        // 活跃副本中：C1800/C1876 允许在地下城期间后台执行
         var openOutcome = (LocalAradRuntimeOutcome)(await session.SubmitAsync(new LocalAradRuntimeCommand(new(1800, 0), 12, true, now), default)).Outcome!;
-        Check.Equal((ushort)3, openOutcome.Error);
+        Check.Equal((ushort)0, openOutcome.Error);
         var watchOutcome = (LocalAradRuntimeOutcome)(await session.SubmitAsync(new LocalAradRuntimeCommand(new(1876, 2), 13, true, now), default)).Outcome!;
-        Check.Equal((ushort)3, watchOutcome.Error);
+        Check.Equal((ushort)0, watchOutcome.Error);
 
-        // 共享组队副本守卫：放行 C1794 / C1793 / 加百利触发，仍拦截 C1800
+        // 共享组队副本守卫：放行 C1794 / C1793 / C1800 / C1876 / C1805 每日领取 / 加百利触发
         var probe = new ProbeExecutor();
         var guard = new LocalPartyDungeonGuardExecutor(probe);
         await using var partySession = new GameSession(8, new SeedExecutor(guard));
@@ -500,11 +504,10 @@ internal static class LocalAradRuntimeTests
         await partySession.SubmitAsync(new LocalAradRuntimeCommand(new(1794, 1), 20, true, now), default);
         await partySession.SubmitAsync(new LocalAradRuntimeCommand(new(1793, Region: 1, Dungeon: 2, Mode: 2, Members: members), 21, true, now), default);
         await partySession.SubmitAsync(new LocalAradGabrielTriggerCommand(), default);
-        Check.Equal(3, probe.Passed.Count);
-
-        var partyOpen = (LocalAradRuntimeOutcome)(await partySession.SubmitAsync(new LocalAradRuntimeCommand(new(1800, 0), 22, true, now), default)).Outcome!;
-        Check.Equal((ushort)3, partyOpen.Error);
-        Check.Equal(3, probe.Passed.Count);
+        await partySession.SubmitAsync(new LocalAradRuntimeCommand(new(1800, 0), 22, true, now), default);
+        await partySession.SubmitAsync(new LocalAradRuntimeCommand(new(1876, 2), 23, true, now), default);
+        await partySession.SubmitAsync(new LocalAradDailyCommand(100, 24, true, now), default);
+        Check.Equal(6, probe.Passed.Count);
     }
 
     private static Task NonLimitedGradeAndZeroProgress()

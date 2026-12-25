@@ -36,7 +36,8 @@ public static partial class LocalAssetsRules
         LocalCargoTransportRules.RequireUsageUnchanged(previous.Gameplay,character.Gameplay);
         LocalCrystalContractRules.RequireUnchanged(previous.Gameplay,character.Gameplay);
         if(!ReferenceEquals(previous.Gameplay.CollectBox,character.Gameplay.CollectBox)
-            &&!LocalCollectBoxRules.Same(previous.Gameplay.CollectBox,character.Gameplay.CollectBox))
+            &&!LocalCollectBoxRules.Same(previous.Gameplay.CollectBox,character.Gameplay.CollectBox)
+            &&NewGmMaintenanceKind(before,next)!=LocalGmMaintenanceKind.FillCollectBox)
             throw new InvalidDataException("Collection changes require a dedicated transfer proof");
         LocalCharacterServiceRules.Validate(account.Premium.Services,character.Gameplay.CharacterServices);
         if(character.Gameplay.CharacterServices!=previous.Gameplay.CharacterServices)
@@ -62,7 +63,8 @@ public static partial class LocalAssetsRules
         LocalSharedMaterialRules.ValidateImports(previous,character,before,next);
         LocalFateExchangeRules.ValidateTransition(account,before,character,next);
         LocalFateRules.ValidateCollectionTransition(account,before,character,next);
-        LocalSpecialAssetsRules.ValidateSpecialTransition(previous.Gameplay,character.Gameplay,socketedAvatars,allowRemoval:allowSpecialRemoval,allowPetArtifactDisassembly:allowPetArtifactDisassembly);
+        LocalSpecialAssetsRules.ValidateSpecialTransition(previous.Gameplay,character.Gameplay,socketedAvatars,allowRemoval:allowSpecialRemoval,allowPetArtifactDisassembly:allowPetArtifactDisassembly,
+            allowPendingRuneEquip:NewGmMaintenanceKind(before,next)==LocalGmMaintenanceKind.FillTalismanRunes);
         LocalCashCargoRules.ValidateTransition(account,before,character,next);
         LocalCashAccountCargoRules.ValidateTransition(account,before,character,next);
         LocalCashAvatarCapacityRules.ValidateTransition(account,before,character,next);
@@ -73,6 +75,7 @@ public static partial class LocalAssetsRules
             || next.AccountRevision!=before.AccountRevision)
             throw new InvalidDataException("Gameplay mutation changes unrelated character facts or revision");
         if(next.BagExpansion!=before.BagExpansion
+            && NewGmMaintenanceKind(before,next)!=LocalGmMaintenanceKind.FillStorageCapacity
             && (next.BagExpansion!=before.BagExpansion+8 || next.BagExpansion>24 || next.Cera>=before.Cera
                 || !LocalItemRules.SameAssets(before,next with {Cera=before.Cera,BagExpansion=before.BagExpansion})
                 || character.Level!=previous.Level || character.State!=previous.State
@@ -382,4 +385,20 @@ public static partial class LocalAssetsRules
         && LocalItemRules.Bytes(a.Raw119,b.Raw119) && LocalItemRules.Bytes(a.Detail,b.Detail);
     private static bool QuantityCompatible(LocalItemAsset a,LocalItemAsset b)
         =>a.Template.Kind==LocalItemKind.Stackable?LocalItemRules.Stack(a,b):Frozen(a,b);
+
+    // 识别本次计划中新增的 GM 维护回执，用于放行一键满收集箱、一键满护石符文、一键满仓库等专用变更。
+    internal static LocalGmMaintenanceKind? NewGmMaintenanceKind(LocalAssetsSnapshot before,LocalAssetsSnapshot next)
+    {
+        foreach(var pair in next.Receipts)
+        {
+            if(before.Receipts.ContainsKey(pair.Key) || !pair.Key.StartsWith("gm-maint:",StringComparison.Ordinal))continue;
+            try
+            {
+                var input=System.Text.Json.JsonSerializer.Deserialize<LocalGmMaintenanceAuditInput>(pair.Value.Input);
+                if(input?.Intent is {} intent)return intent.Kind;
+            }
+            catch(System.Text.Json.JsonException){}
+        }
+        return null;
+    }
 }

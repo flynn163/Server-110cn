@@ -48,6 +48,11 @@ public static class LocalFatigueItemModule
                     66,0,LocalPremiumPackets.Status(LocalPremiumRules.BlackDiamond,0)),token);
                 await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,
                     Client110MallGiftPackets.VipServiceNoticeOpcode,0,Client110MallGiftPackets.VipServiceNoticeN487(0)),token);
+                var run=context.Session.Snapshot.Get<LocalDungeonState>();
+                bool inDungeon=run is not null&&run.Owner==refreshed.State.OwnerGuid&&run.Epoch==refreshed.State.Epoch
+                    &&run.CharacterId==character.Id&&run.Phase is LocalDungeonPhase.Loading or LocalDungeonPhase.Ready;
+                if(!inDungeon&&refreshed.State.Selected is {} latest)
+                    await LocalTownAppearance.SendAsync(context,0,LocalEntryModule.View(latest),replay:false,token);
             }
             var updated=refreshed.State.Selected?.Gameplay.Progression;
             return refreshed.RefreshedFatigueAssets is not null

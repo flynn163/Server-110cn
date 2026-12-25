@@ -670,6 +670,14 @@ public sealed partial class LocalPvfItemTemplates : ILocalItemTemplates, ILocalM
         return jobs;
     }
     private static ushort Jobs(string value)=>JobsFromMask32(JobsMask32(value));
+    public static bool TryParseUsableJobsMask(string value,out ushort mask)
+    {
+        try{mask=Jobs(value);return true;}
+        catch(Exception error) when(error is InvalidDataException or ArgumentException or IndexOutOfRangeException)
+        {
+            mask=ushort.MaxValue;return false;
+        }
+    }
     private static ushort JobsFromMask32(uint mask)
     {
         ushort low16=(ushort)(mask&ushort.MaxValue);

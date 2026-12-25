@@ -12,6 +12,8 @@ internal static partial class LocalPartyDungeonStoreTests
 {
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        yield return("110CN advanced party MySQL commits weekly use with all ticket and fatigue costs", AdvancedPartyCosts);
+        yield return("110CN Noblesse MySQL rolls back secondary mail and commits both recipients, board and reward count once", NoblesseRewardCosts);
         yield return("Ordinary party MySQL shared death rolls back every member and replays committed receipts after cold read",OrdinaryPartyDeath);
         yield return("Ordinary party MySQL formal entry retires old solo checkpoint atomically and rollback preserves it",()=>OrdinaryPartyDeath(checkpoint:true));
         yield return("Party dungeon MySQL checkpoint retirement requires frozen admission and rejects creation replacement and non-entry costs",CheckpointAdmission);

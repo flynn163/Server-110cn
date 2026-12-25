@@ -74,12 +74,14 @@ public sealed record Launcher110Settings(
         return new Launcher110Settings(ClientDirectory: FindDefaultClientDirectory());
     }
 
-    public void Save()
+    public void Save() => SaveTo(SettingsPath);
+
+    internal void SaveTo(string path)
     {
-        Directory.CreateDirectory(SettingsDirectory);
-        string temp = SettingsPath + ".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string temp = path + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(this, Json));
-        File.Move(temp, SettingsPath, overwrite: true);
+        File.Move(temp, path, overwrite: true);
     }
 
     public static string NormalizeFingerprint(string? raw)

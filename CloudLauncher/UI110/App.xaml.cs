@@ -103,6 +103,7 @@ public partial class App : Application
             {
                 Directory.CreateDirectory(tempDir);
                 VerifySettingsIsolation(tempDir);
+                DNF110.CloudLauncher.MainWindow.VerifyLoginSettings(tempDir);
                 Directory.CreateDirectory(Path.Combine(tempDir, "AntiCheatExpert"));
                 Directory.CreateDirectory(Path.Combine(tempDir, "TCLS"));
                 File.WriteAllText(Path.Combine(tempDir, "AntiCheatExpert", "dummy.dat"), "ace");
@@ -123,12 +124,16 @@ public partial class App : Application
                 if (File.ReadAllText(dnfPath) != "custom-distributed-dnf-exe")
                     throw new InvalidOperationException("DNF.exe must never be modified or replaced.");
 
+                VerifyLocalRecovery(tempDir);
+                VerifyIncompleteBackup(tempDir);
                 Client110Preparation.RestoreAce(tempDir);
                 var statusRestored = Client110Preparation.Inspect(tempDir);
                 if (statusRestored.PresentAceComponents.Length != 3 || statusRestored.HasAceBackup)
                     throw new InvalidOperationException("ACE restore failed.");
                 if (File.ReadAllText(dnfPath) != "custom-distributed-dnf-exe")
                     throw new InvalidOperationException("DNF.exe must remain untouched after ACE restore.");
+                if (!File.Exists(Path.Combine(tempDir, Client110Preparation.BackupFolderName, "old-backup.dat")))
+                    throw new InvalidOperationException("Unrelated backups must survive restore.");
 
                 if (Launcher110Settings.FindDefaultClientDirectory(tempDir) != tempDir)
                     throw new InvalidOperationException("Default client directory auto-detection failed.");
@@ -145,6 +150,63 @@ public partial class App : Application
             File.WriteAllText(Path.Combine(Path.GetTempPath(), "dnf110-launcher-selftest-error.txt"), ex.ToString());
             return 1;
         }
+    }
+
+    private static void VerifyIncompleteBackup(string root)
+    {
+        string saved = Path.Combine(root, Client110Preparation.BackupFolderName);
+        string missing = Path.Combine(saved, "ace", "TCLS", "ACE-Helper.exe");
+        string duplicate = Path.Combine(root, "ACE-Helper.exe");
+        File.WriteAllText(Path.Combine(saved, "old-backup.dat"), "unrelated");
+        void Refuse()
+        {
+            try
+            {
+                Client110Preparation.RestoreAce(root);
+                throw new InvalidOperationException("A partial restore reported success.");
+            }
+            catch (IOException) { }
+            if (!File.Exists(Path.Combine(saved, "backup-manifest.json"))
+                || !File.Exists(Path.Combine(saved, "ace", "AntiCheatExpert", "dummy.dat")))
+                throw new InvalidOperationException("Failed restore lost the manifest or moved an earlier component.");
+        }
+
+        File.Move(missing, missing + ".hold");
+        Refuse();
+        File.Move(missing + ".hold", missing);
+        File.WriteAllText(duplicate, "new");
+        Refuse();
+        if (File.ReadAllText(duplicate) != "new") throw new InvalidOperationException("A newer component was overwritten.");
+        File.Delete(duplicate);
+        using (File.Open(missing, FileMode.Open, FileAccess.Read, FileShare.None)) Refuse();
+    }
+
+    private static void VerifyLocalRecovery(string root)
+    {
+        string id = Guid.NewGuid().ToString("N");
+        string state = Path.Combine(root, Cloud110Client.UpdateFolderName);
+        string backup = Directory.CreateDirectory(Path.Combine(state, id, "backup")).FullName;
+        string pvf = Path.Combine(root, "Script.pvf");
+        File.Move(pvf, Path.Combine(backup, "0"));
+        var file = new { path = "Script.pvf", size = 5, sha256 = new string('A', 64) };
+        var journal = new
+        {
+            schema = 1, transaction = id, committed = false,
+            manifest = new { schema = 1, profile = UpdateRules.Profile110, version = "test", files = new[] { file } },
+            changes = new[] { new { file, hadOriginal = true } }
+        };
+        File.WriteAllText(Path.Combine(state, "pending.json"), System.Text.Json.JsonSerializer.Serialize(journal));
+        if (!Cloud110Client.HasPendingUpdate(root) || Client110Preparation.Inspect(root).IsReady)
+            throw new InvalidOperationException("Interrupted update fixture was not detected.");
+        using var lease = Cloud110Client.RecoverAndLock(root);
+        if (Cloud110Client.HasPendingUpdate(root) || File.ReadAllText(pvf) != "pvf" || !Client110Preparation.Inspect(root).IsReady)
+            throw new InvalidOperationException("Offline launch did not restore the previous client.");
+        try
+        {
+            using var second = Cloud110Client.RecoverAndLock(root);
+            throw new InvalidOperationException("Another launcher acquired an active game directory.");
+        }
+        catch (IOException) { }
     }
 
     private static void VerifySettingsIsolation(string root)

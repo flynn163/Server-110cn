@@ -282,20 +282,7 @@ public static class Client110AssetsPackets
                 .Bytes();
         }
 
-        LocalEquipmentPackets.Validate(item);
-        var writer = new PacketWriter(80)
-            .U8(item.Slot)
-            .U32(item.TemplateId)
-            .Block(item.AvatarColors)
-            .U8(Client110EntryPackets.EncodeMode0ReinforcementFlags(item))
-            .U8(0)                      // 110CN extra1 (0x144301804)
-            .U8(0)                      // 110CN extra2 (0x144301810)
-            .Raw(new byte[10])          // 110CN visualExtra10 (0x144301896 x10)
-            .U32(item.LinkedTemplateId)
-            .U32(0);                    // 110CN linkedTemplateId2 (0x144301908)
-        if (item.LinkedTemplateId > 0 && item.Slot == 9)
-            writer.Block(item.LinkedRaw);
-        return writer.U32(0).U8(0).Bytes();
+        return Client110EntryPackets.EquipmentSummary35(item);
     }
 
     // Native N13 list=38 medal & guardian-gem inventory (188B item rows).

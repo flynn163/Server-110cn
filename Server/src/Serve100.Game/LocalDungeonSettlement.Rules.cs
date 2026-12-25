@@ -28,7 +28,7 @@ public static class LocalDungeonSettlementRules
         if(definition.Id==LocalOperationHopeAdmission.Dungeon)
             return OperationHopeRetry(character.Gameplay,definition,fatigue,when);
         bool fatigueAvailable=fatigue>0;
-        if(definition.MaterialEntryCost is {} matCost)
+        if(definition.RunEntryCost is {} matCost)
         {
             if(matCost.TryPlanAdmission(assets,when,fatigueAvailable,out _,out _,out _))
                 return LocalDungeonRechallengeStatus.Allowed;

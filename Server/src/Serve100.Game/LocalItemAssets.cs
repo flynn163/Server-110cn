@@ -491,7 +491,51 @@ public static class LocalItemRules
     // may carry this frozen generated attribute; every other field retains
     // the ordinary-new restrictions, including unsupported detail rejection.
     public static bool SupportedNew(LocalItemAsset row)=>LocalWeiyangAssetRules.SupportedNew(row)||OrdinaryNew(row) || ReinforcedOrdinaryNew(row)
-        ||AmplifiedOrdinaryNew(row)||CraftedOrdinaryNew(row)||LocalMythologyRules.SupportedNew(row)||LocalWeaponRentalRules.SupportedNew(row);
+        ||AmplifiedOrdinaryNew(row)||CraftedOrdinaryNew(row)||FinishedOrdinaryNew(row)||LocalMythologyRules.SupportedNew(row)||LocalWeaponRentalRules.SupportedNew(row);
+    // GM 毕业成品：同一新实例可同时携带强化/增幅/附魔、贴膜融合态与已镶嵌的装备徽章孔。
+    private static bool FinishedOrdinaryNew(LocalItemAsset row)
+    {
+        if(row.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment)||row.Raw119.Length!=119)return false;
+        var a=row.Attributes;
+        if(a.Reinforcement>31||a.Forge>8||row.Template.Kind!=LocalItemKind.Weapon&&a.Forge!=0
+            ||a.AmplificationType>4||(a.AmplificationType==0?a.AmplificationValue!=0:a.AmplificationValue==0)
+            ||a.EnchantUpgradeCount>2||(a.Enchantment==0&&a.EnchantUpgradeCount!=0)
+            ||row.Raw119[10]!=a.Reinforcement||row.Raw119[0x57]!=a.Forge
+            ||BinaryPrimitives.ReadUInt32LittleEndian(row.Raw119.AsSpan(14,4))!=a.Enchantment||row.Raw119[18]!=a.EnchantUpgradeCount
+            ||row.Raw119[19]!=a.AmplificationType
+            ||BinaryPrimitives.ReadUInt16LittleEndian(row.Raw119.AsSpan(20,2))!=a.AmplificationValue)return false;
+        int sockets=row.Raw119[60];
+        if(sockets is <0 or >2)return false;
+        if(sockets>0)
+        {
+            if(row.Template.Kind!=LocalItemKind.Equipment)return false;
+            for(int i=0;i<sockets;i++)
+                if(BinaryPrimitives.ReadInt32LittleEndian(row.Raw119.AsSpan(61+i*4,4))<=0)return false;
+            for(int i=1+sockets*4;i<9;i++)
+                if(row.Raw119[60+i]!=0)return false;
+        }
+        else if(row.Raw119.AsSpan(61,8).IndexOfAnyExcept((byte)0)>=0)return false;
+        if(a.Amalgamation is {} fusion)
+        {
+            try{LocalAmalgamationCore.Validate(row);}catch(InvalidDataException){return false;}
+            if(fusion.Group is not (5 or 6 or 7 or 8 or 15 or 16 or 18))return false;
+            if(fusion.Group!=7&&row.Raw119.AsSpan(0x72,5).IndexOfAnyExcept((byte)0)>=0)return false;
+        }
+        else if(row.Raw119.AsSpan(0x72,5).IndexOfAnyExcept((byte)0)>=0)return false;
+        var raw=row.Raw119.ToArray();
+        raw[10]=0;raw[0x57]=0;raw.AsSpan(14,8).Clear();
+        raw.AsSpan(60,9).Clear();raw.AsSpan(0x72,5).Clear();
+        var plain=row with
+        {
+            Attributes=a with
+            {
+                Reinforcement=0,Forge=0,AmplificationType=0,AmplificationValue=0,
+                Enchantment=0,EnchantUpgradeCount=0,Amalgamation=null,BanTransportStone=false
+            },
+            Raw119=raw.ToImmutableArray()
+        };
+        return OrdinaryNew(plain);
+    }
     private static bool CraftedOrdinaryNew(LocalItemAsset row)
     {
         if(row.Attributes.InitialAmplification||row.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment)

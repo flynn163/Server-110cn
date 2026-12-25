@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -70,8 +71,7 @@ internal sealed class DungeonDamageService(LocalPlayerConnections players, ILogg
                 catch (Exception ex) when (ex is InvalidDataException or OverflowException) { live = []; }
                 if (damage is null && live.Length == 0) continue;
                 active.Add(file);
-                var basis = damage?.View(names, run.ClearElapsedMilliseconds, run.DungeonCleared, jobs)
-                    ?? new DungeonDamageView(0, false, []);
+                var basis = CurrentView(run, damage, names, jobs, Stopwatch.GetTimestamp());
                 var data = JsonSerializer.SerializeToUtf8Bytes(basis with
                 {
                     RunId = run.RunId,
@@ -103,6 +103,21 @@ internal sealed class DungeonDamageService(LocalPlayerConnections players, ILogg
             Remove(path);
             written.Remove(path);
         }
+    }
+
+    // Damage.ElapsedMs is the last kill time. Live DPS also needs time spent before and between kills.
+    internal static DungeonDamageView CurrentView(LocalDungeonState run, LocalDungeonDamage? damage,
+        IReadOnlyDictionary<ushort, string> names, IReadOnlyDictionary<ushort, byte> jobs, long timestamp)
+    {
+        if (run.DungeonCleared)
+            return damage?.View(names, run.ClearElapsedMilliseconds, true, jobs)
+                ?? new DungeonDamageView(run.ClearElapsedMilliseconds, true, []);
+
+        long elapsed = Math.Max(1, damage?.ElapsedMs ?? 0);
+        if (run.StartedAtTimestamp > 0 && timestamp >= run.StartedAtTimestamp)
+            elapsed = Math.Max(elapsed, (long)Stopwatch.GetElapsedTime(run.StartedAtTimestamp, timestamp).TotalMilliseconds);
+        return damage is null ? new DungeonDamageView(elapsed, false, [])
+            : (damage with { ElapsedMs = elapsed }).View(names, 0, false, jobs);
     }
 
     private static void Remove(string path)

@@ -1,6 +1,7 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
 using Serve100.Game;
 using Serve100.Infrastructure.Resources;
+using Serve100.Infrastructure.Storage;
 using Serve100.Protocol;
 
 namespace Serve100.Host;
@@ -114,6 +115,10 @@ internal static class Client110GameplayRoutes
         var nightmareCloisterCatalog110 = services.GetService<Client110NightmareCloisterSupport>()?.Catalog;
         var nightmareCloisterRuns110 = services.GetService<Client110NightmareCloisterRunRegistry>();
         var chnWeeklyMissionCatalog110 = services.GetService<Client110ChnWeeklyMissionSupport>()?.Catalog;
+        var activeEvents = festival110.GetActiveEventIds();
+        services.GetService<MySqlStateStore>()?.BindClient110PartyEvents(
+            activeEvents.Contains(Client110AttendanceEventPackets.WeeklyAttendanceEventId) ? attendanceCatalog110 : null,
+            activeEvents.Contains(Client110GrowthSupportPackets.SongOfBladeEventId) ? growthSupportCatalog110 : null);
         var festivalCommands = Client110FestivalItemsModule.BuildCommandHandlers(
             festival110, collectBoxes110, clock110, battlePass110, commerce110, quests110, unlockSpecialChannelQuests110,
             experienceItems: pvf110,
@@ -310,6 +315,7 @@ internal static class Client110GameplayRoutes
                 prepareItems: pvf110 is null ? null : ids => _ = pvf110.Prepare(ids),
                 extraOpenEventIds: festival110?.GetActiveEventIds(),
                 parties: parties110,
+                partyDungeons: services.GetService<LocalPartyDungeonCoordinator>(),
                 preBakalStartCountdownMs: 6000,
                 battlePass: battlePass110,
                 onContentCleared: onGrowthContentCleared110, dumplings: restaurantStore),
@@ -429,6 +435,7 @@ internal static class Client110GameplayRoutes
             new Client110DungeonAndLifeModule(dnlStore110 ?? new InMemoryClient110DungeonAndLifeStore()).Routes(),
             "Client110DungeonAndLife");
         builder.AddRangeUnique(new Client110TitleBookModule().Routes(skinAudience), "Client110TitleBook");
+        builder.AddRangeUnique(Client110WishModule.Routes(), "Client110Wish");
 
         var guildExt110 = services.GetService<Client110GuildStateStore>() ?? new Client110GuildStateStore();
         Client110GuildRuntimeBridge.Apply(builder, guildExt110, guilds110);
@@ -560,9 +567,14 @@ internal static class Client110GameplayRoutes
                 (packet, context, token) => Client110DumplingMissionModule.HandleAsync(packet, context, token,
                     Client110DumplingHouseModule.BuildNativeInfo)), "Client110DumplingHouse");
         builder.WrapManyGame([680, 681], inner => new Client110DuskyEventModule(inner));
+        var builtRoutes = builder.Build();
+        // 110CN 命运的抉择Ⅱ(4171)：复用 LocalFateModule（事件/营地/副本节点/返回）外层拦截，
+        // 仅在活动状态激活时接管，其余请求原样交给 110CN 已建好的路由表。
+        if (fate110 is not null)
+            builtRoutes = LocalFateModule.Routes(builtRoutes, fate110, commerceConcrete110?.BattlePassSchedule).ToArray();
         IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> finalRoutes = quests110 is not null && commerceConcrete110 is not null
-            ? Client110QuestTicketProjection.Routes(builder.Build(), quests110, commerceConcrete110.FindPreparedQuestTicket)
-            : builder.Build();
+            ? Client110QuestTicketProjection.Routes(builtRoutes, quests110, commerceConcrete110.FindPreparedQuestTicket)
+            : builtRoutes;
         return growthSupportCatalog110 is not null
             ? Client110GrowthSupportModule.LevelRewardRoutes(finalRoutes, growthSupportCatalog110, festival110, clock110)
             : finalRoutes;

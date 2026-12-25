@@ -450,12 +450,24 @@ public static partial class Client110MallGiftModule
         var sync = PremiumStates.GetOrCreateValue(context.Session);
         if (account?.Selected is { } character)
         {
+            var run = context.Session.Snapshot.Get<LocalDungeonState>();
+            bool inDungeon = run is not null && run.Owner == account.OwnerGuid && run.Epoch == account.Epoch
+                && run.CharacterId == character.Id && run.Phase is LocalDungeonPhase.Loading or LocalDungeonPhase.Ready;
+            bool blackDiamondActive = !duel && LocalPremiumRules.IsBlackDiamondActive(premium, now);
+            bool sameBdOwner = sync.LastBlackDiamond is { } prevBd
+                && prevBd.Owner == account.OwnerGuid
+                && prevBd.Epoch == account.Epoch
+                && prevBd.CharacterId == character.Id;
+            bool bdChanged = !isEntry && sameBdOwner && sync.LastBlackDiamond!.Active != blackDiamondActive;
+            sync.LastBlackDiamond = new CrystalStamp(account.OwnerGuid, account.Epoch, character.Id, blackDiamondActive, !inDungeon);
+            if (bdChanged && !inDungeon && context.Client110Bridge)
+            {
+                await LocalTownAppearance.SendAsync(context, seq, LocalEntryModule.View(character), replay: false, token);
+            }
+
             bool crystalActive = LocalPremiumRules.Remaining(premium, LocalPremiumRules.Crystal, now) > 0;
             if (!isEntry)
             {
-                var run = context.Session.Snapshot.Get<LocalDungeonState>();
-                bool inDungeon = run is not null && run.Owner == account.OwnerGuid && run.Epoch == account.Epoch
-                    && run.CharacterId == character.Id && run.Phase is LocalDungeonPhase.Loading or LocalDungeonPhase.Ready;
                 bool wasActive = sync.LastCrystal is { } prevCrystal
                     && prevCrystal.Owner == account.OwnerGuid
                     && prevCrystal.Epoch == account.Epoch

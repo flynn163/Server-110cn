@@ -134,7 +134,10 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         ushort actor=checked((ushort)report.ActorKey);
         if(run.InCinematicLayer&&!LocalWisdomStory.Loaded(run)&&actor!=LocalDungeonNavigation.ActorBase(run with {Room=room}))
             return Result(LocalDungeonCombatStatus.Rejected,actor,"Only the shared script terminal belongs to this layer");
-        if(run.Definition?.Id==LocalDungeonCombatRules.ArbitratorDungeonId)
+        if(LocalClassicHellRules.HasLivingEarlierPhase(run,room,actor))
+            return Result(LocalDungeonCombatStatus.Rejected,actor,"Classic hell pillar still has a living earlier phase");
+        if(run.Definition?.Id==LocalDungeonCombatRules.ArbitratorDungeonId
+            ||run.Definition?.ActiveHarlemHellMode is LocalHarlemHellRules.ModeOrdinaryHell or LocalHarlemHellRules.ModeCelestialRift)
         {
             int arbIndex=actor-LocalDungeonNavigation.ActorBase(run);
             if(arbIndex>=0&&arbIndex<room.Monsters.Length&&room.Monsters[arbIndex].HellPhase>1)
@@ -142,7 +145,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
                 ushort phase=room.Monsters[arbIndex].HellPhase;
                 if(room.Monsters.Select((m,i)=>(m,i)).Any(row=>row.m.HellPhase>0&&row.m.HellPhase<phase
                     &&!run.DeadActors.Contains(checked((ushort)(LocalDungeonNavigation.ActorBase(run)+row.i)))))
-                    return Result(LocalDungeonCombatStatus.Rejected,actor,"Arbitrator pillar still has a living earlier phase");
+                    return Result(LocalDungeonCombatStatus.Rejected,actor,"Hell pillar still has a living earlier phase");
             }
         }
         if(run.Definition?.Id==LocalWisdomRules.Dungeon)

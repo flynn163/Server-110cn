@@ -96,6 +96,9 @@ internal static class Client110EndgameEntryCostHelper
         string? FailureAnnouncement,
         List<(string Account, ushort CharacterId, uint ConsumedTicketId)> ChargedTickets);
 
+    internal sealed record PartyCost(LocalPartyDungeonCoordinator? Coordinator, LocalPartyRoster Roster,
+        uint? WeeklyDungeonId, long MinimumFame);
+
     /// <summary>
     /// 统计角色背包中可用于实际入场扣费的指定门票总张数。
     /// 当会话尚未挂载真实 LocalAssetsSnapshot（纯协议单测桩）时返回 null。
@@ -190,9 +193,14 @@ internal static class Client110EndgameEntryCostHelper
         CancellationToken token,
         Func<bool>? isAdmissionCurrent = null,
         Action<MemberTarget, LocalCommerceOutcome>? deferAdmissionSync = null,
-        ImmutableArray<uint> priorityTickets = default)
+        ImmutableArray<uint> priorityTickets = default,
+        PartyCost? party = null)
     {
         var chargedTickets = new List<(string Account, ushort CharacterId, uint ConsumedTicketId)>();
+        if (party is not null && (members.Count != party.Roster.Members.Length
+            || !party.Roster.Members.All(m => members.Any(t => t.Context.Session == m.Identity.Session
+                && t.CharacterId == m.Identity.Character && t.Account == m.Identity.Account))))
+            return new(false, "队员已离线或角色已变化。", chargedTickets);
         if (members.Count == 0)
             return new(true, null, chargedTickets);
 
@@ -212,7 +220,37 @@ internal static class Client110EndgameEntryCostHelper
             }
         }
 
-        // 2. 逐人提交原子扣减命令并即时推送 N36 / 188B N13
+        // 2. 高级地下城和军团以原队伍为一个事务，任何成员失败时均无扣费和投影。
+        if (party is not null)
+        {
+            if (isAdmissionCurrent is not null && !isAdmissionCurrent())
+                return new(false, "队伍或队长已发生变化。", chargedTickets);
+            if (party.Coordinator is null)
+            {
+                // A protocol-only route without player assets has nothing to debit.
+                if (members.All(t => t.Context.Session.Snapshot.Get<LocalAssetsSnapshot>() is null))
+                    return new(true, null, chargedTickets);
+                return new(false, "组队入场服务不可用。", chargedTickets);
+            }
+            var cost = new LocalEndgameAdmissionCommand(deliveryKeyPrefix, contentName, fatigueCost,
+                requiredTickets, optionalTickets, freeFatigueTickets) { PriorityTicketIds = priorityTickets };
+            var leader = party.Roster.Members.Single(m => m.Identity.Session.Id == party.Roster.Leader).Identity;
+            var result = await party.Coordinator.AdmitEndgamePartyAsync(leader,
+                new(party.Roster, party.WeeklyDungeonId, party.MinimumFame, now, cost), token);
+            if (!result.Accepted)
+                return new(false, result.Reason, chargedTickets);
+            foreach (var projection in result.Members)
+            {
+                var outcome = (LocalCommerceOutcome)projection.Outcome;
+                var member = members.Single(m => m.Context.Session == projection.Identity.Session);
+                if (outcome.ConsumedTicketId != 0)
+                    chargedTickets.Add((member.Account, member.CharacterId, outcome.ConsumedTicketId));
+                await SyncAfterAdmissionAsync(member, outcome, token, bestEffort: true);
+            }
+            return new(true, null, chargedTickets);
+        }
+
+        // 3. 单人命令及由攻坚队专属补偿流程接管的巴卡尔门票。
         foreach (var member in members)
         {
             if (isAdmissionCurrent is not null && !isAdmissionCurrent())
@@ -246,7 +284,7 @@ internal static class Client110EndgameEntryCostHelper
                     if (deferAdmissionSync is not null)
                         deferAdmissionSync(member, outcome);
                     else
-                        await SyncAfterAdmissionAsync(member, outcome, token);
+                        await SyncAfterAdmissionAsync(member, outcome, token, bestEffort: member.ExpectedScope is not null);
                 }
                 // 纯协议单测桩（无 LocalCommerceExecutor）静默放行
             }

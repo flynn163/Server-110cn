@@ -7,6 +7,9 @@ using Serve100.Game;
 
 namespace Serve100.Infrastructure.Resources;
 
+public sealed record LocalFameBreakdownRow(string Category, string Label, long Value);
+public sealed record LocalFameBreakdown(uint Total, ImmutableArray<LocalFameBreakdownRow> Rows);
+
 /// <summary>
 /// Native 110CN adventurer fame catalog backed by PVF etc/famevalueinfo.etc and lazy item metadata lookup.
 /// Keeps startup overhead near zero by loading only the 11KB fame table upfront and caching worn item .equ/.stk scripts on demand.
@@ -53,6 +56,37 @@ public sealed partial class Client110FameCatalog
         public string? EnchantmentTableType { get; init; }
         public IReadOnlyDictionary<byte, int>? EnchantmentKeys { get; init; }
         public IReadOnlyDictionary<byte, int>? EnchantmentAddFame { get; init; }
+        /// <summary>Top-level [fame value] N outside [level section ability] / [enchant table].</summary>
+        public int DirectFameValue { get; init; }
+        /// <summary>[unique option fame value] N — base fame of 105/110 unique-option (custom epic) gear.</summary>
+        public int UniqueOptionFame { get; init; }
+        /// <summary>冒险家名望 +N mentioned in [explain] (collection box beads).</summary>
+        public int ExplainedFame { get; init; }
+        /// <summary>[grade] value — emblem quality tier (0 黯淡 … 7 玲珑, 4 legendary platinum).</summary>
+        public int Grade { get; init; }
+        /// <summary>Emblem targets the [S socket] (platinum emblem).</summary>
+        public bool PlatinumSocket { get; init; }
+        /// <summary>[name] text (used to distinguish 光芒圣痕 talismans).</summary>
+        public string ItemName { get; init; } = "";
+        /// <summary>([level section ability] level, [fame value]) pairs for level-scaled equipments such as growth starter gear.</summary>
+        public ImmutableArray<(int Level, int Fame)> LevelSectionFame { get; init; } = [];
+        public int ResolveLevelSectionFame(int characterLevel)
+        {
+            if (LevelSectionFame.IsDefaultOrEmpty) return 0;
+            int bestLevel = int.MinValue, fame = 0;
+            foreach (var (level, value) in LevelSectionFame)
+            {
+                if (level <= characterLevel && level >= bestLevel) { bestLevel = level; fame = value; }
+            }
+            if (bestLevel == int.MinValue)
+            {
+                foreach (var (level, value) in LevelSectionFame)
+                {
+                    if (level < bestLevel || bestLevel == int.MinValue) { bestLevel = level; fame = value; }
+                }
+            }
+            return fame;
+        }
     }
 
     private static readonly int[] NormalUpgradeFame =
@@ -69,16 +103,21 @@ public sealed partial class Client110FameCatalog
 
     private readonly PvfResourceProvider? _resources;
     private readonly ILocalClient110GrowthCatalog? _growthCatalog;
+    private readonly Client110AccountFlagCatalog _accountFlags;
+    private readonly ILocalWeiyangOddCatalog? _weiyangOdd;
     private readonly FameTables _tables;
     private readonly Lazy<IReadOnlyDictionary<long, string>> _equipmentIndex;
     private readonly Lazy<IReadOnlyDictionary<long, string>> _stackableIndex;
     private readonly ConcurrentDictionary<uint, ItemFameMeta> _equipmentCache = new();
     private readonly ConcurrentDictionary<uint, ItemFameMeta> _stackableCache = new();
 
-    public Client110FameCatalog(PvfResourceProvider? resources, ILocalClient110GrowthCatalog? growthCatalog = null)
+    public Client110FameCatalog(PvfResourceProvider? resources, ILocalClient110GrowthCatalog? growthCatalog = null,
+        Client110AccountFlagCatalog? accountFlags = null, ILocalWeiyangOddCatalog? weiyangOdd = null)
     {
         _resources = resources;
         _growthCatalog = growthCatalog;
+        _accountFlags = accountFlags ?? Client110AccountFlagCatalog.Default;
+        _weiyangOdd = weiyangOdd;
         _tables = LoadTables(resources);
         _equipmentIndex = new(() => LoadIndex(resources, "equipment"));
         _stackableIndex = new(() => LoadIndex(resources, "stackable"));
@@ -90,6 +129,7 @@ public sealed partial class Client110FameCatalog
     private Client110FameCatalog(string fameValueInfoText, ILocalClient110GrowthCatalog? growthCatalog)
     {
         _growthCatalog = growthCatalog;
+        _accountFlags = Client110AccountFlagCatalog.Default;
         _tables = ParseFameValueInfo(fameValueInfoText);
         _equipmentIndex = new(() => new Dictionary<long, string>());
         _stackableIndex = new(() => new Dictionary<long, string>());
@@ -144,10 +184,40 @@ public sealed partial class Client110FameCatalog
         LocalCharacter character,
         LocalAssetsSnapshot? assets = null,
         ILocalCollectBoxes? collectBoxes = null)
+        => ComputeFameBreakdown(account, character, assets, collectBoxes).Total;
+
+    private static string WornSlotName(ushort slot) => slot switch
+    {
+        12 => "武器", 13 => "称号", 14 => "上衣", 15 => "头肩", 16 => "下装", 17 => "鞋",
+        18 => "腰带", 19 => "项链", 20 => "手镯", 21 => "戒指", 22 => "辅助装备", 23 => "魔法石",
+        25 => "耳环", _ => $"部位{slot}"
+    };
+
+    private static string SpecialKindName(LocalSpecialItemKind kind) => kind switch
+    {
+        LocalSpecialItemKind.Avatar => "时装",
+        LocalSpecialItemKind.Pet => "宠物",
+        LocalSpecialItemKind.PetArtifact => "宠物装备",
+        LocalSpecialItemKind.RuneTotem => "护石",
+        LocalSpecialItemKind.RuneStone => "符文",
+        _ => "特殊"
+    };
+
+    public LocalFameBreakdown ComputeFameBreakdown(
+        LocalAccountSnapshot? account,
+        LocalCharacter character,
+        LocalAssetsSnapshot? assets = null,
+        ILocalCollectBoxes? collectBoxes = null)
     {
         ArgumentNullException.ThrowIfNull(character);
 
+        var rows = ImmutableArray.CreateBuilder<LocalFameBreakdownRow>();
         long total = 0;
+        void Add(string category, string label, long value)
+        {
+            rows.Add(new(category, label, value));
+            total += value;
+        }
 
         // 1. Ordinary worn equipment + title (slots 12..25, excluding offhand weapon slot 24). Prefer committed assets snapshot when current.
         IReadOnlyList<LocalItemAsset> wornOrdinary = assets is not null && assets.CharacterId == character.Id
@@ -165,7 +235,9 @@ public sealed partial class Client110FameCatalog
         {
             if (item.Slot == LocalOffhandWeaponRules.Slot)
                 continue;
-            total += ComputeOrdinaryItemFame(item, wornFusionIds);
+            string name = GetEquipmentMeta(item.Template.TemplateId).ItemName;
+            Add("穿戴装备", $"{WornSlotName(item.Slot)} · {(string.IsNullOrWhiteSpace(name) ? $"#{item.Template.TemplateId}" : name)}",
+                ComputeOrdinaryItemFame(item, wornFusionIds, character.Level));
         }
 
         // 2. Worn special assets: avatars (coat/hair/aura/skin/weapon avatar), pet, pet artifacts, talismans/runes.
@@ -174,8 +246,29 @@ public sealed partial class Client110FameCatalog
         {
             if (special.Location != 3 || special.Slot is 11 or 33)
                 continue;
-            total += ComputeSpecialItemFame(special);
+            string name = GetEquipmentMeta(special.Template.TemplateId).ItemName;
+            Add("时装 / 宠物 / 护石符文",
+                $"{SpecialKindName(special.Template.Kind)} · {(string.IsNullOrWhiteSpace(name) ? $"#{special.Template.TemplateId}" : name)}",
+                ComputeSpecialItemFame(special));
         }
+
+        // 2.5 Quick-slot charm equipment (快捷栏装备/符咒, bag slots 3..8). Not part of assets.Worn,
+        // so it must be read from the ordinary bag rows; only the first charm by slot is active.
+        if (assets is not null && assets.CharacterId == character.Id)
+        {
+            var quickCharm = LocalEquipmentDurabilityRules.FindQuickSlotCharm(assets);
+            if (quickCharm is not null)
+            {
+                string name = GetEquipmentMeta(quickCharm.Template.TemplateId).ItemName;
+                Add("快捷栏符咒", (string.IsNullOrWhiteSpace(name) ? $"#{quickCharm.Template.TemplateId}" : name) + $"（格位 {quickCharm.Slot}）",
+                    ComputeOrdinaryItemFame(quickCharm, wornFusionIds, character.Level));
+            }
+        }
+
+        // 2.6 Account-wide adventure medal (冒险团勋章) + 4 guardian gems + reinforcement.
+        // Values from official 110CN data: medal tiers 235..708, gems 46..106 each, +1..+12 = 24..283.
+        if (account is not null && character.Level >= _accountFlags.LimitLevel)
+            Add("冒险团勋章", "勋章 + 4 守护珠 + 强化", ComputeAccountFlagFame(account));
 
         // 3. Worn Weiyang jade (location 47, slots 200..208).
         if (assets is not null && assets.CharacterId == character.Id)
@@ -185,47 +278,78 @@ public sealed partial class Client110FameCatalog
                 if (item.Location == LocalWeiyangAssetRules.OddInventory
                     && item.Slot is >= 200 and <= 208)
                 {
-                    total += ComputeWeiyangJadeFame(item);
+                    string name = GetEquipmentMeta(item.Template.TemplateId).ItemName;
+                    bool yurong = item.Template.Weiyang is { NativeSubType: not 0 };
+                    string label = (yurong ? "玉荣（不计名望）· " : "辟邪玉 · ") + (string.IsNullOrWhiteSpace(name) ? $"#{item.Template.TemplateId}" : name);
+                    Add("辟邪玉", label, ComputeWeiyangJadeFame(item));
                 }
             }
         }
 
-        // 4. Collection box fame.
+        // 4. Collection box fame (per-bead 冒险家名望 from PVF [explain], tag fallback).
         if (account is not null && collectBoxes is not null)
-            total += LocalCollectBoxRules.Fame(account, collectBoxes, DateTimeOffset.UtcNow);
+        {
+            byte selectedBox = account.Selected?.Gameplay.CollectBox?.Selected ?? 0;
+            Add("收集箱", selectedBox == 0 ? "未选择收集箱页签" : $"当前页签 #{selectedBox}",
+                ComputeCollectBoxFame(account, collectBoxes, DateTimeOffset.UtcNow));
+        }
 
         // 4.5. 110CN equipment specificity (神界装备特性 / 天赋书) fame ([equipment specificity fame value]).
         var specificitySnapshot = LocalEquipmentSpecificityRules.BuildSnapshot(
             character.Gameplay, wornOrdinary, _growthCatalog ?? Client110GrowthCatalog.Default);
-        total += LookupEquipmentSpecificityFame(specificitySnapshot.ActiveTierCount);
+        int specificityFame = LookupEquipmentSpecificityFame(specificitySnapshot.ActiveTierCount);
+        if (specificityFame != 0 || specificitySnapshot.ActiveTierCount > 0)
+            Add("装备特性", $"已激活 {specificitySnapshot.ActiveTierCount} 档", specificityFame);
 
         // 5. Preserve explicit/GM stored fame override if higher than computed sum.
         if (character.Stats.Values.TryGetValue("fame", out long stored) && stored > total)
-            total = stored;
+        {
+            long diff = stored - total;
+            Add("存档覆盖", $"存档内已存名望 {stored} 高于计算值，自动补差", diff);
+        }
 
-        if (total < 0) return 0;
-        return total > int.MaxValue ? int.MaxValue : (uint)total;
+        if (total < 0) total = 0;
+        if (total > int.MaxValue) total = int.MaxValue;
+        return new LocalFameBreakdown((uint)total, rows.ToImmutable());
     }
 
-    private long ComputeOrdinaryItemFame(LocalItemAsset item, HashSet<uint>? wornFusionIds)
+
+    private long ComputeOrdinaryItemFame(LocalItemAsset item, HashSet<uint>? wornFusionIds, int characterLevel)
     {
         long fame = 0;
         var meta = GetEquipmentMeta(item.Template.TemplateId);
         bool isTitle = item.Slot == 13
             || string.Equals(meta.EquipmentType, "[title name]", StringComparison.OrdinalIgnoreCase);
 
-        // Explicit [fame table] + [add fame value] from PVF .equ
+        // Explicit base fame from PVF .equ. Native 110CN sources:
+        //  - [fame table] + [add fame value] (titles, legacy tables)
+        //  - [level section ability] ... [fame value] (growth equipment; scales with character level)
+        //  - [unique option fame value] (105/110 custom epic base 748)
+        //  - top-level [fame value] (low level ordinary gear)
+        //  - [add fame value] alone (100-level era gear)
+        // Only fall back to the level/rarity estimate when the script carries no explicit base.
         int tableFame = meta.FameTableType is not null && meta.FameTableKey is { } key
             ? LookupTable(meta.FameTableType, key)
             : 0;
-        fame += tableFame + meta.AddFameValue;
-
-        // Base equipment fame for ordinary gear (weapons/armor/accessories/special equipment) without a [fame table]
-        if (!isTitle && tableFame == 0 && LocalItemRules.WearSlot(item))
+        int levelSectionFame = meta.ResolveLevelSectionFame(characterLevel);
+        int baseFame;
+        if (tableFame > 0)
+            baseFame = tableFame + meta.AddFameValue;
+        else if (levelSectionFame > 0)
+            baseFame = levelSectionFame + meta.AddFameValue;
+        else if (meta.UniqueOptionFame > 0)
+            baseFame = meta.UniqueOptionFame + meta.AddFameValue;
+        else if (meta.DirectFameValue > 0)
+            baseFame = meta.DirectFameValue + meta.AddFameValue;
+        else if (meta.AddFameValue > 0)
+            baseFame = meta.AddFameValue;
+        else if (!isTitle && LocalItemRules.WearSlot(item))
         {
             int level = Math.Max(meta.MinimumLevel, item.Template.MinimumLevel);
-            fame += EstimateEquipmentBaseFame(level, meta.Rarity, item.Attributes.Mythology is not null);
+            baseFame = EstimateEquipmentBaseFame(level, meta.Rarity, item.Attributes.Mythology is not null);
         }
+        else baseFame = 0;
+        fame += baseFame;
 
         // Reinforcement / Amplification / Forge
         int reinf = item.Attributes.Reinforcement;
@@ -349,9 +473,9 @@ public sealed partial class Client110FameCatalog
         int tableFame = meta.FameTableType is not null && meta.FameTableKey is { } key
             ? LookupTable(meta.FameTableType, key)
             : 0;
-        fame += tableFame + meta.AddFameValue;
+        fame += tableFame + meta.AddFameValue + meta.UniqueOptionFame + meta.DirectFameValue;
 
-        if (tableFame == 0 && meta.AddFameValue == 0)
+        if (tableFame == 0 && meta.AddFameValue == 0 && meta.UniqueOptionFame == 0 && meta.DirectFameValue == 0)
         {
             // When backed by real PVF data, aura (slot 9) and weapon avatar (slot 10) fame comes strictly
             // from their explicit [fame table] / [add fame value] tags; cosmetic-only entries without tags grant 0.
@@ -365,11 +489,33 @@ public sealed partial class Client110FameCatalog
                     LocalSpecialItemKind.Avatar => EstimateAvatarFallbackFame(meta.Rarity, item.Slot),
                     LocalSpecialItemKind.Pet => EstimatePetFallbackFame(meta.Rarity),
                     LocalSpecialItemKind.PetArtifact => EstimateArtifactFallbackFame(meta.Rarity),
-                    LocalSpecialItemKind.RuneTotem => 185,
-                    LocalSpecialItemKind.RuneStone => 46,
+                    LocalSpecialItemKind.RuneTotem => meta.Rarity switch
+                    {
+                        // 光芒圣痕神器护石 185；普通/圣痕神器护石 120；圣痕稀有 134；荧光(魔界大战)稀有 87。
+                        3 when meta.ItemName.Contains("光芒圣痕", StringComparison.Ordinal) => 185,
+                        3 => 120,
+                        _ when meta.MinimumLevel >= 100 => 134,
+                        _ => 87
+                    },
+                    // 符文：普通15 / 高级18 / 稀有21 / 神器46。
+                    LocalSpecialItemKind.RuneStone => meta.Rarity switch
+                    {
+                        >= 3 => 46,
+                        2 => 21,
+                        1 => 18,
+                        _ => 15
+                    },
                     _ => 0
                 };
             }
+        }
+
+        // 宠物附魔（creature enchant）：卡片/宝珠附魔存储在宠物 Attributes.Enchantment。
+        if (item.Template.Kind == LocalSpecialItemKind.Pet && item.Attributes.Enchantment != 0)
+        {
+            var enchantMeta = GetStackableMeta(item.Attributes.Enchantment);
+            int enchantFame = ResolveEnchantmentFame(enchantMeta, item.Attributes.EnchantUpgradeCount);
+            if (enchantFame > 0) fame += enchantFame;
         }
 
         // Avatar emblem sockets: 6 bytes per socket (U16 type + U32 emblemTemplateId)
@@ -387,22 +533,114 @@ public sealed partial class Client110FameCatalog
         return fame;
     }
 
+    private static readonly int[] AccountFlagTierFame = [235, 315, 415, 509, 606, 708];
+    private static readonly int[] GuardianGemTierFame = [46, 58, 72, 88, 106];
+    private static readonly int[] AccountFlagUpgradeFame = [0, 24, 47, 71, 94, 118, 142, 165, 189, 212, 236, 259, 283];
+
+    private long ComputeAccountFlagFame(LocalAccountSnapshot account)
+    {
+        var flag = _accountFlags.ResolveEffective(account.Adventure.AccountFlag);
+        long fame = 0;
+        int flagRank = ChainRank(_accountFlags.FlagAdvancements, _accountFlags.DefaultFlagItemId, flag.FlagItemId);
+        if (flagRank >= 0 && flagRank < AccountFlagTierFame.Length)
+            fame += AccountFlagTierFame[flagRank];
+        for (int slot = 0; slot < 4; slot++)
+        {
+            uint gemId = flag.GetGem(slot);
+            int gemRank = -1;
+            foreach (uint start in _accountFlags.DefaultGemItemIds)
+            {
+                int rank = ChainRank(_accountFlags.GemAdvancements, start, gemId);
+                if (rank >= 0) { gemRank = rank; break; }
+            }
+            if (gemRank >= 0 && gemRank < GuardianGemTierFame.Length)
+                fame += GuardianGemTierFame[gemRank];
+        }
+        if (flag.UpgradeLevel < AccountFlagUpgradeFame.Length)
+            fame += AccountFlagUpgradeFame[flag.UpgradeLevel];
+        return fame;
+    }
+
+    private static int ChainRank(IReadOnlyDictionary<uint, Client110AccountFlagAdvancementRule> advancements, uint start, uint target)
+    {
+        uint current = start;
+        for (int rank = 0; rank < 16; rank++)
+        {
+            if (current == target) return rank;
+            if (!advancements.TryGetValue(current, out var rule)) return -1;
+            current = rule.NextItemId;
+        }
+        return -1;
+    }
+
+    private long ComputeCollectBoxFame(LocalAccountSnapshot account, ILocalCollectBoxes boxes, DateTimeOffset now)
+    {
+        byte selected = account.Selected?.Gameplay.CollectBox?.Selected ?? 0;
+        if (selected == 0) return 0;
+        LocalCollectBoxDefinition? box = null;
+        foreach (var candidate in boxes.Boxes)
+        {
+            if (candidate.Enabled && candidate.Index == selected) { box = candidate; break; }
+        }
+        if (box is null) return 0;
+        long total = 0;
+        foreach (var bead in LocalCollectBoxRules.Visible(account, box, now))
+        {
+            int fame = GetStackableMeta(bead.Item.Template.TemplateId).ExplainedFame;
+            if (fame <= 0 && bead.Position < box.OptionTags.Length)
+            {
+                fame = box.OptionTags[bead.Position] switch
+                {
+                    8 => 15, 9 => 20, 10 => 8, 11 => 10, 12 => 20, 13 => 25, _ => 0
+                };
+            }
+            total += fame;
+        }
+        return total;
+    }
+
     private long ComputeWeiyangJadeFame(LocalItemAsset item)
     {
+        // 玉荣 (virtual subtype 1, slots 201..208) only works inside 未央幻境 and grants no adventurer fame.
+        if (item.Template.Weiyang is { NativeSubType: not 0 })
+            return 0;
         var meta = GetEquipmentMeta(item.Template.TemplateId);
-        int tableFame = meta.FameTableType is not null && meta.FameTableKey is { } key
-            ? LookupTable(meta.FameTableType, key)
-            : 0;
-        if (tableFame + meta.AddFameValue > 0)
-            return tableFame + meta.AddFameValue;
-        return meta.Rarity switch
+        // 辟邪玉品级基础名望（官方固定值：稀有30 / 神器45 / 传说67 / 史诗93）。
+        long fame = meta.Rarity switch
         {
-            >= 4 => 350,
-            3 => 250,
-            2 => 160,
-            1 => 95,
-            _ => 50
+            4 => 93, // 史诗
+            6 => 67, // 传说
+            3 => 45, // 神器
+            2 => 30, // 稀有
+            _ => 0
         };
+        // 词条名望：正词条按 value/maxValue * 该词条档位满值名望（76/68/56）向下取整；负词条不计。
+        if (_weiyangOdd is not null && item.Attributes.WeiyangOdd is { } odd)
+        {
+            var resources = _weiyangOdd.GetOptionResources();
+            foreach (var option in odd.EnumerateOptions())
+            {
+                if (option.Value <= 0) continue;
+                if (!LocalWeiyangOddNativeTypes.TryGetKey(option.TypeId, out string key)) continue;
+                string slot = option.MountingId switch
+                {
+                    0 => "[real]",
+                    1 => "[virtual_red]",
+                    2 => "[virtual_blue]",
+                    3 => "[virtual_green]",
+                    _ => string.Empty
+                };
+                if (slot.Length == 0) continue;
+                var definition = _weiyangOdd.GetOption(key, slot);
+                if (definition is null || definition.NativeColumns.Length < 2 || definition.FameTier <= 0) continue;
+                int maxValue = definition.NativeColumns[1];
+                int maxFame = resources.MaxFameByTier.GetValueOrDefault(definition.FameTier);
+                if (maxValue <= 0 || maxFame <= 0) continue;
+                int value = Math.Min(option.Value, maxValue);
+                fame += (long)value * maxFame / maxValue;
+            }
+        }
+        return fame;
     }
 
     private int ComputeEmblemFame(uint emblemTemplateId)
@@ -415,14 +653,22 @@ public sealed partial class Client110FameCatalog
         }
         if (meta.AddFameValue > 0)
             return meta.AddFameValue;
-        // Standard 110CN emblem fame by rarity (0=dull 12, 1=bright 23, 2=gorgeous 35, 3=radiant 46, 4+=exquisite/platinum 69)
-        return meta.Rarity switch
+        // 110CN emblem fame by native [grade] (PVF has no fame tag on emblems):
+        // 0 黯淡 23 / 1 闪耀 26 / 2 华丽 30 / 3 灿烂 36 / 7 玲珑 46;
+        // [S socket] platinum: grade>=4 传说 232, otherwise 高级 109.
+        if (meta.PlatinumSocket)
+            return meta.Grade >= 4 ? 232 : 109;
+        return meta.Grade switch
         {
-            >= 4 => 69,
-            3 => 46,
-            2 => 35,
-            1 => 23,
-            _ => 12
+            0 => 23,
+            1 => 26,
+            2 => 30,
+            3 => 36,
+            4 => 36,
+            5 => 46,
+            6 => 46,
+            7 => 46,
+            _ => meta.Grade >= 7 ? 46 : 23
         };
     }
 
@@ -718,14 +964,50 @@ public sealed partial class Client110FameCatalog
             tableKey = key;
         }
 
+        // [level section ability] blocks carry per-character-level [fame value] entries
+        // (growth starter equipment). Collect them separately and strip the blocks so
+        // their inner [fame value] is not mistaken for a flat top-level tag.
+        var levelSectionFame = ImmutableArray.CreateBuilder<(int Level, int Fame)>();
+        string flatText = text;
+        if (text.Contains("[level section ability]", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (Match section in LevelSectionBlockRegex().Matches(text))
+            {
+                if (!int.TryParse(section.Groups["level"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int sectionLevel))
+                    continue;
+                var fameMatch = DirectFameValueRegex().Match(section.Groups["body"].Value);
+                if (!fameMatch.Success
+                    || !int.TryParse(fameMatch.Groups["val"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int sectionFame))
+                    continue;
+                levelSectionFame.Add((sectionLevel, sectionFame));
+            }
+            flatText = LevelSectionBlockRegex().Replace(text, " ");
+        }
+
         int addFame = 0;
-        var addMatch = AddFameValueRegex().Match(text);
+        var addMatch = AddFameValueRegex().Match(flatText);
         if (addMatch.Success && int.TryParse(addMatch.Groups["val"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int af))
             addFame += af;
 
-        var directMatch = DirectFameValueRegex().Match(text);
+        int directFame = 0;
+        var directMatch = DirectFameValueRegex().Match(flatText);
         if (directMatch.Success && int.TryParse(directMatch.Groups["val"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int df))
-            addFame += df;
+            directFame = df;
+
+        int uniqueOptionFame = 0;
+        var uniqueMatch = UniqueOptionFameValueRegex().Match(text);
+        if (uniqueMatch.Success && int.TryParse(uniqueMatch.Groups["val"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int uf))
+            uniqueOptionFame = uf;
+
+        int explainedFame = 0;
+        var explainMatch = ExplainedFameValueRegex().Match(text);
+        if (explainMatch.Success && int.TryParse(explainMatch.Groups["val"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int ef))
+            explainedFame = ef;
+
+        int grade = 0;
+        var gradeMatch = GradeRegex().Match(text);
+        if (gradeMatch.Success)
+            int.TryParse(gradeMatch.Groups["val"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out grade);
 
         int rarity = 0;
         var rarMatch = RarityRegex().Match(text);
@@ -742,12 +1024,23 @@ public sealed partial class Client110FameCatalog
         if (eqMatch.Success)
             eqType = eqMatch.Groups["type"].Value.Trim();
 
+        string itemName = "";
+        var nameMatch = ItemNameRegex().Match(text);
+        if (nameMatch.Success) itemName = nameMatch.Groups["name"].Value.Trim();
+
         var (enchantTableType, enchantKeys, enchantAddFame) = ReadEnchantmentFameStages(text);
         return new(tableType, tableKey, addFame, rarity, minLevel, eqType)
         {
             EnchantmentTableType = enchantTableType,
             EnchantmentKeys = enchantKeys,
-            EnchantmentAddFame = enchantAddFame
+            EnchantmentAddFame = enchantAddFame,
+            DirectFameValue = directFame,
+            UniqueOptionFame = uniqueOptionFame,
+            ExplainedFame = explainedFame,
+            Grade = grade,
+            PlatinumSocket = text.Contains("[S socket]", StringComparison.OrdinalIgnoreCase),
+            ItemName = itemName,
+            LevelSectionFame = levelSectionFame.ToImmutable()
         };
     }
 
@@ -852,8 +1145,23 @@ public sealed partial class Client110FameCatalog
     [GeneratedRegex(@"\[add fame value\]\s*(?<val>-?\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex AddFameValueRegex();
 
+    [GeneratedRegex(@"\[unique option fame value\]\s*(?<val>-?\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex UniqueOptionFameValueRegex();
+
+    [GeneratedRegex(@"\[level section ability\]\s*(?<level>-?\d+)(?<body>[\s\S]*?)\[/level section ability\]", RegexOptions.IgnoreCase)]
+    private static partial Regex LevelSectionBlockRegex();
+
     [GeneratedRegex(@"\[fame value\]\s*(?<val>-?\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex DirectFameValueRegex();
+
+    [GeneratedRegex(@"冒险家名望\s*\+\s*(?<val>\d+)")]
+    private static partial Regex ExplainedFameValueRegex();
+
+    [GeneratedRegex(@"\[grade\]\s*(?<val>\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex GradeRegex();
+
+    [GeneratedRegex(@"\[name\]\s*`(?<name>[^`]*)`", RegexOptions.IgnoreCase)]
+    private static partial Regex ItemNameRegex();
 
     [GeneratedRegex(@"\[rarity\]\s*(?<val>\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex RarityRegex();

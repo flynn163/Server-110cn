@@ -139,9 +139,16 @@ public sealed class LocalAvatarCompoundCatalog:ILocalAvatarCompoundCatalog
         if(_inputs.ContainsKey(id))return;
         if(_inputs.Count>=32768)throw new InvalidDataException("Compound input preparation exceeds its bounded catalog");
         string path=_resources.Resolve("equipment",id),text=_resources.Text(path);
-        var script=new GiftResourceScript(text);var template=LocalPvfSpecialTemplates.Parse(id,text,_resources.Hash(path));
-        bool allowed=script.Section("attach type") is "`[trade]`" or "`[avatar trade]`"
-            &&!script.Fields.Any(x=>Regex.IsMatch(x.Name,"compound|combin|synth|impossible|expiration|delete item|usable period",RegexOptions.IgnoreCase));
+        var script=new GiftResourceScript(text);
+        var template=LocalPvfSpecialTemplates.ParseGift(id,text,_resources.Hash(path),out long resourcePeriod);
+        bool permanentLifetime=resourcePeriod==0&&template.ResourceExpiration is null&&!template.DailyDeletion&&template.WeeklyDeletionDay is null;
+        // When DisableFixedExpirations converts gift-opened fixed-[expiration date] avatars into permanent items,
+        // permit them as compound/upgrade inputs while keeping relative [usable period], periodic deletion,
+        // and explicit non-compound tags rejected.
+        bool allowed=permanentLifetime
+            &&script.Section("attach type") is "`[trade]`" or "`[avatar trade]`"
+            &&!script.Fields.Any(x=>!(LocalFixedExpirationPolicy.DisableFixedExpirations&&string.Equals(x.Name,"expiration date",StringComparison.OrdinalIgnoreCase))
+                &&Regex.IsMatch(x.Name,"compound|combin|synth|impossible|expiration|delete item|usable period",RegexOptions.IgnoreCase));
         byte grade=byte.Parse(script.Section("grade"),CultureInfo.InvariantCulture);
         _inputs[id]=new(template,grade,allowed);
     }

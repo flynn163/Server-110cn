@@ -50,6 +50,12 @@ internal static class NativeSecondaryDropSourceTests
         var second=LocalDungeonSecondaryDropSource.Parse([("etc/itemdropinfo_monseter_extra.etc",Ordinary,new string('A',64)),
             ("etc/itemdropinfo_monster_hell.etc",Hell,new string('B',64))]);
         Check.True(first.Sources.Select(row=>row.Hash).SequenceEqual(second.Sources.Select(row=>row.Hash)));
+        string signed="\n[item drop ref table]\n1 0 1 2 -1 3\n";
+        var aligned=LocalDungeonSecondaryDropSource.Parse("etc/itemdropinfo_monster_hell.etc",Hell+signed,new string('B',64));
+        Check.Equal(-1,aligned.ItemDropWindows[1].Down);
+        Check.Throws<InvalidDataException>(()=>LocalDungeonSecondaryDropSource.Parse("etc/itemdropinfo_monseter_extra.etc",Ordinary+signed,new string('A',64)));
+        Check.Throws<InvalidDataException>(()=>LocalDungeonSecondaryDropSource.Parse("etc/itemdropinfo_monster_hell.etc",Hell+signed.Replace("2 -1 3","2 1 -3"),new string('B',64)));
+        Check.Throws<InvalidDataException>(()=>LocalDungeonSecondaryDropSource.Parse("etc/itemdropinfo_monster_hell.etc",Hell+signed.Replace("2 -1 3","2 -3 3"),new string('B',64)));
         return Task.CompletedTask;
     }
 
@@ -65,7 +71,7 @@ internal static class NativeSecondaryDropSourceTests
             &&extra.ItemDropRefTable.Length==600&&extra.ItemDropWindows.Length==200
             &&extra.RarityControl.SequenceEqual(new[]{2,13,17,0,-5}));
         Check.Equal((byte)1,extra.ItemDropWindows[0].Level);
-        Check.Equal((byte)0,extra.ItemDropWindows[0].Down);
+        Check.Equal(0,extra.ItemDropWindows[0].Down);
         Check.Equal((byte)3,extra.ItemDropWindows[0].Up);
         Check.Equal((byte)200,extra.ItemDropWindows[^1].Level);
         var hell=source.Sources.Single(row=>row.Path.EndsWith("monster_hell.etc",StringComparison.Ordinal));

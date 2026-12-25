@@ -545,6 +545,21 @@ public sealed partial class LocalRaidRecruitDelivery
             var frames=LocalRaidSharedFrames.Scene(sceneRun,identity,account,recipient.Context,entry,
                 prepareLoader:prepareLoader,create:create,runtime.Mechanics.Sanity,runtime.Runs.Values,symbols);
             await SharedBodiesAsync(identity,frames,Guard,token,receipt);
+            if(entry&&client110)
+            {
+                var stageDef=runtime.Reservation.Program.Stages.FirstOrDefault(s=>s.WireIndex==runtime.Stage.Scope.StageIndex);
+                if(stageDef?.Areas.FirstOrDefault(a=>a.DungeonId==sceneRun.Prepared.Dungeon&&a.LimitTimeRaw is >0)?.LimitTimeRaw is >0 and int battleLimitSec)
+                {
+                    long nowUnix=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    long freq=runtime.Origin.TimestampFrequency>0?runtime.Origin.TimestampFrequency:System.Diagnostics.Stopwatch.Frequency;
+                    long elapsed=sceneRun.StartedAtTick>0
+                        ?Math.Max(0L,(long)((_recruiting.CurrentTimestamp-sceneRun.StartedAtTick)/(double)freq))
+                        :0L;
+                    uint startUnix=checked((uint)Math.Max(0L,nowUnix-elapsed));
+                    await SendAsync(identity,Client110LegionPreBakalPackets.LegionTimerNoticeOpcode,
+                        Client110LegionPreBakalPackets.Notice1474(checked((uint)battleLimitSec),startUnix),0,Guard,token);
+                }
+            }
             try
             {
                 await recipient.Context.RecordResultAsync("SharedRaidSceneDelivered",
@@ -621,6 +636,14 @@ public sealed partial class LocalRaidRecruitDelivery
                     await SendAsync(identity,opcode,body,0,Guard,token);
                     target.SentSettlementFrames++;
                 }
+                if(client110 && _weeklyMissions is not null && completion is { RaidType: 6, Mode: LocalRaidMode.Hard }
+                    && stage == runtime!.Reservation.Program.Stages.Max(row => row.WireIndex)
+                    && account.Selected is { } selected && completion.Members.Any(m => m.Member.Uid == selected.Id && m.Eligible)
+                    && await _weeklyMissions.ReadClient110ChnWeeklyMissionAsync(account,token) is { } weekly
+                    && weekly.WeeklyCycleId == Client110ChnWeeklyMissionRules.ComputeWeeklyCycleId(completion.CompletedAt)
+                    && weekly.FindCharacter(selected.Id) is not null)
+                    await SendAsync(identity,Client110ChnWeeklyMissionPackets.NoticeOpcode,
+                        Client110ChnWeeklyMissionModule.BuildNotice1956(weekly,selected.Id),0,Guard,token);
                 target.DeliveredSettledPhases.Add(stage);
                 target.PendingSettlementPhase=null;
             }

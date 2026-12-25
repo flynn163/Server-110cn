@@ -27,7 +27,7 @@ public static class LocalAutomaticAwakeningRules
             for(int rank=1;rank<=fixedCap;rank++)if(skill.Cost(rank,profile.Quests)!=0)return 0;
             return checked((byte)fixedCap);
         }
-        if(!profile.Initialized||profile.Progression.GrowType>>4<2||!skill.Active||!skill.OrdinarySp
+        if(!profile.Initialized||profile.Progression.GrowType>>4<2||!skill.OrdinarySp
             ||!skill.SecondFitness.Contains(2)||skill.QuestDiscount is not {} discount
             ||!discount.Amounts.Any(n=>n>0)||profile.Quests.Cleared.GetValueOrDefault(discount.QuestId)==0
             ||!skill.Available(profile))return 0;
@@ -55,7 +55,7 @@ public static class LocalAutomaticAwakeningRules
             if(previous is not null)rows[rows.FindIndex(s=>s.Id==definition.Id)]=previous with {Level=rank};
             else
             {
-                ushort slot=LocalSkillsRules.Allocate(used,true,job);used.Add(slot);rows.Add(new(definition.Id,rank,slot));
+                ushort slot=LocalSkillsRules.Allocate(used,definition.Active,job);used.Add(slot);rows.Add(new(definition.Id,rank,slot));
             }
         }
         if(rows is null)return profile;
@@ -65,7 +65,7 @@ public static class LocalAutomaticAwakeningRules
     private static bool ForeignFreeRank(LocalSkillDefinition skill,LocalGameplayProfile profile,byte rank)
     {
         int branch=profile.Progression.GrowType&15;
-        if(profile.Progression.GrowType>>4<2||branch>5||skill.FreeLevel>0||!skill.Active||!skill.OrdinarySp
+        if(profile.Progression.GrowType>>4<2||branch>5||skill.FreeLevel>0||!skill.OrdinarySp
             ||!skill.SecondFitness.Contains(2)||skill.SecondMaximum.IsEmpty||skill.QuestDiscount is not {} discount
             ||!discount.Amounts.Any(n=>n>0)||profile.Quests.Cleared.GetValueOrDefault(discount.QuestId)==0)return false;
         int primary=skill.GrowMaximum.Length==1?skill.GrowMaximum[0]:branch<skill.GrowMaximum.Length?skill.GrowMaximum[branch]:0;

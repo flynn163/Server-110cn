@@ -101,7 +101,7 @@ public sealed partial class LocalGmOperatorService
         var template = items.GetGm(intent.TemplateId);
         if (template is null)
         {
-            var special = new LocalCommerceCatalog(resources).TryPrepareGmRuneOrTalisman(intent.TemplateId);
+            var special = new LocalCommerceCatalog(resources).TryPrepareGmSpecial(intent.TemplateId);
             if (special is null)
                 return new("Rejected", intent.OperationId, "物品不支持普通邮件附件，或数量超过 PVF 上限。");
             LocalGmOfflineGrantRules.ValidateSpecialMailIntent(intent, special);

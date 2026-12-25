@@ -270,7 +270,11 @@ public sealed partial class LocalPartyDungeonCoordinator
                         if(index<0)return projection;
                         var result=write.ProposedMembers[index];var request=commits[index];
                         LocalPreparedGameplayProof.Validate(new ProposedWrite(result),request.Expected,request.Before,request.Character,request.Assets);
-                        return projection with{Outcome=GuildOutcome(projection.Outcome,result.Account,result.Assets)};
+                        return projection with
+                        {
+                            Outcome=GuildOutcome(projection.Outcome,result.Account,result.Assets),
+                            ClearProgress=result.ClearProgress
+                        };
                     }).ToImmutableArray();
                 }
                 catch(InvalidDataException error){return Rejected(previous.Roster,error.Message);}

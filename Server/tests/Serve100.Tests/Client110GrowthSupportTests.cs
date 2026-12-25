@@ -866,6 +866,15 @@ internal static class Client110GrowthSupportTests
         Check.Equal(173_456_789u, pocketGold);
         Check.Equal((ushort)3, pocketAvatars);
         Check.Equal((ushort)20, pocketCreatures);
+        bool original = LocalFixedExpirationPolicy.DisableAllItemExpirations;
+        try
+        {
+            LocalFixedExpirationPolicy.DisableAllItemExpirations = true;
+            var counts = LocalActorProjection.ComputeClient110PocketCounts(account, ch, richAssets, stubEggs, nowSec);
+            Check.Equal((ushort)4, counts.AvatarCount);
+            Check.Equal((ushort)21, counts.CreatureCount);
+        }
+        finally { LocalFixedExpirationPolicy.DisableAllItemExpirations = original; }
 
         // 验证 N2 Mode 1 与 Mode 3 真实线包均精确写入 [gold(4B), avatars(2B), creatures(2B)]
         byte[] expected8 = new byte[8];

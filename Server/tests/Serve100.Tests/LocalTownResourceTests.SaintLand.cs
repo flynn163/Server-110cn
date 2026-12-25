@@ -25,7 +25,9 @@ internal static partial class LocalTownResourceTests
                 with {Gameplay=LocalGameplayProfile.Empty with {Quests=qs}};
             Check.Equal(to,routes.ResolveTransition(actor,from,to));
             Check.Equal(to,routes.ResolveTransition(actor with {Level=101},from,to));
-            Check.True(routes.ResolveTransition(actor with {Level=100},from,to) is null);
+            Check.Equal(to,routes.ResolveTransition(actor with {Level=99},from,to));
+            Check.Equal(to,routes.ResolveTransition(actor with {Level=98},from,to));
+            Check.True(routes.ResolveTransition(actor with {Level=97},from,to) is null);
             Check.True(routes.ResolveTransition(actor with {Gameplay=actor.Gameplay with
                 {Quests=qs with {Cleared=cleared.Remove(12411)}}},from,to) is null);
             Check.True(routes.ResolveTransition(actor with {Gameplay=actor.Gameplay with

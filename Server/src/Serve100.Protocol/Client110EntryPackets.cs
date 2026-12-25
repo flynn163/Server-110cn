@@ -223,16 +223,22 @@ public static class Client110EntryPackets
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(row);
         LocalEquipmentPackets.Validate(row);
+        // 0x4301710 -> 0x3FDBA50: weapon appearance in town/roster/profile renders from summary templateId.
+        // For fused weapons (slot 12 with FusionSource), send the fusion source template here while keeping
+        // the base template in Mode1/N13/N14 188B item rows for stats, options, and tooltips.
+        bool fusedWeapon = row.Slot == 12 && row.FusionSource != 0;
+        uint appearanceTemplateId = fusedWeapon ? row.FusionSource : row.TemplateId;
+        uint linkedTemplateId = fusedWeapon ? 0u : row.LinkedTemplateId;
         writer.U8(row.Slot)
-            .U32(row.TemplateId)
+            .U32(appearanceTemplateId)
             .Block(row.AvatarColors)
             .U8(EncodeMode0ReinforcementFlags(row))
             .U8(0)
             .U8(0)
             .Raw(new byte[10])
-            .U32(row.LinkedTemplateId)
+            .U32(linkedTemplateId)
             .U32(0);
-        if (row.LinkedTemplateId > 0 && row.Slot == 9)
+        if (linkedTemplateId > 0 && row.Slot == 9)
             writer.Block(row.LinkedRaw);
         writer.U32(0).U8(0);
     }
@@ -491,7 +497,9 @@ public static class Client110EntryPackets
         if (capacity is < 32 or > LocalEntryPackets.MaximumCharacters || characters.Count > capacity)
             throw new ProtocolException("110CN roster exceeds purchased character capacity");
 
-        var writer = new PacketWriter(Math.Max(32768, 64 + characters.Count * 1024))
+        // 每个角色携带完整穿戴摘要+尾部，100 个角色（扩展后容量上限）时旧预算
+        // 64 + count*1024 会提前触发 Field writer budget exceeded，导致角色列表整包被拒。
+        var writer = new PacketWriter(WireRules.MaximumFrameBytes - 16)
             .U8(2).U8((byte)characters.Count).U8(5)
             .U16(capacity).U16(capacity).U16((ushort)characters.Count).U32(0).U16((ushort)characters.Count);
 
@@ -638,7 +646,7 @@ public static class Client110EntryPackets
             writer.U32(0).U32(0).U8(0);
         writer
             .U8(0)                                                // 0x4306812 -> 0x4303cd0 (U8)
-            .U8(0).U32(0);                                        // 0x4306826..6840
+            .U8(character.BlackDiamond ? (byte)1 : (byte)0).U32(0); // 0x4306826..6840 (U8: userInfo+0x400 == 1 -> #FADC64 yellow name + black diamond badge)
 
         // 0x4306853 -> 0x4301db0 (Guild: DSTR + U32 + U16)
         if (character.Guild is { } guild)

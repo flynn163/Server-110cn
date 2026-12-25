@@ -8,6 +8,7 @@ public sealed record LocalDungeonWireMonster(uint Code,byte Level,byte Type)
     public uint? NativeSpawnIndex {get;init;}
     public byte? SpecialPassiveObjectIndex {get;init;}
     public ushort HellPhase {get;init;}
+    public bool ClassicHellApc {get;init;}
 }
 public sealed record LocalDungeonWireCompanion(uint Code,byte Level,byte Type,byte ScriptIndex);
 public readonly record struct LocalDungeonWireExtraItem(byte ObjectIndex,uint ObjectKey,uint ItemId,uint StackCount);
@@ -20,7 +21,12 @@ public sealed record LocalDungeonWireRun(uint Dungeon,byte Maze,byte BossX,byte 
     public ushort ChallengeStage {get;init;}
     public byte TransitionMode { get; init; }
     public bool Wisdom {get;init;}
+    public byte HellX {get;init;}=0xFF;
+    public byte HellY {get;init;}=0xFF;
+    public byte? ClassicHellX {get;init;}
+    public byte? ClassicHellY {get;init;}
     public byte HellType {get;init;}
+    public bool HellPartyFlag {get;init;}
 }
 public sealed record LocalDungeonDeathEntry(ushort Field0,ushort Field2,ulong Field4,ushort Field12);
 /// <summary>The native client's death report. ReportedOwnerKey and the statistics
@@ -171,7 +177,8 @@ public static class LocalDungeonPackets
             .U8(2).U8(0).U32(1).U8(0).U8(0).U8(255).Bytes();
         foreach(var monster in run.Monsters)
             if(monster.HellPhase!=0&&(!(run.Dungeon==100000151&&monster.HellPhase is 1 or 2 or 3 or 8
-                    ||run.Dungeon==100003305u&&monster.HellPhase is 1 or 2)
+                    ||run.Dungeon==100003305u&&monster.HellPhase is 1 or 2
+                    ||run.Dungeon is 7191u or 291100268u or 291100293u or 291100308u or 291100309u or 291100317u or 291100319u&&monster.HellPhase is 1 or 2)
                     ||monster.AiScriptIndex is not null||monster.NativeSpawnIndex is not null)
                 ||(monster.AiScriptIndex is {} index
                 ?index>=64||monster.Code==0||monster.Level==0||monster.Type is not (0 or 3)

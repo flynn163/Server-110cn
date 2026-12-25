@@ -4,7 +4,7 @@ using System.Text.Json;
 
 namespace Serve100.Game;
 
-public sealed record LocalRubyTreasureCommand(ImmutableArray<int> Slots,ImmutableArray<byte> Body) : SessionCommand;
+public sealed record LocalRubyTreasureCommand(ImmutableArray<int> Slots,ImmutableArray<byte> Body,bool AutoProjectView=false) : SessionCommand;
 public sealed record LocalRubyTreasureClaim(string Policy,long Week,string Body,ImmutableArray<int> Slots,ImmutableArray<uint> Items,string Hash)
 {
     // Omit the absent field so published v1/v2 proofs retain their exact JSON.
@@ -122,9 +122,18 @@ public sealed class LocalRubyTreasureExecutor(ILocalAssetsStore store,ILocalDung
             var before=await store.ReadAssetsAsync(account,token);var treasury=LocalRubyTreasure.Read(before,DateTimeOffset.UtcNow);
             if(claim.Slots.IsEmpty)return new("LocalRubyTreasure",new LocalRubyTreasureOutcome(LocalRubyTreasureStatus.Projected,account,before,
                 run with {Owner=account.OwnerGuid,Epoch=account.Epoch,CharacterId=account.Selected!.Id,RubyViewWeek=treasury.Week,RubyTreasureView=treasury},treasury,Apply:true));
-            if(run.Owner!=account.OwnerGuid||run.Epoch!=account.Epoch||run.CharacterId!=account.Selected!.Id
-                ||run.RubyViewWeek!=treasury.Week||run.RubyTreasureView is not {} frozen||frozen.Week!=treasury.Week)
-                return Fail(LocalRubyTreasureStatus.Rejected,"Ruby treasure view expired; reopen its entrance");
+            LocalRubyTreasury frozen;
+            if(claim.AutoProjectView)
+            {
+                frozen=treasury;
+            }
+            else
+            {
+                if(run.Owner!=account.OwnerGuid||run.Epoch!=account.Epoch||run.CharacterId!=account.Selected!.Id
+                    ||run.RubyViewWeek!=treasury.Week||run.RubyTreasureView is not {} existing||existing.Week!=treasury.Week)
+                    return Fail(LocalRubyTreasureStatus.Rejected,"Ruby treasure view expired; reopen its entrance");
+                frozen=existing;
+            }
             string key=LocalRubyTreasure.ClaimKey(frozen,claim.Body),body=Convert.ToBase64String(claim.Body.AsSpan());
             if(before.Receipts.TryGetValue(key,out var previous))
             {

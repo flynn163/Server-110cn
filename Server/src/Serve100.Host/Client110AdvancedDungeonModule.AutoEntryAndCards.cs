@@ -55,7 +55,10 @@ public static partial class Client110AdvancedDungeonModule
 
     private static bool IsAdvancedManagedRosterCurrent(RuntimeState runtime, MeisterScope scope, RouteContext leader)
     {
-        if (!leader.Session.Snapshot.Active || scope.OnlineMembers.Any(m => !m.Peer.Session.Snapshot.Active))
+        var snapshot = leader.Session.Snapshot;
+        if (!snapshot.Active || scope.OnlineMembers.Any(m => !m.Peer.Session.Snapshot.Active)
+            || scope.AdmissionOwner is { } original
+                && !original.Matches(snapshot.Get<LocalAccountSnapshot>(), snapshot.Get<LocalChannelState>()))
             return false;
 
         if (runtime.Parties is null)
@@ -78,7 +81,9 @@ public static partial class Client110AdvancedDungeonModule
         RouteContext initialLeader,
         RuntimeState runtime)
     {
-        if (!initialLeader.Session.Snapshot.Active)
+        var snapshot = initialLeader.Session.Snapshot;
+        if (!snapshot.Active || initialScope.AdmissionOwner is { } original
+            && !original.Matches(snapshot.Get<LocalAccountSnapshot>(), snapshot.Get<LocalChannelState>()))
             return (null, null);
         uint charId = ResolveCharacterId(initialLeader);
         if (charId == 0)

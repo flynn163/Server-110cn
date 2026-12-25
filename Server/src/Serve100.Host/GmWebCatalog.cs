@@ -11,17 +11,21 @@ public sealed record GmWebItem(uint ItemId, string Name, string Kind, string Tag
     public int StackLimit { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SubType { get; init; }
+    /// <summary>装备 [usable job] 位掩码；0xFFFF=全部职业（占位或解析失败亦按全部处理，避免误隐藏）。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ushort UsableJobs { get; init; }
 }
 
 public sealed record GmWebCategorySummary(string Key, string Kind, int Total, int Real);
-public sealed record GmWebCatalogCategories(GmWebCategorySummary[] Tags, GmWebCategorySummary[] WeaponSubs);
+public sealed record GmWebCategoryNode(string Key, int Total, int Real, GmWebCategoryNode[] Children);
+public sealed record GmWebCatalogCategories(GmWebCategorySummary[] Tags, GmWebCategorySummary[] WeaponSubs, GmWebCategoryNode[] Kinds);
 
 /// <summary>Search metadata only. The live server remains the authority for creating an item.</summary>
 public sealed partial class GmWebCatalog
 {
     private GmWebItem[] _items = [];
     private FrozenDictionary<uint, GmWebItem> _byId = FrozenDictionary<uint, GmWebItem>.Empty;
-    private GmWebCatalogCategories _categories = new([], []);
+    private GmWebCatalogCategories _categories = new([], [], []);
     private int _loaded;
     private volatile bool _ready;
     private volatile string? _error;
@@ -42,30 +46,54 @@ public sealed partial class GmWebCatalog
     private void IndexItems(GmWebItem[] raw)
     {
         var map = new Dictionary<uint, GmWebItem>(raw.Length);
+        var kindCounts = new Dictionary<string, (int Total, int Real)>(StringComparer.OrdinalIgnoreCase);
         var tagCounts = new Dictionary<(string Kind, string Tag), (int Total, int Real)>();
         var subCounts = new Dictionary<string, (int Total, int Real)>(StringComparer.OrdinalIgnoreCase);
+        var subByTag = new Dictionary<(string Kind, string Tag), Dictionary<string, (int Total, int Real)>>();
         for (int i = 0; i < raw.Length; i++)
         {
             var item = raw[i];
             string? sub = ResolveSubType(item);
             map[item.ItemId] = item;
             bool real = !IsPlaceholder(item);
+            int addReal = real ? 1 : 0;
+            kindCounts.TryGetValue(item.Kind, out var kc);
+            kindCounts[item.Kind] = (kc.Total + 1, kc.Real + addReal);
             var key = (item.Kind, item.Tag);
             tagCounts.TryGetValue(key, out var tc);
-            tagCounts[key] = (tc.Total + 1, tc.Real + (real ? 1 : 0));
+            tagCounts[key] = (tc.Total + 1, tc.Real + addReal);
             if (!string.IsNullOrEmpty(sub))
             {
                 subCounts.TryGetValue(sub, out var sc);
-                subCounts[sub] = (sc.Total + 1, sc.Real + (real ? 1 : 0));
+                subCounts[sub] = (sc.Total + 1, sc.Real + addReal);
+                if (!subByTag.TryGetValue(key, out var tagSubs)) subByTag[key] = tagSubs = new(StringComparer.OrdinalIgnoreCase);
+                tagSubs.TryGetValue(sub, out var tsc);
+                tagSubs[sub] = (tsc.Total + 1, tsc.Real + addReal);
             }
         }
         _items = raw;
         _byId = map.ToFrozenDictionary();
+        static int KindRank(string kind) => kind switch { "equipment" => 0, "stackable" => 1, _ => 2 };
+        var kinds = kindCounts
+            .OrderBy(p => KindRank(p.Key)).ThenBy(p => p.Key, StringComparer.Ordinal)
+            .Select(p => new GmWebCategoryNode(
+                p.Key, p.Value.Total, p.Value.Real,
+                tagCounts.Where(t => string.Equals(t.Key.Kind, p.Key, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(t => t.Value.Real).ThenBy(t => t.Key.Tag, StringComparer.Ordinal)
+                    .Select(t => new GmWebCategoryNode(
+                        t.Key.Tag, t.Value.Total, t.Value.Real,
+                        subByTag.TryGetValue(t.Key, out var tagSubs)
+                            ? tagSubs.OrderByDescending(s => s.Value.Real).ThenBy(s => s.Key, StringComparer.Ordinal)
+                                .Select(s => new GmWebCategoryNode(s.Key, s.Value.Total, s.Value.Real, [])).ToArray()
+                            : []))
+                    .ToArray()))
+            .ToArray();
         _categories = new(
             tagCounts.OrderByDescending(p => p.Value.Real).ThenBy(p => p.Key.Tag, StringComparer.Ordinal)
                 .Select(p => new GmWebCategorySummary(p.Key.Tag, p.Key.Kind, p.Value.Total, p.Value.Real)).ToArray(),
             subCounts.OrderByDescending(p => p.Value.Real).ThenBy(p => p.Key, StringComparer.Ordinal)
-                .Select(p => new GmWebCategorySummary(p.Key, "equipment", p.Value.Total, p.Value.Real)).ToArray());
+                .Select(p => new GmWebCategorySummary(p.Key, "equipment", p.Value.Total, p.Value.Real)).ToArray(),
+            kinds);
     }
 
     public static string? InferSubType(string kind, string tag, string path)
@@ -156,11 +184,19 @@ public sealed partial class GmWebCatalog
         var match = Regex.Match(tag, @"`\[([^\]]+)\]`");
         string resolvedTag = match.Success ? match.Groups[1].Value : kind;
         int stackLimit = kind == "equipment" ? 1 : Math.Max(1, Number("stack limit"));
+        ushort usableJobs = ushort.MaxValue;
+        if (kind == "equipment")
+        {
+            var usableMatch = Regex.Match(text, @"(?ms)^\s*\[usable job\]\s*\r?\n(.*?)(?=\r?\n\s*\[|\z)", RegexOptions.CultureInvariant);
+            if (usableMatch.Success)
+                LocalPvfItemTemplates.TryParseUsableJobsMask(usableMatch.Groups[1].Value.Trim(), out usableJobs);
+        }
         return new(id, string.IsNullOrWhiteSpace(name) ? path : name, kind,
             resolvedTag, Number("minimum level"), Number("rarity"), path)
         {
             StackLimit = stackLimit,
-            SubType = InferSubType(kind, resolvedTag, path)
+            SubType = InferSubType(kind, resolvedTag, path),
+            UsableJobs = usableJobs
         };
     }
 }

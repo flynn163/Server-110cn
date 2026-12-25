@@ -15,6 +15,7 @@ internal static class Client110ChnWeeklyMissionTests
         yield return ("Client110ChnWeeklyMission_WireCodecs_ExactNativeByteLayouts", VerifyWireCodecsAsync);
         yield return ("Client110ChnWeeklyMission_CatalogParser_AndRealPvf", VerifyCatalogParserAsync);
         yield return ("Client110ChnWeeklyMission_Rules_SelectProgressClaimLimitReset", VerifyRulesFullLoopAsync);
+        yield return ("Client110ChnWeeklyMission_HardSirocoAdmissionReselectionAndFinalClear", VerifyHardSirocoAsync);
         yield return ("Client110ChnWeeklyMission_N342_ProjectsRemovedOpenQuest8734", VerifyN342OpenQuest8734Async);
     }
 
@@ -107,8 +108,8 @@ internal static class Client110ChnWeeklyMissionTests
             throw new Exception("Sample mission fields mismatch");
 
         // If local 110CN Script.pvf is available on this dev machine, verify real PVF load end-to-end
-        const string pvfPath = @"C:\Games\110CN\110CN\Script.pvf";
-        const string profilePath = @"C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json";
+        string pvfPath = Environment.GetEnvironmentVariable("DNF110_PVF_PATH") ?? @"C:\Games\110CN\110CN\Script.pvf";
+        string profilePath = Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH") ?? @"C:\Games\110CN\analysis-20261123\startup-recovery\resource-material-scan-20261123-192026\Client110Profile.json";
         if (File.Exists(pvfPath) && File.Exists(profilePath))
         {
             using var pvf = new PvfResourceProvider(pvfPath, profilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
@@ -122,6 +123,63 @@ internal static class Client110ChnWeeklyMissionTests
                 throw new Exception($"Expected 14 reward templates loaded from real PVF, got {realCatalog.RewardTemplates.Count}");
         }
 
+        return Task.CompletedTask;
+    }
+
+    internal static Client110ChnWeeklyMissionCatalogData RaidCatalog()
+    {
+        var catalog = Client110ChnWeeklyMissionCatalog.Parse(SampleEtc);
+        var category = catalog.Categories[5];
+        return catalog with
+        {
+            HardSirocoEnabled = true,
+            Missions = catalog.Missions.Add(33, new(33, 4, 0, [], ["siroco"], 2, 490018257, 1))
+                .Add(34, new(34, 12, 0, [], ["siroco"], 1, 490018257, 1))
+                .Add(37, catalog.Missions[35] with { Id = 37 }),
+            Categories = catalog.Categories.SetItem(5, category with
+            {
+                SelectGroups = category.SelectGroups.SetItem(3, [30, 33, 34]).SetItem(4, [35, 37])
+            })
+        };
+    }
+
+    private static Task VerifyHardSirocoAsync()
+    {
+        var now = new DateTimeOffset(2026, 12, 10, 10, 0, 0, TimeSpan.FromHours(8));
+        var account = CreateAccount("acct_weekly", 101, "周常角色", level: 110);
+        var enabled = RaidCatalog();
+        var disabled = enabled with { HardSirocoEnabled = false };
+        var choose = new Client110ChnWeeklyMissionCommand(1, Client110ChnWeeklyMissionOperation.SelectMissions,
+            Category: 5, MissionIds: [26, 36, 34, 35]);
+        var empty = Client110ChnWeeklyMissionState.Empty;
+        Client110ChnWeeklyMissionPlan? Select(Client110ChnWeeklyMissionCatalogData catalog,
+            Client110ChnWeeklyMissionState current, int third, int fourth = 35) =>
+            Client110ChnWeeklyMissionRules.Plan(choose with { MissionIds = [26, 36, third, fourth] },
+                account, null, current, catalog, null, now).Plan;
+        Check.True(Select(disabled, empty, 34) is null);
+        var state = Select(enabled, empty, 34)!.Next;
+        Check.True(Select(enabled, state, 33) is null);
+        var run = new Client110ChnWeeklyMissionCommand(0, Client110ChnWeeklyMissionOperation.RecordDungeonClear,
+            ExplicitDungeonType: "dark temple dungeon");
+        var saved = Client110ChnWeeklyMissionRules.RecordClear(state, 101, null, run, enabled, now);
+        Check.Equal((ushort)1, saved.FindCharacter(101)!.Slots[0].Progress);
+        Check.Equal((byte)0, Client110ChnWeeklyMissionModule.BuildNotice1956(saved, 101, disabled)[0]);
+        Check.Equal((byte)1, Client110ChnWeeklyMissionModule.BuildNotice1956(saved, 101, enabled)[0]);
+        Check.True(Select(disabled, saved, 33, 37) is null);
+        var replaced = Select(disabled, saved, 33)!.Next;
+        Check.Equal(1, replaced.Characters.Length);
+        Check.Equal(saved.FindCharacter(101)!.Slots[0], replaced.FindCharacter(101)!.Slots[0]);
+        Check.Equal((ushort)33, replaced.FindCharacter(101)!.Slots[2].MissionId);
+        Check.True(Select(disabled, replaced, 30) is null);
+        var clear = run with { ExplicitDungeonType = "siroco", RaidModeKind = Client110ChnWeeklyMissionRules.RaidModeHard };
+        foreach (int wrong in new[] { 0, 1, 2 })
+            Check.True(ReferenceEquals(saved, Client110ChnWeeklyMissionRules.RecordClear(saved, 101, null,
+                clear with { RaidModeKind = wrong }, enabled, now)));
+        Check.True(ReferenceEquals(saved, Client110ChnWeeklyMissionRules.RecordClear(saved, 101, null, clear, enabled, now.AddDays(-7))));
+        var completed = Client110ChnWeeklyMissionRules.RecordClear(saved, 101, null, clear, enabled, now);
+        Check.True(completed.FindCharacter(101)!.Slots[2] is { IsCleared: true, Progress: 1 });
+        Check.True(Select(disabled, completed, 33) is null);
+        Check.True(ReferenceEquals(completed, Client110ChnWeeklyMissionRules.RecordClear(completed, 101, null, clear, enabled, now)));
         return Task.CompletedTask;
     }
 

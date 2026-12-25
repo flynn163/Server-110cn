@@ -89,11 +89,21 @@ public static class LocalAradRuntimeResources
 }
 
 public sealed class LocalAradRosterProvider(PvfResourceProvider pvf,LocalAdventureDirectory directory,LocalAradRuntimeCatalog runtime,
-    LocalAradEconomyCatalog economy):ILocalAradRosterProvider
+    LocalAradEconomyCatalog economy,Client110FameCatalog? fameCatalog=null,ILocalCollectBoxes? collectBoxes=null):ILocalAradRosterProvider
 {
     private readonly CommerceResourceTexts _resources=new(pvf);
     public LocalAradRosterSource Freeze(LocalAccountSnapshot account)
     {
+        if(pvf.BudgetPolicy.IsClient110 && fameCatalog is not null)
+        {
+            var basePower=ImmutableDictionary.CreateBuilder<ushort,int>();
+            foreach(var character in account.Characters.Where(character=>directory.Profession(character)!=null))
+            {
+                uint fame=fameCatalog.ComputeFame(account,character,assets:null,collectBoxes);
+                basePower.Add(character.Id,checked((int)Math.Min(fame,int.MaxValue)));
+            }
+            return new(directory,runtime,economy,ImmutableDictionary<uint,int>.Empty,basePower.ToImmutable());
+        }
         var power=ImmutableDictionary.CreateBuilder<uint,int>();
         foreach(uint id in account.Characters.Where(character=>directory.Profession(character)!=null)
             .SelectMany(LocalAradRosterSource.Equipment).Distinct())

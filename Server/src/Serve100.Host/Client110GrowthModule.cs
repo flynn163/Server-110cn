@@ -39,6 +39,16 @@ public static partial class Client110GrowthModule
         return handlers;
     }
 
+    // 同模板转移、洗练后的槽位和模板号仍可相同，必须在提交新资产计划前核对原生请求。
+    private static bool StaleGrowthRequest(RouteContext context, ushort sequence)
+        => context.NativeRequestIsNew == false || context.NativeRequestPosition is { } position
+            && (position < 0 || unchecked((ushort)position) != sequence);
+
+    private static ReadOnlySpan<byte> CurrentGrowthBody(WirePacket packet, RouteContext context)
+        => StaleGrowthRequest(context, packet.Sequence)
+            ? throw new ProtocolException("Stale native growth request")
+            : packet.Body;
+
     // ======================== C507 通道次元晶体 (324 / 325 / 342 / 344) ========================
 
     internal static async ValueTask<RouteResult> HandleCrystalAction507Async(
@@ -47,11 +57,12 @@ public static partial class Client110GrowthModule
         RouteContext context,
         CancellationToken token)
     {
-        if (dto.List != 0)
+        if (dto.List != 0 || StaleGrowthRequest(context, sequence))
         {
             await Client110FestivalItemsModule.SendAckAsync(context, Client110FestivalItemsPackets.ItemActionOpcode, sequence,
                 LocalQuestTicketPackets.Rejected(dto), token);
-            return new("Client110OptionCrystalRejected", "Crystal must be in ordinary bag");
+            return new("Client110OptionCrystalRejected", dto.List != 0
+                ? "Crystal must be in ordinary bag" : "Stale native crystal request");
         }
 
         LocalClient110OptionLotteryCommand command;
@@ -89,8 +100,7 @@ public static partial class Client110GrowthModule
                     CrystalSlot: dto.Slot);
                 break;
             }
-            case 325: // 0x145 / 0x156: arg0 = (targetSlot << 16) | targetList, arg1 = lockedMask
-            case 342:
+            case 325: // 0x145: 特殊/保底洗练晶体 (DNF.exe 0x140df73e7): arg0 = (targetSlot << 16) | targetList, arg1 = lockedMask
                 command = new LocalClient110OptionLotteryCommand(
                     sequence,
                     TargetList: (byte)(dto.Argument0 & 0xFFFF),
@@ -98,6 +108,22 @@ public static partial class Client110GrowthModule
                     TargetItemId: 0,
                     LockedOptionMask: (byte)(dto.Argument1 & 0x0F),
                     CrystalSlot: dto.Slot);
+                break;
+            case 342: // 0x156: [new random option equipment lottery] 变异的次元晶体主界面 (DNF.exe 0x140df7366, mode==2): arg0 = (targetSlot << 16) | targetList, arg1 = 0
+                if ((dto.Argument0 & 0xFFFF) > byte.MaxValue || dto.Argument1 != 0)
+                {
+                    await Client110FestivalItemsModule.SendAckAsync(context, Client110FestivalItemsPackets.ItemActionOpcode, sequence,
+                        LocalQuestTicketPackets.Rejected(dto), token);
+                    return new("Client110OptionCrystalRejected", $"Equipment lottery target out of range: arg0=0x{dto.Argument0:X}, arg1=0x{dto.Argument1:X}");
+                }
+                command = new LocalClient110OptionLotteryCommand(
+                    sequence,
+                    TargetList: (byte)(dto.Argument0 & 0xFFFF),
+                    TargetSlot: (ushort)(dto.Argument0 >> 16),
+                    TargetItemId: 0,
+                    LockedOptionMask: 0,
+                    CrystalSlot: dto.Slot,
+                    IsEquipmentLottery: true);
                 break;
             case 343: // 0x157: [new random option equipment lottery] (变异的次元晶体, DNF.exe 0x1452be3d0): arg0 = targetSlot, arg1 = targetList
                 if (dto.Argument0 > ushort.MaxValue || dto.Argument1 > byte.MaxValue)
@@ -151,14 +177,18 @@ public static partial class Client110GrowthModule
             return new("Client110OptionCrystalRejected", outcome.Reason);
         }
 
+        // DNF.exe 0x1445736b0 (ACK507) 会对 dto.Slot 执行本地数量 -1（剩 1 个时清槽），随后调用 0x140df5e50 刷新洗练窗口。
+        // 因此必须：先推送目标装备更新（不含 dto.Slot）与 N2429，再发 ACK507，最后补发 dto.Slot 权威 N14 对齐，杜绝堆叠双扣。
         var bodies = BuildEquipmentGrowthProjection(
-            context, outcome.Account.Selected, before, assets, command.TargetList, command.TargetSlot);
+            context, outcome.Account.Selected, before, assets, command.TargetList, command.TargetSlot,
+            deferredBagSlot: dto.Slot);
         if (!command.IsEquipmentLottery)
         {
             bodies.Add((0, Client110GrowthPackets.OptionLotteryCountNoticeOpcode,
                 Client110GrowthPackets.OptionLotteryCountNotice4(outcome.Applied?.LotteryPityCount ?? 1)));
         }
         bodies.Add((1, Client110FestivalItemsPackets.ItemActionOpcode, LocalQuestTicketPackets.Accepted(dto)));
+        bodies.Add((0, 14, Client110FestivalItemsModule.ConsumableSlotDelta188(assets, dto.Slot)));
 
         await Client110FestivalItemsModule.SendAllAsync(context, sequence, bodies, token);
         return new("Client110OptionCrystalUsed", $"action={dto.Action}; list={command.TargetList}; slot={command.TargetSlot}; lock=0x{command.LockedOptionMask:X}");
@@ -171,7 +201,7 @@ public static partial class Client110GrowthModule
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             Client110OptionGrowthRequest req;
-            try { req = Client110GrowthPackets.ReadOptionGrowth110(packet.Body); }
+            try { req = Client110GrowthPackets.ReadOptionGrowth110(CurrentGrowthBody(packet, context)); }
             catch (ProtocolException ex)
             {
                 await Client110FestivalItemsModule.SendAckAsync(context, Client110GrowthPackets.OptionGrowthOpcode, packet.Sequence,
@@ -218,7 +248,7 @@ public static partial class Client110GrowthModule
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             Client110OptionTransmitRequest req;
-            try { req = Client110GrowthPackets.ReadOptionTransmit110(packet.Body); }
+            try { req = Client110GrowthPackets.ReadOptionTransmit110(CurrentGrowthBody(packet, context)); }
             catch (ProtocolException ex)
             {
                 await Client110FestivalItemsModule.SendAckAsync(context, Client110GrowthPackets.OptionTransmitOpcode, packet.Sequence,
@@ -264,7 +294,7 @@ public static partial class Client110GrowthModule
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             Client110EquipChangeRequest req;
-            try { req = Client110GrowthPackets.ReadEquipChange110(packet.Body); }
+            try { req = Client110GrowthPackets.ReadEquipChange110(CurrentGrowthBody(packet, context)); }
             catch (ProtocolException ex)
             {
                 await Client110FestivalItemsModule.SendAckAsync(context, Client110GrowthPackets.EquipChangeOpcode, packet.Sequence,
@@ -318,7 +348,7 @@ public static partial class Client110GrowthModule
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             Client110OptionLotteryRequest req;
-            try { req = Client110GrowthPackets.ReadOptionLottery110(packet.Body); }
+            try { req = Client110GrowthPackets.ReadOptionLottery110(CurrentGrowthBody(packet, context)); }
             catch (ProtocolException ex)
             {
                 await Client110FestivalItemsModule.SendAckAsync(context, Client110GrowthPackets.OptionLotteryOpcode, packet.Sequence,
@@ -368,7 +398,7 @@ public static partial class Client110GrowthModule
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             Client110OptionLevelLotteryRequest req;
-            try { req = Client110GrowthPackets.ReadOptionLevelLottery110(packet.Body); }
+            try { req = Client110GrowthPackets.ReadOptionLevelLottery110(CurrentGrowthBody(packet, context)); }
             catch (ProtocolException ex)
             {
                 await Client110FestivalItemsModule.SendAckAsync(context, Client110GrowthPackets.OptionLevelLotteryOpcode, packet.Sequence,
@@ -414,12 +444,14 @@ public static partial class Client110GrowthModule
                 return new("Client110MistGearExchangeRejected", ex.Message);
             }
 
-            if (req.Option0 > ushort.MaxValue || req.Option1 > ushort.MaxValue
+            bool stale = StaleGrowthRequest(context, packet.Sequence);
+            if (stale || req.Option0 > ushort.MaxValue || req.Option1 > ushort.MaxValue
                 || req.Option2 > ushort.MaxValue || req.Option3 > ushort.MaxValue)
             {
                 await Client110FestivalItemsModule.SendAckAsync(context, Client110GrowthPackets.MistGearExchangeOpcode, packet.Sequence,
                     Client110GrowthPackets.MistGearExchangeRejected15(19, req.ExchangeType), token);
-                return new("Client110MistGearExchangeRejected", "MistGear option ID exceeds U16");
+                return new("Client110MistGearExchangeRejected", stale
+                    ? "Stale native MistGear request" : "MistGear option ID exceeds U16");
             }
 
             var beforeGameplay = context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Gameplay;
@@ -620,7 +652,8 @@ public static partial class Client110GrowthModule
         LocalAssetsSnapshot before,
         LocalAssetsSnapshot assets,
         byte targetList,
-        ushort targetSlot)
+        ushort targetSlot,
+        ushort? deferredBagSlot = null)
     {
         var oldRows = LocalItemRules.All(before)
             .Where(r => r.Location == 0 && r.Slot is >= 3 and <= 374)
@@ -629,13 +662,18 @@ public static partial class Client110GrowthModule
             .Where(r => r.Location == 0 && r.Slot is >= 3 and <= 374)
             .ToDictionary(r => r.Slot);
         var changes = newRows.Values
+            .Where(r => deferredBagSlot is not ushort skip || r.Slot != skip)
             .Select(LocalAssetsModule.ItemView)
             .Where(row => !oldRows.TryGetValue(row.Slot, out var old)
                 || !Client110AssetsPackets.ItemRow(LocalAssetsModule.ItemView(old)).AsSpan().SequenceEqual(Client110AssetsPackets.ItemRow(row)))
             .ToArray();
-        var cleared = oldRows.Keys.Except(newRows.Keys).ToArray();
+        var cleared = oldRows.Keys
+            .Except(newRows.Keys)
+            .Where(slot => deferredBagSlot is not ushort skip || slot != skip)
+            .ToArray();
         var templateChangedSlots = newRows.Values
-            .Where(row => oldRows.TryGetValue(row.Slot, out var old)
+            .Where(row => (deferredBagSlot is not ushort skip || row.Slot != skip)
+                && oldRows.TryGetValue(row.Slot, out var old)
                 && old.Template.TemplateId != row.Template.TemplateId)
             .Select(row => row.Slot)
             .ToArray();
@@ -646,8 +684,11 @@ public static partial class Client110GrowthModule
             bodies.Add((0, 14, Client110FestivalItemsPackets.OrdinaryBagDeltaWithWallet188(
                 Client110FestivalItemsModule.ClampGoldU32(assets.Gold), [], templateChangedSlots)));
         }
-        bodies.Add((0, 14, Client110FestivalItemsPackets.OrdinaryBagDeltaWithWallet188(
-            Client110FestivalItemsModule.ClampGoldU32(assets.Gold), changes, cleared)));
+        if (changes.Length > 0 || cleared.Length > 0 || before.Gold != assets.Gold || deferredBagSlot is null)
+        {
+            bodies.Add((0, 14, Client110FestivalItemsPackets.OrdinaryBagDeltaWithWallet188(
+                Client110FestivalItemsModule.ClampGoldU32(assets.Gold), changes, cleared)));
+        }
 
         if (Client110AssetsSkillsModule.BuildAccountCargoChangePacket110(before, assets) is { } accountCargoBody)
             bodies.Add((0, Client110EntryPackets.CargoNoticeOpcode, accountCargoBody));

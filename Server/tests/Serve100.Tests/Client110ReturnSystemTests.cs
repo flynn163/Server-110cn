@@ -232,7 +232,13 @@ internal static class Client110ReturnSystemTests
         var popup = claim with { Sequence = 6, Body = Request(7, 201) };
         Check.Equal("Client110ReturnApplied", (await handler.HandleAsync(popup, context, token)).Outcome);
         Check.Equal("Client110ReturnRejected", (await handler.HandleAsync(popup with { Body = Request(7, 218) }, context, token)).Outcome);
-        Check.Equal("Client110ReturnRejected", (await handler.HandleAsync(popup with { Body = Request(5, 201) }, context, token)).Outcome);
+        // Opening the same popup via the window report is also supported. It
+        // may refresh the panel, but must never pay another reward.
+        var beforeWindow = await cold.ReadAssetsAsync(session.Snapshot.Get<LocalAccountSnapshot>()!, token);
+        Check.Equal("Client110ReturnApplied", (await handler.HandleAsync(popup with { Body = Request(5, 201) }, context, token)).Outcome);
+        Check.Equal("Client110ReturnRejected", (await handler.HandleAsync(popup with { Body = Request(5, 218) }, context, token)).Outcome);
+        var afterWindow = await cold.ReadAssetsAsync(session.Snapshot.Get<LocalAccountSnapshot>()!, token);
+        Check.True(LocalItemRules.SameAssets(beforeWindow, afterWindow));
         var growth = popup with { Body = Convert.FromHexString(GrowthWindowReport) };
         Check.Equal("Client110ReturnApplied", (await handler.HandleAsync(growth, context, token)).Outcome);
         var dungeonAccount = session.Snapshot.Get<LocalAccountSnapshot>()!;
@@ -262,10 +268,16 @@ internal static class Client110ReturnSystemTests
         Check.Equal(0u, Coins(guildState));
         Check.True(!(await store.ReadClient110ReturnAsync(current, token)).State!.ClaimedMissions.Contains(203));
 
-        SetCoins(Client110GuildRules.GetGuildCoinCap(1));
-        var denied = (Client110ReturnOutcome)(await session.SubmitAsync(guildClaim, token)).Outcome!;
-        Check.True(!denied.Accepted);
-        Check.True(!(await store.ReadClient110ReturnAsync(current, token)).State!.ClaimedMissions.Contains(203));
+        uint cap = Client110GuildRules.GetGuildCoinCap(1);
+        foreach (uint balance in new[] { cap, cap - guildPlan.GuildCoins + 1 })
+        {
+            SetCoins(balance);
+            var denied = (Client110ReturnOutcome)(await session.SubmitAsync(guildClaim, token)).Outcome!;
+            Check.True(!denied.Accepted);
+            Check.Equal(balance, Coins(new Client110GuildStateStore(persistence: cold)));
+            Check.True(!(await cold.ReadClient110ReturnAsync(current, token)).State!.ClaimedMissions.Contains(203));
+            Check.True(LocalItemRules.SameAssets(currentAssets, await cold.ReadAssetsAsync(current, token)));
+        }
         SetCoins(0);
         var guildPaid = (Client110ReturnOutcome)(await session.SubmitAsync(guildClaim, token)).Outcome!;
         Check.True(guildPaid.Accepted);

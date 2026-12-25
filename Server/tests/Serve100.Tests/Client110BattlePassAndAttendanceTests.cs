@@ -15,6 +15,7 @@ internal static class Client110BattlePassAndAttendanceTests
     {
         yield return ("110CN BattlePass permanent N108, Repeat arg=3, N1851 claimableCount/weeklyCap, ClaimAll, C1772 community and C507(243)", BattlePass110FullRulesAndWire);
         yield return ("110CN Daily Attendance 2370 (N1198/C1288), HoneyTime 313 (N1294/C680 45B/7B), Weekly 2208 (N1084/C1107/C681 45B/47B) and EventCenter (C2153/N2451)", AttendanceAndEventCenterRulesAndWire);
+        yield return ("110CN online time publishes only on commit, preserves rejected intervals and splits the 06:00 reset", OnlineTimeCommit);
         yield return ("110CN Daily Attendance 2370 auto-send on town entry, Sunday double attend, N108 MMDD double days and N1198 highlight fields", DailyAttendance2370AutoSendAndSundayDouble);
         yield return ("110CN C507(149) AccountCargoUpgrade voucher and C507(308) FatigueMileage + N2171 4B rules and wire", ActivityRewardsAction149And308RulesAndWire);
         yield return ("110CN real Script.pvf probe for BattlePass 50-level weekly caps and 2370/313/2208 .evt catalogs", RealPvfProbe);
@@ -270,6 +271,31 @@ internal static class Client110BattlePassAndAttendanceTests
         Check.True((pWeekBonus.Next.Weekly2208.TotalClaimedMask & (1u << 2)) != 0, "2-week total reward bitmap must use bit 2");
         Check.True(LocalItemRules.All(pWeekBonus.Assets).Any(i => i.Template.TemplateId == 490031248u));
 
+        var weeklyState = pWeekBonus.Next;
+        var weeklyAssets = Materialize(pWeekBonus.Assets);
+        for (int week = 2; week <= 6; week++)
+        {
+            var date = now.AddDays((week - 1) * 7);
+            for (int clear = 0; clear < 4; clear++)
+                weeklyState = Client110AttendanceEventsRules.Plan(account, weeklyAssets, weeklyState,
+                    new(30, Client110AttendanceOperation.Weekly2208DungeonClear), catalog, null, templates, date).Next;
+            var normal = Client110AttendanceEventsRules.Plan(account, weeklyAssets, weeklyState,
+                new(31, Client110AttendanceOperation.Weekly2208Attend), catalog, null, templates, date);
+            weeklyState = normal.Next;
+            weeklyAssets = Materialize(normal.Assets);
+            Check.Equal(week + 1, weeklyState.Weekly2208.TotalAttendedWeeks);
+            Check.Equal(week + 1, weeklyState.Weekly2208.AttendedWeekIndices.Distinct().Count());
+        }
+        Check.Equal(254u, weeklyState.Weekly2208.WeeklyClaimedMask);
+        var oldMarks = weeklyState with
+        {
+            Weekly2208 = weeklyState.Weekly2208 with { WeeklyClaimedMask = 126, AttendedWeekIndices = [1, 2, 3, 4, 5, 6] }
+        };
+        var repaired = Client110AttendanceEventsRules.NormalizeForTime(oldMarks, catalog, null, now.AddDays(35));
+        Check.Equal(254u, repaired.Weekly2208.WeeklyClaimedMask);
+        Check.Equal(7, repaired.Weekly2208.TotalAttendedWeeks);
+        Check.Equal(weeklyState.Weekly2208.TotalClaimedMask, repaired.Weekly2208.TotalClaimedMask);
+
         var pSpecial = Client110AttendanceEventsRules.Plan(
             account, Materialize(pWeekBonus.Assets), pWeekBonus.Next,
             new Client110AttendanceEventsCommand(22, Client110AttendanceOperation.Weekly2208ClaimSpecial),
@@ -301,6 +327,81 @@ internal static class Client110BattlePassAndAttendanceTests
         Check.True(ecPlan.Next.EventCenter.DismissedRedDots.Contains(2370u));
 
         return Task.CompletedTask;
+    }
+
+    private sealed class AttendanceStore : IClient110AttendanceEventsStore
+    {
+        public Client110AttendanceEventsState? Current;
+        public Task<Client110AttendanceEventsState?> ReadClient110AttendanceEventsAsync(LocalAccountSnapshot account, CancellationToken token)
+            => Task.FromResult(Current);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareClient110AttendanceEventsAsync(LocalAccountSnapshot account,
+            LocalAssetsSnapshot before, Client110AttendanceEventsPlan plan, CancellationToken token)
+            => ValueTask.FromResult<IPreparedLocalAssetsWrite>(new Write(this, account, before, plan.Next));
+
+        private sealed class Write(AttendanceStore store, LocalAccountSnapshot account,
+            LocalAssetsSnapshot assets, Client110AttendanceEventsState next) : IPreparedLocalAssetsWrite
+        {
+            public LocalAccountSnapshot ProposedAccount => account;
+            public LocalAssetsSnapshot ProposedAssets => assets;
+            public void Commit() => store.Current = next;
+            public void Dispose() { }
+        }
+    }
+
+    private static async Task OnlineTimeCommit()
+    {
+        var start = new DateTimeOffset(2026, 12, 7, 5, 40, 0, TimeSpan.FromHours(8));
+        var now = start;
+        var (account, before, templates) = BuildSampleActor(now);
+        var catalog = Client110AttendanceEventCatalogData.Empty with
+        {
+            HoneyTime313 = new([new(900, new(490033728, 1))], [])
+        };
+        var store = new AttendanceStore();
+        var assets = new Client110BakalRaidTests.InMemoryBakalMailStore();
+        assets.Seed(account, before);
+        var executor = new Client110AttendanceEventsExecutor(assets, store, catalog, null, templates, new FoundationExecutor(), () => now);
+        var states = ImmutableDictionary<Type, IModuleState>.Empty.Add(typeof(LocalAccountSnapshot), account)
+            .Add(typeof(LocalAssetsSnapshot), before);
+        async Task<Client110AttendanceEventsOutcome> Execute(int second, bool claim = false, bool abandon = false)
+        {
+            now = start.AddSeconds(second);
+            var request = new Client110AttendanceEventsCommand(1, claim
+                ? Client110AttendanceOperation.HoneyTime313Claim : Client110AttendanceOperation.HoneyTime313Sync, 1, 0);
+            var effect = await executor.ExecuteAsync(request, new(account.OwnerGuid, new(true, 0, null, states)), default);
+            using var write = effect.Prepared;
+            var outcome = (Client110AttendanceEventsOutcome)(write?.Success ?? effect).Outcome!;
+            if (!abandon)
+            {
+                Check.True(write?.Commit() is null);
+                foreach (var state in outcome.StateChanges)
+                    states = states.SetItem(state.GetType(), state);
+            }
+            return outcome;
+        }
+
+        Check.True((await Execute(0)).Accepted);
+        Check.True(!(await Execute(899, claim: true)).Accepted);
+        Check.Equal(900, (await Execute(900, abandon: true)).State.HoneyTime313.DailyOnlineSeconds);
+        Check.Equal(0, store.Current!.HoneyTime313.DailyOnlineSeconds);
+        Check.Equal(900, (await Execute(900)).State.HoneyTime313.DailyOnlineSeconds);
+        Check.Equal(900, (await Execute(900)).State.HoneyTime313.DailyOnlineSeconds);
+        Check.True(!(await Execute(1260, claim: true)).Accepted);
+        var after = (await Execute(1260)).State.HoneyTime313;
+        Check.Equal(60, after.DailyOnlineSeconds);
+        Check.Equal(1, after.PeriodDays);
+        Check.Equal(0u, after.DailyClaimedMask);
+        var elapsed = states[typeof(Client110AttendanceClock)] as Client110AttendanceClock;
+        Check.Equal(0, elapsed!.Elapsed(account with { Epoch = account.Epoch + 1 }, now.AddMinutes(20)));
+        var yesterday = Client110AttendanceEventsRules.NormalizeForTime(null, catalog, null, start);
+        var weekly = Client110AttendanceEventsRules.Plan(account, before, yesterday,
+            new(2, Client110AttendanceOperation.Weekly2208DungeonClear),
+            catalog with { Weekly2208 = new(7, 4, 1, 3, [], [], null) }, null, null, now);
+        Check.Equal(1, weekly.Next.Weekly2208.DungeonClearCount);
+        Check.Equal(yesterday.HoneyTime313, weekly.Next.HoneyTime313);
+        var split = Client110AttendanceEventsRules.NormalizeForTime(weekly.Next, catalog, null, now, 1260);
+        Check.Equal(60, split.HoneyTime313.DailyOnlineSeconds);
+        Check.Equal(1, split.HoneyTime313.PeriodDays);
     }
 
     private static Task DailyAttendance2370AutoSendAndSundayDouble()

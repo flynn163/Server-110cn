@@ -188,6 +188,13 @@ internal static class LocalRaidSharedFrames
                 Companions=room.Companions.Select(companion=>new LocalDungeonWireCompanion(companion.Code,companion.Level,companion.Type,companion.ScriptIndex)).ToArray()};
     }
 
+    private static byte? SceneRecipientSlot(LocalRaidSharedRun run,LocalPlayerIdentity recipient,bool individualMove)
+    {
+        // Shared runs retain the original physical slots even when another member has left.
+        var member=run.Members.Single(row=>row.Identity==recipient);
+        return individualMove||run.Members.Length>1?member.Slot:null;
+    }
+
     public static ImmutableArray<(ushort Opcode,byte[] Body)> Scene(LocalRaidSharedRun run,LocalPlayerIdentity recipient,
         LocalAccountSnapshot account,RouteContext context,bool entry,bool prepareLoader,bool create,
         OzmaSanitySnapshot? sanity=null,IEnumerable<LocalRaidSharedRun>? runs=null,IReadOnlyDictionary<int,int>? stageSymbols=null,
@@ -197,7 +204,7 @@ internal static class LocalRaidSharedFrames
             return Scene110(run,recipient,account,context,entry,prepareLoader,create,sanity,runs,stageSymbols,individualMove);
         var rows=ImmutableArray.CreateBuilder<(ushort,byte[])>();
         var actor=LocalEntryModule.View(account.Selected??throw new ProtocolException("Shared scene has no real account actor"));
-        byte slot=run.Members.Single(member=>member.Identity==recipient).Slot;
+        var recipientSlot=SceneRecipientSlot(run,recipient,individualMove);
         var wire=WireRun(run,recipient,create,stageSymbols);
         if(entry)
         {
@@ -207,7 +214,7 @@ internal static class LocalRaidSharedFrames
             rows.Add((2,LocalActorProjection.Mode1(context,actor)));
             rows.Add((28,LocalDungeonPackets.Info(wire)));
         }
-        rows.Add((29,individualMove?LocalDungeonPackets.StartShared(wire,slot):LocalDungeonPackets.Start(wire)));
+        rows.Add((29,recipientSlot is {} slot?LocalDungeonPackets.StartShared(wire,slot):LocalDungeonPackets.Start(wire)));
         rows.Add((36,LocalEntryPackets.Fatigue(actor)));
         if(entry)
         {
@@ -239,7 +246,7 @@ internal static class LocalRaidSharedFrames
         var ctx110=context.Client110Bridge?context:context with {Client110Bridge=true};
         var rows=ImmutableArray.CreateBuilder<(ushort,byte[])>();
         var actor=LocalEntryModule.View(account.Selected??throw new ProtocolException("Shared 110CN scene has no real account actor"));
-        byte slot=run.Members.Single(member=>member.Identity==recipient).Slot;
+        var recipientSlot=SceneRecipientSlot(run,recipient,individualMove);
         var wire=WireRun(run,recipient,create,stageSymbols);
         if(entry)
         {
@@ -259,7 +266,7 @@ internal static class LocalRaidSharedFrames
             rows.Add((28,Client110DungeonPackets.DungeonStateN28(wire)));
             rows.Add((Client110DungeonPackets.ConsumableUseLimitNoticeOpcode,Client110DungeonPackets.ConsumableUseLimitN1584()));
         }
-        rows.Add((29,individualMove?Client110DungeonPackets.RoomStateSharedN29(wire,slot):Client110DungeonPackets.RoomStateN29(wire)));
+        rows.Add((29,recipientSlot is {} slot?Client110DungeonPackets.RoomStateSharedN29(wire,slot):Client110DungeonPackets.RoomStateN29(wire)));
         rows.Add((36,Client110EntryPackets.Fatigue(actor)));
         if(entry)
             rows.Add((120,LocalEntryPackets.TownScene()));

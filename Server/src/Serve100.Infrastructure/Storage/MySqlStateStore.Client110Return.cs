@@ -75,8 +75,9 @@ internal sealed partial class MySqlStateStore : IClient110ReturnStore
             coreStarted = true;
             prepared = await PrepareGameplayChangeCore(expected, before, expected.Selected!, plan.Assets, null, token,
                 sharedWrite: write);
-            if (plan.GuildCoins > 0)
-                await AwardClient110ReturnGuildCoinAsync(write, expected, plan.GuildCoins, _clock.GetUtcNow(), token);
+            if (plan.GuildCoins > 0 &&
+                !await TryAwardClient110GuildCoinAsync(write, expected, plan.GuildCoins, _clock.GetUtcNow(), token))
+                throw new InvalidDataException("The guild member cannot receive the full return reward");
             await SaveReturnValueAsync(write, key, plan.Next, token);
             return new ReturnAssetWrite(prepared, plan, _clock);
         }

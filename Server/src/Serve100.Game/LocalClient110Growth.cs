@@ -26,7 +26,12 @@ public sealed record Client110GrowthItemMeta(
     Client110GrowthItemKind Kind,
     int SubMode = 0,
     int MaxOptionLevel = 0,
-    int TargetEquipmentLevel = 0);
+    int TargetEquipmentLevel = 0)
+{
+    public uint MistGearTargetTemplateId { get; init; }
+    public bool RejectTransferredOptions { get; init; }
+    public byte OptionChangeLimit { get; init; }
+}
 
 public sealed record Client110WeaponCloneTarget(uint TemplateId, string ResourceHash);
 
@@ -1011,11 +1016,12 @@ public static partial class LocalClient110GrowthRules
         if (target.Template.Kind is not (LocalItemKind.Weapon or LocalItemKind.Equipment))
             throw new InvalidDataException("Option lottery requires equipment");
 
-        // 领域之主的 C2053 直接消耗材料。先根据装备确定费用，避免误扣背包中的晶体。
-        if (cmd.CrystalSlot == ushort.MaxValue && !cmd.IsLevelReroll && !cmd.IsEquipmentLottery
-            && cmd.SingleChangeSlot == byte.MaxValue && cmd.SingleChangeOptionId == 0
+        // 领域之主属于材料组，不能用指定晶体消耗或覆盖这件装备的材料变更次数。
+        if (!cmd.IsLevelReroll && !cmd.IsEquipmentLottery
             && catalog.FindMaterialOptionChange(target.Template.TemplateId) is { } rule)
         {
+            if (cmd.CrystalSlot != ushort.MaxValue || single)
+                throw new InvalidDataException("Material option change equipment cannot use an option crystal");
             RequireGrowthEquipment(target, cmd.TargetItemId);
             int locks = System.Numerics.BitOperations.PopCount(cmd.LockedOptionMask);
             if (cmd.TargetItemId == 0 || target.Attributes.Locked || target.Attributes.Binding != 0
@@ -1051,24 +1057,27 @@ public static partial class LocalClient110GrowthRules
             ? Client110GrowthItemKind.EquipmentLotteryCrystal
             : Client110GrowthItemKind.OptionLotteryCrystal;
         LocalItemAsset crystal;
+        Client110GrowthItemMeta crystalMeta;
         if (cmd.CrystalSlot != ushort.MaxValue)
         {
             crystal = rows.SingleOrDefault(r => r.Location == 0 && r.Slot == cmd.CrystalSlot)
                 ?? throw new InvalidDataException("Option lottery crystal slot is empty");
             RequireUsableTicket(crystal, before, now);
-            var meta = catalog.InspectStackable(crystal.Template.TemplateId);
-            if (meta is null || meta.Kind != requiredKind)
+            if (catalog.InspectStackable(crystal.Template.TemplateId) is not { } meta || meta.Kind != requiredKind)
                 throw new InvalidDataException("Slot item is not a valid dimensional crystal");
+            crystalMeta = meta;
         }
         else
         {
             int lockCount = System.Numerics.BitOperations.PopCount(cmd.LockedOptionMask);
-            crystal = rows.Where(r => UsableTicket(r, before, now)
-                    && catalog.InspectStackable(r.Template.TemplateId) is { } m && m.Kind == requiredKind)
-                .OrderBy(r => catalog.InspectStackable(r.Template.TemplateId)?.SubMode == lockCount ? 0 : 1)
-                .ThenBy(r => r.Slot)
-                .FirstOrDefault()
-                ?? throw new InvalidDataException("No usable dimensional crystal found in inventory");
+            var selected = rows.Where(r => UsableTicket(r, before, now))
+                .Select(r => (Item: r, Meta: catalog.InspectStackable(r.Template.TemplateId)))
+                .Where(candidate => candidate.Meta?.Kind == requiredKind)
+                .OrderBy(candidate => candidate.Meta?.SubMode == lockCount ? 0 : 1)
+                .ThenBy(candidate => candidate.Item.Slot)
+                .FirstOrDefault();
+            crystalMeta = selected.Meta ?? throw new InvalidDataException("No usable dimensional crystal found in inventory");
+            crystal = selected.Item;
         }
 
         var currentOpt = ResolveEffectiveOptions(target, catalog) ?? new LocalEpic110OptionState();
@@ -1085,6 +1094,9 @@ public static partial class LocalClient110GrowthRules
                 throw new InvalidDataException("Equipment lottery target equipment is locked");
             if (currentOpt.IsMistGear)
                 throw new InvalidDataException("MistGear cannot be transformed by mutated dimensional crystal");
+            // 变异结果可能跨部位或重置打造。先分离贴膜，避免按随机结果决定是否扣费。
+            if (target.Attributes.Amalgamation is not null)
+                throw new InvalidDataException("Separate the fusion equipment before using a mutated crystal");
 
             bool isSeon110 = target.Template.MinimumLevel >= 110;
             var pool = catalog.CustomEquipmentLotteryCandidates(isSeon110);
@@ -1136,7 +1148,7 @@ public static partial class LocalClient110GrowthRules
                 Option3: chosen[3],
                 TransferredMask: 0,
                 IsMistGear: false,
-                ExtraFlags: 0);
+                ExtraFlags: 0) { UsedCount = currentOpt.UsedCount };
 
             // 账号绑定版 (10343547) 或跨部位变换时重置打造与防具材质，仅保留品级与属性等级；同部位保留打造
             bool resetUpgrades = crystal.Template.TemplateId == 10343547u
@@ -1201,8 +1213,14 @@ public static partial class LocalClient110GrowthRules
             else
             {
                 // C2053 / C507 324/325/342 扭曲/锁词条次元晶体洗练 4 词条
+                if (crystalMeta.RejectTransferredOptions && currentOpt.TransferredMask != 0)
+                    throw new InvalidDataException("Crystal cannot reroll equipment with transferred options");
+                if (crystalMeta.OptionChangeLimit > 0 && currentOpt.UsedCount >= crystalMeta.OptionChangeLimit)
+                    throw new InvalidDataException(OptionChangeLimitReached);
                 var validPool = catalog.ValidCustomOptions(target.Template.TemplateId, target.Template.WornSlot);
                 nextOpt = RerollOptions(currentOpt, validPool, cmd.LockedOptionMask, seed);
+                if (crystalMeta.OptionChangeLimit > 0)
+                    nextOpt = nextOpt with { UsedCount = checked((byte)(currentOpt.UsedCount + 1)) };
             }
 
             updatedTarget = target with { Attributes = target.Attributes with { Epic110Options = nextOpt } };
@@ -1336,6 +1354,9 @@ public static partial class LocalClient110GrowthRules
             var meta = catalog.InspectStackable(source.Template.TemplateId);
             if (meta is not { Kind: Client110GrowthItemKind.MistGearTicket or Client110GrowthItemKind.MistGearMaterial })
                 throw new InvalidDataException("Source stackable is not a MistGear exchange ticket");
+            if (meta.Kind == Client110GrowthItemKind.MistGearTicket
+                && (meta.MistGearTargetTemplateId == 0 || meta.MistGearTargetTemplateId != targetTemplate.TemplateId))
+                throw new InvalidDataException("MistGear ticket does not match the requested equipment");
 
             // 璀璨的星辰百变装备原料 (10342938) 免材料/金币，但按客户端图鉴规则扣减所选 4 条图鉴属性各 1 个；小百变兑换券直出免扣图鉴
             var nextGameplay = character.Gameplay;
@@ -1385,12 +1406,13 @@ public static partial class LocalClient110GrowthRules
         }
         else
         {
-            // 仅允许纯净星辰百变装备（非 Group 19 朦胧融合态）进行形态/词条变换，且穿戴中（Location==3）禁止跨部位变换以防槽位错配
+            // 纯净星辰百变仍可能带普通贴膜。穿戴中或未分离贴膜时只能同部位变换。
             var oldOpt = source.Attributes.Epic110Options;
             if (oldOpt is null || !LocalMistGearRules.IsPureMistGear(source))
                 throw new InvalidDataException("Source equipment is not a pure MistGear item");
-            if (cmd.SourceList == 3 && targetTemplate.WornSlot != source.Template.WornSlot)
-                throw new InvalidDataException("Equipped MistGear cannot change equipment slot while worn");
+            if ((cmd.SourceList == 3 || source.Attributes.Amalgamation is not null)
+                && targetTemplate.WornSlot != source.Template.WornSlot)
+                throw new InvalidDataException("Worn or fused MistGear cannot change equipment slot");
 
             // 已有星辰百变装备原地切换形态/词条（保留打造、徽章与经验等级，不低于 Lv.75），并按 PVF 扣减所选 4 条图鉴属性各 1 个
             var nextGameplay = character.Gameplay;

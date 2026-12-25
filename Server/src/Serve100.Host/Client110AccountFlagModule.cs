@@ -166,6 +166,20 @@ internal static class Client110AccountFlagModule
 
             // 3. 再发 ACK2101 (U8(1) + 13B) 触发客户端 0x1407fe440 播放升级/强化结果动画与 UI 刷新
             await SendAckAsync(context, packet.Sequence, 0, req.opType, req.slot, outcome.UpgradeSucceeded, token);
+
+            // 4. 勋章/守护珠升级或强化会改变冒险家名望，推送 N2265 刷新总名望
+            if (outcome.Account.Selected is { } flagOwner)
+            {
+                uint flagFame = LocalActorProjection.ResolveClient110Fame(outcome.Account, flagOwner, afterAssets);
+                await context.SendAsync(
+                    PacketCodec.EncodeGame(
+                        PacketDirection.ServerToClient,
+                        0,
+                        Client110EntryPackets.FameUpdateNoticeOpcode,
+                        packet.Sequence,
+                        Client110EntryPackets.FameUpdate(flagOwner.Id, flagFame)),
+                    token);
+            }
             return new(
                 "Client110AccountFlag" + outcome.Status,
                 $"op={req.opType}; slot={req.slot}; ok={outcome.UpgradeSucceeded}");

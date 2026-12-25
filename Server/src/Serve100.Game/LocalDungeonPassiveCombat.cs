@@ -219,8 +219,9 @@ internal static class LocalDungeonPassiveCombat
         if(run.DungeonCleared&&!LocalDungeonCombatRules.IsSettlementAltar(run,room,report.ActorKey)||consumed)
             return Reject("The passive event is already consumed or the run is complete");
         var character=account.Selected!;
-        bool lostLand=LocalLostLandObjectDrops.Owns(room,report.ActorKey);
-        bool nativeObject=lostLand||objectDrops?.SupportsObject(run,room,report.ActorKey)==true;
+        bool managedMaterial=LocalNativeSpecialObjectDrops.Owns(run,room,report.ActorKey);
+        bool lostLand=run.Definition!.Id==4000&&LocalLostLandObjectDrops.Owns(room,report.ActorKey);
+        bool nativeObject=lostLand||!managedMaterial&&objectDrops?.SupportsObject(run,room,report.ActorKey)==true;
         string input=LocalDungeonCombatRules.PassiveInput(account,run,room,report,nativeObject);
         // 遗忘之地宝箱使用副本自己的晶石表。它和普通物件的金币/装备通道不是同一次抽取。
         ImmutableArray<LocalDungeonDropReward> objectRewards=lostLand

@@ -10,7 +10,8 @@ namespace DNF110.CloudLauncher;
 
 public partial class MainWindow : Window
 {
-    private readonly RememberedCredentialStore credentials = new(Launcher110Settings.CredentialPath);
+    private readonly RememberedCredentialStore credentials;
+    private readonly string settingsPath;
     private Launcher110Settings settings;
     private bool busy;
     private JarWindow? jarWindow;
@@ -26,10 +27,14 @@ public partial class MainWindow : Window
     private CancellationTokenSource? operationCts;
     private TclsSharedMemoryLauncher.LaunchHandle? activeLaunchHandle;
 
-    public MainWindow()
+    public MainWindow() : this(Launcher110Settings.SettingsPath, Launcher110Settings.CredentialPath) { }
+
+    private MainWindow(string settingsPath, string credentialPath)
     {
+        this.settingsPath = settingsPath;
+        credentials = new(credentialPath);
+        settings = Launcher110Settings.LoadFrom(settingsPath);
         InitializeComponent();
-        settings = Launcher110Settings.Load();
         LauncherVersionText.Text = "DNF110 v" + (typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "1.0.0");
 
         AccountInput.Text = settings.RememberAccount ? settings.Account : "";
@@ -70,7 +75,7 @@ public partial class MainWindow : Window
 
     private void AccountInput_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (!busy && RememberPasswordCheck.IsChecked == true)
+        if (!busy && PasswordInput is not null)
             RestoreRememberedPassword();
     }
 
@@ -93,6 +98,7 @@ public partial class MainWindow : Window
 
     private void RestoreRememberedPassword()
     {
+        PasswordInput.Clear();
         if (RememberPasswordCheck.IsChecked != true || string.IsNullOrWhiteSpace(AccountInput.Text) || string.IsNullOrWhiteSpace(settings.ServerUrl))
             return;
         string? saved = credentials.TryRead(settings.ServerUrl, AccountInput.Text.Trim());
@@ -104,7 +110,7 @@ public partial class MainWindow : Window
     {
         bool rememberAcc = RememberAccountCheck.IsChecked == true;
         bool rememberPwd = RememberPasswordCheck.IsChecked == true;
-        settings = settings with
+        var next = settings with
         {
             Account = rememberAcc ? AccountInput.Text.Trim() : "",
             RememberAccount = rememberAcc,
@@ -113,9 +119,10 @@ public partial class MainWindow : Window
             CloseAfterLaunch = CloseAfterLaunchCheck.IsChecked == true,
             ShowDps = ShowDpsCheck.IsChecked == true
         };
-        if (!rememberPwd)
-            try { credentials.Clear(); } catch { }
-        settings.Save();
+        // A temporary profile may disable remembering. Only an explicit checkbox click forgets a saved login.
+        if (next == settings && File.Exists(settingsPath)) return;
+        next.SaveTo(settingsPath);
+        settings = next;
     }
 
     private void RefreshServerDisplay()
@@ -234,6 +241,16 @@ public partial class MainWindow : Window
 
     private async Task InitializeOnStartupAsync()
     {
+        if (Cloud110Client.HasPendingUpdate(settings.ClientDirectory))
+        {
+            await RunAsync(async ct =>
+            {
+                SetStatus("正在恢复上次未完成的更新…", "MutedBrush");
+                using var lease = await Task.Run(() => Cloud110Client.RecoverAndLock(settings.ClientDirectory), ct);
+                return "已处理上次更新记录。";
+            });
+            if (Cloud110Client.HasPendingUpdate(settings.ClientDirectory)) return;
+        }
         bool reachable = await ProbeServerSilentlyAsync();
         if (!reachable || AutoUpdateCheck.IsChecked != true)
             return;
@@ -285,21 +302,30 @@ public partial class MainWindow : Window
             : (Brush)FindResource("WarnBrush");
     }
 
-    private async Task RunAsync(Func<CancellationToken, Task<string>> action, bool allowCancel = false)
+    private readonly record struct UiResult(string Message, string BrushKey = "SuccessBrush")
+    {
+        public static implicit operator UiResult(string message) => new(message);
+    }
+
+    private async Task RunAsync(Func<CancellationToken, Task<UiResult>> action, bool allowCancel = false)
     {
         if (busy) return;
-        SaveUiSettings();
         SetBusy(true, allowCancel);
         using var cts = new CancellationTokenSource();
         operationCts = cts;
         try
         {
-            string message = await action(cts.Token);
-            SetStatus(message, "SuccessBrush");
+            SaveUiSettings();
+            var result = await action(cts.Token);
+            SetStatus(result.Message, result.BrushKey);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cts.IsCancellationRequested)
         {
             SetStatus("操作已取消", "WarnBrush");
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException)
+        {
+            SetStatus("请求超时，未收到结果。请检查网络和服务器状态后再试。", "WarnBrush");
         }
         catch (Exception ex)
         {
@@ -319,11 +345,25 @@ public partial class MainWindow : Window
             SetStatus("正在检测云服网关与游戏频道服状态…", "MutedBrush");
             using var client = new Cloud110Client(settings.ServerUrl, settings.CertificateSha256);
             var info = await client.GetInfoAsync(ct);
-            UpdateServerDot(info);
-            return info.AdapterReady
-                ? $"连接正常：{info.Profile}（直连 {info.ChannelHost}:{info.ChannelPort}）"
-                : $"网关已连接，但游戏服尚未就绪：{info.Notice}";
+            return ServerResult(info);
         });
+    }
+
+    private UiResult ServerResult(Server110Info info)
+    {
+        UpdateServerDot(info);
+        return info.AdapterReady
+            ? new($"连接正常：{info.Profile}（直连 {info.ChannelHost}:{info.ChannelPort}）")
+            : new($"网关已连接，但游戏服尚未就绪：{info.Notice}", "WarnBrush");
+    }
+
+    private void ApplyServerSettings(Launcher110Settings updated)
+    {
+        bool changed = settings.ServerUrl != updated.ServerUrl || settings.CertificateSha256 != updated.CertificateSha256;
+        updated.SaveTo(settingsPath);
+        settings = updated;
+        if (changed) PasswordInput.Clear();
+        RefreshServerDisplay();
     }
 
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
@@ -332,10 +372,7 @@ public partial class MainWindow : Window
         var dialog = new SettingsWindow(settings) { Owner = this };
         if (dialog.ShowDialog() == true)
         {
-            settings = dialog.UpdatedSettings;
-            settings.Save();
-            RefreshServerDisplay();
-            RestoreRememberedPassword();
+            ApplyServerSettings(dialog.UpdatedSettings);
             _ = ProbeServerSilentlyAsync();
             SetStatus("服务器设置已保存", "SuccessBrush");
         }
@@ -356,7 +393,7 @@ public partial class MainWindow : Window
             return;
 
         settings = settings with { ClientDirectory = Path.GetDirectoryName(picker.FileName)! };
-        settings.Save();
+        settings.SaveTo(settingsPath);
         var status = RefreshClientStatus();
         SetStatus(status.Summary, status.IsReady ? "SuccessBrush" : "WarnBrush");
     }
@@ -378,7 +415,7 @@ public partial class MainWindow : Window
             MessageBoxImage.Question);
         if (confirm != MessageBoxResult.Yes) return;
 
-        await RunAsync(ct => Task.Run(() =>
+        await RunAsync(async ct => await Task.Run(() =>
         {
             Dispatcher.Invoke(() => SetStatus("正在移出并备份 ACE 组件…", "MutedBrush"));
             return Client110Preparation.RemoveAce(settings.ClientDirectory);
@@ -395,7 +432,7 @@ public partial class MainWindow : Window
             MessageBoxImage.Question);
         if (confirm != MessageBoxResult.Yes) return;
 
-        await RunAsync(ct => Task.Run(() =>
+        await RunAsync(async ct => await Task.Run(() =>
         {
             Dispatcher.Invoke(() => SetStatus("正在还原 ACE 组件备份…", "MutedBrush"));
             return Client110Preparation.RestoreAce(settings.ClientDirectory);
@@ -431,7 +468,7 @@ public partial class MainWindow : Window
         }
 
         var status = RefreshClientStatus();
-        if (!status.IsReady)
+        if (!status.IsReady && !Cloud110Client.HasPendingUpdate(settings.ClientDirectory))
         {
             SetStatus(status.Summary, "WarnBrush");
             return;
@@ -460,6 +497,11 @@ public partial class MainWindow : Window
                 await client.CheckAndApplyUpdatesAsync(settings.ClientDirectory, progress, ct);
             }
 
+            // Recheck after downloads and keep the directory locked until the game takes over.
+            using var lease = await Task.Run(() => Cloud110Client.RecoverAndLock(settings.ClientDirectory), ct);
+            var ready = RefreshClientStatus();
+            if (!ready.IsReady) return new UiResult(ready.Summary, "WarnBrush");
+            ct.ThrowIfCancellationRequested();
             CancelButton.Visibility = Visibility.Collapsed;
             ProgressBar.IsIndeterminate = true;
             SetStatus("正在验证云服账号并签发原生直连票据…", "MutedBrush");

@@ -19,6 +19,13 @@ public static partial class Client110EndgameEntryCostTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN advanced countdown duplicate start preserves one debit in five dungeons", DuplicateAdvancedStart);
+        yield return ("110CN advanced party start rolls back all members, retries and blocks concurrent starts", SharedAdvancedStart);
+        yield return ("110CN advanced party canceled admission publishes no debits and releases the attempt", CanceledAdvancedStart);
+        yield return ("110CN Solidaris party uses the shared weekly bucket with one free-fatigue ticket", () => CheckAdvancedParty(false, 2131));
+        yield return ("110CN GaeBolg party rolls back all fatigue charges on failed admission",
+            () => CheckAdvancedParty(false, Client110AdvancedDungeonPackets.GaeBolgStartOpcode));
+        yield return ("110CN Legion party rolls back all fatigue charges on failed admission", () => CheckAdvancedParty(false, 2042));
         yield return ("110CN B94 dungeon White Ocean closed slot cannot waive fatigue",
             () => TicketSourceAdmission(TicketSourceCase.Closed));
         yield return ("110CN B94 dungeon White Ocean preserves an opaque ticket and spends a valid one",

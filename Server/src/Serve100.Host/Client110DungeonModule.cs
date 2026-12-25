@@ -158,10 +158,10 @@ public static partial class Client110DungeonModule
                 AiScriptIndex = m.AiScriptIndex,
                 NativeSpawnIndex = m.NativeSpawnIndex,
                 SpecialPassiveObjectIndex = m.SpecialPassiveObjectIndex,
-                HellPhase = m.HellPhase
+                HellPhase = m.HellPhase, ClassicHellApc = m.ClassicHellApc
             }).ToArray();
 
-    private static LocalDungeonWireRun BuildEntryWireRun(LocalDungeonState run, LocalCharacter? selected = null)
+    internal static LocalDungeonWireRun BuildEntryWireRun(LocalDungeonState run, LocalCharacter? selected = null)
     {
         var definition = run.Definition ?? throw new ProtocolException("110CN dungeon entry lacks a committed definition");
         var room = run.Room ?? definition.Start;
@@ -184,9 +184,16 @@ public static partial class Client110DungeonModule
             Difficulty = definition.Difficulty,
             ChallengeStage = definition.ChallengeStage,
             Wisdom = definition.Id == LocalWisdomRules.Dungeon,
-            HellType = definition.Id == LocalDungeonCombatRules.ArbitratorDungeonId
-                ? ArbitratorHellGrade(run.Seed, arbitratorPity)
-                : WisdomHellType(definition)
+            HellX = definition.HellRoomX ?? (byte)0xFF,
+            HellY = definition.HellRoomY ?? (byte)0xFF,
+            ClassicHellX = definition.ClassicHell?.X,
+            ClassicHellY = definition.ClassicHell?.Y,
+            HellType = definition.HellRoomType != 0
+                ? definition.HellRoomType
+                : definition.Id == LocalDungeonCombatRules.ArbitratorDungeonId
+                    ? ArbitratorHellGrade(run.Seed, arbitratorPity)
+                    : definition.ClassicHell?.HellType ?? WisdomHellType(definition),
+            HellPartyFlag = definition.ActiveHarlemHellMode != LocalHarlemHellRules.ModeNone
         };
     }
 
@@ -210,7 +217,11 @@ public static partial class Client110DungeonModule
         {
             ExtraItems = createRoom ? LostLandExtraItems(run, next.X, next.Y) : [],
             Companions = next.Companions.Select(c => new LocalDungeonWireCompanion(c.Code, c.Level, c.Type, c.ScriptIndex)).ToArray(),
-            TransitionMode = run.TransitionMode
+            TransitionMode = run.TransitionMode,
+            ClassicHellX = definition.ClassicHell?.X,
+            ClassicHellY = definition.ClassicHell?.Y,
+            HellType = definition.ClassicHell?.HellType ?? 0,
+            HellPartyFlag = definition.ActiveHarlemHellMode != LocalHarlemHellRules.ModeNone
         };
     }
 
@@ -220,7 +231,7 @@ public static partial class Client110DungeonModule
             .OrderBy(drop => drop.DeathKey, StringComparer.Ordinal)
             .ThenBy(drop => drop.SceneSlot)
             .Select(drop => new LocalDungeonWireExtraItem(
-                byte.Parse(drop.DeathKey.AsSpan(LocalLostLandObjectDrops.BoxDropPrefix.Length), System.Globalization.CultureInfo.InvariantCulture),
+                LocalLostLandObjectDrops.ObjectIndex(drop),
                 // 90CN 把这条附加行的 GlobalSequence 写成客户端会原样带回 C43 的小号。
                 // 110CN FindObjectByKey 要求该字段高 16 位为 0，与 N38 一样用本局场景槽。
                 drop.SceneSlot,

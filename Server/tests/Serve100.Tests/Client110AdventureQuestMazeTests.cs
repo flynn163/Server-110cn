@@ -200,6 +200,15 @@ internal static class Client110AdventureQuestMazeTests
             var assets=new LocalAssetsSnapshot(Guid.NewGuid(),1,actor.Id,actor.Revision,[]);
             actor=LocalQuestsRules.Accept(actor,assets,quest,quests);
             Check.True(dungeons.AvailableForCharacter(2,actor).Contains(3),$"Q{id} lost the dungeon 3 selector");
+            var state=actor.Gameplay.Quests;
+            var stale=state.Active[id] with {ObjectiveHash="stale"};
+            foreach(var invalid in new[]{state with {Active=state.Active.SetItem(id,stale)},
+                state with {Cleared=state.Cleared.SetItem(id,1)}})
+            {
+                var rejected=actor with {Gameplay=actor.Gameplay with {Quests=invalid}};
+                Check.True(dungeons.GetForCharacter(2,3,rejected,id,[id],0) is {MazeIndex:0,QuestConnections.IsEmpty:true},
+                    $"Q{id} stale or cleared selector should fall back to ordinary Mirkwood");
+            }
             foreach(uint hint in new uint[]{id,0})
             {
                 LocalDungeonDefinition? definition=null;

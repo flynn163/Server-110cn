@@ -71,6 +71,7 @@ internal static class EquipmentCraftTests
         foreach(var test in LocalTitleEnchantTransactionTests.Cases())yield return test;
         foreach(var test in EquipmentCraftPreparationTests.Cases())yield return test;
         yield return ("Card upgrade C595 reads the observed request and rejects invalid material fields",LocalCardUpgradeTests.Packets);
+        yield return ("110CN C595 only base cards may be spent, upgraded targets remain eligible",LocalCardUpgradeTests.MaterialLevels);
         yield return ("Card upgrade reads the five native rarity probability rows",CardUpgradeProbability);
         yield return ("Card upgrade targets require contiguous effect stages and exclude material-only cards",LocalCardUpgradeResourceTests.TargetStages);
         foreach(var test in LocalEmblemUpgradeTests.Cases())yield return test;

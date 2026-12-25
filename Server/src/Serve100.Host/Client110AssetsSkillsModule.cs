@@ -445,6 +445,15 @@ public static class Client110AssetsSkillsModule
                 && move.DestinationList is 0 or 2 or 12 or LocalItemRules.ExtendedPersonalCargoLocation;
             if (pureOrdinaryBagOrCargo)
             {
+                if (outcome.Result != LocalAssetsStatus.Replayed
+                    && (beforeAssets is null ? null : LocalEquipmentDurabilityRules.FindQuickSlotCharm(beforeAssets)?.Template.TemplateId)
+                        != LocalEquipmentDurabilityRules.FindQuickSlotCharm(assets)?.Template.TemplateId
+                    && outcome.Account.Selected is { } charmOwner)
+                {
+                    uint charmFame = LocalActorProjection.ResolveClient110Fame(outcome.Account, charmOwner, assets);
+                    await NoticeAsync(context, packet.Sequence, Client110EntryPackets.FameUpdateNoticeOpcode,
+                        Client110EntryPackets.FameUpdate(charmOwner.Id, charmFame), token);
+                }
                 if (outcome.Result == LocalAssetsStatus.Replayed)
                 {
                     await ReassertOrdinaryMoveSlots110Async(context, packet.Sequence, assets, command, move, token);

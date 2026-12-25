@@ -66,8 +66,32 @@ function Stop-DiagnosticTestOwned($Record){
         if(!$Record.Process.WaitForExit(3000)){throw 'Owned fixture process did not exit.'}
     }catch{if($Record.Process.HasExited){return};throw}finally{if($actual){$actual.Dispose()}}
 }
-function Read-DiagnosticTestStatus{try{return [IO.File]::ReadAllText((Convert-DiagnosticIOPath $statusPath))|ConvertFrom-Json}catch{return $null}}
-function Read-DiagnosticTestIncidents{return @([IO.Directory]::EnumerateFiles((Convert-DiagnosticIOPath $sessionDirectory),'exit-*.json')|ForEach-Object{try{[IO.File]::ReadAllText($_)|ConvertFrom-Json}catch{}})}
+function Read-DiagnosticTestJson([string]$File){
+    # The monitor atomically replaces metadata as collection and bundling finish.
+    $stream=$null;$reader=$null
+    try{
+        $stream=[IO.File]::Open($File,'Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        $reader=[IO.StreamReader]::new($stream,[Text.UTF8Encoding]::new($false,$true))
+        return ($reader.ReadToEnd()|ConvertFrom-Json)
+    }catch [IO.IOException]{return $null}
+    finally{if($reader){$reader.Dispose()}elseif($stream){$stream.Dispose()}}
+}
+function Read-DiagnosticTestStatus{return Read-DiagnosticTestJson (Convert-DiagnosticIOPath $statusPath)}
+function Read-DiagnosticTestIncidents{
+    foreach($file in [IO.Directory]::EnumerateFiles((Convert-DiagnosticIOPath $sessionDirectory),'exit-*.json')){
+        $incident=Read-DiagnosticTestJson $file
+        if($null -ne $incident){$incident}
+    }
+}
+function Wait-DiagnosticClientExits([int]$Expected,[string]$Message){
+    # Assert the same complete snapshot that satisfied the wait, without a second unlocked read.
+    $snapshot=@{}
+    Wait-DiagnosticTest {
+        $snapshot.Clients=@(Read-DiagnosticTestIncidents|Where-Object{$_.Process.Role -eq 'Client'})
+        $snapshot.Clients.Count -ge $Expected -and @($snapshot.Clients|Where-Object{$_.Collection.State -ne 'Completed'}).Count -eq 0
+    } $Message 15
+    return $snapshot.Clients
+}
 function Set-FixtureInteger([byte[]]$Bytes,[int]$Offset,$Number,[int]$Width=4){
     $value=if($Width -eq 8){[BitConverter]::GetBytes([uint64]$Number)}elseif($Width -eq 2){[BitConverter]::GetBytes([uint16]$Number)}else{[BitConverter]::GetBytes([uint32]$Number)}
     [Array]::Copy($value,0,$Bytes,$Offset,$Width)
@@ -227,8 +251,7 @@ public static class DiagnosticFixture {
     $launcher=Start-Process -FilePath $launcherPath -ArgumentList @('launcher','42') -WindowStyle Hidden -PassThru;$session.Launcher=Add-DiagnosticTestOwned $launcher
     Write-DiagnosticTestJson $sessionPath $session
     Wait-DiagnosticTest { @((Read-DiagnosticTestStatus).Tracked|Where-Object{$_.Role -eq 'Client'}).Count -ge 1 } 'Client parent chain not bound'
-    Wait-DiagnosticTest { @((Read-DiagnosticTestIncidents)|Where-Object{$_.Process.Role -eq 'Client' -and $_.Collection.State -eq 'Completed'}).Count -ge 1 } 'Abnormal client exit was not drained' 15
-    $first=@(Read-DiagnosticTestIncidents|Where-Object{$_.Process.Role -eq 'Client'})[0]
+    $first=@(Wait-DiagnosticClientExits 1 'Abnormal client exit was not drained')[0]
     Assert-DiagnosticTest ($first.ExitCode -eq 42 -and $first.Kind -eq 'ABNORMAL_EXIT' -and $first.Process.ParentChain.Count -ge 2) 'Bootstrap descendant retains PID, path, creation time, parent chain and actual exit code'
     Assert-DiagnosticTest ($first.Artifacts.Kind -contains 'NativeCrashReport' -and $first.Evidence.NativeCrashFiles -like '*UnknownFormat*') 'New native .cra raw bytes are preserved with unknown format and no exception claim'
     $craArtifact=@($first.Artifacts|Where-Object{$_.Kind -eq 'NativeCrashReport'})[0]
@@ -243,8 +266,7 @@ public static class DiagnosticFixture {
     Assert-DiagnosticTest (!$watcher.HasExited -and !$server.HasExited -and (Read-DiagnosticTestStatus).State -eq 'Ready') 'Launcher ready exit and client crash leave the server and monitor running'
     Assert-DiagnosticTest (!@((Read-DiagnosticTestStatus).Tracked|Where-Object{$_.ProcessId -eq $foreignIdentity.ProcessId}).Count) 'Another directory same-named DNF process is not monitored'
     $launcher2=Start-Process -FilePath $launcherPath -ArgumentList @('launcher','0') -WindowStyle Hidden -PassThru;$session.Launcher=Add-DiagnosticTestOwned $launcher2;Write-DiagnosticTestJson $sessionPath $session
-    Wait-DiagnosticTest { @((Read-DiagnosticTestIncidents)|Where-Object{$_.Process.Role -eq 'Client' -and $_.ExitCode -eq 0 -and $_.Collection.State -eq 'Completed'}).Count -ge 1 } 'Zero-exit client was not collected separately' 15
-    $clients=@(Read-DiagnosticTestIncidents|Where-Object{$_.Process.Role -eq 'Client'})
+    $clients=@(Wait-DiagnosticClientExits 2 'Zero-exit client was not collected separately')
     Assert-DiagnosticTest ($clients.Count -eq 2 -and @($clients.Id|Select-Object -Unique).Count -eq 2 -and @($clients|Where-Object{$_.ExitCode -eq 0 -and $_.Kind -eq 'UNEXPLAINED_EXIT'}).Count -eq 1) 'Every exit has a unique incident ID and zero exit without exception stays unexplained'
     [IO.File]::WriteAllText((Join-Path $sessionDirectory 'stop.request'),'fixture planned stop',$utf8)
     $slowStopDeadline=[DateTime]::UtcNow.AddSeconds(11)

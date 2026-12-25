@@ -111,7 +111,7 @@ public sealed partial class LocalGmOperatorService
                 }
                 else
                 {
-                    special = commerce?.TryPrepareGmRuneOrTalisman(intent.TemplateId);
+                    special = commerce?.TryPrepareGmSpecial(intent.TemplateId);
                     if (special is null)
                         throw new InvalidDataException("PVF item or equipment ID is unknown or unsupported");
                     LocalGmOfflineGrantRules.ValidateSpecialMailIntent(intent, special);

@@ -56,6 +56,35 @@ public static partial class Client110LegionPreBakalModule
             uint legionType = ResolveLegionType(req.LegionType, channelType, runtime.Catalog);
             var state = scope.AuthoritativeState;
 
+            bool reserved;
+            lock (state.SyncRoot)
+            {
+                uint current = legionType switch
+                {
+                    (uint)Client110LegionType.Ispins => state.IspinsState,
+                    (uint)Client110LegionType.DimensionCloister => state.CloisterState,
+                    (uint)Client110LegionType.DuskyIsland => state.DuskyState,
+                    _ => LegionContentStateIdle
+                };
+                reserved = !state.LegionStartInFlight
+                    && current is not (LegionContentStateWaitOperSelect or LegionContentStateInProgress);
+                if (reserved) state.LegionStartInFlight = true;
+            }
+            if (!reserved)
+            {
+                await SendAckFrameAsync(context, packet.Opcode, packet.Sequence,
+                    Client110LegionPreBakalPackets.WrapClass1AckSuccess(
+                        Client110LegionPreBakalPackets.Ack2042(LegionGateErrorCode)), token);
+                return new("Client110LegionStartRejected", "Already starting");
+            }
+            try { return await StartReservedLegionAsync(packet, context, channelType, legionType, scope, token); }
+            finally { lock (state.SyncRoot) state.LegionStartInFlight = false; }
+        }
+
+        private async ValueTask<RouteResult> StartReservedLegionAsync(WirePacket packet, RouteContext context, int channelType,
+            uint legionType, LegionPartyScope scope, CancellationToken token)
+        {
+            var state = scope.AuthoritativeState;
             uint errCode = 0;
             if (scope.IsMultiMemberParty && !scope.IsSenderLeader)
                 errCode = LegionGateErrorCode;
@@ -124,8 +153,16 @@ public static partial class Client110LegionPreBakalModule
                         member.Account.Account,
                         member.Character.Id,
                         member.Character.Name,
-                        member.Context.Session.Id == context.Session.Id ? packet.Sequence : (ushort)0));
+                        member.Context.Session.Id == context.Session.Id ? packet.Sequence : (ushort)0,
+                        new(member.Account.Account, member.Account.OwnerGuid, member.Account.Epoch, member.Character.Id,
+                            member.Context.Session.Snapshot.Get<LocalChannelState>()?.SelectionGeneration ?? 0)));
                 }
+                int minimumFame = !runtime.StrictGates ? 0 : legionType switch
+                {
+                    (uint)Client110LegionType.Ispins => runtime.Catalog.Ispins.OperationTiers[0].RequiredFame,
+                    (uint)Client110LegionType.DimensionCloister => runtime.Catalog.DimensionCloister.OperationTiers[0].RequiredFame,
+                    _ => runtime.Catalog.DuskyIsland.OperationTiers[0].RequiredFame
+                };
                 var charge = await Client110EndgameEntryCostHelper.TryChargeMembersAsync(
                     targets,
                     deliveryKeyPrefix: $"legion:{legionType}:{nextRunCounter}:{Guid.NewGuid():N}",
@@ -136,7 +173,8 @@ public static partial class Client110LegionPreBakalModule
                     freeFatigueTickets: default,
                     missingTicketAnnouncementSuffix: null,
                     now: runtime.Clock(),
-                    token: token);
+                    token: token,
+                    party: scope.IsMultiMemberParty ? new(runtime.PartyDungeons, scope.Roster!, null, minimumFame) : null);
                 if (!charge.Success)
                 {
                     errCode = LegionGateErrorCode;

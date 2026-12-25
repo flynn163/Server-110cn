@@ -133,10 +133,13 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
     private async Task ProjectAsync(LocalExileResult result,RouteContext source,WirePacket? request,CancellationToken token)
     {
         var members=result.Members.Select(member=>new Member(member.Identity,member.Outcome,member.Followup)).ToImmutableArray();
+        var mode=result.State is {} exState?exileCatalog.Get(exState.Mode):null;
+        byte[]? dungeonTimer110=result.State is {Run.Definition:{} def} ex&&mode?.Dungeons.FirstOrDefault(row=>row.Dungeon.Id==def.Id) is {TimeLimitSeconds:>0} exileDungeon
+            ?BuildDungeonTimer110(exileDungeon.TimeLimitSeconds,ex.DungeonStartedAtTimestamp):null;
         await ProjectMembers(result.Accepted,result.Status,result.Reason,result.Roster,members,source,request,
-            context=>result.State is null?null:ExileState(result.State,exileCatalog.Get(result.State.Mode)!),
+            context=>result.State is null?null:ExileState(result.State,mode!),
             result.State?.PendingRewards??ImmutableDictionary<ushort,LocalBlackExileRewardPlan>.Empty,
-            result.State?.RewardsClaimed==true,result.State?.Challenge??Guid.Empty,token);
+            result.State?.RewardsClaimed==true,result.State?.Challenge??Guid.Empty,token,dungeonTimer110:dungeonTimer110);
     }
     private async Task ProjectAsync(LocalBlackPurgatoryResult result,RouteContext source,WirePacket? request,CancellationToken token)
     {
@@ -149,16 +152,18 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
             int total=mode.Rules.SourceCoinLimit;
             deathNotice=$"本次挑战全队复活币剩余 {Math.Max(0,total-black.CoinsUsed)}/{total} 次。";
         }
+        byte[]? dungeonTimer110=result.State is {} blackState&&mode is {Rules.PlayTimeSeconds:>0}
+            ?BuildDungeonTimer110(mode.Rules.PlayTimeSeconds,blackState.StartedAtTimestamp):null;
         await ProjectMembers(result.Accepted,result.Status,result.Reason,result.Roster,members,source,request,
             context=>result.State is null?null:BlackState(result.State,mode!),
             result.State?.PendingRewards??ImmutableDictionary<ushort,LocalBlackExileRewardPlan>.Empty,
-            result.State?.RewardsClaimed==true,result.State?.ChallengeId??Guid.Empty,token,deathNotice);
+            result.State?.RewardsClaimed==true,result.State?.ChallengeId??Guid.Empty,token,deathNotice,dungeonTimer110);
     }
     private sealed record Member(LocalPartyIdentity Identity,IModuleOutcome Outcome,LocalRevivalOutcome? Followup);
 
     private async Task ProjectMembers(bool accepted,string status,string? reason,LocalPartyRoster? roster,
         ImmutableArray<Member> members,RouteContext source,WirePacket? request,Func<RouteContext,(ushort Opcode,byte[] Body)?> state,
-        ImmutableDictionary<ushort,LocalBlackExileRewardPlan> rewards,bool claimed,Guid expectedChallenge,CancellationToken token,string? deathNotice=null)
+        ImmutableDictionary<ushort,LocalBlackExileRewardPlan> rewards,bool claimed,Guid expectedChallenge,CancellationToken token,string? deathNotice=null,byte[]? dungeonTimer110=null)
     {
         var targets=members.Select(member=>member.Identity).Concat(roster?.Members.Select(member=>member.Identity)??[])
             .Distinct().ToArray();
@@ -202,8 +207,34 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
                             {
                                 if(capture.Client110Bridge)
                                 {
+                                    if(roster is {Members.Length:>=2})
+                                    {
+                                        foreach(var entry in roster.Members)
+                                        {
+                                            var peer=Find(source,entry.Identity);
+                                            var peerCharacter=peer?.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                                            if(peer is null||peerCharacter is null||peer.Session==capture.Session)continue;
+                                            var peerView=LocalEntryModule.View(peerCharacter);
+                                            frames.Add(Frame(0,2,sequence,LocalActorProjection.Client110Mode0(capture,peer.Session.Snapshot,peerView)));
+                                            frames.Add(Frame(0,2,sequence,LocalActorProjection.Client110PeerMode1(capture,peer.Session.Snapshot,peer.Session.Id,peerView)));
+                                        }
+                                        foreach(var entry in roster.Members)
+                                            frames.Add(Frame(0,3,sequence,LocalDungeonPackets.State(entry.Identity.Character)));
+                                    }
+                                    if(roster is not null)
+                                    {
+                                        byte hostSlot=roster.Members.Single(m=>m.Identity.Session.Id==roster.Leader).Slot;
+                                        frames.Add(Frame(0,26,sequence,LocalPartyP2pPackets.Host(hostSlot)));
+                                    }
                                     frames.Add(Frame(0,27,sequence,Client110DungeonPackets.EmptyN27()));
-                                    await Client110DungeonModule.SendEntryCoreAsync(dungeon,capture,sequence,requester&&request?.Opcode==16,token);
+                                    await Client110DungeonModule.SendEntryCoreAsync(dungeon,capture,sequence,requester&&request?.Opcode==16,token,recipientSlot:null);
+                                    if(roster is {Members.Length:>=2})
+                                    {
+                                        foreach(var entry in roster.Members)
+                                            frames.Add(Frame(0,3,sequence,LocalDungeonPackets.State(entry.Identity.Character)));
+                                    }
+                                    if(dungeonTimer110 is not null)
+                                        frames.Add(Frame(0,Client110LegionPreBakalPackets.LegionTimerNoticeOpcode,sequence,dungeonTimer110));
                                 }
                                 else
                                 {
@@ -214,7 +245,11 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
                             else if(request is not null&&(requester||dungeon.Result is not (LocalDungeonStatus.EntryReplay or LocalDungeonStatus.SelectorAcknowledged or LocalDungeonStatus.LoadReplay)))
                             {
                                 if(capture.Client110Bridge)
-                                    await SendDungeonFlow110Async(request with {Sequence=sequence},dungeon,capture,token);
+                                {
+                                    await SendDungeonFlow110Async(request with {Sequence=sequence},dungeon,capture,requester,roster,source,token);
+                                    if(dungeon.Result==LocalDungeonStatus.Loaded&&dungeonTimer110 is not null)
+                                        frames.Add(Frame(0,Client110LegionPreBakalPackets.LegionTimerNoticeOpcode,sequence,dungeonTimer110));
+                                }
                                 else
                                     await LocalDungeonFlow.SendAsync(request with {Sequence=sequence},dungeon,capture,token);
                             }
@@ -380,6 +415,16 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
             0,remaining,0,state.Stage,0,mode.Rules.SourceCoinLimit,state.CoinsUsed,0,0,0)));
     }
     private int Remaining(long started,int total)=>Math.Max(0,total-(int)_time.GetElapsedTime(started,_time.GetTimestamp()).TotalSeconds);
+    private byte[]? BuildDungeonTimer110(int durationSeconds,long startedAtTimestamp)
+    {
+        if(durationSeconds<=0)return null;
+        long nowUnix=_time.GetUtcNow().ToUnixTimeSeconds();
+        long elapsed=startedAtTimestamp>0
+            ?Math.Max(0L,(long)_time.GetElapsedTime(startedAtTimestamp,_time.GetTimestamp()).TotalSeconds)
+            :0L;
+        uint startUnix=checked((uint)Math.Max(0L,nowUnix-elapsed));
+        return Client110LegionPreBakalPackets.Notice1474(checked((uint)durationSeconds),startUnix);
+    }
     private static async ValueTask Assets(RouteContext context,LocalAccountSnapshot account,LocalAssetsSnapshot assets,ushort sequence,CancellationToken token,Guid expectedChallenge=default)
     {
         if(context.Client110Bridge)
@@ -452,7 +497,8 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
         ushort clamped=actorKey<=ushort.MaxValue?(ushort)actorKey:ushort.MaxValue;
         return Client110DungeonPackets.MonsterDeathRejected(4,clamped);
     }
-    private static async ValueTask SendDungeonFlow110Async(WirePacket packet,LocalDungeonOutcome outcome,RouteContext context,CancellationToken token)
+    private static async ValueTask SendDungeonFlow110Async(WirePacket packet,LocalDungeonOutcome outcome,RouteContext context,
+        bool isRequester,LocalPartyRoster? roster,RouteContext source,CancellationToken token)
     {
         var selected=outcome.Account.Selected??throw new ProtocolException("110CN raid dungeon result has no character");
         var actor=LocalDungeonFlow.ActorView(selected,outcome.Result);
@@ -471,24 +517,66 @@ public sealed class LocalBlackExileModule(LocalPartyWorld world,LocalExileCoordi
                 await context.SendAsync(Frame(1,15,packet.Sequence,Client110DungeonPackets.SelectAccepted()),token);
                 break;
             case LocalDungeonStatus.SelectorOpened:
+                if(roster is not null)
+                {
+                    foreach(var entry in roster.Members)
+                    {
+                        var peer=Find(source,entry.Identity);
+                        var peerCharacter=peer?.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                        if(peer is null||peerCharacter is null)continue;
+                        var peerView=LocalEntryModule.View(peerCharacter);
+                        await context.SendAsync(Frame(0,2,packet.Sequence,LocalActorProjection.Client110Mode0(context,peer.Session.Snapshot,peerView)),token);
+                        if(peer.Session!=context.Session)
+                            await context.SendAsync(Frame(0,2,packet.Sequence,LocalActorProjection.Client110PeerMode1(context,peer.Session.Snapshot,peer.Session.Id,peerView)),token);
+                    }
+                }
                 await context.SendAsync(Frame(1,15,packet.Sequence,Client110DungeonPackets.SelectAccepted()),token);
                 await context.SendAsync(Frame(0,36,packet.Sequence,Client110EntryPackets.Fatigue(actor)),token);
                 await context.SendAsync(Frame(0,5,packet.Sequence,LocalDungeonPackets.Permissions(outcome.Run.Permissions)),token);
                 await context.SendAsync(Frame(0,27,packet.Sequence,Client110DungeonPackets.EmptyN27()),token);
                 break;
             case LocalDungeonStatus.RoomStarted:
-                await Client110DungeonModule.SendRoomAsync(outcome,context,packet.Sequence,token);
+            {
+                ReadOnlyMemory<byte> roomExtension=default;
+                if(packet.Opcode==45&&packet.Body.Length>0)
+                {
+                    var move110=Client110DungeonPackets.ReadMoveRoom(packet.Body);
+                    if(move110.RoomExtension.Length==Client110DungeonPackets.RoomExtensionBytes)
+                        roomExtension=move110.RoomExtension.AsMemory();
+                }
+                await Client110DungeonModule.SendRoomAsync(outcome,context,packet.Sequence,token,
+                    recipientSlot:roster?.Members.FirstOrDefault(m=>m.Identity.Session.Id==context.Session.Id)?.Slot,
+                    roomExtension:roomExtension,
+                    acknowledgeMove:isRequester);
                 break;
+            }
             case LocalDungeonStatus.RoomReplay:
                 await context.SendAsync(Frame(1,45,packet.Sequence,LocalEntryPackets.Ack()),token);
                 break;
             case LocalDungeonStatus.Loaded:
-                await context.SendAsync(Frame(1,37,packet.Sequence,LocalEntryPackets.Ack()),token);
+                if(isRequester)
+                    await context.SendAsync(Frame(1,37,packet.Sequence,LocalEntryPackets.Ack()),token);
                 await context.SendAsync(Frame(0,37,packet.Sequence,LocalEntryModule.CharacterState(selected)),token);
                 await context.SendAsync(Frame(0,30,packet.Sequence,new byte[5]),token);
                 await context.SendAsync(Frame(0,120,packet.Sequence,LocalEntryPackets.TownScene()),token);
                 await context.SendAsync(Frame(0,36,packet.Sequence,Client110EntryPackets.Fatigue(actor)),token);
-                await context.SendAsync(Frame(0,3,packet.Sequence,LocalDungeonPackets.State(actor.Id)),token);
+                if(roster is {Members.Length:>=2})
+                {
+                    foreach(var member in roster.Members)
+                    {
+                        await context.SendAsync(Frame(0,3,packet.Sequence,LocalDungeonPackets.State(member.Identity.Character)),token);
+                        if(member.Identity.Session!=context.Session
+                            &&member.Identity.Session.Snapshot.Get<LocalDungeonState>() is {Death:not null} deadPeerRun
+                            &&deadPeerRun.RunId==outcome.Run.RunId)
+                        {
+                            await context.SendAsync(Frame(0,32,0,LocalRevivalPackets.State(member.Identity.Character,alive:false)),token);
+                        }
+                    }
+                }
+                else
+                {
+                    await context.SendAsync(Frame(0,3,packet.Sequence,LocalDungeonPackets.State(actor.Id)),token);
+                }
                 break;
             case LocalDungeonStatus.EntryReplay:
                 await context.SendAsync(Frame(1,16,packet.Sequence,Client110DungeonPackets.EnterAccepted()),token);

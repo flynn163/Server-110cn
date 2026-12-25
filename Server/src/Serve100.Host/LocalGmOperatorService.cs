@@ -28,10 +28,14 @@ public sealed partial class LocalGmOperatorService(string root,LocalGmPolicy pol
     LocalGmWeiyangMailRules? weiyangMail=null, LocalCommerceCatalog? commerce=null,
     Func<Guid,RouteContext?>? findOnlineContext=null, ILocalQuestCatalog? quests=null,
     bool unlockSpecialChannelQuests=false, LocalPlayerConnections? connections=null,
-    ILocalClient110GrowthCatalog? growth110=null) : BackgroundService
+    ILocalClient110GrowthCatalog? growth110=null, ILocalSkillCatalog? skills=null,
+    Client110FameCatalog? fameCatalog=null, ILocalCollectBoxes? collectBoxes=null) : BackgroundService
 {
     private readonly ILocalGmOfflineGrantStore? offlineStore = offline;
     private readonly LocalPlayerConnections? playerConnections = connections;
+    private readonly ILocalSkillCatalog? _skills = skills;
+    private readonly Client110FameCatalog? fameCatalog = fameCatalog;
+    private readonly ILocalCollectBoxes? _collectBoxes = collectBoxes;
     private const int MaximumRequestFrame = 512 * 1024;
     private const int MaximumResponseFrame = 2 * 1024 * 1024;
     private static readonly JsonSerializerOptions Json=new(){MaxDepth=8,UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow};

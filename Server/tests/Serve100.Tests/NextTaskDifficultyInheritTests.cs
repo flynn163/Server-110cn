@@ -17,6 +17,44 @@ internal static class NextTaskDifficultyInheritTests
             NextTaskFallsBackForLockedDifficultyAndInsufficientFame);
         yield return ("Manual dungeon selector C15(0) without C72(1,3,1) keeps player-chosen normal difficulty 0",
             ManualSelectorDoesNotInheritPreviousDifficulty);
+        yield return ("Next-task party aligns normal and higher difficulties once and never recharges on loading replay",
+            PartyAlignsMinimum);
+    }
+
+    private static async Task PartyAlignsMinimum()
+    {
+        const uint previous = 100002975, next = 100002976;
+        foreach (var (leader, follower) in new (byte, byte)[] { (3, 0), (0, 3), (3, 1), (3, 3) })
+        {
+            await using var f = await LocalPartyDungeonCoordinatorTests.Fixture.Create(2);
+            f.Catalog.Definition = f.Catalog.Definition with { Id = next, SelectableDifficulties = [0, 1, 2, 3] };
+            foreach (var p in f.Players)
+            {
+                byte unlocked = p.Identity == f.Leader ? leader : follower;
+                await p.Change(c => c with { Gameplay = c.Gameplay with
+                {
+                    DungeonUnlockedDifficulties = ImmutableDictionary<uint, byte>.Empty.Add(previous, 3).Add(next, unlocked)
+                } }, f.Store);
+            }
+            var account = f.Players[0].Account;
+            var exit = new LocalDungeonSettlementState(account.OwnerGuid, account.Epoch, f.Leader.Character, Guid.NewGuid(), 402, true, true)
+                { ExitOption = 1, ExitDifficulty = 3, ExitDungeon = previous, ExitGate = 1 };
+            exit.MarkNextTaskConfirmed();
+            await f.Players[0].Publish(exit);
+            var select = await f.Coordinator.ExecuteAsync(f.Leader, new LocalDungeonSelectCommand(next));
+            Check.True(select.Accepted, select.Reason ?? select.Status);
+            Check.Equal((byte?)3, f.Coordinator.For(f.Leader)!.Run.NextTaskPreferredDifficulty);
+            var command = new LocalDungeonEnterCommand(next, true, 0);
+            var enter = await f.Coordinator.ExecuteAsync(f.Leader, command);
+            Check.True(enter.Accepted, enter.Reason ?? enter.Status);
+            var run = f.Coordinator.For(f.Leader)!.Run;
+            Check.True(f.Players.All(p => p.Session.Snapshot.Get<LocalDungeonState>() is { } own
+                && own.RunId == run.RunId && own.Definition?.Difficulty == Math.Min(leader, follower)));
+            int writes = f.Store.Commits;
+            Check.True((await f.Coordinator.ExecuteAsync(f.Leader, command)).Accepted);
+            Check.Equal(writes, f.Store.Commits);
+            Check.Equal(run.RunId, f.Coordinator.For(f.Leader)!.Run.RunId);
+        }
     }
 
     private static async Task NextTaskInheritsKingDifficultyAndAllowsLoadingReplay()

@@ -50,7 +50,7 @@ public static class LocalRubyTreasureModule
             int[] slots;
             try{slots=LocalRubyPackets.ReadSelection(packet.Body);}
             catch(ProtocolException error){await Reply(false);return new("LocalRubyTreasureRejected",error.Message);}
-            var effect=await context.Session.SubmitAsync(new LocalRubyTreasureCommand([..slots],[..packet.Body]),token);
+            var effect=await context.Session.SubmitAsync(new LocalRubyTreasureCommand([..slots],[..packet.Body],AutoProjectView:context.Client110Bridge),token);
             var outcome=effect.Outcome as LocalRubyTreasureOutcome??throw new ProtocolException("Ruby treasure owner omitted its result");
             if(outcome.Result==LocalRubyTreasureStatus.LeaseLost)throw new ProtocolException("Ruby treasure owner is retired");
             bool success=outcome.Result is LocalRubyTreasureStatus.Projected or LocalRubyTreasureStatus.Claimed or LocalRubyTreasureStatus.Replay;

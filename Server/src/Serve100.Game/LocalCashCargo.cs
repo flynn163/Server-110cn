@@ -79,6 +79,7 @@ public static class LocalCashCargoRules
 
     public static void ValidateTransition(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalCharacter character,LocalAssetsSnapshot next)
     {
+        if(LocalAssetsRules.NewGmMaintenanceKind(before,next)==LocalGmMaintenanceKind.FillStorageCapacity)return;
         var previous=account.Selected!;
         if(next.PersonalCargoCapacity!=before.PersonalCargoCapacity)
         {

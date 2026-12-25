@@ -17,7 +17,7 @@ public static class LocalFateModule
             yield return route.Key is {Transport:TransportKind.Game,Direction:PacketDirection.ClientToServer,Class:1}
                 ?new(route.Key,LocalItemActionModule.Wrap(route.Value,handler=>new Handler(handler,catalog,battlePass))):route;
         }
-        foreach(ushort opcode in EventOpcodes.Concat(LocalFateRules.AuxiliaryReportOpcodes))
+        foreach(ushort opcode in EventOpcodes.Concat(new ushort[]{1943}).Concat(LocalFateRules.AuxiliaryReportOpcodes))
         {
             var key=new RouteKey(TransportKind.Game,PacketDirection.ClientToServer,1,opcode);
             if(keys.Add(key))yield return new(key,new Handler(null,catalog,battlePass));
@@ -41,10 +41,29 @@ public static class LocalFateModule
             bool grant=account is not null && context.Session.Snapshot.Get<LocalFateState>()?.Current(account)==true;
             bool resultExit=packet.Opcode==72 && account is not null && run?.Phase==LocalDungeonPhase.Idle
                 && context.Session.Snapshot.Get<LocalFateState>()?.HasResultExit(account)==true;
-            bool nativeTravel=packet.Opcode==36 && definition is not null && LocalFatePackets.IsNpcActivityTownRequest(packet.Body,
-                definition.Town.Camp.Town,definition.Town.CampNpc);
+            bool nativeTravel=packet.Opcode==36 && definition is not null
+                && (LocalFatePackets.IsNpcActivityTownRequest(packet.Body,definition.Town.Camp.Town,definition.Town.CampNpc)
+                    || context.Client110Bridge && IsClient110FateTravel(packet.Body,definition));
             bool auxiliary=active && LocalFateRules.AuxiliaryReportOpcodes.Contains(packet.Opcode);
-            bool intercept=EventOpcodes.Contains(packet.Opcode) || nativeTravel || auxiliary || resultExit
+            // 110CN：opcode 681 同时是 4163 活动(C681)，opcode 18 同时是普通物品丢弃(C18)。
+            // 只有明确属于命运活动的包才拦截：681 以事件 4171 开头，18 仅在活动副本内。
+            // 其余请求原样交还给 110CN 自己的处理链。
+            if(context.Client110Bridge)
+            {
+                if(packet.Opcode==681 && !(packet.Body.Length>=4
+                    && System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(packet.Body)==LocalFatePackets.EventId))
+                {
+                    if(inner is not null)return await inner.HandleAsync(packet,context,token);
+                    return new("UnsupportedOpcode","Non-fate 681 has no owner");
+                }
+                if(packet.Opcode==18 && !active)
+                {
+                    if(inner is not null)return await inner.HandleAsync(packet,context,token);
+                    return new("UnsupportedOpcode","Non-fate 18 has no owner");
+                }
+            }
+            bool intercept=EventOpcodes.Contains(packet.Opcode) || (context.Client110Bridge && packet.Opcode==1943)
+                || nativeTravel || auxiliary || resultExit
                 || (active || grant) && packet.Opcode is 15 or 16 or 37 or 45 or 40 or 41 or 42 or 72 or 132 or 43 or 39;
             if(!intercept)
             {
@@ -80,7 +99,14 @@ public static class LocalFateModule
             {
                 // Native NPC21 fields differ from the legacy ordinary21 opaque tail.
                 // The existing entry owner rechecks the exact source/target route and lease before COMMIT.
-                var request=packet.Body.Length==21?LocalFatePackets.ReadNpcTown21(packet.Body):LocalFatePackets.ReadNpcTown24(packet.Body);
+                LocalFateNpcTownRequest request;
+                if(context.Client110Bridge && packet.Body.Length==25)
+                {
+                    var tc=Client110EntryPackets.ReadTownChangeRequest(packet.Body);
+                    request=new LocalFateNpcTownRequest(tc.Town,tc.Area,tc.X,tc.Y,tc.Direction,tc.PreviousTown,
+                        tc.PreviousArea,tc.CanonicalTargetNpcId,0,packet.Body.ToImmutableArray());
+                }
+                else request=packet.Body.Length==21?LocalFatePackets.ReadNpcTown21(packet.Body):LocalFatePackets.ReadNpcTown24(packet.Body);
                 // Obes sends -1/-1 and zero coordinates for the return button.
                 // Resolve only that exact marker; Game still checks the actual and
                 // declared camp, level, phase, owner and the frozen NPC0 route.
@@ -104,7 +130,8 @@ public static class LocalFateModule
                     throw new ProtocolException("NPC activity town transition failed: "+outcome.Status);
                 var actor=LocalEntryModule.View(outcome.State.Selected!);
                 var frames=new[]{PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,36,packet.Sequence,LocalEntryPackets.Ack()),
-                    PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,24,packet.Sequence,LocalEntryPackets.Town(actor))};
+                    PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,24,packet.Sequence,
+                        context.Client110Bridge?Client110EntryPackets.Town(actor):LocalEntryPackets.Town(actor))};
                 foreach(var frame in frames)await context.SendAsync(frame,token);
                 return new("LocalFateTownChanged");
                 }
@@ -127,6 +154,7 @@ public static class LocalFateModule
         switch(packet.Opcode)
         {
             case 1918:LocalFatePackets.ReadAuthorize(packet.Body);return new LocalFateAuthorizeCommand([]);
+            case 1943:LocalFatePackets.ReadAuthorize(packet.Body);return new LocalFateAuthorizeCommand([]);
             case 18:return new LocalFateEmptyConsumptionCommand((packet.Body.Length==9?
                 LocalFatePackets.ReadEmptyConsumption9(packet.Body):LocalFatePackets.ReadEmptyConsumption16(packet.Body)).CompleteBody);
             case 1919:
@@ -136,13 +164,13 @@ public static class LocalFateModule
                 var result=packet.Body.Length==8?LocalFatePackets.ReadResult8(packet.Body):LocalFatePackets.ReadResult16(packet.Body);
                 return new LocalFateResultCommand(result.CompleteBody);
             case 1896:
-                var ability=LocalFatePackets.ReadAbilityReport12(packet.Body);
+                var ability=packet.Body.Length==12?LocalFatePackets.ReadAbilityReport12(packet.Body):LocalFatePackets.ReadAbilityReport16(packet.Body);
                 return new LocalFateAbilityReportCommand(ability.Kind,ability.ReportedId,ability.CompleteBody);
             case 681:
                 if(packet.Body.Length==8 && LocalFatePackets.IsStoryClose(packet.Body))
                     return new LocalFateStoryCloseCommand(LocalFatePackets.ReadStoryClose8(packet.Body).CompleteBody);
                 if(LocalFatePackets.IsFaction(packet.Body))
-                {var faction=LocalFatePackets.ReadFaction12(packet.Body);return new LocalFateFactionCommand(faction.Faction,faction.CompleteBody);}
+                {var faction=packet.Body.Length==12?LocalFatePackets.ReadFaction12(packet.Body):LocalFatePackets.ReadFaction16(packet.Body);return new LocalFateFactionCommand(faction.Faction,faction.CompleteBody);}
                 if(LocalFatePackets.IsShop(packet.Body))
                 {
                     var shop=packet.Body.Length==24?LocalFatePackets.ReadShop24(packet.Body):LocalFatePackets.ReadShop32(packet.Body);
@@ -186,7 +214,7 @@ public static class LocalFateModule
         {
             byte[] failure=packet.Opcode switch
             {
-                1918=>LocalFatePackets.AuthorizeRejected(),
+                1918 or 1943=>LocalFatePackets.AuthorizeRejected(),
                 1919=>LocalFatePackets.NodeRejected(),
                 1894=>LocalFatePackets.ResultRejected(),
                 43=>LocalDungeonDropPackets.PickupRejected(),
@@ -209,7 +237,7 @@ public static class LocalFateModule
         void Ack(ushort opcode,byte[] body)=>bodies.Add((1,opcode,body));
         void Notice(ushort opcode,byte[] body)=>bodies.Add((0,opcode,body));
         void State()=>Notice(2055,StatePacket(character.Gameplay.Fate,definition,DateTimeOffset.UtcNow));
-        void Collection()=>Notice(13,CollectionPacket(outcome.Assets??throw new ProtocolException("Activity omitted shared collection assets"),outcome.Account.Adventure.Arad));
+        void Collection()=>Notice(13,CollectionPacket(outcome.Assets??throw new ProtocolException("Activity omitted shared collection assets"),outcome.Account.Adventure.Arad,context.Client110Bridge));
         void ChangedMail()
         {
             // A repeated positive N99 plays the native new-letter prompt.
@@ -221,13 +249,44 @@ public static class LocalFateModule
         {
             case LocalFateStatus.Authorized:case LocalFateStatus.AuthorizationReplay:
                 Collection();State();Notice(5,LocalDungeonPackets.Permissions([definition.DungeonId]));
-                Ack(1918,LocalFatePackets.Authorize15(outcome.Fate.Presets));
+                Ack(packet.Opcode==1943?(ushort)1943:(ushort)1918,LocalFatePackets.Authorize15(outcome.Fate.Presets));
                 ChangedMail();
                 break;
             case LocalFateStatus.Selector:case LocalFateStatus.SelectorReplay:
                 Ack(15,LocalEntryPackets.Ack());break;
             case LocalFateStatus.Entered:
                 var room=outcome.Dungeon.Room??definition.LoadingDungeon.Start;
+                if(context.Client110Bridge)
+                {
+                    // 110CN 的进图序列与 100CN 不同：N27 44字节、N28 41字节、N29 110CN扩展格式，
+                    // 并且需要 N2 Mode0/Mode1 + 穿戴188同步，否则客户端在加载场景时闪退。
+                    var monsters110=room.Monsters.Where(m=>!m.WatcherIntruder)
+                        .Select(m=>new LocalDungeonWireMonster(m.Code,m.Level,m.Type)
+                        {
+                            AiScriptIndex=m.AiScriptIndex,NativeSpawnIndex=m.NativeSpawnIndex,
+                            SpecialPassiveObjectIndex=m.SpecialPassiveObjectIndex,HellPhase=m.HellPhase
+                        }).ToArray();
+                    var wire110=new LocalDungeonWireRun(definition.DungeonId,definition.LoadingDungeon.MazeIndex,
+                        definition.LoadingDungeon.BossX,definition.LoadingDungeon.BossY,room.X,room.Y,room.MapId,
+                        outcome.Dungeon.Seed,monsters110,outcome.Dungeon.ActorFirst,CreateRoom:true)
+                    {
+                        Difficulty=definition.LoadingDungeon.Difficulty,
+                        ChallengeStage=definition.LoadingDungeon.ChallengeStage,
+                        Companions=room.Companions.Select(c=>new LocalDungeonWireCompanion(c.Code,c.Level,c.Type,c.ScriptIndex)).ToArray()
+                    };
+                    Notice(27,Client110DungeonPackets.EmptyN27());
+                    Ack(16,Client110DungeonPackets.EnterAccepted());
+                    Notice(5,Client110DungeonModule.BuildPermissionsN5(character,[definition.DungeonId]));
+                    Notice(2,LocalActorProjection.Mode0(context,actor));
+                    Notice(2,LocalActorProjection.Mode1(context,actor));
+                    await Client110AssetsSkillsModule.ProjectAllWorn188Async(context,packet.Sequence,character,outcome.Assets,token);
+                    Notice(28,Client110DungeonPackets.DungeonStateN28(wire110));
+                    Notice(Client110DungeonPackets.ConsumableUseLimitNoticeOpcode,Client110DungeonPackets.ConsumableUseLimitN1584());
+                    Notice(29,Client110DungeonPackets.RoomStateN29(wire110));
+                    Notice(36,Client110EntryPackets.Fatigue(actor));
+                    Notice(120,LocalEntryPackets.TownScene());
+                    break;
+                }
                 var wire=new LocalDungeonWireRun(definition.DungeonId,definition.LoadingDungeon.MazeIndex,definition.LoadingDungeon.BossX,
                     definition.LoadingDungeon.BossY,room.X,room.Y,room.MapId,outcome.Dungeon.Seed,
                     room.Monsters.Select(m=>new LocalDungeonWireMonster(m.Code,m.Level,m.Type)).ToArray(),outcome.Dungeon.ActorFirst);
@@ -246,6 +305,13 @@ public static class LocalFateModule
                 break;
             case LocalFateStatus.EntryReplay:Ack(16,LocalFatePackets.EntryAccepted());break;
             case LocalFateStatus.Loaded:
+                if(context.Client110Bridge)
+                {
+                    Ack(37,Client110DungeonPackets.EnterAccepted());Notice(37,LocalEntryModule.CharacterState(character));
+                    Notice(30,new byte[5]);Notice(120,LocalEntryPackets.TownScene());
+                    Notice(36,Client110EntryPackets.Fatigue(actor));Notice(3,LocalDungeonPackets.State(actor.Id));
+                    break;
+                }
                 Ack(37,LocalEntryPackets.Ack());Notice(37,LocalEntryModule.CharacterState(character));
                 Notice(30,new byte[5]);Notice(3,LocalDungeonPackets.State(actor.Id));break;
             case LocalFateStatus.LoadReplay:Ack(37,LocalEntryPackets.Ack());break;
@@ -286,8 +352,13 @@ public static class LocalFateModule
                     Ack(72,LocalFatePackets.ResultExitAccepted(1,((LocalFateResultExitCommand)Parse(packet)).Option));
                     if(outcome.Result==LocalFateStatus.ReturnReplay)break;
                 }
-                if(outcome.RemoveInstanceBuff && definition.InstanceBuff>0)Notice(474,LocalFatePackets.BuffRemove5(definition.InstanceBuff));
-                Notice(23,LocalEntryPackets.Area(actor));Notice(24,LocalEntryPackets.Town(actor));ChangedMail();break;
+                if(outcome.RemoveInstanceBuff && definition.InstanceBuff>0 && !context.Client110Bridge)
+                    Notice(474,LocalFatePackets.BuffRemove5(definition.InstanceBuff));
+                if(context.Client110Bridge)
+                {Notice(23,Client110EntryPackets.Area(actor));Notice(24,Client110EntryPackets.Town(actor));}
+                else
+                {Notice(23,LocalEntryPackets.Area(actor));Notice(24,LocalEntryPackets.Town(actor));}
+                ChangedMail();break;
             case LocalFateStatus.Ignored:break;
             default:throw new ProtocolException("Unsupported activity projection state");
         }
@@ -295,6 +366,19 @@ public static class LocalFateModule
         var frames=bodies.Select(body=>PacketCodec.EncodeGame(PacketDirection.ServerToClient,body.Class,body.Op,packet.Sequence,body.Body)).ToArray();
         foreach(byte[] frame in frames)await context.SendAsync(frame,token);
         return new("LocalFate"+outcome.Result,outcome.Reason);
+    }
+    private static bool IsClient110FateTravel(ReadOnlySpan<byte> body,LocalFateDefinition definition)
+    {
+        if(body.Length!=25)return false;
+        try
+        {
+            var request=Client110EntryPackets.ReadTownChangeRequest(body);
+            bool campToSeria=request.PreviousTown==definition.Town.Camp.Town && request.PreviousArea==definition.Town.Camp.Area
+                && request.Town==definition.Town.Seria.Town && request.Area==definition.Town.Seria.Area;
+            bool seriaToCamp=request.Town==definition.Town.Camp.Town && request.Area==definition.Town.Camp.Area;
+            return campToSeria||seriaToCamp;
+        }
+        catch{return false;}
     }
     public static byte[] CollectionPacket(LocalAssetsSnapshot assets,LocalAradAccountState? arad=null,bool client110=false)
     {
@@ -318,11 +402,14 @@ public static class LocalFateModule
     private static async ValueTask ProjectAsync(RouteContext context,ushort sequence,LocalAccountSnapshot account,
         LocalAssetsSnapshot assets,LocalFateDefinition definition,CancellationToken token)
     {
-        var frames=new List<byte[]>{PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,13,sequence,CollectionPacket(assets,account.Adventure.Arad))};
+        bool client110=context.Client110Bridge;
+        var frames=new List<byte[]>{PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,13,sequence,CollectionPacket(assets,account.Adventure.Arad,client110))};
         // Actual common rows were already sent by the complete asset bootstrap;
         // an empty event inventory still clears any old client display here.
         if(!assets.Items.Any(row=>row.Location==LocalItemRules.CommonInventoryLocation))
-            frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,13,sequence,LocalAssetsModule.CommonInventoryPacket(assets)));
+            frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,13,sequence,
+                client110?Client110FestivalItemsModule.CommonInventoryPacket188(assets):LocalAssetsModule.CommonInventoryPacket(assets)));
+        // 110CN 客户端同样按 class0 N2055 消费 178 字节命运状态（class1 N2055 属于 2660 复兴系统，互不冲突）。
         frames.Add(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,2055,sequence,StatePacket(account.Selected!.Gameplay.Fate,definition,DateTimeOffset.UtcNow)));
         foreach(var frame in frames)await context.SendAsync(frame,token);
     }

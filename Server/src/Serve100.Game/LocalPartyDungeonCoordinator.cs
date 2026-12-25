@@ -16,7 +16,8 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
     Func<ILocalAssetsStore,ILocalGuildDungeonStore,ICommandExecutor>? guildEventPlannerFactory=null,
     ILocalGuildPartyDungeonStore? guildPartyStore=null,ILocalGuildDungeonStore? guildStore=null,ILocalGuildDungeonCatalog? guildCatalog=null,
     Func<uint>? seedSource=null,LocalWeiyangPartyResources? weiyang=null,
-    Func<LocalAccountSnapshot,LocalCharacter,LocalAssetsSnapshot?,uint>? client110Fame=null)
+    Func<LocalAccountSnapshot,LocalCharacter,LocalAssetsSnapshot?,uint>? client110Fame=null,
+    Func<uint,LocalItemTemplate?>? specialMaterialItems=null)
 {
     private readonly TimeProvider _clock=timeProvider??TimeProvider.System;
     public static TimeSpan LoadingTimeout {get;}=TimeSpan.FromSeconds(45);
@@ -321,12 +322,13 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                 {
                     plans.Clear();
                     var alignedEnter=inheritedEnter with {Difficulty=minPartyDifficulty};
+                    var alignedIdentity=fixedIdentity! with {PartyDifficultyResolved=true};
                     foreach(var participant in participants)
                     {
                         var capture=new LocalPartyDungeonPlanningStore(assetsStore,guildStore);
                         var executor=new LocalDungeonExecutor(entryStore,towns,catalog,new FoundationExecutor(),capture,quests,
                             clientDelegatedCombat:previous?.Run.Gate==LocalOperationHopeAdmission.Gate&&guildEventPlannerFactory is not null,
-                            luck:preparedLuck,planningIdentity:fixedIdentity,
+                            luck:preparedLuck,planningIdentity:alignedIdentity,
                             guildStore:guildStore is null?null:capture,guildCatalog:guildCatalog,client110Fame:client110Fame);
                         CommandEffect effect;
                         try {effect=await executor.ExecuteAsync(alignedEnter,new(participant.Member.Identity.Session.Id,participant.Snapshot),token);}
@@ -382,11 +384,18 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                 if(previous is not null && canonical.RunId!=Guid.Empty && previous.Run.RunId==canonical.RunId
                     && !previous.Run.DeadActors.IsSubsetOf(canonical.DeadActors))
                     return Rejected(roster,"Shared room transition lost a committed death");
+                var sharedAdmission=canonical;
                 foreach(var plan in plans)
                 {
-                    var projection=Project(canonical,plan.Outcome.Account,plan.Participant.Run);
+                    var projection=Project(sharedAdmission,plan.Outcome.Account,plan.Participant.Run);
                     if(wisdom)projection=projection with {Definition=plan.Outcome.Run.Definition};
+                    if(command is LocalDungeonEnterCommand&&LocalOperationHopeAdmission.IsSharedCombatRun(projection)
+                        &&LocalNativeSpecialObjectDrops.Enabled(projection.Definition))
+                        projection=LocalNativeSpecialObjectDrops.SealRoom(projection,projection.Room??projection.Definition!.Start,
+                            projection.CharacterId,specialMaterialItems);
                     plan.Outcome=plan.Outcome with {Run=projection,Apply=true};
+                    if(plan.Participant.Member.Identity.Session.Id==roster.Leader
+                        &&LocalNativeSpecialObjectDrops.Enabled(projection.Definition)&&command is LocalDungeonEnterCommand)canonical=projection;
                 }
             }
             var next=new LocalPartyDungeonCohort(roster,canonical,
@@ -464,6 +473,8 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         Guid originalFactOwner,
         long originalFactEpoch,
         ImmutableDictionary<uint,LocalDungeonGroundDrop> originalGroundDrops,
+        int originalNextGroundSlot,
+        ImmutableHashSet<(byte X,byte Y)> originalPlannedMaterialRooms,
         CancellationToken token=default)
     {
         var captured=(world.Owner.Snapshot.Get<LocalPartyDungeonWorldState>()??LocalPartyDungeonWorldState.Empty)
@@ -562,10 +573,34 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                 ReceiptOwner=originalFactOwner==Guid.Empty?rejoinAccount.OwnerGuid:originalFactOwner,
                 ReceiptEpoch=originalFactEpoch==0?rejoinAccount.Epoch:originalFactEpoch,
                 GroundDrops=originalGroundDrops??ImmutableDictionary<uint,LocalDungeonGroundDrop>.Empty,
+                NextGroundSlot=originalNextGroundSlot,
+                LostLandBoxesPlanned=originalPlannedMaterialRooms,
                 Death=null,
                 DeathCycle=0,
                 LastRevived=false
             };
+            // Rejoin must keep the member's slot allocator and frozen room history.
+            // Only seal the current room if they had not yet reached it.
+            if(LocalNativeSpecialObjectDrops.Enabled(rejoinedRun.Definition))
+            {
+                try
+                {
+                    if(rejoinedRun.NextGroundSlot is <1 or >ushort.MaxValue
+                        ||rejoinedRun.GroundDrops.Values.Select(d=>d.SceneSlot).Distinct().Count()!=rejoinedRun.GroundDrops.Count
+                        ||rejoinedRun.GroundDrops.Values.Any(d=>d.SceneSlot==0||d.SceneSlot>=rejoinedRun.NextGroundSlot))
+                        return Rejected(current.Roster,"Rejoin personal ground identities are inconsistent");
+                    foreach(var drop in rejoinedRun.GroundDrops.Values.Where(LocalNativeSpecialObjectDrops.IsDrop))
+                    {
+                        var source=rejoinedRun.Definition!.Rooms.Prepend(rejoinedRun.Definition.Start)
+                            .FirstOrDefault(r=>r.X==drop.RoomX&&r.Y==drop.RoomY);
+                        if(source is null)return Rejected(current.Roster,"Rejoin material source is absent");
+                        LocalNativeSpecialObjectDrops.ValidatePublished(rejoinedRun,source,drop);
+                    }
+                    if(rejoinedRun.Room is {} room)
+                        rejoinedRun=LocalNativeSpecialObjectDrops.SealRoom(rejoinedRun,room,rejoinedRun.CharacterId,specialMaterialItems);
+                }
+                catch(InvalidDataException){return Rejected(current.Roster,"Rejoin personal material reward does not match its frozen source");}
+            }
             projections.Add(new(rejoining,new LocalDungeonOutcome(LocalDungeonStatus.EntryResumed,rejoinAccount,rejoinedRun,Apply:true){Assets=rejoinAssets}));
 
             var nextCohort=current with

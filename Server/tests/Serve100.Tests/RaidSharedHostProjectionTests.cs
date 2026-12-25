@@ -128,6 +128,24 @@ internal static class RaidSharedHostProjectionTests
             identity,account,context,entry:false,prepareLoader:false,create:false,individualMove:true);
         Check.Equal((byte)2,personalReturnMove[0].Body[^1]);
 
+        // The recipient has physical slot 2, independent of roster order, current leader or peer exit.
+        await using var peerSession=new GameSession(8,new IdleExecutor());
+        var peer=new LocalPlayerIdentity(peerSession,"cloud:2",peerSession.Id,1,102,1,50,50,1);
+        var party=baseRun with {Leader=peer,Members=[new(peer,0,LocalRaidSharedMemberLife.Loading),baseRun.Members.Single()]};
+        var survivor=party with {Leader=identity,Members=party.Members.SetItem(0,party.Members[0] with {Life=LocalRaidSharedMemberLife.Exited})};
+        foreach(bool client110 in new[]{false,true})
+        {
+            var recipientContext=context with {Client110Bridge=client110};
+            byte SceneTail(LocalRaidSharedRun scene,bool entry,bool create,bool individual=false)
+                =>LocalRaidSharedFrames.Scene(scene,identity,account,recipientContext,entry,prepareLoader:false,create:create,individualMove:individual)
+                    .Single(row=>row.Opcode==29).Body[^1];
+            Check.Equal((byte)0xFF,SceneTail(baseRun,true,true));
+            Check.Equal((byte)2,SceneTail(baseRun,false,false,individual:true));
+            Check.Equal((byte)2,SceneTail(party,true,true));
+            Check.Equal((byte)2,SceneTail(party,false,false));
+            Check.Equal((byte)2,SceneTail(survivor,false,true));
+        }
+
         // 260 unsorted symbols split into 255 + 5 in ascending key order after N120 (entry) and after N36 (room transition).
         var map=ImmutableDictionary.CreateBuilder<int,int>();
         foreach(int index in Enumerable.Range(0,260).Reverse())

@@ -15,6 +15,7 @@ internal static partial class DungeonDropTests
         yield return("110CN B42 dungeon common pickup receipt rejects ordinary bag and out of range destinations",CommonPickupReceiptDestinations);
         yield return("110CN B37 dungeon adjacent Lost Land rooms keep separate box drops in both visit orders",LostLandBoxRoomKeys);
         yield return("110CN B37 dungeon Lost Land box replay requires the exact sealed room source and pickup grant",LostLandBoxReplayRules);
+        yield return("Native special material replay requires exact deterministic room slot and grant",NativeMaterialReplay);
         yield return("Ordinary pickup projects every committed stack row once and retains full current replay recovery",OrdinaryProjection);
         yield return("Dungeon cinematic story layer pickup resolves layer room in active layer and base return while refusing unloaded layers",CinematicLayerPickup);
     }
@@ -23,6 +24,7 @@ internal static partial class DungeonDropTests
         yield return("110CN Wisdom weekly account-common pickup preserves rollback expiry account revision replay and cold recovery",WisdomWeeklyCommonPickup);
         yield return("110CN B42 dungeon MySQL manual and automatic pickup notices track shared stones through merge and spent replay",CommonPickupNotices);
         yield return("110CN B37 dungeon MySQL Lost Land box repeated in one batch and after reload grants once",LostLandBoxPickup);
+        yield return("Native special material MySQL batch and cold pickup commit exactly once",NativeMaterialPickup);
         yield return("Dungeon ground pickup commits equipment UID gold and complete permanent receipts once",PickupAndReceipt);
         yield return("Dungeon sealed equipment survives ground pickup rollback and durable replay",SealedAcquisition);
         yield return("Dungeon pickup refuses stale room owner capacity and source replacement and rolls SQL back",RefusalsAndRollback);

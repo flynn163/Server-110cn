@@ -27,6 +27,7 @@ internal static partial class Client110PartyDungeonFixesTests
 
     public static IEnumerable<(string, Func<Task>)> Cases()
     {
+        yield return ("110CN party clear projects progress once to each member on concurrent death reports", ProjectSharedClearOnce);
         yield return ("110CN B16 party queued C37 cannot count toward the next room", () => QueuedRoomRequest(37, false));
         yield return ("110CN B16 party queued C37 cannot release the next room for a waiting leader", () => QueuedRoomRequest(37, true));
         yield return ("110CN B16 party queued C191 cannot change the next room scene", () => QueuedRoomRequest(191, false));
@@ -896,6 +897,42 @@ internal static partial class Client110PartyDungeonFixesTests
         }
     }
 
+    private static async Task ProjectSharedClearOnce()
+    {
+        await using var f = await MultiPartyDungeonFixture.CreateAsync(playerCount: 2, withGuaranteedDrop: false);
+        await f.EnterAndLoadFirstRoomAsync();
+        var first = LocalDungeonNavigation.ActorBase(f.Coordinator.For(f.Leader)!.Run);
+        Check.True((await f.Coordinator.ExecuteAsync(f.Leader, LocalGuildPartyDungeonTests.Death(first, f.Leader.Character))).Accepted);
+        var move = new byte[Client110DungeonPackets.MoveRoomRequestBytes];
+        move[0] = 1;
+        Check.Equal("LocalPartyDungeonRoomStarted", (await f.SendAsync(0, 45, move, 900)).Outcome);
+        await f.SendAsync(0, 37, new byte[8], 901);
+        await f.SendAsync(1, 37, new byte[8], 902);
+
+        var run = f.Coordinator.For(f.Leader)!.Run;
+        var boss = LocalDungeonNavigation.ActorBase(run);
+        var body = LocalGuildPartyDungeonTests.Death(boss, f.Players[1].Identity.Character).CompleteBody.ToArray();
+        var command = ClientPacket(39, body, 903);
+        Check.True(BuildSharedCombatRoutes110(f).TryGet(command.Key, out var inner));
+        var seen = new System.Collections.Concurrent.ConcurrentBag<(Guid Id, ushort Sequence)>();
+        var handler = new Client110DungeonClearHandler(inner!, (context, sequence, cleared, _, _) =>
+        {
+            Check.True(cleared.DungeonCleared && cleared.RunId == run.RunId);
+            seen.Add((context.Session.Id, sequence));
+            return ValueTask.CompletedTask;
+        });
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Task<RouteResult> Send(int member, ushort seq) =>
+            f.Module.HandleAsync(command with { Sequence = seq }, handler, f.Contexts[member], deadline.Token).AsTask();
+        var results = await Task.WhenAll(Send(1, 903), Send(0, 904));
+        Check.True(results.Any(result => result.Outcome == "LocalOrdinaryPartyAccepted"));
+        await Send(0, 905);
+        Check.Equal(2, seen.Count);
+        Check.True(f.Players.All(p => seen.Count(item => item.Id == p.Session.Id) == 1));
+        Check.Equal(1, seen.Count(item => item.Sequence == 0));
+        Check.Equal(1, seen.Count(item => item.Sequence is 903 or 904));
+    }
+
     private sealed class MultiPartyDungeonFixture : IAsyncDisposable
     {
         public LocalPartyDungeonCoordinatorTests.Fixture Core { get; }
@@ -922,7 +959,7 @@ internal static partial class Client110PartyDungeonFixesTests
         public static async Task<MultiPartyDungeonFixture> CreateAsync(
             int playerCount,
             bool withGuaranteedDrop,
-            Func<ICommandExecutor, ILocalAssetsStore, ICommandExecutor>? wrapPlanner = null)
+            Func<ICommandExecutor, ILocalAssetsStore, ICommandExecutor>? wrapPlanner = null, bool nativeMaterials=false)
         {
             var core = await LocalPartyDungeonCoordinatorTests.Fixture.Create(
                 playerCount,
@@ -946,6 +983,14 @@ internal static partial class Client110PartyDungeonFixesTests
                 .Select(r => r with { Monsters = r.Monsters.Select(m => m with { BlocksRoom = true }).ToImmutableArray() })
                 .ToImmutableArray();
             core.Catalog.Definition = core.Catalog.Definition with { ResourceHash = HashA, Start = rooms[0], Rooms = rooms };
+            Func<uint,LocalItemTemplate?>? materialItems=null;
+            if(nativeMaterials)
+            {
+                rooms=rooms.Select(r=>r with {LostLandObjectDrops=[new(68001,[0,0],0)]}).ToImmutableArray();
+                core.Catalog.Definition=core.Catalog.Definition with {Start=rooms[0],Rooms=rooms,NativeSpecialObjectMaterials=true,
+                    LostLandItemTables=[new(0,[new(3341,10000)])],LostLandDropHash=new('B',64)};
+                materialItems=id=>id==3341?NativeSpecialMaterialTests.Stone:null;
+            }
 
             var quests = new LocalGuildPartyDungeonTests.Quests();
             ILocalDungeonDropCatalog drops = withGuaranteedDrop
@@ -956,7 +1001,7 @@ internal static partial class Client110PartyDungeonFixesTests
             {
                 ICommandExecutor executor = new LocalDungeonExecutor(
                     core.Store, new LocalPartyDungeonCoordinatorTests.Towns(), core.Catalog,
-                    new FoundationExecutor(), assets, quests, clientDelegatedCombat: true);
+                    new FoundationExecutor(), assets, quests, clientDelegatedCombat: true,itemTemplates:materialItems);
                 executor = new LocalDungeonCombatExecutor(
                     assets, quests,
                     new LocalGuildPartyDungeonTests.Progression(),
@@ -976,7 +1021,7 @@ internal static partial class Client110PartyDungeonFixesTests
                 new LocalPartyDungeonCoordinatorTests.Towns(), core.Catalog, quests,
                 peerReady: _ => true,
                 timeProvider: core.Clock,
-                guildEventPlannerFactory: Planner);
+                guildEventPlannerFactory: Planner,specialMaterialItems:materialItems);
 
             var f = new MultiPartyDungeonFixture(core, coordinator, playerCount);
             for (int i = 0; i < playerCount; i++)

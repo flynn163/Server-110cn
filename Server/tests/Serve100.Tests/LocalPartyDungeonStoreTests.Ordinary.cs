@@ -13,6 +13,26 @@ internal static partial class LocalPartyDungeonStoreTests
         await using var fixture=await Fixture.Create([first.Id,second.Id]);
         await using var world=new LocalPartyWorld();
         var players=new List<LocalPartyDungeonCoordinatorTests.Player>();
+        var weekly = Client110ChnWeeklyMissionTests.RaidCatalog() with
+        {
+            LimitLevel = 1,
+            DungeonTypesById = ImmutableDictionary<uint, ImmutableHashSet<string>>.Empty.Add(42, ["dark temple dungeon"]),
+            ProperDungeonIds = [42]
+        };
+        var attendance = Client110AttendanceEventCatalogData.Empty with { Weekly2208 = new(7, 4, 1, 3, [], [], null) };
+        var growth = Client110GrowthSupportCatalogData.Empty with
+        {
+            SongOfBlade851 = new(2, 1, 110, 110, [],
+            [
+                new(17, 4, "clear proper dungeon", [], 4, new(110, 1), new(110, 1), "clear"),
+                new(22, 3, "kill monster proper dungeon", [], 400, new(110, 1), new(110, 1), "kill")
+            ])
+        };
+        if (!checkpoint)
+        {
+            fixture.Store.BindClient110PartyEvents(attendance, growth);
+            fixture.Store.BindClient110WeeklyMissions(weekly);
+        }
         foreach(var session in new[]{first,second})
         {
             var account=fixture.Members.Single(m=>m.Account.OwnerGuid==session.Id).Account;
@@ -33,7 +53,25 @@ internal static partial class LocalPartyDungeonStoreTests
             using var seed=await fixture.Store.PrepareGameplayChangeAsync(account,assets,character,assets,fixture.Token);
             seed.Commit();
             var player=new LocalPartyDungeonCoordinatorTests.Player(session);
-            await player.Publish(seed.ProposedAccount,seed.ProposedAssets,new LocalChannelState(LocalChannelKind.Town){SelectionGeneration=1});
+            account = seed.ProposedAccount;
+            assets = seed.ProposedAssets;
+            if (!checkpoint)
+            {
+                var now = DateTimeOffset.UtcNow;
+                var selection = Client110ChnWeeklyMissionRules.Plan(new(1, Client110ChnWeeklyMissionOperation.SelectMissions,
+                    Category: 5, MissionIds: [26, 36, 30, 35]), account, assets, Client110ChnWeeklyMissionState.Empty, weekly, null, now).Plan!;
+                using var picked = await fixture.Store.PrepareClient110ChnWeeklyMissionAsync(account, assets, selection, fixture.Token);
+                picked.Commit();
+                account = picked.ProposedAccount;
+                assets = picked.ProposedAssets;
+                var plan = Client110GrowthSupportRules.Plan(account, assets, null,
+                    new(2, Client110GrowthSupportOperation.SongOfBlade851Designate), growth, null, now);
+                using var designated = await fixture.Store.PrepareClient110GrowthSupportAsync(account, assets, plan, fixture.Token);
+                designated.Commit();
+                account = designated.ProposedAccount;
+                assets = designated.ProposedAssets;
+            }
+            await player.Publish(account,assets,new LocalChannelState(LocalChannelKind.Town){SelectionGeneration=1});
             players.Add(player);
         }
         var leader=players[0].Identity;
@@ -103,5 +141,41 @@ internal static partial class LocalPartyDungeonStoreTests
             Check.Equal(1,receipt.Drops.Length);
             Check.True(current.DeadActors.Contains(run.ActorFirst));
         }
+        if (checkpoint) return;
+        async Task CheckProgress(int expected)
+        {
+            foreach (var p in players)
+            {
+                var cold = fixture.Cold();
+                var checkIn = await cold.ReadClient110AttendanceEventsAsync(p.Account, fixture.Token);
+                Check.Equal(expected, checkIn?.Weekly2208.DungeonClearCount ?? 0);
+                var state = (await cold.ReadClient110ChnWeeklyMissionAsync(p.Account, fixture.Token))!.FindCharacter(p.Identity.Character)!;
+                Check.Equal((ushort)expected, state.Slots[0].Progress);
+                Check.Equal((ushort)expected, state.Slots[3].Progress);
+                var blade = (await cold.ReadClient110GrowthSupportAsync(p.Account, fixture.Token))!.SongOfBlade851.GetProgress(p.Identity.Character);
+                Check.Equal(expected, blade.GetProgress(17));
+                Check.Equal(expected * 15, blade.GetProgress(22));
+            }
+        }
+        await Call(leader, new LocalDungeonMoveCommand(1, 0));
+        foreach (var p in players) await Call(p.Identity, new LocalDungeonLoadedCommand());
+        var boss = LocalGuildPartyDungeonTests.Death(LocalDungeonNavigation.ActorBase(coordinator.For(leader)!.Run), players[1].Identity.Character);
+        await CheckProgress(0);
+        await fixture.Sql($"CREATE TRIGGER fail_party_clear BEFORE UPDATE ON local_entry_characters FOR EACH ROW BEGIN IF OLD.id={players[1].Identity.Character} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='last participant failure'; END IF; END");
+        try
+        {
+            var failed = await coordinator.ExecuteAsync(players[1].Identity, boss, fixture.Token);
+            Check.True(!failed.Accepted);
+            Check.True(!coordinator.For(leader)!.Run.DungeonCleared);
+            await CheckProgress(0);
+        }
+        finally { await fixture.Sql("DROP TRIGGER fail_party_clear"); }
+        var clear = await coordinator.ExecuteAsync(players[1].Identity, boss, fixture.Token);
+        Check.True(clear.Accepted, clear.Reason ?? clear.Status);
+        Check.True(clear.Members.Length == 2 && clear.Members.All(m => m.ClearProgress is
+            { Attendance.Weekly2208.DungeonClearCount: 1, Weekly: not null, Growth: not null }));
+        await CheckProgress(1);
+        await Call(leader, boss);
+        await CheckProgress(1);
     }
 }

@@ -127,7 +127,8 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
                     status=LocalFateStatus.Consumed;break;
                 case LocalFateAbilityReportCommand ability:
                     if(!loaded || profile.Run!.Dead || profile.Run.Settled || ability.Kind>2
-                        || ability.CompleteBody.IsDefault || ability.CompleteBody.Length!=12
+                        || ability.CompleteBody.IsDefault || ability.CompleteBody.Length is not (12 or 16)
+                        || ability.CompleteBody.Length==16 && ability.CompleteBody.AsSpan().Slice(12).IndexOfAnyExcept((byte)0)>=0
                         || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ability.CompleteBody.AsSpan())!=0
                         || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ability.CompleteBody.AsSpan().Slice(4))!=ability.Kind
                         || System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(ability.CompleteBody.AsSpan().Slice(8))!=ability.ReportedId)
@@ -222,7 +223,7 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
                     status=LocalFateStatus.Shop;break;
                 case LocalFateFactionCommand faction:
                     if(!loaded || profile.Run!.Dead || profile.Run.Settled || faction.Faction is <0 or >1
-                        || faction.CompleteBody.IsDefault || faction.CompleteBody.Length!=12 || Read(faction.CompleteBody,0)!=definition.EventId
+                        || faction.CompleteBody.IsDefault || faction.CompleteBody.Length is not (12 or 16) || Read(faction.CompleteBody,0)!=definition.EventId
                         || Read(faction.CompleteBody,4)!=9 || Read(faction.CompleteBody,8)!=faction.Faction)
                         return Failure(LocalFateStatus.Rejected,"Faction selection requires a living loaded activity and exact native operands");
                     // Native scripts own this run's faction effects. Confirm only

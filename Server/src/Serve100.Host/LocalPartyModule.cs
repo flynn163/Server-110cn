@@ -57,6 +57,8 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
         Guid OriginalFactOwner,
         long OriginalFactEpoch,
         ImmutableDictionary<uint,LocalDungeonGroundDrop> OriginalGroundDrops,
+        int OriginalNextGroundSlot,
+        ImmutableHashSet<(byte X,byte Y)> OriginalPlannedMaterialRooms,
         DateTimeOffset ExpiresAt)
     {
         // Retain the selection across retryable refusals even when the old prompt is released.
@@ -265,6 +267,8 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
                 activeRun?beforeRun!.FactOwner:Guid.Empty,
                 activeRun?beforeRun!.FactEpoch:0,
                 activeRun?beforeRun!.GroundDrops:ImmutableDictionary<uint,LocalDungeonGroundDrop>.Empty,
+                activeRun?beforeRun!.NextGroundSlot:1,
+                activeRun?beforeRun!.LostLandBoxesPlanned:ImmutableHashSet<(byte,byte)>.Empty,
                 DateTimeOffset.UtcNow.Add(DisconnectedTicketTtl));
         }
         if(raids is not null)await raids.CloseAsync(context,token);
@@ -917,6 +921,8 @@ public sealed partial class LocalPartyModule(LocalPartyWorld world,LocalPartyDun
                 ticket.OriginalFactOwner,
                 ticket.OriginalFactEpoch,
                 ticket.OriginalGroundDrops,
+                    ticket.OriginalNextGroundSlot,
+                    ticket.OriginalPlannedMaterialRooms,
                 context,
                 packet.Sequence,
                 Publish,

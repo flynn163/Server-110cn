@@ -23,6 +23,11 @@ public static partial class Client110DungeonModule
         return LocalDungeonPackets.Permissions(rows);
     }
 
+    // Verified native C16: Field7 0=normal, 1=classic hell on eligible routes.
+    internal static bool ClassicHellMarker110(EnterDungeonRequest request)
+        => request.Field7==1&&request.Field8==0&&request.Field5==0&&request.Flag==0
+            &&LocalDungeonPackets.SupportedOptions(request with {Field7=0});
+
     internal static bool SupportedOptions110(EnterDungeonRequest request)
     {
         if (LocalDungeonPackets.SupportedOptions(request))
@@ -84,6 +89,7 @@ public static partial class Client110DungeonModule
                     {
                         Difficulty = enter.Difficulty,
                         ChallengeStage = enter.Field5,
+                        ClassicHellRequested = ClassicHellMarker110(enter),
                         DirectMoveReplaceActive = client110LegionFlow
                     };
                     break;
@@ -448,7 +454,7 @@ public static partial class Client110DungeonModule
         {
             await SendNoticeAsync(context, 27, sequence, Client110DungeonPackets.EmptyN27(), token);
         }
-        if ((definition.Id is LocalWisdomRules.Dungeon or LocalWatcherRules.Dungeon or LocalWatcherRules.EndGuide || definition.MaterialEntryCost is not null) && outcome.Assets is { } entryAssets)
+        if ((definition.Id is LocalWisdomRules.Dungeon or LocalWatcherRules.Dungeon or LocalWatcherRules.EndGuide || definition.RunEntryCost is not null) && outcome.Assets is { } entryAssets)
         {
             await SendNoticeAsync(context, 13, sequence, BuildBagN13(entryAssets), token);
         }

@@ -6,6 +6,9 @@
   <ItemGroup>
     <EmbeddedResource Include="ChinaOperatorIp/*.txt" LogicalName="ChinaOperatorIp.%(Filename)" />
     <Content Include="GmWeb/**/*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../Data/110CN/festival_catalog_110.json"
+             Link="Data/110CN/festival_catalog_110.json"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../Serve100.Protocol/Serve100.Protocol.csproj" />
     <ProjectReference Include="../Serve100.Game/Serve100.Game.csproj" />

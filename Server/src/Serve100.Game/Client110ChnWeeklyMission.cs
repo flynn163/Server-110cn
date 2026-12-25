@@ -36,6 +36,7 @@ public sealed record Client110ChnWeeklyMissionCatalogData(
         DungeonTypesById: ImmutableDictionary<uint, ImmutableHashSet<string>>.Empty,
         ProperDungeonIds: ImmutableHashSet<uint>.Empty);
 
+    public bool HardSirocoEnabled { get; init; }
     public bool IsEnabled => Missions is { Count: > 0 } && Categories is { Count: > 0 };
 
     public Client110ChnWeeklyMissionDefinition? GetMission(int id)
@@ -201,6 +202,13 @@ public static class Client110ChnWeeklyMissionRules
     public const int RaidModeNormal = 1;
     public const int RaidModeGuideOrSquad = 2;
     public const int RaidModeHard = 3;
+    public const string HardSirocoUnavailable = "本服未开放困难希洛克，请改选同组其他任务。";
+
+    private static bool IsBlocked(Client110ChnWeeklyMissionSlotState slot, Client110ChnWeeklyMissionCatalogData catalog)
+        => !catalog.HardSirocoEnabled && !slot.IsCleared && catalog.GetMission(slot.MissionId)?.Type == 12;
+
+    public static bool NeedsReselection(Client110ChnWeeklyMissionCharacterState? entry, Client110ChnWeeklyMissionCatalogData catalog)
+        => entry is { IsRewarded: false, Slots.Length: 4 } && entry.Slots.Any(slot => IsBlocked(slot, catalog));
 
     private static readonly TimeSpan CnUtcOffset = TimeSpan.FromHours(8);
     // 2023-09-21 06:00:00 +08:00 (Thursday) — 与全服周常统一的周四 06:00 基准点
@@ -303,10 +311,11 @@ public static class Client110ChnWeeklyMissionRules
                 if (selected.Level < catalog.LimitLevel)
                     return (null, $"需要达到 {catalog.LimitLevel} 级才可参与每周任务", 4);
 
-                if (state.FindCharacter(selected.Id) is not null)
+                var existing = state.FindCharacter(selected.Id);
+                if (existing is not null && (!NeedsReselection(existing, catalog) || existing.Category != request.Category))
                     return (null, "当前角色本周已接取每周任务", 1);
 
-                if (state.Characters.Length >= Client110ChnWeeklyMissionState.MaxCharactersPerWeek)
+                if (existing is null && state.Characters.Length >= Client110ChnWeeklyMissionState.MaxCharactersPerWeek)
                     return (null, "本周每周任务参与角色数已达上限（3名）", 2);
 
                 var cat = catalog.GetCategory(request.Category);
@@ -324,79 +333,38 @@ public static class Client110ChnWeeklyMissionRules
                     int missionId = request.MissionIds[i];
                     if (!cat.SelectGroups.TryGetValue(groupId, out var allowed) || !allowed.Contains(missionId))
                         return (null, $"第 {groupId} 组任务 {missionId} 不属于阶段 {request.Category}", 1);
-                    if (catalog.GetMission(missionId) is null)
+                    if (catalog.GetMission(missionId) is not { } definition)
                         return (null, $"未知每周任务 ID: {missionId}", 1);
                     if (!usedIds.Add(missionId))
                         return (null, $"重复选择了任务 {missionId}", 1);
+                    if (existing is not null && !IsBlocked(existing.Slots[i], catalog))
+                    {
+                        if (existing.Slots[i].MissionId != missionId)
+                            return (null, "只能替换未开放的困难希洛克任务，其他选项须保持不变。", 1);
+                        slots.Add(existing.Slots[i]);
+                        continue;
+                    }
+                    if (definition.Type == 12 && !catalog.HardSirocoEnabled)
+                        return (null, HardSirocoUnavailable, 1);
                     slots.Add(new Client110ChnWeeklyMissionSlotState(checked((ushort)missionId), 0, false));
                 }
 
                 var entry = new Client110ChnWeeklyMissionCharacterState(
                     CharacterId: selected.Id,
                     CharacterName: selected.Name,
-                    ServerGroup: 1,
+                    ServerGroup: existing?.ServerGroup ?? 1,
                     Category: cat.CategoryId,
                     IsRewarded: false,
                     Slots: slots.ToImmutable());
 
-                state = state with
-                {
-                    Characters = state.Characters.Add(entry),
-                    OperationSequence = previous.OperationSequence + 1
-                };
+                state = ReplaceCharacter(state, entry) with { OperationSequence = previous.OperationSequence + 1 };
                 return (new Client110ChnWeeklyMissionPlan(
                     request, previous, state, nextCharacter, nextAssets, nowSec, false), string.Empty, 0);
             }
 
             case Client110ChnWeeklyMissionOperation.RecordDungeonClear:
             {
-                var entry = state.FindCharacter(selected.Id);
-                if (entry is null || entry.IsRewarded)
-                {
-                    // 未选或已领奖：若触发了跨周重置则保存，否则无变更
-                    if (!SameState(previous, state))
-                        state = state with { OperationSequence = previous.OperationSequence + 1 };
-                    return (new Client110ChnWeeklyMissionPlan(
-                        request, previous, state, nextCharacter, nextAssets, nowSec, false), string.Empty, 0);
-                }
-
-                bool changed = false;
-                var updatedSlots = ImmutableArray.CreateBuilder<Client110ChnWeeklyMissionSlotState>(entry.Slots.Length);
-                for (int i = 0; i < entry.Slots.Length; i++)
-                {
-                    var slot = entry.Slots[i];
-                    if (slot.IsCleared || catalog.GetMission(slot.MissionId) is not { } def)
-                    {
-                        updatedSlots.Add(slot);
-                        continue;
-                    }
-
-                    int nextProgress = EvaluateNextProgress(def, slot.Progress, request, catalog);
-                    if (nextProgress != slot.Progress)
-                    {
-                        ushort clamped = checked((ushort)Math.Clamp(nextProgress, 0, Math.Max(1, def.ClearTarget)));
-                        bool cleared = clamped >= def.ClearTarget;
-                        updatedSlots.Add(new Client110ChnWeeklyMissionSlotState(slot.MissionId, clamped, cleared));
-                        changed = true;
-                    }
-                    else
-                    {
-                        updatedSlots.Add(slot);
-                    }
-                }
-
-                if (changed)
-                {
-                    state = ReplaceCharacter(state, entry with
-                    {
-                        CharacterName = selected.Name,
-                        Slots = updatedSlots.ToImmutable()
-                    });
-                }
-
-                if (!SameState(previous, state))
-                    state = state with { OperationSequence = previous.OperationSequence + 1 };
-
+                state = RecordClear(previous, selected.Id, selected.Name, request, catalog, now);
                 return (new Client110ChnWeeklyMissionPlan(
                     request, previous, state, nextCharacter, nextAssets, nowSec, false), string.Empty, 0);
             }
@@ -454,6 +422,46 @@ public static class Client110ChnWeeklyMissionRules
             default:
                 return (null, $"不支持的每周任务操作: {request.Operation}", 1);
         }
+    }
+
+    public static Client110ChnWeeklyMissionCommand DungeonClear(ushort sequence, LocalDungeonState run)
+    {
+        uint id = run.Definition?.Id ?? 0;
+        return new(sequence, Client110ChnWeeklyMissionOperation.RecordDungeonClear, DungeonId: id,
+            IsWeiyangDungeon: run.WeiyangEntry is not null, IsChallengeMode: run.EvildomChallengeProof is not null,
+            RubyFloor: run.RubyEntry?.Floor ?? (LocalRubyCurse.Supported(id) ? LocalRubyCurse.Floor(id) : (byte)0));
+    }
+
+    // Shared settlement has already validated and locked the account and the participant.
+    // A late completion from an older week must never erase the new week's selections.
+    public static Client110ChnWeeklyMissionState RecordClear(
+        Client110ChnWeeklyMissionState previous, ushort characterId, string? name,
+        Client110ChnWeeklyMissionCommand request, Client110ChnWeeklyMissionCatalogData catalog, DateTimeOffset now)
+    {
+        if (request.Operation != Client110ChnWeeklyMissionOperation.RecordDungeonClear ||
+            !catalog.IsEnabled || previous.WeeklyCycleId > ComputeWeeklyCycleId(now))
+            return previous;
+        var state = ApplyWeeklyReset(previous, now);
+        if (state.FindCharacter(characterId) is { IsRewarded: false } entry)
+        {
+            var slots = entry.Slots.ToBuilder();
+            bool changed = false;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                var slot = slots[i];
+                if (slot.IsCleared || catalog.GetMission(slot.MissionId) is not { } def)
+                    continue;
+                int value = EvaluateNextProgress(def, slot.Progress, request, catalog);
+                if (value == slot.Progress)
+                    continue;
+                ushort progress = checked((ushort)Math.Clamp(value, 0, Math.Max(1, def.ClearTarget)));
+                slots[i] = slot with { Progress = progress, IsCleared = progress >= def.ClearTarget };
+                changed = true;
+            }
+            if (changed)
+                state = ReplaceCharacter(state, entry with { CharacterName = name ?? entry.CharacterName, Slots = slots.ToImmutable() });
+        }
+        return SameState(previous, state) ? previous : state with { OperationSequence = previous.OperationSequence + 1 };
     }
 
     /// <summary>

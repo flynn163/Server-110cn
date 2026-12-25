@@ -277,6 +277,18 @@ internal static class LocalGuildDungeonMySqlTests
             await Send(right,40,death);await Until(right,32);await Check.Eventually(()=>f.Run(1).Death is not null);
             await f.Sessions[1].SubmitAsync(new AgeDeath(),token);var coins=f.Sessions.Select(s=>s.Snapshot.Get<LocalAssetsSnapshot>()!.Coin).ToArray();
             var revive=new byte[2];BinaryPrimitives.WriteUInt16LittleEndian(revive,f.Identity(1).Character);await Send(right,41,revive);
+            // One expired member cannot withdraw a surviving party. Only the
+            // requester receives the failed C41, and no coin is spent.
+            var denied=await Until(right,41);
+            Check.Equal((byte)1,denied.Class);
+            Check.Bytes(LocalRevivalPackets.Rejected(),denied.Body);
+            Check.True(f.Run(0).Death is null && f.Run(1).Death is not null && f.Coordinator.For(f.Identity(0)) is not null);
+            for(int i=0;i<2;i++)Check.Equal(coins[i],f.Assets(i).Coin);
+            BinaryPrimitives.WriteUInt16LittleEndian(death.AsSpan(4),f.Identity(0).Character);
+            await Send(left,40,death);
+            await Check.Eventually(()=>f.Run(0).Death is not null);
+            await f.Sessions[0].SubmitAsync(new AgeDeath(),token);
+            await Send(right,41,revive);
             await Until(left,23);await Until(left,24);await Until(right,23);await Until(right,24);
             Check.True(f.Sessions.All(s=>s.Snapshot.Active&&s.Snapshot.Get<LocalDungeonState>()?.Phase==LocalDungeonPhase.Idle));
             Check.True(f.Coordinator.For(f.Identity(0)) is null);for(int i=0;i<2;i++)Check.Equal(coins[i],f.Assets(i).Coin);

@@ -112,7 +112,6 @@ public sealed class LocalRuneGiftCatalog
             var match=Regex.Match(row.Value,@"^`\[([^\]]+)\]`\s+(\d+)\s+(\d+)\s+(.+)$",RegexOptions.CultureInvariant);
             if(!match.Success)throw new InvalidDataException("Rune book stone row grammar is invalid");
             string jobLabel=match.Groups[1].Value;
-            if(isClient110&&jobLabel.Equals("archer",StringComparison.OrdinalIgnoreCase))continue;
             int job=Array.IndexOf(Jobs,jobLabel);uint grow=Unsigned(match.Groups[2].Value),skill=Unsigned(match.Groups[3].Value);
             uint[] ids=GiftResourceScript.Integers(match.Groups[4].Value);
             if(job<0||grow>5||(job is 9 or 10?grow!=0:grow==0)||skill is 0 or >ushort.MaxValue||ids.Length!=20
@@ -163,7 +162,6 @@ public sealed class LocalRuneGiftCatalog
             var match=Regex.Match(row.Value,@"^`\[([^\]]+)\]`\s+(\d+)\s+(\d+)\s+(.+)$",RegexOptions.CultureInvariant);
             if(!match.Success)throw new InvalidDataException("Rune book talisman row grammar is invalid");
             string jobLabel=match.Groups[1].Value;
-            if(isClient110&&jobLabel.Equals("archer",StringComparison.OrdinalIgnoreCase))continue;
             int job=Array.IndexOf(Jobs,jobLabel);uint grow=Unsigned(match.Groups[2].Value),skill=Unsigned(match.Groups[3].Value);
             uint[] ids=GiftResourceScript.Integers(match.Groups[4].Value);
             if(job<0||grow>5||skill==0||ids.Length is not (2 or 4))throw new InvalidDataException("Rune book talisman profession or candidate count is invalid");

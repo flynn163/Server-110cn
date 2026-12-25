@@ -38,6 +38,8 @@ public static class Client110HostRubyHopeBPTests
             RubyCompoundC1875Client110AndLegacy100);
         yield return ("110CN Ruby C1719 20B claim emits 188B N14 + N1738 + ACK1719 while 100-cap preserves 153B N14",
             RubyTreasureClaimC1719Emits188ByteN14);
+        yield return ("110CN Ruby C1719 direct claim after town return and sequential claim without empty query",
+            RubyTreasureClaimC1719DirectAfterTownReturnWithoutQuery);
         yield return ("110CN Ruby Gate=180 C15 selector, C16 entry, C39 boss clear and next-floor emit N1736/N1737/N1738 + 0B N31",
             RubyGate180SelectorEntryClearAndContinuation);
         yield return ("110CN Operation Hope (Gate=77) and Black Purgatory Daily (Gate=162) routing, N35 cards, N537/N1734 and 188B N14/N13",
@@ -273,6 +275,48 @@ public static class Client110HostRubyHopeBPTests
         Check.Equal(3 + 2 * Client110AssetsPackets.LegacyItemRowBytes, n14_100.Length); // 309B unchanged for 100-cap
         Check.Equal((byte)2, LocalRubyTreasure.Read(host.Assets, DateTimeOffset.UtcNow).Claimed);
         Check.Bytes([1], claim100Sent[2].Body);
+    }
+
+    private static async Task RubyTreasureClaimC1719DirectAfterTownReturnWithoutQuery()
+    {
+        byte[] claimSlot0 = RubyExtensionTests.Selection(0);
+        await using var host = await HostHarness.CreateAsync(
+            initialArea: 2, // Gate 180
+            dungeons: new RubyExtensionTests.Catalog(),
+            itemTemplates: new RubyExtensionTests.Templates(),
+            level: 100);
+
+        ushort seq = 1;
+        Check.Equal("LocalDungeonSelectorOpened", (await host.SendAsync(15, BuildSelectorBody(0), seq++)).Result.Outcome);
+
+        for (int step = 0; step < 15 && LocalRubyTreasure.VisibleSlots(LocalRubyTreasure.Read(host.Assets, DateTimeOffset.UtcNow).Boxes).Length < 2; step++)
+            seq = await ClearOneRubyFloorAsync(host, seq);
+
+        var earned = LocalRubyTreasure.Read(host.Assets, DateTimeOffset.UtcNow);
+        Check.True(LocalRubyTreasure.VisibleSlots(earned.Boxes).Length >= 2, "Must earn at least 2 Ruby boxes before claiming");
+
+        // Return to town (resets LocalDungeonState to Idle with null RubyTreasureView).
+        Check.Equal("LocalRevivalReturned", (await host.SendAsync(72, [1, 2, 1], seq++)).Result.Outcome);
+        Check.Equal(LocalDungeonPhase.Idle, host.Run.Phase);
+        Check.True(host.Run.RubyTreasureView is null);
+        Check.Equal("LocalEntryPositionSaved", (await host.SendAsync(35, BuildPositionBody(84, 249, 5), seq++)).Result.Outcome);
+
+        // 100-cap (client110Bridge=false) still rejects claiming without an explicit query view.
+        var (legacyRejected, legacySent) = await host.SendAsync(1719, claimSlot0, seq++, client110Bridge: false);
+        Check.Equal("LocalRubyTreasureRejected", legacyRejected.Outcome);
+        Check.Bytes([0, 0, 0], legacySent.Single().Body);
+
+        // 110CN (client110Bridge=true) claims directly without an empty C1719 query.
+        var (firstRes, firstSent) = await host.SendAsync(1719, claimSlot0, seq++, client110Bridge: true);
+        Check.Equal("LocalRubyTreasureClaimed", firstRes.Outcome);
+        Check.True(firstSent.Select(p => (p.Class, p.Opcode)).SequenceEqual(new (byte, ushort)[] { (0, 14), (0, 1738), (1, 1719) }));
+        Check.Equal((byte)1, LocalRubyTreasure.Read(host.Assets, DateTimeOffset.UtcNow).Claimed);
+
+        // 110CN immediately claims a second box from the updated N1738 list without re-querying.
+        var (secondRes, secondSent) = await host.SendAsync(1719, claimSlot0, seq++, client110Bridge: true);
+        Check.Equal("LocalRubyTreasureClaimed", secondRes.Outcome);
+        Check.True(secondSent.Select(p => (p.Class, p.Opcode)).SequenceEqual(new (byte, ushort)[] { (0, 14), (0, 1738), (1, 1719) }));
+        Check.Equal((byte)2, LocalRubyTreasure.Read(host.Assets, DateTimeOffset.UtcNow).Claimed);
     }
 
     // -------------------------------------------------------------------------

@@ -52,7 +52,19 @@ internal static class BattlePassMissionStorageTests
         var revision=f.Assets.Revision;Check.Equal("MissionsCurrent",(await Execute(f,definition,new LocalBattlePassMissionRefreshCommand(true),now)).Status);
         Check.Equal(revision,f.Assets.Revision);Check.Equal(saved,f.Account.Premium.BattlePass);
         await SetPhase(f,LocalEntryPhase.TownReady);
-        Check.Equal("Rejected",(await Execute(f,definition,new LocalBattlePassMissionRefreshCommand(true),now)).Status);
+        // 110CN can finish projecting login after the town is ready. The same day must be a read-only replay.
+        before=await f.ReadFactsAsync();revision=f.Assets.Revision;
+        var sameDay=await Execute(f,definition,new LocalBattlePassMissionRefreshCommand(true),now);
+        Check.Equal("MissionsCurrent",sameDay.Status);Check.True(sameDay.StateChanges.IsEmpty);
+        Check.Equal(revision,f.Assets.Revision);Check.Equal(saved,f.Account.Premium.BattlePass);
+        var ready=f.Account;
+        try
+        {
+            f.Account=ready with {Phase=LocalEntryPhase.CharacterList,Selected=null};
+            Check.Equal("Rejected",(await Execute(f,definition,new LocalBattlePassMissionRefreshCommand(true),now)).Status);
+        }
+        finally{f.Account=ready;}
+        Check.Equal(before,await f.ReadFactsAsync());
         var plan=LocalBattlePassMissionRules.PlanClaim(f.Account,f.Assets,definition,LocalBattlePassMissionGroup.Weekly,23,now);
         var forged=plan with {Assets=plan.Assets with {Cera=plan.Assets.Cera+1}};
         try{using var ignored=await f.AssetsStore.PrepareBattlePassMissionAsync(f.Account,f.Assets,forged,default);throw new InvalidOperationException("Forged wallet accepted");}

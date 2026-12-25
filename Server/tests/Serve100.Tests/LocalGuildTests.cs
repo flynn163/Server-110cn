@@ -288,14 +288,15 @@ internal static class LocalGuildTests
         command.CommandText="SELECT cera FROM local_entry_accounts WHERE account='cloud:17'";
         Check.Equal(17L,Convert.ToInt64(await command.ExecuteScalarAsync()));
         foreach(var table in MySqlSchemaDefinition.RaidTables)
-            await MySqlSchemaValidator.ValidateTableAsync(db,table,default);
+            await MySqlSchemaValidator.ValidateTableAsync(db,MySqlSchemaDefinition.RaidTableWithIdentity(table),default);
         await MySqlSchemaMigrations.ValidateBusinessTablesAsync(db,upgraded.Modules,default);
         Check.Equal(upgraded,await MySqlSchemaMigrations.PrepareAsync(f.Factory,["foundation","local-entry"],default,active.DatabaseId,activeCloudOnly:true));
     }
     // The published78310 catalog has guild-v1 and all five raid ledgers, but
     // neither cargo/services tables nor their account markers. Keep the older
     // pre-guild ActiveRaidUpgrade case separate from this actual upgrade source.
-    private const string RemoveGuildApplications="DROP TABLE local_guild_applications; UPDATE s9a1_storage_state SET format_version=4 WHERE singleton=1;";
+    private static readonly string RemoveGuildApplications="DROP TABLE local_guild_applications; UPDATE s9a1_storage_state SET format_version=4 WHERE singleton=1;"
+        +LocalGuildGrowthMySqlTests.RestoreOldItemSlots;
     private static readonly string RemoveGuildExtensions=RemoveGuildApplications+LocalGuildGrowthMySqlTests.RemoveProgressSql+"""
         DROP TABLE local_guild_services;
         ALTER TABLE local_entry_accounts DROP CHECK local_entry_accounts_chk_25,DROP COLUMN guild_services_format;
@@ -314,6 +315,15 @@ internal static class LocalGuildTests
         }
         await using var db=await database.Factory.OpenAsync(default);using var command=db.CreateCommand();
         command.CommandText=RemoveGuildExtensions;await command.ExecuteNonQueryAsync();
+        await RestoreEmptyLegacyWeapons(db);
+        command.CommandText="""
+            ALTER TABLE local_entry_characters DROP CHECK local_entry_characters_chk_28,DROP COLUMN extended_cargo_capacity;
+            """+LocalGuildGrowthMySqlTests.LegacyCheck("local_asset_position_registry","local_asset_position_registry_chk_2")
+            +LocalGuildGrowthMySqlTests.LegacyCheck("local_account_premium","local_account_premium_chk_1");
+        await command.ExecuteNonQueryAsync();
+        await MySqlLocalEntryTests.RestoreOriginalRaidReferences(db);
+        command.CommandText="DROP TRIGGER next_raid_character_identity_insert; DROP TABLE local_raid_character_identities;";
+        await command.ExecuteNonQueryAsync();
         foreach(var table in MySqlSchemaDefinition.PreGuildCargoLocalEntry)
             await MySqlSchemaValidator.ValidateTableAsync(db,table,default);
         foreach(var table in MySqlSchemaDefinition.RaidTables)
@@ -404,6 +414,19 @@ internal static class LocalGuildTests
         public string Status=>"SyntheticGuildBootstrap";
         public ImmutableArray<IModuleState> StateChanges=>[Account,Assets];
     }
+    internal static async Task RestoreEmptyLegacyWeapons(MySqlConnector.MySqlConnection db)
+    {
+        // The test starts from a newly seeded schema. ALTER alone normalises
+        // regexp literals to ASCII, unlike the originally published CREATE.
+        using var command=db.CreateCommand();
+        command.CommandText="SELECT COUNT(*) FROM local_weapon_assets";
+        Check.Equal(0L,Convert.ToInt64(await command.ExecuteScalarAsync()));
+        var weapons=MySqlSchemaDefinition.PreGuildLocalEntry.Single(t=>t.Name=="local_weapon_assets");
+        command.CommandText="DROP TABLE local_weapon_assets;"+weapons.CreateSql;
+        await command.ExecuteNonQueryAsync();
+        await MySqlSchemaValidator.ValidateTableAsync(db,weapons,default);
+    }
+
     private static async Task PreGuildAuthentication()
     {
         await using var f=await MySqlTestDatabase.CreateAsync();
@@ -422,6 +445,7 @@ internal static class LocalGuildTests
                 """;await command.ExecuteNonQueryAsync();
             command.CommandText="ALTER TABLE local_entry_accounts DROP CHECK local_entry_accounts_chk_1, ADD CONSTRAINT local_entry_accounts_chk_1 "+MySqlSchemaDefinition.CloudAccountCheck;
             await command.ExecuteNonQueryAsync();
+            await RestoreEmptyLegacyWeapons(db);
             command.CommandText="UPDATE local_entry_accounts SET cera=999999 WHERE account='local'";await command.ExecuteNonQueryAsync();
         }
         await Check.ThrowsAsync<InvalidDataException>(()=>MySqlSchemaMigrations.EnableCloudAuthenticationAsync(f.Factory,state.DatabaseId,default));

@@ -94,7 +94,11 @@ public static class LocalLostLandObjectDrops
     public const string BoxDropPrefix = "lostland-box:";
 
     public static bool IsBoxDrop(LocalDungeonGroundDrop drop)
-        => drop.DeathKey.StartsWith(BoxDropPrefix, StringComparison.Ordinal);
+        => drop.DeathKey.StartsWith(BoxDropPrefix, StringComparison.Ordinal)||LocalNativeSpecialObjectDrops.IsDrop(drop);
+
+    public static byte ObjectIndex(LocalDungeonGroundDrop drop)
+        =>LocalNativeSpecialObjectDrops.IsDrop(drop)?LocalNativeSpecialObjectDrops.ObjectIndex(drop)
+            :byte.Parse(drop.DeathKey.AsSpan(BoxDropPrefix.Length),System.Globalization.CultureInfo.InvariantCulture);
 
     // GroundDrops spans all rooms. Keep the actor in the high word and reserve one
     // block per coordinate sharing that actor, independent of visit order or pickups.
@@ -113,6 +117,8 @@ public static class LocalLostLandObjectDrops
     internal static LocalDungeonGroundDrop? ReadClaimedBox(LocalDungeonState run, LocalDungeonRoom room,
         uint objectKey, LocalRewardReceipt receipt)
     {
+        if(LocalNativeSpecialObjectDrops.Enabled(run.Definition))
+            return LocalNativeSpecialObjectDrops.ReadClaimed(run,room,objectKey,receipt);
         uint actor = objectKey >> 16;
         if (run.Definition is not { Id: 4000 } definition || !run.LostLandBoxesPlanned.Contains((room.X, room.Y))
             || !Owns(room, actor))
@@ -138,6 +144,8 @@ public static class LocalLostLandObjectDrops
 
     public static LocalDungeonState SealRoom(LocalDungeonState run, LocalDungeonRoom room, ushort owner, Func<uint, LocalItemTemplate?>? items)
     {
+        if(LocalNativeSpecialObjectDrops.Enabled(run.Definition))
+            return LocalNativeSpecialObjectDrops.SealRoom(run,room,owner,items);
         if (items is null || run.Definition is not { Id: 4000, LostLandItemTables: var tables } || tables.IsDefaultOrEmpty
             || run.LostLandBoxesPlanned.Contains((room.X, room.Y)))
             return run;

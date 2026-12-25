@@ -428,8 +428,12 @@ internal sealed class LocalWeiyangDungeonPickupExecutor(ILocalAssetsStore store,
             LocalDungeonDropRules.GroundOrigin source;
             LocalDungeonGroundDrop? drop;
             LocalDungeonRoom originRoom;
-            if(run.GroundDrops.TryGetValue(pickup.ObjectKey,out var boxDrop)&&LocalLostLandObjectDrops.IsBoxDrop(boxDrop))
+            run.GroundDrops.TryGetValue(pickup.ObjectKey,out var boxDrop);
+            if(boxDrop is null&&LocalNativeSpecialObjectDrops.Enabled(run.Definition)&&assets.Receipts.TryGetValue(key,out var claimedBox))
+                boxDrop=LocalNativeSpecialObjectDrops.ReadClaimed(run,room,pickup.ObjectKey,claimedBox);
+            if(boxDrop is not null&&LocalLostLandObjectDrops.IsBoxDrop(boxDrop))
             {
+                if(LocalNativeSpecialObjectDrops.IsDrop(boxDrop))LocalNativeSpecialObjectDrops.ValidatePublished(run,room,boxDrop);
                 if(boxDrop.RoomX!=room.X||boxDrop.RoomY!=room.Y)
                     return Reject("The object is not a reward of this room's committed ground source");
                 if(run.Definition?.LostLandDropHash is not {Length:64} boxHash||!boxHash.All(Uri.IsHexDigit))

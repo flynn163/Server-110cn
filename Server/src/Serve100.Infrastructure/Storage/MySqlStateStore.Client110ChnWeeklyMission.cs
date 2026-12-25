@@ -10,6 +10,29 @@ internal sealed partial class MySqlStateStore : IClient110ChnWeeklyMissionStore
 {
     private const string Client110ChnWeeklyMissionPrefix = "client110-chn-weekly-mission:v1:account:";
 
+    private Client110ChnWeeklyMissionCatalogData? _client110WeeklyMissions;
+    internal void BindClient110WeeklyMissions(Client110ChnWeeklyMissionCatalogData catalog)
+        => _client110WeeklyMissions = catalog;
+
+    // The caller holds the participant's account and character locks. Commit the
+    // counter together with the first durable clear, never from notice delivery.
+    private async Task<Client110ChnWeeklyMissionState?> RecordWeeklyClearAsync(MySqlWriteTransaction write,
+        string account, ushort characterId, string? name, Client110ChnWeeklyMissionCommand clear,
+        DateTimeOffset completedAt, CancellationToken token)
+    {
+        if (_client110WeeklyMissions is not { IsEnabled: true } catalog)
+            return null;
+        string key = ChnWeeklyMissionAccountKey(account);
+        var previous = await ReadChnWeeklyMissionValueAsync(write.Connection, write.Transaction, key, token);
+        if (previous is null || previous.FindCharacter(characterId) is not { IsRewarded: false })
+            return null;
+        var next = Client110ChnWeeklyMissionRules.RecordClear(previous, characterId, name, clear, catalog, completedAt);
+        if (Client110ChnWeeklyMissionRules.SameState(previous, next))
+            return null;
+        await SaveChnWeeklyMissionValueAsync(write, key, next, token);
+        return next;
+    }
+
     public async Task<Client110ChnWeeklyMissionState?> ReadClient110ChnWeeklyMissionAsync(
         LocalAccountSnapshot account,
         CancellationToken token)

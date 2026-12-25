@@ -15,6 +15,7 @@ internal static class LocalExpertJobStallTests
         yield return("Expert stall disassembly settles customer equipment, shop fee and keeper progression",()=>Run(Disassemble));
         yield return("Expert stall proof rejects stale participants, expired inputs and forged wallet changes",()=>Run(Rejects));
         yield return("Expert stall enchant consumes customer materials for the keeper's attempt and preserves target identity",()=>Run(Enchant));
+        yield return("110CN C593 successful and failed enchants refresh only the cargo that supplied materials",()=>Run(EnchantCargo));
         yield return("110CN ExpertJob and Shop C2S zero-padding trims all 11 opcodes and accepts 1B C592 close",()=>Run(Client110TrimAndClose1B));
         yield return("110CN ExpertJob C44 learn, C238 craft and 2P C590/C591/C235/C592 stall emit 188B N14 and N525/N526 broadcasts",Client110ExpertJobAndShopEndToEnd);
     }
@@ -167,6 +168,28 @@ internal static class LocalExpertJobStallTests
         Check.Equal(1U,failed.Transfer.SenderNext.Assets.Items.Single(row=>row.InstanceId==card.InstanceId).Count);
         Check.Equal((ushort)298,failed.AfterState.Durability);
         Check.Equal(0U,failed.AfterState.Experience);
+    }
+
+    private static void EnchantCargo()
+    {
+        var context=new RouteContext(null!,null!,null!){Client110Bridge=true};
+        foreach(byte location in new byte[]{2,LocalItemRules.ExtendedPersonalCargoLocation,12})
+        foreach(byte success in new byte[]{0,100})
+        {
+            var material=Item(Reagent,0,success==0?2u:4u,location);
+            var (customer,keeper,shop,resources)=Fixture(1,200,10,Item(Armor,9),Item(Card,121,2),material);
+            var before=customer.Assets! with {PersonalCargoCapacity=8,ExtendedPersonalCargoCapacity=8,AccountCargoCapacity=8};
+            resources.Success=success;
+            var request=new LocalExpertJobCommand(7,LocalExpertJobOperation.Enchant,812,SourceSlot:121,TargetList:0,TargetSlot:9,Owner:12);
+            var plan=Plan(customer with {Assets=before},keeper,shop,request,resources);
+            plan.Transfer.Proof.Validate(plan.Transfer,resources);
+            var after=plan.Transfer.SenderNext.Assets!;
+            Check.Equal(material.Count-2,after.Items.SingleOrDefault(row=>row.InstanceId==material.InstanceId)?.Count??0);
+            var packets=LocalExpertJobModule.EnchantAssetPackets(context,before,after,customer.Account,0,9).ToArray();
+            Check.True(packets.Select(packet=>packet.Opcode).SequenceEqual(new ushort[]{14,Client110EntryPackets.CargoNoticeOpcode}));
+            Check.Bytes(Client110AssetsSkillsModule.BuildCargoChangePacket110(before,after,location)!,packets[1].Body);
+            Check.True(!LocalExpertJobModule.EnchantAssetPackets(context,after,after,customer.Account,0,9).Any());
+        }
     }
 
     private sealed class Prepared : IPreparedLocalSocialTransferWrite

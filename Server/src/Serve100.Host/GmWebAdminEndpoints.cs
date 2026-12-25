@@ -20,7 +20,14 @@ public sealed record GmWebMaintenanceRequest(
     string[]? MailIds = null,
     bool ForceDelete = false,
     string? Reason = null,
-    LocalGmItemEdit? ItemEdit = null);
+    LocalGmItemEdit? ItemEdit = null,
+    int? Sp = null,
+    int? Tp = null,
+    int? Job = null,
+    int? GrowType = null,
+    int? Level = null);
+
+public sealed record GmWebCopyCharacterRequest(ushort CharacterId, string NewName);
 
 public sealed record GmWebNoticeRequest(string Text, ushort CharacterId = 0);
 public sealed record GmWebKickRequest(ushort CharacterId = 0, string? Account = null);
@@ -37,7 +44,8 @@ public static partial class GmWebCommand
             return Results.Json(new
             {
                 tags = catalog.Categories.Tags,
-                weaponSubs = catalog.Categories.WeaponSubs
+                weaponSubs = catalog.Categories.WeaponSubs,
+                kinds = catalog.Categories.Kinds
             });
         });
 
@@ -112,6 +120,8 @@ public static partial class GmWebCommand
             return Results.Json(new
             {
                 data.Account, data.CharacterId, data.Name, data.Level, data.Job, data.GrowType,
+                data.Sp, data.Tp, data.Fame, fameBreakdown = data.FameBreakdown,
+                data.Strength, data.Intelligence, data.Vitality, data.Spirit, data.EquipmentSlotMask,
                 data.Online, data.Scene, data.Cera, data.Gold, data.AccountCargoGold, data.Coin,
                 data.Fatigue, data.FatigueLimit,
                 data.ConquerorExpiresAt, data.SkillMasterExpiresAt, data.CrystalExpiresAt, data.GrowthExpiresAt,
@@ -141,6 +151,8 @@ public static partial class GmWebCommand
                 return Results.Json(new { error = "物品编辑仅限 110CN 全账号运营模式", status = "Forbidden" }, statusCode: 403);
             if (kind == LocalGmMaintenanceKind.EditItem && request.MailIds is not null)
                 return Results.Json(new { error = "物品编辑不能包含邮件编号", status = "Rejected" }, statusCode: 400);
+            if (kind == LocalGmMaintenanceKind.SetLevel && request.Level is null)
+                return Results.Json(new { error = "请填写目标等级（1–110）", status = "Rejected" }, statusCode: 400);
             if (request.SourceIdentity != creditSource)
                 return Results.Json(new { error = "数据源已变化，请刷新页面后重试", status = "Rejected" }, statusCode: 409);
             var roles = await storage.ReadAsync(context.RequestAborted, request.CharacterId);
@@ -178,7 +190,12 @@ public static partial class GmWebCommand
                 ContractDays = request.ContractDays,
                 MailIds = parsedMails,
                 ForceDelete = request.ForceDelete,
-                ItemEdit = request.ItemEdit
+                ItemEdit = request.ItemEdit,
+                Sp = request.Sp,
+                Tp = request.Tp,
+                Job = request.Job,
+                GrowType = request.GrowType,
+                Level = request.Level
             };
             try { LocalGmMaintenanceRules.ValidateIntent(command); }
             catch (InvalidDataException error)
@@ -201,6 +218,47 @@ public static partial class GmWebCommand
                 return ok
                     ? Results.Json(new { success = true, status = reply.Status, readBack = true, requestId = request.RequestId, result = reply.MaintenanceResult })
                     : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? reply.Status, requestId = request.RequestId }, statusCode: 409);
+            }
+            finally { grants.Release(); }
+        });
+
+        app.MapPost("/api/s9a1/copy-character", async (GmWebCopyCharacterRequest request, HttpContext context) =>
+        {
+            if (request.CharacterId == 0 || string.IsNullOrWhiteSpace(request.NewName))
+                return Results.Json(new { error = "请选择源角色并填写新角色名", status = "Rejected" }, statusCode: 400);
+            if (storage is null) return DatabaseUnavailable();
+            var roles = await storage.ReadAsync(context.RequestAborted, request.CharacterId);
+            if (roles.Status != CharacterDirectoryStatus.Ready) return DatabaseUnavailable();
+            var target = roles.Characters.SingleOrDefault(r => r.CharacterId == request.CharacterId);
+            if (target is null) return Results.Json(new { error = "源角色不存在" }, statusCode: 404);
+            if (!policy.CanOperate(target.Account))
+                return Results.Json(new { error = "此账号未授权运营维护", status = "Forbidden" }, statusCode: 403);
+            if (!await storage.RunningAsync(pvfHash, context.RequestAborted))
+                return Results.Json(new { error = "游戏服务端尚未就绪" }, statusCode: 503);
+            if (!await grants.WaitAsync(0, context.RequestAborted))
+                return Results.Json(new { error = "正在处理另一条运营操作，请稍候" }, statusCode: 409);
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                timeout.CancelAfter(TimeSpan.FromSeconds(25));
+                string newName = request.NewName.Trim();
+                var reply = await storage.CallAdminAsync(new("copyCharacter")
+                {
+                    Account = target.Account,
+                    CharacterId = target.CharacterId,
+                    Text = newName
+                }, timeout.Token);
+                bool ok = reply.Status == "Ok";
+                audit.Append(new(DateTimeOffset.UtcNow, "CopyCharacter", reply.Status, target.Account, target.CharacterId, target.Name,
+                    "", reply.Reason ?? (ok ? $"复制为 {newName} (#{reply.NewCharacterId})" : reply.Status), "GM Web 角色复制"));
+                return ok
+                    ? Results.Json(new
+                    {
+                        success = true, status = reply.Status, sourceCharacterId = target.CharacterId,
+                        newCharacterId = reply.NewCharacterId, newName = reply.NewCharacterName ?? newName,
+                        message = reply.Reason ?? $"已复制角色「{target.Name}」→「{newName}」"
+                    })
+                    : Results.Json(new { success = false, status = reply.Status, error = reply.Reason ?? reply.Status }, statusCode: 409);
             }
             finally { grants.Release(); }
         });

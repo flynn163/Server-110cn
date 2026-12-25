@@ -37,9 +37,17 @@ internal sealed partial class MySqlStateStore : ILocalPartyDungeonStore
         ImmutableArray<LocalPartyDungeonMemberCommit> members,CancellationToken token)
         =>PreparePartyMembersAsync(members,token,[]);
 
+    public ValueTask<IPreparedLocalPartyDungeonWrite> PreparePartyEndgameEntryAsync(Client110PartyEndgameAdmission admission,
+        ImmutableArray<LocalPartyDungeonMemberCommit> members,CancellationToken token)
+    {
+        admission.Validate(members);
+        return PreparePartyMembersAsync(members,token,[],advanced:admission);
+    }
+
     private async ValueTask<IPreparedLocalPartyDungeonWrite> PreparePartyMembersAsync(
         ImmutableArray<LocalPartyDungeonMemberCommit> members,CancellationToken token,ImmutableArray<LocalGuildPartyDungeonMemberCommit> hope,
-        Func<int,Action<LocalAccountSnapshot,LocalAssetsSnapshot>>? weiyangAdmission=null,bool ordinaryEntry=false,int maximumMembers=4)
+        Func<int,Action<LocalAccountSnapshot,LocalAssetsSnapshot>>? weiyangAdmission=null,bool ordinaryEntry=false,int maximumMembers=4,
+        Client110PartyEndgameAdmission? advanced=null)
     {
         token.ThrowIfCancellationRequested();
         if(members.IsDefault||members.Length<(hope.IsEmpty?2:1)||members.Length>maximumMembers||members.Any(member=>member is null)
@@ -47,7 +55,8 @@ internal sealed partial class MySqlStateStore : ILocalPartyDungeonStore
             ||members.Select(member=>member.Expected.OwnerGuid).Distinct().Count()!=members.Length
             ||members.Select(member=>member.Character.Id).Distinct().Count()!=members.Length)
             throw new InvalidDataException("A shared dungeon cost requires two to four distinct account owners and characters");
-        if(hope.IsEmpty&&weiyangAdmission is null)foreach(var member in members)ValidatePartyDungeonCost(member,ordinaryEntry,maximumMembers==6);
+        bool client110Lobby=maximumMembers==6||advanced is not null;
+        if(hope.IsEmpty&&weiyangAdmission is null)foreach(var member in members)ValidatePartyDungeonCost(member,ordinaryEntry,client110Lobby);
         MySqlWriteTransaction? write=null;
         try
         {
@@ -58,12 +67,28 @@ internal sealed partial class MySqlStateStore : ILocalPartyDungeonStore
                 await LockLocalAccountAsync(write,name,token);
             foreach(var character in members.Select(member=>member.Character.Id).Order())
                 await LockAssetCharactersAsync(write,character,null,token);
+            if(advanced?.WeeklyDungeonId is { } dungeonId)
+            {
+                // Weekly usage and every ticket/fatigue debit share the same rollback boundary.
+                long week=Client110AdvancedDungeonWeeklyRules.CurrentWeek(advanced.At);
+                foreach(var member in members)
+                {
+                    var key=AdvWeeklyKey(member.Expected.Account);
+                    var previous=await ReadReturnValueAsync<Client110AdvancedDungeonWeeklyState>(
+                        write.Connection,write.Transaction,key,token)??Client110AdvancedDungeonWeeklyState.Empty;
+                    if(!Client110AdvancedDungeonWeeklyRules.HasEntryRemaining(previous,week,member.Character.Id,dungeonId))
+                        throw new InvalidDataException("Advanced dungeon weekly quota exhausted");
+                    var next=Client110AdvancedDungeonWeeklyRules.RecordEntry(previous,week,member.Character.Id,dungeonId);
+                    if(!ReferenceEquals(previous,next))await SaveReturnValueAsync(write,key,next,token);
+                }
+            }
+            var clearTime = _clock.GetUtcNow();
             var proposed=ImmutableArray.CreateBuilder<LocalPartyDungeonMemberResult>(members.Length);
             for(int index=0;index<members.Length;index++)
             {
                 var member=members[index];
                 var shared=hope.IsEmpty?null:hope[index];
-                if(shared is null&&weiyangAdmission is null)ValidatePartyDungeonCost(member,ordinaryEntry,maximumMembers==6);
+                if(shared is null&&weiyangAdmission is null)ValidatePartyDungeonCost(member,ordinaryEntry,client110Lobby);
                 // This is the existing complete gameplay writer, including its
                 // owner/epoch/revision and exact asset fences, receipt bytes,
                 // fatigue Battle Pass events and stored-fact verification. The
@@ -71,7 +96,11 @@ internal sealed partial class MySqlStateStore : ILocalPartyDungeonStore
                 var prepared=await PrepareGameplayChangeCore(member.Expected,member.Before,member.Character,
                     member.Assets,null,token,sharedWrite:write,battlePassCombat:shared?.BattlePassCombat,petGrowth:shared?.PetGrowth,
                     weiyangProof:weiyangAdmission?.Invoke(index));
-                proposed.Add(new(prepared.ProposedAccount,prepared.ProposedAssets){BattlePassProgress=prepared.BattlePassProgress});
+                proposed.Add(new(prepared.ProposedAccount,prepared.ProposedAssets)
+                {
+                    BattlePassProgress=prepared.BattlePassProgress,
+                    ClearProgress=await PreparePartyClearAsync(write, shared, prepared, clearTime, token)
+                });
             }
             token.ThrowIfCancellationRequested();
             return new PartyDungeonWrite(write,proposed.MoveToImmutable());
@@ -84,11 +113,11 @@ internal sealed partial class MySqlStateStore : ILocalPartyDungeonStore
         }
     }
 
-    private static void ValidatePartyDungeonCost(LocalPartyDungeonMemberCommit member,bool ordinaryEntry,bool client110UnknownForest=false)
+    private static void ValidatePartyDungeonCost(LocalPartyDungeonMemberCommit member,bool ordinaryEntry,bool client110Lobby)
     {
         var account=member.Expected;var before=member.Before;var character=member.Character;var next=member.Assets;
         if(!LocalEntryRules.Owns(account,account.OwnerGuid)||!(account.Phase==LocalEntryPhase.TownReady
-                ||client110UnknownForest&&account.Phase==LocalEntryPhase.Selected)
+                ||client110Lobby&&account.Phase==LocalEntryPhase.Selected)
             ||account.Selected is not {} previous||character.Id!=previous.Id)
             throw new InvalidDataException("Shared dungeon cost requires each current selected town owner");
         LocalAssetsRules.Validate(before,account);
@@ -120,7 +149,7 @@ internal sealed partial class MySqlStateStore : ILocalPartyDungeonStore
             var current=future.GetValueOrDefault(old.InstanceId);
             if(current is not null&&LocalItemRules.Same(old,current))continue;
             if(old.Location!=0||old.Template.Kind!=LocalItemKind.Stackable||LocalSharedMaterialRules.IsShared(old)
-                ||old.Attributes.Locked||old.Attributes.ExpiresAt is {} end&&end<=DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                ||old.Attributes.Locked||LocalFixedExpirationPolicy.IsExpired(old,DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
                 throw new InvalidDataException("Shared dungeon tickets require an unlocked unexpired ordinary bag stack");
         }
         LocalAssetsRules.ValidateGameplayPlan(account,before,character,next);

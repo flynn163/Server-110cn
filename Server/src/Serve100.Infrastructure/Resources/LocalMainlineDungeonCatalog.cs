@@ -150,8 +150,12 @@ internal sealed partial class LocalMainlineDungeonCatalog
         // Explicit quest subsets and legacy exclusions change the prepared gates
         // and maze graph even when the archive itself is the same.
         uint[] exclusions=legacy.Order().ToArray();
+        // 110v21 includes native special passive material tables/placements in
+        // ordinary rooms. Older prepared graphs deserialize into missing/empty
+        // collections instead of reparsing the same PVF, silently suppressing N29.
+        // Only invalidate this 110CN prepared graph, not global PVF caches.
         byte[] identity=isClient110
-            ?JsonSerializer.SerializeToUtf8Bytes(new {Version="110v20",Quests=questRows,Legacy=exclusions,
+            ?JsonSerializer.SerializeToUtf8Bytes(new {Version="110v21",Quests=questRows,Legacy=exclusions,
                 ExistingQuestMazes=existingQuestMazes?.Order().ToArray()},SnapshotJson)
             :JsonSerializer.SerializeToUtf8Bytes(new {Version="100v1",Quests=questRows,Legacy=exclusions},SnapshotJson);
         string key=Convert.ToHexString(SHA256.HashData(identity));

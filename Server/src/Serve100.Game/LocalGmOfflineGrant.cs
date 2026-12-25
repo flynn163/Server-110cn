@@ -6,7 +6,11 @@ public enum LocalGmOfflineGrantStatus { Granted, Replay, Busy, Rejected, Unconfi
 /// not a persisted login or scene selection, and must never be published to an online session.</summary>
 public sealed record LocalGmOfflineGrantResult(LocalGmOfflineGrantStatus Status,
     LocalAccountSnapshot? Account = null, LocalAssetsSnapshot? Assets = null,
-    string? Reason = null, bool ReadBack = false);
+    string? Reason = null, bool ReadBack = false)
+{
+    public int NewCharacterId { get; init; }
+    public string? NewCharacterName { get; init; }
+}
 
 /// <summary>Operator-authorized delivery through the current game writer. Implementations must
 /// serialize with login on the original account row, and return Busy for any online account owner.</summary>
@@ -24,4 +28,8 @@ public interface ILocalGmOfflineGrantStore
     Task<(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets)?> InspectCharacterAsync(
         string account, ushort character, CancellationToken token)
         => Task.FromResult<(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets)?>(null);
+    Task<LocalGmOfflineGrantResult> CopyCharacterAsync(string account, ushort sourceCharacter, string newName,
+        CancellationToken token)
+        => Task.FromResult(new LocalGmOfflineGrantResult(LocalGmOfflineGrantStatus.Rejected,
+            Reason: "当前存储不支持角色复制"));
 }

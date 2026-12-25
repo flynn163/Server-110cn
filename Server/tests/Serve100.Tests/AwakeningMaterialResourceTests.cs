@@ -12,6 +12,7 @@ internal static class AwakeningMaterialResourceTests
         yield return("Awakening seals preserve exact world-drop keys without inventing a probability",Rows);
         yield return("A21 seal channels preserve replayable actor qualification",Roll);
         yield return("A21 material drops accept the frozen Watcher runtime definition",WatcherFrozen);
+        yield return("A21 material drops accept only the frozen classic-hell room replacement",ClassicHellFrozen);
         yield return("A21 seal sampling preserves thresholds, competition and independent channels",Sampling);
         yield return("Independent seal parser consumes replacement pools and rejects unsupported seal shapes",Independent);
         yield return("Awakening seal templates admit only the pinned subtype ten material cores",Templates);
@@ -101,6 +102,30 @@ internal static class AwakeningMaterialResourceTests
         Check.True(LocalAwakeningMaterialDropRules.CombineHash(new('A',64),catalog.Hash)!=LocalAwakeningMaterialDropRules.CombineHash("",catalog.Hash));
         return Task.CompletedTask;
     }
+    private static Task ClassicHellFrozen()
+    {
+        var source=new LocalDungeonMonster(12345,81,0);
+        var start=new LocalDungeonRoom(0,0,100,[],1);
+        var ordinary=new LocalDungeonRoom(1,0,101,[source],4);
+        var def=new LocalDungeonDefinition(99,1,0,1,0,start)
+            {Rooms=[start,ordinary],ResourceHash=new('A',64),HellDungeon=true,SelectableDifficulties=[0,3]};
+        var phase=source with {Code=1051,HellPhase=1};
+        var replacement=ordinary with {MapId=60070,Monsters=[source,phase]};
+        var plan=new LocalClassicHellPlan(new(3330,24,"ticket","classic",[]),1,0,replacement,1);
+        var active=LocalClassicHellRules.Activate(def.SelectDifficulty(3)!,plan);
+        var run=new LocalDungeonState(Guid.NewGuid(),1,1,LocalDungeonPhase.Ready,19,[99],active)
+            {RunId=Guid.NewGuid(),Room=replacement,ActorFirst=402};
+        var catalog=LocalAwakeningMaterialDropCatalog.Parse(Source(),[
+            DungeonDropIntegrationTests.SealTemplate(3051),DungeonDropIntegrationTests.SealTemplate(3052)],[def]);
+        ushort first=LocalDungeonNavigation.ActorBase(run);
+        Check.True(catalog.Roll(run,first,source).Length<=3);
+        Check.True(catalog.Roll(run,checked((ushort)(first+1)),phase).Length<=3);
+        Check.Throws<InvalidDataException>(()=>catalog.Roll(run,first,phase));
+        var forged=active with {ResourceHash=new('B',64)};
+        Check.Throws<InvalidDataException>(()=>catalog.Roll(run with {Definition=forged},first,source));
+        return Task.CompletedTask;
+    }
+
     private static Task WatcherFrozen()
     {
         LocalItemTemplate Template(uint id)=>new(id,LocalItemKind.Stackable,121,176,ushort.MaxValue,uint.MaxValue,0,1,ushort.MaxValue,new('B',64));

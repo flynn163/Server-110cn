@@ -25,6 +25,7 @@ internal static partial class LocalPlayerTradeTests
         yield return("Player trade accepts sealed equipment, merges stacks into existing slot, and permits Archer gear",()=>Run(SealedEquipmentAndStackMerge));
         yield return("Player trade supports clear/color cube shared materials in fixed slots 363..374 with merge and full transfer",()=>Run(SharedCubeMaterialsTrade));
         yield return("Player trade accepts finite-trade sealed equipment with Epic110Options and advances trade count",()=>Run(FiniteSealedEquipmentTrade));
+        yield return("110CN traded cards and beads keep verified levels and exhausted trades through sibling mail",()=>Run(UpgradedSiblingMail));
     }
     private static Task Run(Action action){action();return Task.CompletedTask;}
     public static IEnumerable<(string,Func<Task>)> FullCases()
@@ -98,17 +99,57 @@ internal static partial class LocalPlayerTradeTests
                 legacy with {Raw119=legacy.Raw119.SetItem(89,1)},1,policy,at.ToUnixTimeSeconds()));
         }
     }
+    private static void UpgradedSiblingMail()
+    {
+        const long now=1_770_000_000;
+        foreach(bool card in new[]{true,false})
+        foreach(byte level in new byte[]{1,2})
+        {
+            var template=Stack with {MonsterCard=card,PvfGiftItem=true,TradePolicy=new(1,true,Stack.ResourceHash),AccountAfterFirstTrade=true};
+            var policy=new Policy{Rule=LocalMailAttachmentRule.TradeLimit,Prepared=template,
+                AllowClient110ExtendedMail=true,TradeEnchantLevels=[0,1,2]};
+            var item=Item(1) with {Template=template,Attributes=new(0,0){TradeState=new(0,1,true,template.ResourceHash),EnchantUpgradeCount=level},
+                Raw119=new byte[119].ToImmutableArray().SetItem(18,level)};
+            var buyer=Participant(2,"cloud:2",10000);
+            var trade=LocalPlayerTradeRules.Plan(Participant(1,"cloud:1",0,item),buyer,
+                new(Guid.NewGuid(),[new(3,item,1)],[],0,0,now),policy);
+            var assets=trade.RecipientNext.Assets!;
+            var traded=assets.Items.Single();
+            Check.Equal(1,traded.Attributes.TradeState!.Completed);
+            var sibling=Participant(3,"cloud:2",0).Account.Selected! with {StorageSlot=1};
+            var account=buyer.Account with {Selected=trade.RecipientNext.Character,Characters=[trade.RecipientNext.Character,sibling]};
+            var send=new LocalPlayerMailSendCommand(1,sibling.Name,0,[new(0,traded.Slot,template.TemplateId,1)],"card");
+            var plan=LocalPlayerMailRules.Plan(account,assets,send,policy,now,Guid.NewGuid());
+            LocalPlayerMailValidation.ValidatePlan(account,assets,plan);
+            var escrow=plan.Recipient.Gameplay.Mailbox.Mails.Single().Attachments.Single();
+            Check.True(LocalItemRules.Same(traded,escrow.Asset));
+            var receiving=account with {Selected=plan.Recipient,Characters=[plan.Sender,plan.Recipient]};
+            var claimed=LocalMailboxRules.ClaimIntoInventory(receiving,assets with {CharacterId=sibling.Id,Items=[]},[escrow.ClaimId]);
+            var received=claimed.Assets.Items.Single();
+            Check.True(LocalItemRules.Same(traded,received));
+            Check.Throws<InvalidDataException>(()=>LocalPlayerTradeRules.RequireOffer(received,1,policy,now));
+            Check.Throws<LocalPlayerMailRejectedException>(()=>LocalPlayerMailRules.PlanToRecipient(account,assets,
+                account with {Account="cloud:3"},sibling.Id,send,policy,now,Guid.NewGuid()));
+            Check.Throws<LocalPlayerMailRejectedException>(()=>LocalPlayerMailRules.Plan(account,
+                assets with {Items=[traded with {Raw119=traded.Raw119.SetItem(18,0)}]},send,policy,now,Guid.NewGuid()));
+            var unsupported=new Policy{Rule=LocalMailAttachmentRule.TradeLimit,Prepared=template,AllowClient110ExtendedMail=true};
+            Check.Throws<LocalPlayerMailRejectedException>(()=>LocalPlayerMailRules.Plan(account,assets,send,unsupported,now,Guid.NewGuid()));
+        }
+    }
+
     internal sealed class Policy : ILocalPlayerMailPolicy
     {
         public LocalMailAttachmentRule Rule=LocalMailAttachmentRule.Free;
         public bool AllowClient110ExtendedMail {get;init;}
+        public ImmutableArray<byte> TradeEnchantLevels {get;init;}=[];
         public bool AuctionOnly {get;set;}
         public bool Timed;
         public LocalItemTemplate? Prepared;
         public LocalItemTemplate? TradeTemplate(uint id)=>Prepared?.TemplateId==id?Prepared:null;
         public long GoldCarryLimit(byte level)=>10000000;
         public long ItemWeight(uint id)=>1;
-        public LocalPlayerMailAttachmentPolicy? Attachment(uint id)=>new(id,new string('A',64),Rule,Timed){TradeOnlyAuction=AuctionOnly};
+        public LocalPlayerMailAttachmentPolicy? Attachment(uint id)=>new(id,new string('A',64),Rule,Timed)
+            {TradeOnlyAuction=AuctionOnly,TradeEnchantLevels=TradeEnchantLevels};
     }
     internal static LocalItemTemplate Stack=>new(110,LocalItemKind.Stackable,121,176,ushort.MaxValue,100,0,1,ushort.MaxValue,new string('A',64));
     internal static LocalItemAsset Item(uint count,ushort slot=121)=>new(Guid.NewGuid(),Stack,count,0,slot,new(0,0),ImmutableArray.CreateRange(new byte[119]),[]);
