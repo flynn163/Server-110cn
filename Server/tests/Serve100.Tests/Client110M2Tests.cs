@@ -170,23 +170,44 @@ internal static class Client110M2Tests
         Check.Throws<ProtocolException>(() => Client110AssetsPackets.OrdinaryBagDelta(3, [], [5]));
         Check.Throws<ProtocolException>(() => Client110AssetsPackets.OrdinaryBagDelta(0, [potion], [65]));
 
-        // Full worn 15-slot vs compact 14-slot (without medal slot 24)
+        // No real medal: restoring equipment must not delete the virtual flag installed by Mode1/N1331.
         byte[] fullWorn = Client110AssetsPackets.OrdinaryWornDelta([weapon], compactMedal: false);
-        Check.Equal(3 + 15 * 188, fullWorn.Length);
-        Check.Equal((byte)3, fullWorn[0]);
-        Check.Equal((ushort)15, BinaryPrimitives.ReadUInt16LittleEndian(fullWorn.AsSpan(1)));
+        AssertOrdinaryWornRestore(fullWorn);
         Check.Equal(100100u, BinaryPrimitives.ReadUInt32LittleEndian(fullWorn.AsSpan(3 + 2)));
         Check.Equal(uint.MaxValue, BinaryPrimitives.ReadUInt32LittleEndian(fullWorn.AsSpan(3 + 188 + 2)));
 
         byte[] compactWorn = Client110AssetsPackets.OrdinaryWornDelta([weapon], compactMedal: true);
-        Check.Equal(3 + 14 * 188, compactWorn.Length);
-        Check.Equal((ushort)14, BinaryPrimitives.ReadUInt16LittleEndian(compactWorn.AsSpan(1)));
+        Check.Equal(3 + 13 * 188, compactWorn.Length);
+        Check.Equal((ushort)13, BinaryPrimitives.ReadUInt16LittleEndian(compactWorn.AsSpan(1)));
 
-        // Wearing medal slot 24 forces full 15-slot layout even when compactMedal=true
-        var medal = MakeSampleEquipment(24, 100200);
+        // Offhand slot 24 forces 14 ordinary rows when compactMedal=true; slot 32 stays omitted unless worn.
+        var offhand = MakeSampleEquipment(24, 100200);
+        byte[] withOffhand = Client110AssetsPackets.OrdinaryWornDelta([weapon, offhand], compactMedal: true);
+        Check.Equal(3 + 14 * 188, withOffhand.Length);
+        Check.Equal((ushort)14, BinaryPrimitives.ReadUInt16LittleEndian(withOffhand.AsSpan(1)));
+
+        // A real medal (or explicitly projected account-flag row) in slot 32 is the only case N14 includes slot 32.
+        var medal = MakeSampleEquipment(32, 100300);
         byte[] wornWithMedal = Client110AssetsPackets.OrdinaryWornDelta([weapon, medal], compactMedal: true);
-        Check.Equal(3 + 15 * 188, wornWithMedal.Length);
+        Check.Equal(3 + 14 * 188, wornWithMedal.Length);
+        Check.Equal((ushort)14, BinaryPrimitives.ReadUInt16LittleEndian(wornWithMedal.AsSpan(1)));
+        Check.Equal((ushort)32, BinaryPrimitives.ReadUInt16LittleEndian(wornWithMedal.AsSpan(3 + 13 * 188)));
+        Check.Equal(100300u, BinaryPrimitives.ReadUInt32LittleEndian(wornWithMedal.AsSpan(5 + 13 * 188)));
+        byte[] nonCompactFlag = Client110AssetsPackets.OrdinaryWornDelta([weapon, MakeSampleEquipment(24, 100200), medal], compactMedal: false);
+        Check.Equal(3 + 15 * 188, nonCompactFlag.Length);
+        Check.Equal((ushort)32, BinaryPrimitives.ReadUInt16LittleEndian(nonCompactFlag.AsSpan(3 + 14 * 188)));
+        byte[] explicitDelete = Client110AssetsPackets.OrdinaryBagDelta(3, [], [32]);
+        Check.Equal(uint.MaxValue, BinaryPrimitives.ReadUInt32LittleEndian(explicitDelete.AsSpan(5)));
         return Task.CompletedTask;
+    }
+
+    internal static void AssertOrdinaryWornRestore(byte[] body)
+    {
+        Check.Equal(3 + 14 * 188, body.Length);
+        Check.Equal((byte)3, body[0]);
+        Check.Equal((ushort)14, BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(1)));
+        for (ushort slot = 12; slot <= 25; slot++)
+            Check.Equal(slot, BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(3 + (slot - 12) * 188)));
     }
 
     private static Task Mode0EquipmentSummary35Bytes()

@@ -111,6 +111,7 @@ internal static partial class Client110FriendTests
         Check.Bytes(Client110AccountFriendPackets.RejectedAck(21), frames.Single().Body);
     }
 
+
     private static async Task FriendLookupRace(ushort replacementId)
     {
         var store = new FriendStore();
@@ -321,8 +322,11 @@ internal static partial class Client110FriendTests
             Check.True(ReferenceEquals(failure, observed));
         }
         Check.True(departing.Snapshot.Get<LocalAccountSnapshot>()!.Selected is null);
-        Check.Equal((ushort)1742, frames.Single().Opcode);
-        Check.Equal((byte)0, frames.Single().Body[31]);
+        Check.Equal(2, frames.Count);
+        Check.Equal((ushort)273, frames[0].Opcode);
+        Check.Equal((3, 1, (ushort)0, "Friend", (byte)0), ReadFriendList(frames[0].Body));
+        Check.Equal((ushort)1742, frames[1].Opcode);
+        Check.Equal((byte)0, frames[1].Body[31]);
     }
 
     private sealed class CancelReplyAfterDeparture(LocalAccountSnapshot prior, CancellationTokenSource request,
@@ -396,10 +400,13 @@ internal static partial class Client110FriendTests
         var reconnectContext = Context(reconnect, out var reconnectFrames) with { Players = players };
         var entry = module.WrapEntry(new ReadyEntry());
         await entry.HandleAsync(Packet(120, []), reconnectContext, CancellationToken.None);
-        Check.Equal((0, 1, renamed.Id, renamed.Name, (byte)5), ReadFriendList(reconnectFrames.Single().Body));
+        Check.Equal((0, 1, (ushort)19, renamed.Name, (byte)5), ReadFriendList(reconnectFrames.Single().Body));
         await entry.HandleAsync(Packet(120, []), reconnectContext, CancellationToken.None);
         Check.Equal(1, reconnectFrames.Count);
         await Client110FriendModule.PublishDepartureAsync(friendAccount, onlineFriend.Id, () => [reconnectContext], CancellationToken.None);
+        Check.Equal(3, reconnectFrames.Count);
+        Check.Equal((ushort)273, reconnectFrames[1].Opcode);
+        Check.Equal((3, 1, (ushort)0, renamed.Name, (byte)0), ReadFriendList(reconnectFrames[1].Body));
         var presence = reconnectFrames.Last();
         Check.Equal((ushort)1742, presence.Opcode);
         Check.Equal((byte)0, presence.Body[31]);

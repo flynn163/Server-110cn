@@ -39,8 +39,9 @@ internal static class Client110MainMissionModule
 
     private static readonly ConditionalWeakTable<GameSession, LastProjection> Projections = new();
 
-    public static IFrameHandler Handler(Client110MainMissionCatalog catalog, Client110ReturnCatalog? returnCatalog)
-        => LocalSessionProjectionGate.Serialize(new RequestHandler(catalog, returnCatalog));
+    public static IFrameHandler Handler(Client110MainMissionCatalog catalog, Client110ReturnCatalog? returnCatalog,
+        ILocalQuestCatalog? quests = null, bool unlockSpecialChannelQuests = false)
+        => LocalSessionProjectionGate.Serialize(new RequestHandler(catalog, returnCatalog, quests, unlockSpecialChannelQuests));
 
     public static IFrameHandler AfterAction(IFrameHandler inner, Client110MainMissionCatalog catalog)
         => new Activity(inner, catalog);
@@ -117,7 +118,8 @@ internal static class Client110MainMissionModule
             await SendProjectionAsync(packet, context, catalog, projected, -1, force, token);
     }
 
-    private sealed class RequestHandler(Client110MainMissionCatalog catalog, Client110ReturnCatalog? returnCatalog) : IFrameHandler
+    private sealed class RequestHandler(Client110MainMissionCatalog catalog, Client110ReturnCatalog? returnCatalog,
+        ILocalQuestCatalog? quests, bool unlockSpecialChannelQuests) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -159,6 +161,9 @@ internal static class Client110MainMissionModule
                 await Client110AttendanceEventsModule.TrySendMailAlarmAsync(context, packet.Sequence, token);
             if (returnCatalog is not null && operation is Client110MainMissionOperation.DailyClaim or Client110MainMissionOperation.WeeklyClaim)
                 await Client110ReturnModule.ProjectAsync(packet, context, returnCatalog, token);
+            if (operation is Client110MainMissionOperation.DailyClaim or Client110MainMissionOperation.WeeklyClaim)
+                await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                    context, packet.Sequence, quests, LocalQuestsRules.IsClient110MainMissionQuest, token, unlockSpecialChannelQuests);
             return new("Client110MainMissionApplied");
 
             ValueTask Ack(byte[] body) => Client110FestivalItemsModule.SendAckAsync(context,

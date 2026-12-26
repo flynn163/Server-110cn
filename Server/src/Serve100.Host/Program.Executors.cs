@@ -71,6 +71,8 @@ public static partial class Program
         executor=new LocalQualityBoxExecutor(assets,services.GetRequiredService<LocalCommerceCatalog>().QualityBoxes,executor);
         executor=new LocalClient110GrowthExecutor(assets,growthCatalog,executor);
         executor=new LocalCargoTransportExecutor(assets,services.GetRequiredService<ILocalCargoTransportCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);
+        if(services.GetService<ILocalEpicPieceCatalog>() is {} epicBookCraft)
+            executor=new LocalEpicBookCraftExecutor(assets,epicBookCraft,services.GetRequiredService<ILocalTownRoutes>(),executor);
         executor=new LocalAvatarAbilityChangeExecutor(assets,new LocalAvatarAbilityChangeSkillCatalog(
             services.GetRequiredService<LocalCommerceCatalog>().AvatarAbilityChanges,services.GetRequiredService<ILocalSkillCatalog>()),executor);
         executor=new LocalEquipmentDurabilityExecutor(assets,executor);
@@ -93,7 +95,7 @@ public static partial class Program
         executor=new LocalCommerceExecutor(assets,services.GetRequiredService<ILocalCommerceCatalog>(),services.GetRequiredService<ILocalItemTemplates>(),executor,
             services.GetRequiredService<ILocalCashAvatarCatalog>(),oculus:services.GetRequiredService<ILocalOculusCatalog>(),skills:services.GetRequiredService<ILocalSkillCatalog>(),
             midsummer:services.GetRequiredService<LocalMidsummer2021Catalog>(),growth110:growthCatalog,
-            salvageExpert:services.GetRequiredService<ILocalExpertJobCatalog>());
+            salvageExpert:services.GetRequiredService<ILocalExpertJobCatalog>(),epicPieces:services.GetRequiredService<ILocalEpicPieceCatalog>());
         if(planningAssets is null&&services.GetService<Client110SummerStageRelease>() is {} dualSummer)
             executor=new Client110SummerStageRelease.Executor(assets,dualSummer.Summer,executor);
         executor=new LocalRuneGiftExecutor(assets,services.GetRequiredService<ILocalCommerceCatalog>(),executor);

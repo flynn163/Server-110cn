@@ -619,7 +619,7 @@ public static class Client110HostPartyTests
                     "41B N28 -> N1584 -> 110CN N29 -> 11B N36 -> N120 must follow N14(list=3)");
 
                 byte[] wornN14 = frames[wornN14Idx].Body;
-                Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornN14.Length);
+                Client110M2Tests.AssertOrdinaryWornRestore(wornN14);
                 Check.Equal((ushort)12, BinaryPrimitives.ReadUInt16LittleEndian(wornN14.AsSpan(3, 2)));
                 Check.Equal(WornWeaponTemplateId, BinaryPrimitives.ReadUInt32LittleEndian(wornN14.AsSpan(5, 4)));
                 Check.True(wornN14.AsSpan(3 + 153, 35).IndexOfAnyExcept((byte)0) < 0, "188B worn row tail must be zero");
@@ -737,7 +737,8 @@ public static class Client110HostPartyTests
                 Check.Equal(36, legacy.Sent[i].Single(p => p.Class == 0 && p.Opcode == 28).Body.Length); // 100-cap 36B N28
                 Check.Equal(23 + 21, legacy.Sent[i].Single(p => p.Class == 0 && p.Opcode == 29).Body.Length); // 100-cap N29
                 Check.Equal(10, legacy.Sent[i].Single(p => p.Class == 0 && p.Opcode == 36).Body.Length); // 100-cap 10B N36
-                Check.True(!legacy.Sent[i].Any(p => p.Class == 0 && p.Opcode == 14 && p.Body.Length == 3 + 15 * 188),
+                Check.True(!legacy.Sent[i].Any(p => p.Class == 0 && p.Opcode == 14 && p.Body.Length >= 3 && p.Body[0] == 3
+                    && p.Body.Length == 3 + checked(p.Body[1] | (p.Body[2] << 8)) * 188),
                     "100-cap must not emit 188B N14(list=3)");
             }
             legacy.ClearFrames();

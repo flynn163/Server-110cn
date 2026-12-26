@@ -87,6 +87,36 @@ internal sealed class LocalNpcPurchaseExecutor(ILocalAssetsStore store,ILocalCom
         catch { write.Dispose(); throw; }
     }
 
+    internal async ValueTask<CommandEffect?> TrySellTradingSystemAsync(LocalAccountSnapshot account,LocalAssetsSnapshot before,
+        LocalSellCommand sale,CommandContext context,CancellationToken token)
+    {
+        var now = clock?.Invoke() ?? DateTimeOffset.UtcNow;
+        var proof = new LocalTradingSystemSaleProof(sale,now,LocalChannelTownScene.CaptureTown(context,account));
+        string input = JsonSerializer.Serialize(sale);
+        string scene = $"trading-system-sale:{account.OwnerGuid:N}:{account.Epoch}:{account.Selected!.Id}:{account.Selected.Town}:{account.Selected.Area}:{proof.TownScene?.TownIdentity}:{LocalCashPurchaseLimits.DayStart(now)}";
+        // A full-stack sale has already removed the source item when an immediate retry arrives.
+        if (context.Snapshot.Get<LocalCommerceReplay>() is { Result: { Result: LocalCommerceStatus.Sold } } previous
+            && previous.Request == input && previous.Scene == scene
+            && previous.Revision == before.Revision && previous.AccountRevision == before.AccountRevision)
+            return new("LocalCommerce",previous.Result with {Result=LocalCommerceStatus.Replayed,Account=account,Assets=before,Replay=previous});
+
+        if (catalog.TradingSystemTrade?.IsGoldSale(before,sale) != true) return null;
+        var plan = LocalTradingSystemTrade.PlanSale(account,before,proof,catalog);
+        var write = await store.PrepareNpcPurchaseAsync(account,before,plan.Character,plan.Assets,proof,catalog,token);
+        try
+        {
+            LocalPreparedGameplayProof.Validate(write,account,before,plan.Character,plan.Assets);
+            // ban redeemitem：时空石收购不产生回购记录。
+            var result = new LocalCommerceOutcome(LocalCommerceStatus.Sold,write.ProposedAccount,write.ProposedAssets,[],Apply:true);
+            var replay = new LocalCommerceReplay(input,write.ProposedAssets.Revision,write.ProposedAssets.AccountRevision,result){Scene=scene};
+            var success = new CommandEffect("LocalCommerce",result with {Replay=replay});
+            var failure = new CommandEffect("LocalCommerce",new LocalCommerceOutcome(LocalCommerceStatus.PersistenceFailure,account,before,
+                Reason:"Trading system sale failed before durable commit"));
+            return new("LocalCommerce",Prepared:new Prepared(write,success,failure,clock,plan.QuotaNotBefore,plan.QuotaDeadline));
+        }
+        catch { write.Dispose(); throw; }
+    }
+
     internal static ImmutableArray<LocalFateExchangeCount> Counts(ILocalCommerceCatalog catalog,LocalCharacter buyer,
         LocalAssetsSnapshot assets,uint npc,DateTimeOffset now,LocalDungeonState? dungeon=null)
     {

@@ -311,6 +311,7 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
         if(command is LocalPartyPeerRegisterCommand peer)return await LocalPartyPeerRegistration.ExecuteAsync(store,peer,context,token);
         if(command is LocalAdventureRequest adventure)return await LocalAdventureRules.ExecuteAsync(store,adventure,context,token);
         if(command is LocalAdventureLoginCommand adventureLogin)return await LocalAdventureLoginRules.ExecuteAsync(store,adventureLogin,context,token);
+        if(command is LocalAdventureWeeklyDungeonConfigCommand weeklyDungeonConfig)return await LocalAdventureWeeklyDungeonConfigRules.ExecuteAsync(store,weeklyDungeonConfig,context,token);
         if(command is LocalCommunityStatusCommand community)return await LocalCommunityStatus.ExecuteAsync(store,community,context,token);
         if(command is LocalAradDailyCommand aradDaily)return await LocalAradDailyRules.ExecuteAsync(store,aradDaily,context,token);
         if(command is LocalAradEconomyCommand aradEconomy)return await LocalAradEconomyCommands.ExecuteAsync(store,aradEconomy,context,token);

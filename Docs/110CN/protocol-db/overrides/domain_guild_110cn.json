@@ -229,9 +229,9 @@
       "server_status": "implemented",
       "server_handler": "Client110GuildManageModule",
       "wire_layout": "0B空包体，记录发送者当前频道",
-      "notes": "成功回1B ACK824。",
-      "verified_source": "DNF.exe RVA 0x1da32a0; Client110GuildManagePackets.cs",
-      "client_rvas": ["0x1da32a0"]
+      "notes": "成功回1B ACK824并广播N70；N70段7第2/3个U32(0x4006ca3/0x4006cac->0x4a671d0)写入[g_Guild+0x3b8]=serverGroup(110CN=1)、[g_Guild+0x3bc]=channelId，全二进制仅此一处写入，若填0则客户端FindChannel(0x4a64920->0x3a9a880->0x61e6210)始终返回空并显示未设置公会频道。",
+      "verified_source": "DNF.exe RVA 0x1da32a0/0x3f9bcb0/0x4006ca3/0x4a671d0/0x4a64920/0x61e6210; Client110GuildManagePackets.cs; Client110GuildHallPackets.cs",
+      "client_rvas": ["0x1da32a0", "0x3f9bcb0", "0x4006cbf"]
     },
     {
       "transport": "game",
@@ -501,6 +501,16 @@
       "key_offsets": "slot+0x20=0x1dbe820; format=0x451c680; [this+0x580]=text; slot+0x320=0x1dbd1d0",
       "verified_source": "DNF.exe-0x140000000.mapped.bin RVA 0x1dbe820 / 0x451c680 / 0x1dbd1d0",
       "related_opcodes": ["N1714"]
+    },
+    {
+      "rva": "0x4a671d0",
+      "name": "dnf110_guild_set_recommended_channel",
+      "class_or_module": "Guild / N70",
+      "domain": "social_guild",
+      "summary_cn": "设置公会推荐频道的唯一写入口（全二进制仅由 N70 0x4006cbf 调用）：将 N70 段 7 第 2/3 个 U32 分别写入 [g_Guild+0x3b8]=serverGroup、[g_Guild+0x3bc]=channelId；公会设置页通过 0x4a64920 -> 0x3a9a880 -> 0x61e6210 按 (byte)serverGroup 与 channelId 两层 std::map 查找频道对象。",
+      "key_offsets": "[g_Guild+0x3b8]=serverGroup(edx); [g_Guild+0x3bc]=channelId(r8d); lookup=0x4a64920->0x3a9a880->0x61e6210",
+      "verified_source": "DNF.exe RVA 0x4006ca3..0x4006cbf / 0x4a671d0 / 0x4a64920 / 0x3a9a880 / 0x61e6210 (2026-12-24)",
+      "related_opcodes": ["N70", "C824", "ACK824"]
     }
   ],
   "flows": [

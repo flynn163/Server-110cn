@@ -62,6 +62,7 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
         var opened=_time.GetUtcNow();
         long fatigueDay=LocalProgressionRules.DayKey(opened);
         long nextTraceCheck=context.Client110Bridge?NextTraceReset(opened):long.MaxValue;
+        long nextItemLockExpireCheck=0;
         static long NextTraceReset(DateTimeOffset now)=>LocalCashPurchaseLimits.Resolve(
             LocalCashPurchasePeriod.Weekly,now,null,LocalValorTraceTrade.WeeklyResetDay).Reset;
         using var timer=new PeriodicTimer(TimeSpan.FromMilliseconds(250));
@@ -70,16 +71,31 @@ public sealed class LocalDeathLifecycle(IConnectionLifecycle inner,ILocalOculusC
             while(await timer.WaitForNextTickAsync(token))
             {
                 var now=_time.GetUtcNow();
+                long nowUnix=now.ToUnixTimeSeconds();
                 long currentDay=LocalProgressionRules.DayKey(now);
-                if(now.ToUnixTimeSeconds()>=nextTraceCheck)
+                if(nowUnix>=nextTraceCheck)
                 {
                     await projectionGate.WaitAsync(token);
                     try
                     {
                         bool refreshed=await Client110AssetsSkillsModule.RefreshValorTracesAsync(context,0,now,commerce?.ValorTraceTrade,token);
-                        nextTraceCheck=refreshed?NextTraceReset(now):now.ToUnixTimeSeconds()+5;
+                        nextTraceCheck=refreshed?NextTraceReset(now):nowUnix+5;
                     }
                     finally{projectionGate.Release();}
+                }
+                if(context.Client110Bridge&&nowUnix>=nextItemLockExpireCheck)
+                {
+                    var lockSnap=context.Session.Snapshot;
+                    if(LocalItemLockRules.HasExpiredUnlock(lockSnap.Get<LocalAccountSnapshot>(),lockSnap.Get<LocalAssetsSnapshot>(),nowUnix))
+                    {
+                        await projectionGate.WaitAsync(token);
+                        try
+                        {
+                            bool settled=await Client110AssetsSkillsModule.SettleExpiredItemLocksAsync(context,0,now,token);
+                            nextItemLockExpireCheck=settled?0:nowUnix+2;
+                        }
+                        finally{projectionGate.Release();}
+                    }
                 }
                 if(!context.Client110Bridge&&currentDay>fatigueDay)
                 {

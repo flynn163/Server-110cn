@@ -26,6 +26,13 @@ public static class Client110CommercePackets
     public static byte[] ValorTraceCounts(uint npc,ushort goldUsed,ushort medalsUsed)
         => new PacketWriter(20).U32(npc).U32(0).U32(0).U32(0).U16(medalsUsed).U16(goldUsed).Bytes();
 
+    // Native C885 producer 0x3326de0 / ACK 885 consumer 0x3326350 (ENUM_CMDPACKET_TRADING_SYSTEM, slot 3 Twofish256 bs=16B).
+    public const ushort TradingSystemOpcode = 885;
+    public const int TradingSystemRequestBytes = 4;      // U32 npcId
+    public const int TradingSystemAcceptedBytes = 193;   // U8(1) + U32(npcId) + 124 + 64
+    public const int TradingSystemSlotBytes = 30;        // I32(count) + I32[30]
+    public const int TradingSystemRejectedBytes = 3;     // U8(0) + U16(error)
+
     public const ushort BuyOpcode = 21;               // Native ACK 21 consumer 0x3f715b0
     public const ushort MaterialBuyOpcode = 742;      // Native C742 UI 0x444(0x36a96fb)/0x445(0x2e7a045); ACK 21 closes both UIs
     public const ushort ExperienceBookOpcode = 30;    // Native C30 producer 0x46961d0
@@ -125,6 +132,33 @@ public static class Client110CommercePackets
 
     public static byte[] BuyRejected(ushort error = 4) => new PacketWriter(3).U8(0).U16(error).Bytes();
 
+    // Native C885 (0x3326de0) sends exactly U32 npcId when the client opens a trading-system shop.
+    public static uint ReadTradingSystem110(ReadOnlySpan<byte> body)
+    {
+        if (body.Length != TradingSystemRequestBytes)
+            throw new ProtocolException($"110CN trading system open requires {TradingSystemRequestBytes} bytes");
+        return BinaryPrimitives.ReadUInt32LittleEndian(body);
+    }
+
+    // Native ACK885 consumer 0x3326350: U8(1) + U32(npcId) + [I32(count) + I32[30](particularItemIds)] + 64B.
+    // The trailing 64B stays zero, so the client keeps the etc/tradingsystem.etc static prices.
+    public static byte[] TradingSystemOpenAccepted(uint npc, IReadOnlyList<uint> particularItemIds)
+    {
+        ArgumentNullException.ThrowIfNull(particularItemIds);
+        if (npc is 0 or uint.MaxValue || particularItemIds.Count > TradingSystemSlotBytes
+            || particularItemIds.Any(id => id is 0 or > int.MaxValue))
+            throw new ProtocolException("110CN trading system open projection is invalid");
+        var writer = new PacketWriter(TradingSystemAcceptedBytes).U8(1).U32(npc).I32(particularItemIds.Count);
+        for (int i = 0; i < TradingSystemSlotBytes; i++)
+            writer.I32(i < particularItemIds.Count ? checked((int)particularItemIds[i]) : 0);
+        for (int i = 0; i < 16; i++)
+            writer.U32(0);
+        return writer.Bytes();
+    }
+
+    public static byte[] TradingSystemOpenRejected(ushort error = 4)
+        => new PacketWriter(TradingSystemRejectedBytes).U8(0).U16(error).Bytes();
+
     // Native 110CN C21 producers (0x5396920..0x539747f, 0x8df146):
     // 17B = U32(itemId) + U32(count) + U32(shopId) + U32(npcId) + U8(buyKind 0..6).
     // Quick/remote/equipment-book shops (manager 0x2ef) legitimately set buyKind=5 or 3/4/6.
@@ -144,7 +178,7 @@ public static class Client110CommercePackets
         if (item is 0 or uint.MaxValue || count > ushort.MaxValue || (shop == 0 && !daphne)
             || (npc == 2 && shop == uint.MaxValue && count != 1))
             throw new ProtocolException("110CN NPC buy identity/count/shop outside native range");
-        return new LocalNpcBuyRequest(item, count, shop, npc);
+        return new LocalNpcBuyRequest(item, count, shop, npc) { BuyKind = kind };
     }
 
     // Native 110CN C742 (0x2e6) producers: UI 0x444 (0x36a96fb) and UI 0x445 (0x2e7a045).

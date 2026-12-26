@@ -457,7 +457,8 @@ public static partial class Client110MallGiftModule
                     // N2269 and N2467 use their own quota identities. Only exclude Daphne
                     // counters confirmed by its loaded catalog, not a broad range of item IDs.
                     if (product is LocalValorTraceTrade.GoldQuotaProduct or LocalValorTraceTrade.MedalQuotaProduct
-                        || commerce?.IsDaphneQuota(product) == true)
+                        || commerce?.IsDaphneQuota(product) == true
+                        || commerce?.TradingSystemTrade?.IsSaleQuota(product) == true)
                         continue;
                     if (product is > 0 and <= int.MaxValue)
                         rows[(2, product)] = purchased;

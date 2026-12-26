@@ -590,11 +590,18 @@ internal static class LocalChatTests
     private static Task LinkedMarkers()
     {
         const string marked="\u007f\u007f[+15 测试装备]\u007f";
+        const string single110="\u007f[临界崩坏之隙]\u007f";
         foreach(var (message,count) in new (string,byte)[]
-            {(marked,0),(marked+"\n",1),("\u007f",1),(marked+marked,1),(new string('x',256)+marked,1)})
+            {(marked,0),(marked+"\n",1),("\u007f",1),(marked+marked,1),(new string('x',256)+marked,1),
+             ("\u007f\u007f[高科技御敌肩甲]\u007f"+single110,1),("\u007f\u007f\u007f[甲]\u007f",1),("\u007f[甲]",1),("\u007f[]\u007f",1)})
             Check.True(!LocalChatRules.ValidMessage(message,count));
         Check.True(LocalChatRules.ValidMessage(marked,1));
         Check.True(LocalChatRules.ValidMessage("看"+marked+"和"+marked,2));
+        Check.True(LocalChatRules.ValidMessage("\u007f\u007f[高科技御敌肩甲]\u007f\u007f[临界崩坏之隙]\u007f",2));
+        Check.True(LocalChatRules.ValidMessage("\u007f\u007f[甲]\u007f\u007f[乙]\u007f\u007f[丙]\u007f",3));
+        Check.True(LocalChatRules.ValidMessage("看"+single110+"和"+single110,2));
+        Check.True(LocalChatRules.ValidMessage("看"+single110+single110,2));
+        Check.True(LocalChatRules.ValidMessage("\u007f\u007f[甲]\u007f和"+single110,2));
         return Task.CompletedTask;
     }
     private static async Task LinkedRejected()

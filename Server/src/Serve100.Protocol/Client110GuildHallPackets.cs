@@ -23,7 +23,9 @@ public sealed record Client110GuildInfoOverrides(
     uint PublicFunds,
     uint GuildCrystal,
     uint? LegacyFundOverride = null,
-    uint CreateTime = 0);
+    uint CreateTime = 0,
+    uint RecommendedChannelServerGroup = 0,
+    uint RecommendedChannelId = 0);
 
 /// <summary>
 /// 110CN 公会大厅 8 NPC、福利、训练官 Buff、待机贡献与个人公会硬币全套协议编解码器。
@@ -268,8 +270,16 @@ public static class Client110GuildHallPackets
         foreach (var content in baseView.Contents)
             w.U8(content.Id).U32(content.State04).U8(content.State08).U32(content.State0C);
 
-        // 段 7: 110CN 差异区（精确 23B = U32 + U8 + U32 + U32 + U32 + U32 + U16）
-        w.U32(0).U8(0).U32(0).U32(0).U32(0).U32(0).U16(0);
+        // 段 7: 110CN 差异区（精确 23B = U32 + U8 + U32(serverGroup) + U32(recommendedChannel) + U32 + U32 + U16）
+        // 实证 DNF.exe 0x4006ca3..0x4006cbf -> 0x4a671d0 写入 [g_Guild+0x3b8]=serverGroup、[g_Guild+0x3bc]=channelId；
+        // 0x4a64920 -> 0x3a9a880 -> 0x61e6210 按 (serverGroup, channelId) 两层 map 查找推荐频道。
+        uint recChannelId = ext?.RecommendedChannelId ?? 0u;
+        uint recServerGroup = recChannelId > 0
+            ? (ext?.RecommendedChannelServerGroup is > 0 and <= byte.MaxValue
+                ? ext.RecommendedChannelServerGroup
+                : Client110ChannelDirectoryPackets.DefaultServerGroup)
+            : 0u;
+        w.U32(0).U8(0).U32(recServerGroup).U32(recChannelId).U32(0).U32(0).U16(0);
 
         // 段 8: Tags/Recruitment 区（精确 11B = U8 + U8 + U32 + U8 + U32）
         w.U8(0).U8(0).U32(baseView.Tags).U8(baseView.RecruitmentMode).U32(ext?.CreateTime ?? 0);

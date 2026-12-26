@@ -5,7 +5,7 @@ using Serve100.Game;
 
 namespace Serve100.Infrastructure.Storage;
 
-internal sealed partial class MySqlStateStore:ILocalAdventureStore,ILocalAdventureLoginStore,ILocalAradDailyStore
+internal sealed partial class MySqlStateStore:ILocalAdventureStore,ILocalAdventureLoginStore,ILocalAdventureWeeklyDungeonConfigStore,ILocalAradDailyStore
 {
     private LocalAdventureEconomyCatalog? _adventureEconomy;
     public void BindAdventureEconomy(LocalAdventureEconomyCatalog catalog)
@@ -26,6 +26,8 @@ internal sealed partial class MySqlStateStore:ILocalAdventureStore,ILocalAdventu
         LocalAccountStoryRules.Validate(state);
         if(state.SummerStage2023 is {} stage)LocalMidsummer2021Rules.ValidateState(stage);
         LocalStormWrathWeeklyRules.Validate(state.StormWrathWeek);
+        if(state.WeeklyDungeonConfig is {} weeklyCfg && !LocalAdventureWeeklyDungeonConfigRules.IsValid(weeklyCfg))
+            throw new InvalidDataException("Invalid saved weekly dungeon config");
         return state;
     }
 
@@ -83,6 +85,18 @@ internal sealed partial class MySqlStateStore:ILocalAdventureStore,ILocalAdventu
             Fence(actual,account);
             var next=actual.Adventure.WithLoginObserved(now);
             if(ReferenceEquals(next,actual.Adventure))return account with {Adventure=next};
+            await SaveAdventureAsync(write,account.Account,next,token);
+            return account with {Adventure=next};
+        },token,account.Account);
+
+    public ValueTask<IPreparedLocalEntryWrite> PrepareWeeklyDungeonConfigAsync(LocalAccountSnapshot account,System.Collections.Immutable.ImmutableArray<byte> columns,CancellationToken token)
+        =>PrepareLocalWriteAsync(async write=>
+        {
+            var actual=await ReadLocalSnapshot(write.Connection,write.Transaction,token,account.Account,false);
+            Fence(actual,account);
+            if(!LocalAdventureWeeklyDungeonConfigRules.IsValid(columns))
+                throw new InvalidDataException("Invalid weekly dungeon config");
+            var next=actual.Adventure with {WeeklyDungeonConfig=columns};
             await SaveAdventureAsync(write,account.Account,next,token);
             return account with {Adventure=next};
         },token,account.Account);

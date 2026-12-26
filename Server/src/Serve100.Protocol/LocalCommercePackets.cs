@@ -2,7 +2,11 @@ using System.Buffers.Binary;
 
 namespace Serve100.Protocol;
 
-public sealed record LocalNpcBuyRequest(uint TemplateId,uint Count,uint Shop,uint Npc);
+public sealed record LocalNpcBuyRequest(uint TemplateId,uint Count,uint Shop,uint Npc)
+{
+    // 110CN C21 尾部 U8(buyKind 0..6)。时空石商店用 2 走 [need material]，0/1 走金币。
+    public byte BuyKind { get; init; }
+}
 public sealed record LocalSaleRow(byte List,ushort Slot,uint Count,uint Checksum);
 public sealed record LocalSaleRequest(uint Npc,uint Shop,LocalSaleRow[] Rows);
 public sealed record LocalDisassemblyRequest(byte List,ushort ToolSlot,uint Npc,ushort[] Slots);

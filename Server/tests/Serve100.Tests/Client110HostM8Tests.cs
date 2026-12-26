@@ -101,9 +101,7 @@ public static class Client110HostM8Tests
         Check.True(n28Index > wornN14Index && n29Index > n28Index, "N14(list=3) must precede N28 and N29");
 
         byte[] wornN14 = enterSent[wornN14Index].Body;
-        Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornN14.Length);
-        Check.Equal((byte)3, wornN14[0]);
-        Check.Equal((ushort)15, BinaryPrimitives.ReadUInt16LittleEndian(wornN14.AsSpan(1, 2)));
+        Client110M2Tests.AssertOrdinaryWornRestore(wornN14);
 
         // Slot 12 (weapon template 20, durability 45) is row 0; slot 14 (armor template 30, durability 50) is row 2.
         ReadOnlySpan<byte> slot12Row = wornN14.AsSpan(3 + 0 * 188, 188);
@@ -203,7 +201,7 @@ public static class Client110HostM8Tests
             Check.Equal((byte)0xFF, n29[37 + 16]); // 110CN 22B spawn sentinel
 
             var wornN14 = c35Sent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 3).Body;
-            Check.Equal(3 + 15 * 188, wornN14.Length);
+            Client110M2Tests.AssertOrdinaryWornRestore(wornN14);
             Check.Equal(20u, BinaryPrimitives.ReadUInt32LittleEndian(wornN14.AsSpan(3 + 2, 4)));
 
             var n36 = c35Sent.Single(p => p.Class == 0 && p.Opcode == 36).Body;
@@ -356,8 +354,8 @@ public static class Client110HostM8Tests
             Check.Equal(3 + 2 * 188, goldSent[1].Body.Length);
             Check.Equal(845u, BinaryPrimitives.ReadUInt32LittleEndian(goldSent[1].Body.AsSpan(3 + 6, 4)));
 
-            // N14(list=3): 15 worn slots * 188B, slot 14 restored to full durability 50
-            Check.Equal(3 + 15 * 188, goldSent[2].Body.Length);
+            // N14(list=3): 14 ordinary worn slots (account flag 32 omitted), slot 14 restored to full durability 50
+            Client110M2Tests.AssertOrdinaryWornRestore(goldSent[2].Body);
             Check.Equal((byte)3, goldSent[2].Body[0]);
             Check.Equal((ushort)50, BinaryPrimitives.ReadUInt16LittleEndian(goldSent[2].Body.AsSpan(3 + 2 * 188 + 11, 2)));
 
@@ -425,7 +423,7 @@ public static class Client110HostM8Tests
             Check.Equal(3 + 188, autoSent[1].Body.Length);
             Check.Equal((ushort)45, BinaryPrimitives.ReadUInt16LittleEndian(autoSent[1].Body.AsSpan(3 + 11, 2)));
             Check.Equal((byte)3, autoSent[2].Body[0]);
-            Check.Equal(3 + 15 * 188, autoSent[2].Body.Length);
+            Client110M2Tests.AssertOrdinaryWornRestore(autoSent[2].Body);
             Check.Equal((ushort)50, BinaryPrimitives.ReadUInt16LittleEndian(autoSent[2].Body.AsSpan(3 + 2 * 188 + 11, 2)));
             Check.Equal((byte)1, autoHost.Character.Gameplay.CharacterServices.Slot6);
 

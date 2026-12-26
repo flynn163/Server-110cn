@@ -1074,19 +1074,24 @@
       "transport": "game",
       "direction": "NOTI",
       "opcode": 2427,
-      "name_cn": "迷雾深渊天平进度通知",
+      "name_cn": "迷雾注视度进度与奖励次数通知",
       "name_en": "ENUM_NOTIPACKET_MIST_HELLPARTY_VALUE",
       "domain": "advanced_dungeon",
-      "logical_len": "待反汇编精标",
+      "logical_len": "5",
       "expects_ack": 0,
       "client_rvas": [
-        "0x3fb9380"
+        "0x3fb9380",
+        "0x4b8240",
+        "0x4b85b0",
+        "0x4b8530",
+        "0x4b82d0",
+        "0x4b8140"
       ],
-      "server_status": "missing",
-      "server_handler": "",
-      "wire_layout": "未实现（与 N2441 同属神界深渊计量体系）",
-      "notes": "DNF.exe 已注册 0x3fb9380，服务端当前聚焦 100003305 均衡仲裁者 (N2441)，暂未对接 N2427。",
-      "verified_source": "DNF.exe 0x3fb9380"
+      "server_status": "implemented",
+      "server_handler": "Client110AdvancedDungeonPackets.N2427MistHellpartyValue",
+      "wire_layout": "严格 5B: U32 gaugeValue(当前迷雾注视度, 满格线 [mist guide line value]=100) + U8 usedRewardCount(账号当日已用奖励次数, 0x4b8530 按 maxRewardCount - usedRewardCount 计算剩余次数, maxRewardCount 读自 PVF etc/hellparty.etc [daily dreamy reward limit])",
+      "notes": "DNF.exe 0x3fb9380 ReadRaw(5) -> 0x4b85b0(SetValue) + 0x4b8530(SetUsedCount, remain=limit-used)。0x4b82d0 按单人或全队平均注视度 >= 100 判定激活。白海 6 张普通本 (100003306..100003311) 含 [increase Mist hell gage] 与第二套 [WatchValue] 迷宫（异常房 100009962..100009967 挂接 hellparty.etc 组 246..251 Phase1 领主 + 组 252/253 Phase2 假人 109016105/109016106）。未收到 N2427 时客户端 [rcx+0x38] 保持初值 0 导致右上角恒显 0/N。",
+      "verified_source": "DNF.exe 0x3fb9380/0x4b8240/0x4b85b0/0x4b8530/0x4b82d0 + PVF etc/hellparty.etc + Server/src/Serve100.Game/LocalMistHellparty.cs"
     },
     {
       "transport": "game",

@@ -204,6 +204,56 @@ public static class Client110DungeonPackets
 
     public const ushort DefaultConsumableUseLimit = 12;     // Native N28 +14(+0x7f8) / +16(+0x800) / +31(+0x808) 药品可用次数上限
     public const ushort ConsumableUseLimitNoticeOpcode = 1584; // Native N1584 (0x630 -> 0x143fbde30 -> 0x144a4dc90): 4B U32(maxUseCount)
+    public const ushort SuddenDungeonMissionAppearOpcode = 2174; // Native N2174 (0x87e -> 0x14149c950): 16B = 4xI32(missionIndex, 0, portalX, portalY)
+    public const ushort SuddenDungeonMissionResultOpcode = 2175; // Native N2175 (0x87f -> 0x14149c9c0): 6B header + [if success: I32(count) + count*188B ItemCore]
+
+    // Native N2174 (0x14149c950 -> 0x14149db20): 16 bytes -> triggers SuddenDungeonMissionManager (id 0xa12)
+    // to display minimap icon at (portalX, portalY) and spawn crackgate portal (490019075) once that room clears.
+    public static byte[] SuddenDungeonMissionAppearN2174(int missionIndex, byte portalX, byte portalY)
+        => new PacketWriter(16)
+            .I32(missionIndex)  // +0..+3: 0..5 index into suddendungeonmissionsystem.etc [dungeon mission]
+            .I32(0)             // +4..+7: reserved
+            .I32(portalX)       // +8..+11: portal room X
+            .I32(portalY)       // +12..+15: portal room Y
+            .Bytes();
+
+    // Native N2175 (0x14149c9c0 -> UI_OnN2175 0x141955030):
+    // +0 u8 isSuccess (1=success, 0=fail)
+    // +1..+4 i32 reserved (-1)
+    // +5 u8 deliveredToInventory (1="任务奖励已发放至背包。", 0="任务奖励已发放至邮箱。")
+    // if isSuccess == 1: +6..+9 i32 count (1..3) + count * 188B (0xBC) ItemCore
+    public static byte[] SuddenDungeonMissionResultN2175(
+        bool isSuccess,
+        bool deliveredToInventory,
+        IReadOnlyList<(uint ItemId, uint Count)>? items = null)
+    {
+        if (!isSuccess)
+        {
+            return new PacketWriter(6)
+                .U8(0)
+                .I32(-1)
+                .U8(0)
+                .Bytes();
+        }
+
+        int count = items is null ? 0 : Math.Min(items.Count, 3);
+        var writer = new PacketWriter(10 + count * ItemCoreBytes)
+            .U8(1)
+            .I32(-1)
+            .U8(deliveredToInventory ? (byte)1 : (byte)0)
+            .I32(count);
+
+        for (int i = 0; i < count; i++)
+        {
+            var item = items![i];
+            var row = new byte[ItemCoreBytes];
+            BinaryPrimitives.WriteUInt32LittleEndian(row.AsSpan(2, 4), item.ItemId);
+            BinaryPrimitives.WriteUInt32LittleEndian(row.AsSpan(6, 4), item.Count);
+            writer.Raw(row);
+        }
+
+        return writer.Bytes();
+    }
 
     // Native N1584 (0x143fbde30): 4B U32(maxUseCount) -> resets [user+0xce4]=0 (usedCount) and sets [user+0xce8]=maxUseCount.
     // Consumed by 110CN legion/raid recovery potion quickslot display (0x143cff5ce) and gate (0x1447d4087..0x1447d41c7).

@@ -192,6 +192,9 @@ public static class LocalExpertJobModule
                     }
                     else await Publish(context,packet.Sequence,outcome,token,catalog,original);
                     await Tutorial();
+                    if(context.Client110Bridge&&result.Successes!=0)
+                        await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                            context,packet.Sequence,quests,LocalQuestsRules.IsClient110EnchantQuest,token,unlockSpecialChannelQuests);
                 }
                 return new("LocalExpertJobCompleted");
             }

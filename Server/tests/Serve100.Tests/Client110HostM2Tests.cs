@@ -230,11 +230,9 @@ public static class Client110HostM2Tests
         Check.Equal(4000u, BinaryPrimitives.ReadUInt32LittleEndian(cargo12.Body.AsSpan(3)));
         Check.Equal((ushort)1, BinaryPrimitives.ReadUInt16LittleEndian(cargo12.Body.AsSpan(7)));
 
-        // Verify N14 worn delta (list=3, 15 native slots * 188B + 3B header)
+        // N14 must leave the account flag installed by Mode1/N1331 in place.
         var worn14 = h.Sent.Single(p => p.Class == 0 && p.Opcode == 14);
-        Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, worn14.Body.Length);
-        Check.Equal((byte)3, worn14.Body[0]);
-        Check.Equal((ushort)15, BinaryPrimitives.ReadUInt16LittleEndian(worn14.Body.AsSpan(1)));
+        Client110M2Tests.AssertOrdinaryWornRestore(worn14.Body);
         Check.Equal((ushort)12, BinaryPrimitives.ReadUInt16LittleEndian(worn14.Body.AsSpan(3)));
         Check.Equal(100200u, BinaryPrimitives.ReadUInt32LittleEndian(worn14.Body.AsSpan(3 + 2)));
         Check.Equal(uint.MaxValue, BinaryPrimitives.ReadUInt32LittleEndian(worn14.Body.AsSpan(3 + 188 + 2)));
@@ -325,7 +323,7 @@ public static class Client110HostM2Tests
         Check.Bytes(LocalAssetsPackets.MoveAccepted(0, 9, 1, 3, 12), ackEquip.Body);
 
         var wornAfterEquip = CheckWeaponMove(h, 9, uint.MaxValue);
-        Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornAfterEquip.Body.Length);
+        Client110M2Tests.AssertOrdinaryWornRestore(wornAfterEquip.Body);
         Check.Equal((ushort)12, BinaryPrimitives.ReadUInt16LittleEndian(wornAfterEquip.Body.AsSpan(3)));
         Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(wornAfterEquip.Body.AsSpan(3 + 2)));
 
@@ -346,7 +344,7 @@ public static class Client110HostM2Tests
         Check.Bytes(LocalAssetsPackets.MoveAccepted(0, 9, 1, 3, 12), ackUnequip.Body);
 
         var wornAfterUnequip = CheckWeaponMove(h, 9, WeaponTemplate.TemplateId);
-        Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornAfterUnequip.Body.Length);
+        Client110M2Tests.AssertOrdinaryWornRestore(wornAfterUnequip.Body);
         Check.Equal(uint.MaxValue, BinaryPrimitives.ReadUInt32LittleEndian(wornAfterUnequip.Body.AsSpan(3 + 2)));
 
         // Invalid C19 (mismatched source template) -> MoveRejected + 188B slot reassertion (no 153B frame)
@@ -432,7 +430,7 @@ public static class Client110HostM2Tests
         // On 0 <-> 3 equipment swaps, ACK19 already swapped the slot on the client;
         // send the replacement N14 directly without a preceding delete N14 so the client does not pop an acquire toast.
         var wornAfterSwap = CheckWeaponMove(h, 9, WornWeaponTemplate.TemplateId);
-        Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornAfterSwap.Body.Length);
+        Client110M2Tests.AssertOrdinaryWornRestore(wornAfterSwap.Body);
         Check.Equal((ushort)12, BinaryPrimitives.ReadUInt16LittleEndian(wornAfterSwap.Body.AsSpan(3)));
         Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(wornAfterSwap.Body.AsSpan(3 + 2)));
 

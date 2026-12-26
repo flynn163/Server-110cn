@@ -60,7 +60,7 @@ public static class Client110AssetsSkillsModule
         yield return Route(Client110ItemLockPackets.ItemUnlockOpcode, itemLock);
         yield return Route(Client110ItemLockPackets.ItemUnlockCancelOpcode, itemLock);
         yield return Route(Client110ItemLockPackets.UseLimitCubeOpcode, new UseLimitCube338Handler());
-        var runeSocketHandler = new RuneSocketHandler110();
+        var runeSocketHandler = new RuneSocketHandler110(quests, unlockSpecialChannelQuests);
         yield return Route(1651, runeSocketHandler);
         yield return Route(1652, runeSocketHandler);
 
@@ -303,6 +303,41 @@ public static class Client110AssetsSkillsModule
         return true;
     }
 
+    // 在线安全锁解锁倒计时到期自动结算：无到期项时零分配秒退，到期后走既有串行队列落库并推送 N252。
+    internal static async ValueTask<bool> SettleExpiredItemLocksAsync(RouteContext context, ushort sequence,
+        DateTimeOffset now, CancellationToken token)
+    {
+        var snapshot = context.Session.Snapshot;
+        var account = snapshot.Get<LocalAccountSnapshot>();
+        var assets = snapshot.Get<LocalAssetsSnapshot>();
+        long nowUnix = now.ToUnixTimeSeconds();
+        if (account is not { Selected: not null } || assets is null || !assets.BelongsTo(account))
+            return true;
+        if (!LocalItemLockRules.HasExpiredUnlock(account, assets, nowUnix))
+            return true;
+
+        var scene = account.Phase == LocalEntryPhase.Selected
+            ? LocalChannelTownScene.CaptureTown(snapshot, context.Session.Id, account) : null;
+        if (!LocalChannelTownScene.ReadyTownOrClient110Lobby(account, scene)
+            || !LocalAssetsRules.CanMove(account, snapshot.Get<LocalDungeonState>(), snapshot.Get<LocalTownRecovery>(), scene))
+            return false;
+
+        var expireEffect = await context.Session.SubmitAsync(new LocalClient110ItemLockExpireCommand(nowUnix), token);
+        if (expireEffect.Outcome is not LocalAssetsOutcome expireOutcome)
+            return false;
+        if (expireOutcome.Result == LocalAssetsStatus.LeaseLost)
+            throw new ProtocolException("Item lock expiry lost the account lease");
+        if (expireOutcome.Result != LocalAssetsStatus.Projected)
+            return false;
+
+        foreach (var (list, slot) in expireOutcome.UnlockedItemSlots)
+        {
+            await NoticeAsync(context, sequence, Client110ItemLockPackets.ItemUnlockNoticeOpcode,
+                Client110ItemLockPackets.ItemUnlockNotice(list, slot), token);
+        }
+        return true;
+    }
+
     private sealed class EntryProjectionHandler(IFrameHandler entry) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
@@ -319,7 +354,10 @@ public static class Client110AssetsSkillsModule
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             if (context.Client110Bridge)
+            {
                 await Client110DungeonModule.EnsureTownRecoveryConfirmedAsync(context, packet.Sequence, quests, token, "Town C19", unlockSpecialChannelQuests);
+                await SettleExpiredItemLocksAsync(context, packet.Sequence, DateTimeOffset.UtcNow, token);
+            }
             var dto = LocalAssetsPackets.ReadMove(packet.Body);
             uint destinationTemplate = dto.DestinationInstance;
             bool implicitDestination = context.Client110Bridge && dto.Count == 1
@@ -358,7 +396,7 @@ public static class Client110AssetsSkillsModule
             };
 
             if (LocalSpecialMoveRules.IsSpecialRoute(command))
-                return await HandleSpecialMoveAsync(packet, context, dto, command, prepareClones, token);
+                return await HandleSpecialMoveAsync(packet, context, dto, command, prepareClones, quests, unlockSpecialChannelQuests, token);
 
             var beforeAssets = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
             var result = await context.Session.SubmitAsync(new LocalAssetsMoveCommand(command), token);
@@ -657,6 +695,8 @@ public static class Client110AssetsSkillsModule
             EquipmentMoveRequest dto,
             LocalAssetMove request,
             Action<IEnumerable<uint>>? prepareClones,
+            ILocalQuestCatalog? quests,
+            bool unlockSpecialChannelQuests,
             CancellationToken token)
         {
             if (prepareClones is not null)
@@ -773,11 +813,20 @@ public static class Client110AssetsSkillsModule
             if (avatar && request.Client110WearMove)
                 await SyncMoveLocksAsync(context, packet.Sequence, move,
                     state.Items.Select(i => (i.Location, i.Slot, i.Attributes)), token);
+            if (rune && LocalQuestsRules.HasWornTalisman(c))
+            {
+                await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                    context, packet.Sequence, quests,
+                    static q => LocalQuestsRules.IsClient110EquippedItemIndexQuest(q) && q.Subtype == 2 && q.Id != 21343,
+                    token, unlockSpecialChannelQuests);
+            }
             return new("Client110SpecialAssets" + result.Result);
         }
     }
 
-    private sealed class RuneSocketHandler110 : IFrameHandler
+    private sealed class RuneSocketHandler110(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -837,6 +886,13 @@ public static class Client110AssetsSkillsModule
                 uint runeFame = LocalActorProjection.ResolveClient110Fame(outcome.Account, committedRuneOwner, currentAssets);
                 await NoticeAsync(context, packet.Sequence, Client110EntryPackets.FameUpdateNoticeOpcode,
                     Client110EntryPackets.FameUpdate(committedRuneOwner.Id, runeFame), token);
+                if (accepted && packet.Opcode == 1651 && LocalQuestsRules.HasSocketedRune(committedRuneOwner))
+                {
+                    await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                        context, packet.Sequence, quests,
+                        static q => LocalQuestsRules.IsClient110EquippedItemIndexQuest(q) && q.Subtype == 2 && q.Id == 21343,
+                        token, unlockSpecialChannelQuests);
+                }
             }
             return new("Client110RuneSocket" + outcome.Result, outcome.Reason);
         }
@@ -988,10 +1044,9 @@ public static class Client110AssetsSkillsModule
         CancellationToken token)
     {
         long nowUnix = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var selected = context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
-        bool hasExpired = LocalItemRules.All(assets).Any(item => item.Attributes.Locked && item.Attributes.UnlockAt is { } at && at <= nowUnix)
-            || (selected is not null && selected.Gameplay.SpecialAssets.Items.Any(item => item.Attributes.Locked && item.Attributes.UnlockAt is { } at && at <= nowUnix));
-        if (hasExpired)
+        var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+        var selected = account?.Selected;
+        if (LocalItemLockRules.HasExpiredUnlock(account, assets, nowUnix))
         {
             var expireEffect = await context.Session.SubmitAsync(new LocalClient110ItemLockExpireCommand(nowUnix), token);
             if (expireEffect.Outcome is LocalAssetsOutcome { Result: LocalAssetsStatus.Projected } expireOutcome)
@@ -1128,7 +1183,10 @@ public static class Client110AssetsSkillsModule
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             if (context.Client110Bridge)
+            {
                 await Client110DungeonModule.EnsureTownRecoveryConfirmedAsync(context, packet.Sequence, quests, token, "Town C47", unlockSpecialChannelQuests);
+                await SettleExpiredItemLocksAsync(context, packet.Sequence, DateTimeOffset.UtcNow, token);
+            }
 
             Client110DropItemRequest req;
             try

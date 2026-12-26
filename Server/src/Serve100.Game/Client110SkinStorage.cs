@@ -553,7 +553,10 @@ public static class Client110SkinStorageRules
                     }
                 }
 
-                bool appearanceChanged = main != current.PartyFrame;
+                bool appearanceChanged = main != current.PartyFrame
+                    || req != current.PartyRequestFrame
+                    || bg != current.CharacterInfoBg
+                    || list != current.PartyListFrame;
                 var next = current with
                 {
                     PartyFrame = main,

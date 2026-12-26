@@ -1,0 +1,36 @@
+{
+  "flows": [
+    {
+      "flow_id": "client110_skin_storage_mode0_four_frames",
+      "domain": "skin_storage",
+      "title": "110CN 皮肤仓库四类边框(type=0) N2 Mode 0 真实偏移与即时刷新链",
+      "sequence": "N2 Mode 0 196B 头部(0x14b001320..0x14b0013e3)四类边框(type=0)真实偏移依次为：1) raw+0x3a (0x14430759d -> UserInfo+0x4f0) = 组队边框 PartyFrame (subType=0, 默认20000)，由 N2 Mode 0 尾部 0x144307e14、N9 0x143ff7b0b 与单人槽 0x144b397a3 调 0x14426a7b0 -> 0x1432b8dd0 渲染；2) raw+0x3e (0x1443075c3 -> UserInfo+0x4f8) = 组队申请边框 PartyRequestFrame (subType=2, 默认50000)，由 getter 0x1421c6140 -> 0x14555d5ae/0x14555d8fb 渲染；3) raw+0x92 (0x144306ab5/0x14430706b -> stack UserInfo+0x590) = 我的信息背景 CharacterInfoBg (subType=1, 默认60000)，由 0x14536b822 渲染；4) raw+0xbf (0x1443075b0 -> UserInfo+0x5c0) = 组队列表边框 PartyListFrame (subType=3, 默认80000)，由 getter 0x143d001d0 -> 0x143db0dd8/0x1453cdb04 -> 0x1453c2460 渲染。",
+      "pitfalls": "严禁将主组队边框 PartyFrame 误写到 raw+0x3e（那是组队申请边框 PartyRequestFrame，会导致组队 HUD 始终显示默认边框）。ACK1565 case 0 (0x1432bafbe) 仅写 SkinMgr+0xc8 选态表不改 UserInfo，因此切换四类边框中任意一项时均须设置 AppearanceChanged=true 并立即在 ACK1565 前广播 N2 Mode 0。",
+      "related_packets": ["N2", "C1565", "ACK1565", "N1545", "N1546", "N9"],
+      "related_rvas": ["0x430759d", "0x43075c3", "0x4306ab5", "0x43075b0", "0x4307e14", "0x3ff7b0b", "0x426a7b0", "0x21c6140", "0x555d8fb", "0x536b822", "0x3d001d0", "0x53c2460", "0x32b8dd0"],
+      "verified_source": "110CN DNF.exe (232,853,504B, ImageBase 0x140000000) Capstone x64 静态反汇编 + Client110EntryPackets.cs / LocalActorProjection.cs / Client110SkinStorage.cs / Client110SkinStorageTests.cs"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x32b8dd0",
+      "name": "SkinMgr_GetSkinTemplate",
+      "module": "SkinStorage",
+      "domain": "skin_storage",
+      "summary_cn": "按 skinId 查询皮肤模板对象（+0x08=skinType 0..7, +0x0c=partyFrame subType 0..3, +0x318=动画列表），供组队边框、组队申请边框、我的信息背景、组队列表边框、表情等渲染入口共用。",
+      "related_packets": ["N2", "N1545", "N1546", "ACK1565"],
+      "key_offsets": "skin+0x08=skinType, skin+0x0c=subType",
+      "verified_source": "110CN DNF.exe RVA 0x426a867/0x536b828/0x555d8fb/0x53c2489"
+    },
+    {
+      "rva": "0x426a7b0",
+      "name": "PartyHud_SetMemberPartyFrame",
+      "module": "PartyHud",
+      "domain": "skin_storage",
+      "summary_cn": "设置组队 HUD 槽位(0..8)的组队边框动画；读取 UserInfo+0x4f0 (来自 N2 Mode 0 raw+0x3a)，调用 0x32b8dd0 校验 skinType==0 且 !=20000 后加载边框动画，0 或 20000 则回退默认边框。",
+      "related_packets": ["N2", "N9"],
+      "key_offsets": "UserInfo+0x4f0 <- N2 Mode 0 raw+0x3a (0x430759d)",
+      "verified_source": "110CN DNF.exe RVA 0x426a7b0, 0x4307e14, 0x3ff7b0b"
+    }
+  ]
+}

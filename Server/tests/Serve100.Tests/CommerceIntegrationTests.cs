@@ -41,6 +41,7 @@ internal static partial class CommerceIntegrationTests
         yield return("Salvage assistant owner preview guards rollback and single receipt",SalvageAssistant);
         yield return("Salvage assistant exchange epics and unidentified gear use validated machine and atomic batch",SalvageSpecial);
         yield return("Epic book gift credits account fragments with source rollback replay and cold projection",EpicBookGiftStorage);
+        yield return("110CN NPC epic disassembly transaction preserves ordinary products and restores source on failure",EpicDisassemblyStorage);
         yield return("Shared cube warehouse sale captured slot368 TCP partial batch rollback replay and cold restore",SharedCubeSaleTcp);
         yield return("Golden amplification books MySQL old singleton rows consolidate once and restore native template JSON",GoldenBooksMySql);
         yield return("Inventory sort real TCP atomic rollback compact projection repeat rejection and reconnect",InventorySortTcp);
@@ -113,6 +114,9 @@ internal static partial class CommerceIntegrationTests
     }
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        if(File.Exists(Environment.GetEnvironmentVariable("DNF110_PVF_PATH"))&&File.Exists(Environment.GetEnvironmentVariable("DNF110_PROFILE_PATH")))
+            yield return("110CN actual PVF native epic piece catalog binds legacy equipment, fragment and recipe",ActualNativeEpicPieceCatalog);
+        yield return("Native epic ledger checks mapped identity, overflow, zero and unrelated existing fragments",EpicLedgerRules);
         foreach(var test in MagicSealCases())yield return test;
         yield return("Mail pure capacity identity content conflicts and forbidden asset deletion",Rules);
         foreach(var test in AvatarBoxCases())yield return test;

@@ -601,7 +601,6 @@ public static class Client110SocialModule
         // 进入私人房间时，向无队伍或攻坚关系的旁人发 N6，防止他们回房后看到该角色。
         bool areaTransition = movedAfter is not null && movedAfter.Id == departedActorId;
         var currentSnapshot = departedContext.Session.Snapshot;
-        bool enteringPrivate = areaTransition && HiddenTown(currentSnapshot.Get<LocalChannelState>(), movedAfter!);
         var currentAccount = currentSnapshot.Get<LocalAccountSnapshot>();
         bool permanentDeparture = permanentDepartureOverride
             || !currentSnapshot.Active
@@ -620,6 +619,7 @@ public static class Client110SocialModule
                 return false;
             var snapshot = candidate.Session.Snapshot;
             if (candidate.ChannelId != channelId || snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id != departedActorId
+                || snapshot.Get<LocalDungeonState>() is { Phase: not LocalDungeonPhase.Idle }
                 || CaptureReady(candidate, snapshot, requireTownScene: true) is not { } actor)
                 return false;
             var identity = TownIdentity.Capture(snapshot, actor);
@@ -641,7 +641,8 @@ public static class Client110SocialModule
             var peer = otherPeers[i];
             if (peer.Character.Town != oldTown
                 || peer.Character.Area != oldArea
-                || departedOculusParty == Guid.Empty || peer.Identity.OculusParty != departedOculusParty
+                || departedOculusParty is { } oculusParty
+                    && (oculusParty == Guid.Empty || peer.Identity.OculusParty != oculusParty)
                 || peer.Character.Id == departedActorId
                 || peer.Context.TrySendBatch is not { } enqueue)
                 continue;
@@ -661,7 +662,7 @@ public static class Client110SocialModule
                     || (currentDepartedLegacyRaidId is not null && peerLegacyRaidId == currentDepartedLegacyRaidId));
 
             byte[] sendFrame;
-            if (areaTransition && (!enteringPrivate || keepGroupMember))
+            if (areaTransition && keepGroupMember)
             {
                 if (areaFrame is null)
                 {

@@ -299,6 +299,17 @@ public static partial class Client110DungeonModule
                         Client110AdvancedDungeonPackets.N2441ArbitratorGauge(
                             checked((uint)LocalArbitratorGaugeRules.Read(character.Gameplay)))));
                 }
+                if (outcome.Run.Definition is { MistAnomalyActive: false } mistClearDef
+                    && LocalMistHellpartyRules.IsMistDungeon(mistClearDef.Id)
+                    && !string.IsNullOrWhiteSpace(outcome.Account.Account))
+                {
+                    int partySize = Math.Max(1, outcome.Run.PartyCombatMembers.Length);
+                    var afterMist = await LocalMistHellpartyRules.AdvanceAccountOnClearAsync(
+                        AdvancedDungeonStore, outcome.Account.Account, DateTimeOffset.UtcNow, partySize, token);
+                    notices.Add((Client110AdvancedDungeonPackets.MistHellpartyValueNoticeOpcode,
+                        Client110AdvancedDungeonPackets.N2427MistHellpartyValue(
+                            checked((uint)afterMist.Gauge), afterMist.UsedRewards)));
+                }
             }
         }
 
@@ -308,6 +319,17 @@ public static partial class Client110DungeonModule
             if (outcome.Result == LocalDungeonCombatStatus.Replay && quests is not null)
                 notices.Add((Client110QuestPackets.ActiveQuestsOpcode,
                     BuildActiveQuestsN561(outcome.Account.Selected!, itemAssets, quests, inDungeon: true)));
+        }
+
+        if (outcome.Result == LocalDungeonCombatStatus.Accepted && outcome.SuddenMissionReward is { } suddenReward)
+        {
+            if (suddenReward.DeliveredToInventory && !outcome.QuestItemsChanged && outcome.Assets is { } smAssets)
+                notices.Add((13, BuildBagN13(smAssets)));
+            notices.Add((Client110DungeonPackets.SuddenDungeonMissionResultOpcode,
+                Client110DungeonPackets.SuddenDungeonMissionResultN2175(
+                    isSuccess: true,
+                    deliveredToInventory: suddenReward.DeliveredToInventory,
+                    suddenReward.Items.Select(r => (r.ItemId, r.Count)).ToArray())));
         }
 
         var frames = notices
@@ -383,6 +405,25 @@ public static partial class Client110DungeonModule
             await ProjectAbaddonMail110Async(outcome.Account, abaddonMailId, context, sequence, token);
             if (outcome.Assets is { } abaddonFloorAssets)
                 await SendNoticeAsync(context, 13, sequence, BuildBagN13(abaddonFloorAssets), token);
+        }
+
+        if (outcome.Result == LocalDungeonCombatStatus.Accepted
+            && outcome.SuddenMissionReward is { DeliveredToInventory: false, MailId: not 0 })
+        {
+            try
+            {
+                var alarmEffect = await context.Session.SubmitAsync(new LocalMailAlarmCommand(), token);
+                if (alarmEffect.Outcome is LocalMailAlarmOutcome { Plan: { } plan })
+                {
+                    if (plan.Count is { } count)
+                        await SendNoticeAsync(context, 99, sequence, LocalMailPackets.AlarmCount(count), token);
+                    await context.Session.SubmitAsync(new LocalMailAlarmSentCommand(plan), token);
+                }
+            }
+            catch (NotSupportedException)
+            {
+                // Minimal test harness without LocalMailboxPresentationExecutor.
+            }
         }
 
         if (drainPending && context.Session.Snapshot.Get<LocalDungeonState>() is { } queued && queued.RunId == outcome.Run.RunId)

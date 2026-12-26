@@ -143,6 +143,7 @@ public static class Client110AdvancedDungeonPackets
     public const ushort WhiteCloudValleyInfoNoticeOpcode = 2422;
     public const ushort WhiteCloudValleyMissionNoticeOpcode = 2423;
     public const ushort SolidarisInfoNoticeOpcode = 2424;
+    public const ushort MistHellpartyValueNoticeOpcode = 2427;
     public const ushort ArbitratorGaugeNoticeOpcode = 2441;
     public const ushort ArbitratorHudNoticeOpcode = 2470;
 
@@ -180,6 +181,7 @@ public static class Client110AdvancedDungeonPackets
     public const int N2422Bytes = 90;
     public const int N2423Bytes = 30;
     public const int N2424Bytes = 483;
+    public const int N2427Bytes = 5;
     public const int N2441Bytes = 4;
     public const int N2470Bytes = 8;
 
@@ -685,6 +687,10 @@ public static class Client110AdvancedDungeonPackets
         byte[] nameBytes = Encoding.GetEncoding(54936).GetBytes(characterName ?? "");
         return new PacketWriter(4 + nameBytes.Length).U32((uint)nameBytes.Length).Raw(nameBytes).Bytes();
     }
+
+    /// <summary>N2427 (0x97B) MIST_HELLPARTY_VALUE — 精确 5B (U32 迷雾注视度 + U8 账号当日已用奖励次数，客户端显示 limit - used)。</summary>
+    public static byte[] N2427MistHellpartyValue(uint gaugeValue, byte usedRewardCount)
+        => new PacketWriter(N2427Bytes).U32(gaugeValue).U8(usedRewardCount).Bytes();
 
     /// <summary>N2441 (0x989) ARBITRATOR_GAUGE — 精确 4B (天平计量 0..200，客户端满格线 100)。</summary>
     public static byte[] N2441ArbitratorGauge(uint gaugeValue)

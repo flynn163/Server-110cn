@@ -42,6 +42,7 @@ public static partial class LocalDungeonCombatRules
                 &&!IsChaosThroneBossDeath(report,new(input.RoomX,input.RoomY,input.MapId,[monster]),0,input.Dungeon)
                 &&!IsGaeBolgPhase4ScriptedKill(report,monster,input.Dungeon,input.MapId)
                 &&!IsNoblesseScriptedKill(report,monster,input.Dungeon,input.MapId)
+                &&!LocalSuddenDungeonMissionRules.IsClearDummyReport(input.Dungeon,input.MapId,input.Code,report)
                 &&!storyBoss
                 &&!IsTransformedBossRemoval(report,input.Code,input.Dungeon)
                 ||input.ExperienceAward!=0||result.ExperienceAward!=0||result.Drops.IsDefault||!result.Drops.IsEmpty
@@ -733,9 +734,13 @@ public static partial class LocalDungeonCombatRules
     // 被冻结为剧情 DESTROY 终端（复用 LocalDungeonCinematicDestroy.Rule 的现有终端绑定）、且
     // dungeon=13/迷宫=3/map=57926/任务=3171 一致、actor 为 Type3 非 dummy 时才接受；未绑定
     // 的 59521 必须走正式归属或清理路径。既有剧情副本（根特/皇宫/…）仍按整副本白名单。
+    public static bool IsMistAnomalyPillarCleanup(LocalDungeonState run,LocalDungeonRoom room,LocalDungeonMonster monster,LocalDungeonDeathCommand report)
+        =>LocalMistHellpartyRules.IsMistAnomalyDropDummy(run.Definition,monster)
+            &&BodyMatches(report)&&report.ReportedOwnerKey==ushort.MaxValue;
     public static bool IsScriptedStoryBossDeath(LocalDungeonDeathCommand report,LocalDungeonRoom room,int index,LocalDungeonDefinition definition)
     {
         if(IsArbitratorDropDummy(definition,room.Monsters[index])
+            ||LocalMistHellpartyRules.IsMistAnomalyDropDummy(definition,room.Monsters[index])
             ||IsBakalPalaceTransitionRemoval(report,room.Monsters[index],definition))return false;
         // 既有剧情副本（根特/皇宫/…）没有 per-actor 终端绑定，仍按整副本白名单处理。
         // 110 级主线剧情副本（>=100000326 且绑定 QuestConnections，如机械七战神 100003141 剧情层
@@ -775,7 +780,7 @@ public static partial class LocalDungeonCombatRules
     // 零奖励剧情死亡从 Unattributed 奖励护栏里豁免，避免 3171 永久收据在城镇复核时被拒。
     public static bool IsScriptedStoryBossDeath(LocalDungeonDeathCommand report,LocalDungeonMonster monster,LocalDungeonDefinition definition)
     {
-        if(IsArbitratorDropDummy(definition,monster)||IsBakalPalaceTransitionRemoval(report,monster,definition))return false;
+        if(IsArbitratorDropDummy(definition,monster)||LocalMistHellpartyRules.IsMistAnomalyDropDummy(definition,monster)||IsBakalPalaceTransitionRemoval(report,monster,definition))return false;
         bool broadTail=report.CompleteBody.Length==74&&report.CompleteBody[30]==0
             &&(report.CompleteBody[68]==0
                 ||definition.Id>=100000326&&!definition.QuestConnections.IsEmpty&&report.CompleteBody[68]==7);
@@ -1021,6 +1026,27 @@ public static partial class LocalDungeonCombatRules
                 &&room.Monsters.All(m=>m.Type!=3||m.Dummy)
                 &&endingReport is {CompleteBody.Length:74} bakalCleanup
                 &&bakalCleanup.CompleteBody[30]==0&&bakalCleanup.CompleteBody[68] is 0 or 6 or 7)return cleanupActor;
+            if(cleanupActor!=0&&LocalMistHellpartyRules.IsMistDungeon(definition.Id))
+            {
+                ushort mistFirst=LocalDungeonNavigation.ActorBase(run with {Room=room}),mistDep=0;
+                int mistIndex=cleanupActor-mistFirst;
+                if(mistIndex>=0&&mistIndex<room.Monsters.Length
+                    &&LocalMistHellpartyRules.IsMistAnomalyDropDummy(definition,room.Monsters[mistIndex]))
+                {
+                    for(int i=0;i<room.Monsters.Length;i++)
+                    {
+                        if(room.Monsters[i].HellPhase!=1)continue;
+                        ushort phase1Boss=checked((ushort)(mistFirst+i));
+                        if(!run.DeadActors.Contains(phase1Boss)||!assets.Receipts.TryGetValue(DeathKey(run,room,phase1Boss),out var phase1Receipt)
+                            ||phase1Receipt.Revision>=beforeRevision)
+                            throw new InvalidDataException("Mist anomaly pillar drop requires an earlier committed phase-1 boss death");
+                        ReadCommittedDeath(account,assets,run,room,phase1Boss);
+                        if(mistDep==0)mistDep=phase1Boss;
+                    }
+                    if(mistDep==0)throw new InvalidDataException("Mist anomaly pillar drop has no phase-1 boss dependency");
+                    return mistDep;
+                }
+            }
             throw new InvalidDataException("Uncredited cleanup is outside the boss room");
         }
         ushort first=LocalDungeonNavigation.ActorBase(run with {Room=room}),dependency=0;
@@ -1172,10 +1198,11 @@ public static partial class LocalDungeonCombatRules
             else
             {
                 bool treant=input.Dungeon==164&&IsTreantBreedingCleanup(room,index,input.Dungeon)&&IsTreantBreedingRemoval(report);
-                bool arbitratorPillar=IsArbitratorPillarCleanup(run,room,room.Monsters[index],report);
+                bool arbitratorPillar=IsArbitratorPillarCleanup(run,room,room.Monsters[index],report)
+                    ||IsMistAnomalyPillarCleanup(run,room,room.Monsters[index],report);
                 if(!(IsBossCleanupReport(report,room.Monsters[index])||treant||arbitratorPillar
                         ||IsCinematicBossCleanup(report,room,index,input.Dungeon,run.Definition))||input.ExperienceAward!=0||result.ExperienceAward!=0
-                    ||result.Drops.IsDefault||!(LocalWisdomRules.IsPillarRewardActor(run,room.Monsters[index])||IsArbitratorDropDummy(run.Definition,room.Monsters[index]))
+                    ||result.Drops.IsDefault||!(LocalWisdomRules.IsPillarRewardActor(run,room.Monsters[index])||IsArbitratorDropDummy(run.Definition,room.Monsters[index])||LocalMistHellpartyRules.IsMistAnomalyDropDummy(run.Definition,room.Monsters[index]))
                         &&(!result.Drops.IsEmpty||result.DropRuleHash.Length!=0))
                     throw new InvalidDataException("Uncredited cleanup cannot grant experience or drops");
                 if(CommittedCleanupBoss(account,assets,run,room,receipt.Revision,input.Actor,report)!=input.CleanupBossActor)

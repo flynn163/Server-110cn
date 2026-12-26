@@ -22,6 +22,7 @@ internal static class LocalGuildTests
         yield return("Guild selected character read-only info does not require a ready town",SelectedReadOnly);
         yield return("Guild management roster uses native C1447 with durable grades and bounded continuation pages",ManagementRoster);
         yield return("Guild PVF creation gold and single founder proof preserve unrelated assets",Rules);
+        yield return("110CN guild C824 projects recommended server group and channel into N70 segment 7",GuildRecommendedChannelProjection);
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
@@ -499,5 +500,65 @@ internal static class LocalGuildTests
         await LocalEntryTests.Send(socket,140,[7,0,0,0],7);
         Check.Bytes([0,0,0],(await LocalEntryTests.ReadExpected(socket,1,140,7)).Body);
         Check.Equal(1000000L,owner.Snapshot.Get<LocalAssetsSnapshot>()!.Gold);await server.StopAsync();
+    }
+    private static async Task GuildRecommendedChannelProjection()
+    {
+        static (uint ServerGroup, uint ChannelId) ReadN70RecommendedChannel(byte[] n70)
+        {
+            // N70 尾部固定 63B = 段 7(23B) + 段 8(11B) + 段 9(29B)
+            // 段 7 = U32(0) + U8(0) + U32(serverGroup) + U32(channelId) + U32 + U32 + U16
+            int seg7Start = n70.Length - (23 + 11 + 29);
+            uint serverGroup = BinaryPrimitives.ReadUInt32LittleEndian(n70.AsSpan(seg7Start + 5, 4));
+            uint channelId = BinaryPrimitives.ReadUInt32LittleEndian(n70.AsSpan(seg7Start + 9, 4));
+            return (serverGroup, channelId);
+        }
+
+        var guild = new LocalGuildSnapshot(7, "Alpha", 1, [new(2, "Cinema", 0, 0, 22, 1)]);
+        var fixedNow = new DateTimeOffset(2026, 12, 24, 2, 50, 0, TimeSpan.Zero);
+        string tempPath = Path.Combine(Path.GetTempPath(), $"s9a1-guild-rec-ch-{Guid.NewGuid():N}.json");
+        try
+        {
+            var extStore = new Client110GuildStateStore(tempPath);
+            var executor = new QueryExecutor(guild);
+            await using var session = new GameSession(8, executor);
+            var (account, _, _) = LocalGuildGrowthHostTests.Fixture(session.Id);
+            await session.SubmitAsync(new SeedQueryAccount(account));
+
+            var frames = new List<WirePacket>();
+            var context = LocalGuildGrowthHostTests.Context(session, frames) with { Client110Bridge = true, ChannelId = 19 };
+            var handler = Client110GuildManageModule.Routes(extStore, new SelectedGuildStore(guild), () => fixedNow)
+                .Single(r => r.Key.Opcode == Client110GuildManagePackets.RecommendChannelOpcode).Value;
+
+            // 1) 未设置推荐频道时 N70 段 7 应输出 (0, 0)
+            var view = LocalGuildModule.InfoView(guild);
+            byte[] initialN70 = extStore.Read(7, fixedNow, rec => Client110GuildHallModule.BuildGuildInfo110(view, 1, rec));
+            Check.Equal((0u, 0u), ReadN70RecommendedChannel(initialN70));
+
+            // 2) 在频道 19 发送 C824，确认 ACK824([1])、持久化与 N70 段 7 输出 (1, 19)
+            await handler.HandleAsync(
+                LocalGuildGrowthHostTests.Packet(Client110GuildManagePackets.RecommendChannelOpcode, 11, []),
+                context,
+                default);
+            Check.Bytes([1], frames.Single(f => f.Class == 1 && f.Opcode == Client110GuildManagePackets.RecommendChannelOpcode).Body);
+            Check.Equal(19u, extStore.Read(7, fixedNow, rec => rec.RecommendedChannel));
+            byte[] n70After19 = frames.Single(f => f.Class == 0 && f.Opcode == 70).Body;
+            Check.Equal((Client110ChannelDirectoryPackets.DefaultServerGroup, 19u), ReadN70RecommendedChannel(n70After19));
+
+            // 3) 切换至频道 42 再次发送 C824，N70 段 7 应更新为 (1, 42)
+            frames.Clear();
+            context = context with { ChannelId = 42 };
+            await handler.HandleAsync(
+                LocalGuildGrowthHostTests.Packet(Client110GuildManagePackets.RecommendChannelOpcode, 12, []),
+                context,
+                default);
+            Check.Equal(42u, extStore.Read(7, fixedNow, rec => rec.RecommendedChannel));
+            byte[] n70After42 = frames.Single(f => f.Class == 0 && f.Opcode == 70).Body;
+            Check.Equal((Client110ChannelDirectoryPackets.DefaultServerGroup, 42u), ReadN70RecommendedChannel(n70After42));
+        }
+        finally
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            try { if (File.Exists(tempPath + ".tmp")) File.Delete(tempPath + ".tmp"); } catch { }
+        }
     }
 }

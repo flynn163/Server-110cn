@@ -1600,6 +1600,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 EntryFatigueCost=entryFatigue,RoomFatigueCost=roomFatigue,MaximumPartyMembers=maximumParty,
                 DifficultyDropItems=DifficultyDropItems(text),
                 HasClient110DropGroups=!string.IsNullOrWhiteSpace(Block(text,"difficulty dropitem group list",optional:true)),
+                DifficultyDropGroupIds=isClient110?DifficultyDropGroupIds(text):default,
                 Warps=isClient110?ParseMazeWarpsOrGlobal(selected,text,width,height):[],
                 AllowMoveWithLivingMonsters=isClient110&&Match(selected,@"^\[move map even enemy\]\s*1").Success,
                 IndividualMapMovement=isClient110&&Match(selected,@"^\[individual map movement\]\s*[12]").Success,
@@ -1769,6 +1770,58 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
             result[difficulty]=items;
         }
         return result.ToImmutableArray();
+    }
+    private static ImmutableArray<ImmutableArray<int>> DifficultyDropGroupIds(string text)
+    {
+        string body=Block(text,"difficulty dropitem group list",optional:true);
+        if(string.IsNullOrWhiteSpace(body))return default;
+        var rows=LocalGameplayResourceText.Blocks(body,"group info");
+        if(rows.Length==0)return default;
+        var parsedRows=new ImmutableArray<int>[rows.Length];
+        bool any=false;
+        for(int i=0;i<rows.Length;i++)
+        {
+            string normalBlock=Section(rows[i],"normal group index",optional:true);
+            if(string.IsNullOrWhiteSpace(normalBlock))
+            {
+                parsedRows[i]=[];
+                continue;
+            }
+            var nums=LocalGameplayResourceText.Integers(normalBlock);
+            var ids=ImmutableArray.CreateBuilder<int>();
+            int pos=0;
+            while(pos<nums.Length)
+            {
+                long count=nums[pos++];
+                if(count<=0)continue;
+                int take=(int)Math.Min(count,nums.Length-pos);
+                for(int k=0;k<take;k++)
+                {
+                    long raw=nums[pos++];
+                    if(raw>0&&raw<=int.MaxValue)
+                    {
+                        int gid=(int)raw;
+                        if(!ids.Contains(gid))ids.Add(gid);
+                    }
+                }
+            }
+            parsedRows[i]=ids.ToImmutable();
+            if(!parsedRows[i].IsEmpty)any=true;
+        }
+        if(!any)return default;
+        long[] enabled=Numbers(Section(text,"difficulty level",optional:true));
+        if(enabled.Length==5&&enabled.All(v=>v is 0 or 1)&&enabled.Count(v=>v==1)==rows.Length)
+        {
+            var aligned=Enumerable.Range(0,5).Select(_=>ImmutableArray<int>.Empty).ToArray();
+            int rowIndex=0;
+            for(int difficulty=0;difficulty<5;difficulty++)
+            {
+                if(enabled[difficulty]==0)continue;
+                aligned[difficulty]=parsedRows[rowIndex++];
+            }
+            return aligned.ToImmutableArray();
+        }
+        return parsedRows.ToImmutableArray();
     }
     internal static LocalDungeonStoryExperience? ParseStoryExperience(string text,ImmutableHashSet<ushort> connections,bool isClient110=false)
     {

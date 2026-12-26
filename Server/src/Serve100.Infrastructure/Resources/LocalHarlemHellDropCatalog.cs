@@ -14,7 +14,7 @@ namespace Serve100.Infrastructure.Resources;
 /// </summary>
 public sealed class LocalHarlemHellDropCatalog
 {
-    public const string Policy = "HarlemHellDrops/v1;pvf-area54-weighted-epics;ordinary-celestial-super-rift";
+    public const string Policy = "HarlemHellDrops/v2;pvf-area54-weighted-epics;phase2-leader-once;official-95-rates";
     private const string HellDropTablePath = "etc/helldropepicitemtable.etc";
     private const int HarlemDropAreaId = 54;
     private const uint ProbabilityDenominator = 10_000;
@@ -222,8 +222,9 @@ public sealed class LocalHarlemHellDropCatalog
         byte mode = definition.ActiveHarlemHellMode;
         if (mode is LocalHarlemHellRules.ModeOrdinaryHell or LocalHarlemHellRules.ModeCelestialRift)
         {
-            // 仅在深渊 Phase 2 怪死亡时掉落深渊奖励
-            if (monster.HellPhase != 2)
+            // 仅在深渊 Phase 2 主怪（Type == 2，每组恰好 1 只）死亡时结算整局深渊奖励，
+            // 避免 3 只/4 只 Phase 2 怪各自重复 Roll 导致全套掉率被放大 3~4 倍。
+            if (monster.HellPhase != 2 || monster.Type != 2)
                 return [];
         }
         else if (mode == LocalHarlemHellRules.ModeSuperCelestialRift)
@@ -286,34 +287,45 @@ public sealed class LocalHarlemHellDropCatalog
 
         if (mode == LocalHarlemHellRules.ModeOrdinaryHell)
         {
-            AddMaterial(LocalHarlemHellRules.AberrantFragmentItemId, 3, 6);
-            AddMaterial(LocalHarlemHellRules.HarlemHellCrystalItemId, 1, 1, chancePer10000: 1500);
-            AddMaterial(LocalHarlemHellRules.EpicSoulItemId, 1, 1, chancePer10000: 1000);
-            AddMaterial(LocalHarlemHellRules.CelestialStoneItemId, 1, 1, chancePer10000: 1200);
-            TryAddEpic(chancePer10000: 1500, salt: 1);
+            // 官方 95 哈林普通深渊（单局消耗 15 邀请函，Phase 2 主怪结算 1 次）：
+            // 异形碎片 4~8，史诗 7%，史诗灵魂 2%，哈林深渊晶石(500票) 0.4%（期望返还 2 张 = 13.3%），星空灵石 5%。
+            AddMaterial(LocalHarlemHellRules.AberrantFragmentItemId, 4, 8);
+            AddMaterial(LocalHarlemHellRules.HarlemHellCrystalItemId, 1, 1, chancePer10000: 40);
+            AddMaterial(LocalHarlemHellRules.EpicSoulItemId, 1, 1, chancePer10000: 200);
+            AddMaterial(LocalHarlemHellRules.CelestialStoneItemId, 1, 1, chancePer10000: 500);
+            TryAddEpic(chancePer10000: 700, salt: 1);
         }
         else if (mode == LocalHarlemHellRules.ModeCelestialRift)
         {
-            bool isRareTayberrs = monster.Code is 107000276u or 107000277u;
-            AddMaterial(LocalHarlemHellRules.SkyWishItemId, 4, 7);
-            AddMaterial(LocalHarlemHellRules.AberrantFragmentItemId, 3, 5);
-            AddMaterial(LocalHarlemHellRules.SkyFragmentItemId, 2, 4, chancePer10000: isRareTayberrs ? 8000u : 3500u);
-            AddMaterial(LocalHarlemHellRules.EpicSoulItemId, 1, 1, chancePer10000: 1200);
-            AddMaterial(LocalHarlemHellRules.CelestialStoneBoxItemId, 1, 1, chancePer10000: 800);
-            AddMaterial(LocalHarlemHellRules.SkyCardAlbumItemId, 1, 1, chancePer10000: 500);
-            TryAddEpic(chancePer10000: isRareTayberrs ? 4000u : 2000u, salt: 1);
+            // 官方 95 星空裂缝（单局消耗 15 邀请函 + 1 星空灵石，Phase 2 稀有恶魔主怪结算 1 次）：
+            // 天空之愿 5~8，异形碎片 3~6，苍穹碎片 35%×(2~4)，史诗 10%，史诗灵魂 2.5%，
+            // 哈林深渊晶石(500票) 0.4%，星空深渊灵石礼袋(20灵石) 1.2%（期望返还 0.24 灵石 = 24%），苍穹卡片册 0.6%。
+            AddMaterial(LocalHarlemHellRules.SkyWishItemId, 5, 8);
+            AddMaterial(LocalHarlemHellRules.AberrantFragmentItemId, 3, 6);
+            AddMaterial(LocalHarlemHellRules.SkyFragmentItemId, 2, 4, chancePer10000: 3500);
+            AddMaterial(LocalHarlemHellRules.EpicSoulItemId, 1, 1, chancePer10000: 250);
+            AddMaterial(LocalHarlemHellRules.HarlemHellCrystalItemId, 1, 1, chancePer10000: 40);
+            AddMaterial(LocalHarlemHellRules.CelestialStoneBoxItemId, 1, 1, chancePer10000: 120);
+            AddMaterial(LocalHarlemHellRules.SkyCardAlbumItemId, 1, 1, chancePer10000: 60);
+            TryAddEpic(chancePer10000: 1000, salt: 1);
         }
         else if (mode == LocalHarlemHellRules.ModeSuperCelestialRift)
         {
+            // 官方 95 超·星空裂缝（7191，单局消耗 20 邀请函 + 2 星空灵石，爆率为普通星空裂缝 2 倍）：
+            // 普通 Boss 史诗 20%，隐藏宇宙恶魔 Boss 必出 1 件史诗 + 20% 双黄；
+            // 史诗灵魂 5%，哈林深渊晶石(500票) 0.8%（期望返还 4 张 = 20%），
+            // 星空深渊灵石礼袋(20灵石) 2.4%（期望返还 0.48 灵石 = 24%），苍穹卡片册 1.2%。
             bool isSpecialBoss = monster.Code == LocalHarlemHellRules.SuperRiftSpecialBossCode;
             AddMaterial(LocalHarlemHellRules.SkyWishItemId, 12, 18);
             AddMaterial(LocalHarlemHellRules.SkyFragmentItemId, 8, 14);
             AddMaterial(LocalHarlemHellRules.AberrantFragmentItemId, 6, 10);
-            AddMaterial(LocalHarlemHellRules.EpicSoulItemId, 1, 2, chancePer10000: 3000);
-            AddMaterial(LocalHarlemHellRules.CelestialStoneBoxItemId, 1, 1, chancePer10000: 2000);
-            AddMaterial(LocalHarlemHellRules.SkyCardAlbumItemId, 1, 1, chancePer10000: 1200);
-            TryAddEpic(chancePer10000: isSpecialBoss ? ProbabilityDenominator : 6500u, salt: 1);
-            TryAddEpic(chancePer10000: isSpecialBoss ? 4000u : 2000u, salt: 2);
+            AddMaterial(LocalHarlemHellRules.EpicSoulItemId, 1, 1, chancePer10000: 500);
+            AddMaterial(LocalHarlemHellRules.HarlemHellCrystalItemId, 1, 1, chancePer10000: 80);
+            AddMaterial(LocalHarlemHellRules.CelestialStoneBoxItemId, 1, 1, chancePer10000: 240);
+            AddMaterial(LocalHarlemHellRules.SkyCardAlbumItemId, 1, 1, chancePer10000: 120);
+            TryAddEpic(chancePer10000: isSpecialBoss ? ProbabilityDenominator : 2000u, salt: 1);
+            if (isSpecialBoss)
+                TryAddEpic(chancePer10000: 2000u, salt: 2);
         }
 
         return rewards.ToImmutable();

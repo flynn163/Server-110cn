@@ -148,16 +148,32 @@ public static partial class Client110FestivalItemsModule
         ILocalCollectBoxes? collectBoxes,
         DateTimeOffset now)
     {
-        if (collectBoxes?.Boxes.SingleOrDefault(b => b.Index == boxId) is { } defined)
+        var defined = collectBoxes?.Boxes.SingleOrDefault(b => b.Index == boxId);
+        var (enabled, items) = ResolveCollectBox(account, character, boxId, catalog, defined, now);
+        return LocalCollectBoxPackets.State(boxId, enabled && selectedBox == boxId, 0, enabled, items);
+    }
+
+    internal static LocalActiveCollectBoxView? ActiveCollectBox(
+        LocalAccountSnapshot account, Client110FestivalCatalog catalog, ILocalCollectBoxes? collectBoxes, DateTimeOffset now)
+    {
+        if (account.Selected is not { } character || character.Gameplay.CollectBox is not { Selected: > 0 } state)
+            return null;
+        var defined = collectBoxes?.Boxes.SingleOrDefault(b => b.Index == state.Selected);
+        if (defined is null && collectBoxes is { Boxes.Count: > 0 })
+            return null;
+        var (enabled, items) = ResolveCollectBox(account, character, state.Selected, catalog, defined, now);
+        return enabled ? new LocalActiveCollectBoxView(state.Selected, items) : null;
+    }
+
+    private static (bool Enabled, uint[] Items) ResolveCollectBox(
+        LocalAccountSnapshot account, LocalCharacter character, byte boxId, Client110FestivalCatalog catalog,
+        LocalCollectBoxDefinition? defined, DateTimeOffset now)
+    {
+        if (defined is not null)
         {
             bool enabled = defined.Enabled || catalog.IsCollectBoxEnabled(boxId);
             var visible = LocalCollectBoxRules.Visible(account, defined, now);
-            return LocalCollectBoxPackets.State(
-                boxId,
-                enabled && selectedBox == boxId,
-                0,
-                enabled,
-                visible.Select(b => b.Item.Template.TemplateId).ToArray());
+            return (enabled, visible.Select(b => b.Item.Template.TemplateId).ToArray());
         }
 
         bool permanent = catalog.CollectBoxIds.IsDefaultOrEmpty ? boxId != 0 : catalog.IsCollectBoxEnabled(boxId);
@@ -169,7 +185,7 @@ public static partial class Client110FestivalItemsModule
             .OrderBy(b => b.Position)
             .Select(b => b.Item.Template.TemplateId)
             .ToArray();
-        return LocalCollectBoxPackets.State(boxId, permanent && selectedBox == boxId, 0, permanent, itemIds);
+        return (permanent, itemIds);
     }
 
     private static bool IsBeadActive(LocalItemAsset item, DateTimeOffset now)

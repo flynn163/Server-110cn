@@ -52,12 +52,11 @@ internal static partial class DungeonDropIntegrationTests
             await SealFailure(f,true);revision=f.Character.Revision;
             await LocalEntryTests.Send(socket,43,ItemPickup,24);Check.Bytes([0,4,0],(await LocalEntryTests.ReadExpected(socket,1,43,24)).Body);await Barrier(socket,25);
             Check.Equal(revision,f.Character.Revision);Check.Equal(2U,LocalItemRules.All(f.Assets).Single(row=>row.Template.TemplateId==templateId).Count);await SealFailure(f,false);
-            var picked=await PickupSeal(socket,ItemPickup,26,id,first,templateId,3,
-                clearedSlot:LocalItemQuickSlots.Slot(original.Slot)?original.Slot:null);
-            revision=f.Character.Revision;var replay=await PickupSeal(socket,ItemPickup,28,id,first,templateId,3,replay:true);
+            var picked=await PickupSeal(socket,ItemPickup,26,id,original.Slot,templateId,3,noticeSlot:first);
+            revision=f.Character.Revision;var replay=await PickupSeal(socket,ItemPickup,28,id,original.Slot,templateId,3,replay:true,noticeSlot:first);
             Check.Bytes(picked.Update[3..156],replay.Update[3..]);Check.Equal(0,picked.Bag.Length);Check.Equal(revision,f.Character.Revision);
             byte[] second=ItemPickup.ToArray();BinaryPrimitives.WriteUInt32LittleEndian(second,0x01920002);
-            await PickupSeal(socket,second,30,id,first,templateId,4);
+            await PickupSeal(socket,second,30,id,original.Slot,templateId,4,noticeSlot:first);
             var stored=LocalItemRules.All(f.Assets).Single(row=>row.Template.TemplateId==templateId);
             Check.Equal(uid,stored.InstanceId);Check.Equal(4U,stored.Count);Check.Equal(template,stored.Template);Check.True(f.Run.GroundDrops.IsEmpty);
             revision=f.Character.Revision;await LocalEntryTests.Send(socket,39,Death(402,id),32);

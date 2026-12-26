@@ -124,6 +124,26 @@ public static class LocalItemLockRules
         return (nextCharacter, nextUnlockAt, command.Operation == LocalItemLockOperation.Unlock && !nextLocked);
     }
 
+    public static bool HasExpiredUnlock(LocalAccountSnapshot? account, LocalAssetsSnapshot? assets, long nowUnix)
+    {
+        if (account?.Selected is not { } selected)
+            return false;
+        if (assets is not null && assets.BelongsTo(account))
+        {
+            foreach (var item in LocalItemRules.All(assets))
+            {
+                if (item.Attributes.Locked && item.Attributes.UnlockAt is { } at && at <= nowUnix)
+                    return true;
+            }
+        }
+        foreach (var special in selected.Gameplay.SpecialAssets.Items)
+        {
+            if (special.Attributes.Locked && special.Attributes.UnlockAt is { } at && at <= nowUnix)
+                return true;
+        }
+        return false;
+    }
+
     public static (LocalCharacter Character, LocalAssetsSnapshot Assets, ImmutableArray<(byte List, ushort Slot)> Unlocked) PlanExpire(
         LocalAccountSnapshot account,
         LocalAssetsSnapshot before,

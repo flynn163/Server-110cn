@@ -84,15 +84,15 @@ public static partial class Client110FestivalItemsModule
             [Client110FestivalItemsPackets.PotionOpcode] = potionHandler,
             [211] = disguiseFollowUpHandler,
             [212] = disguiseFollowUpHandler,
-            [Client110FestivalItemsPackets.UpgradeOpcode] = new Upgrade80Handler(prepareCraft),
+            [Client110FestivalItemsPackets.UpgradeOpcode] = new Upgrade80Handler(prepareCraft, quests, unlockSpecialChannelQuests),
             [Client110FestivalItemsPackets.QualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.QualityBoxOpcode),
             [Client110FestivalItemsPackets.AvatarEmblemOpcode] = new AvatarEmblemHandler(quests, unlockSpecialChannelQuests),
             [Client110FestivalItemsPackets.PurifyOpcode] = new Purify204Handler(prepareCraft),
             [Client110FestivalItemsPackets.AmplifyBookOpcode] = new AmplifyBook205Handler(prepareCraft),
             [Client110FestivalItemsPackets.TeleportOpcode] = new TeleportHandler(),
             [Client110FestivalItemsPackets.AuraTeleportOpcode] = new AuraTeleportHandler(),
-            [Client110FestivalItemsPackets.BeadEnchantOpcode] = new BeadEnchantHandler(prepareCraft),
-            [Client110FestivalItemsPackets.ForgeOpcode] = new Forge430Handler(prepareCraft),
+            [Client110FestivalItemsPackets.BeadEnchantOpcode] = new BeadEnchantHandler(prepareCraft, quests, unlockSpecialChannelQuests),
+            [Client110FestivalItemsPackets.ForgeOpcode] = new Forge430Handler(prepareCraft, quests, unlockSpecialChannelQuests),
             [Client110FestivalItemsPackets.ItemActionOpcode] = new ItemAction507Handler(
                 battlePass, quests, unlockSpecialChannelQuests, battlePassExpCatalog, backgroundCatalog, epicOptionCrystalHandler, prepareAvatarConversion, preparePetSkin, monsterCollectionCatalog, skinStorageEnabled, attendanceCatalog, prepareEpicDesign, ridingPotions),
             [Client110FestivalItemsPackets.CashPackageOpenOpcode] = new CashPackage510Handler(catalog, commerce),
@@ -103,8 +103,8 @@ public static partial class Client110FestivalItemsModule
             [Client110FestivalItemsPackets.CollectBoxAddOpcode] = collectHandler,
             [Client110FestivalItemsPackets.CollectBoxRemoveOpcode] = collectHandler,
             [Client110FestivalItemsPackets.CollectBoxExtendOpcode] = collectHandler,
-            [Client110FestivalItemsPackets.TextureChangeOpcode] = new Texture1538Handler(prepareCraft),
-            [Client110FestivalItemsPackets.InheritanceOpcode] = new Inheritance1722Handler(prepareCraft),
+            [Client110FestivalItemsPackets.TextureChangeOpcode] = new Texture1538Handler(prepareCraft, quests, unlockSpecialChannelQuests),
+            [Client110FestivalItemsPackets.InheritanceOpcode] = new Inheritance1722Handler(prepareCraft, quests, unlockSpecialChannelQuests),
             [Client110FestivalItemsPackets.MythologyQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologyQualityBoxOpcode),
             [Client110FestivalItemsPackets.RemodelOpcode] = new Remodel1734Handler(prepareCraft),
             [Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode] = new QualityBoxHandler(Client110FestivalItemsPackets.MythologySingleQualityBoxOpcode),
@@ -320,7 +320,10 @@ public static partial class Client110FestivalItemsModule
         private static bool HasResolvedPackage(ILocalCommerceCatalog? commerce, uint templateId)
         {
             if (commerce is null) return false;
-            if (commerce is LocalCommerceCatalog localCatalog) return localCatalog.HasCashPackage(templateId);
+            if (commerce is LocalCommerceCatalog localCatalog && localCatalog.HasCashPackage(templateId)) return true;
+            if ((commerce.FindGiftBox(templateId) ?? commerce.EnsureGiftBox(templateId)) is { RequestOpcode: Client110FestivalItemsPackets.CashPackageOpenOpcode })
+                return true;
+            if (commerce is LocalCommerceCatalog) return false;
             try { return commerce.ResolvePackage(templateId) is not null; }
             catch (InvalidDataException) { return false; }
         }

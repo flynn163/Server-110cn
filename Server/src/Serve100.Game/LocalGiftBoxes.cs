@@ -225,11 +225,14 @@ public static partial class LocalGiftBoxRules
                             grant=grant with {Attributes=grant.Attributes with {Enchantment=reward.Enchantment},Raw119=raw.ToImmutableArray()};
                         }
                         var optionRule=reward.OptionLevelRule??definition.OptionLevelRule;
-                        if(growth110 is not null && optionRule is {} rule)
+                        if(growth110 is not null)
                         {
                             bool isSeon110=template.MinimumLevel>=110;
-                            if(growth110.RollOptionLevel(rule,isSeon110,random) is {} rolledLevel
-                                && LocalClient110GrowthRules.BuildSeededOptions(template,growth110,rolledLevel) is {} seededOptions)
+                            int? rolledLevel=optionRule is {} rule
+                                ?growth110.RollOptionLevel(rule,isSeon110,random)
+                                :1;
+                            if(rolledLevel is {} targetLevel
+                                && LocalClient110GrowthRules.BuildSeededOptions(template,growth110,targetLevel) is {} seededOptions)
                             {
                                 grant=grant with {Attributes=grant.Attributes with {Epic110Options=seededOptions}};
                             }

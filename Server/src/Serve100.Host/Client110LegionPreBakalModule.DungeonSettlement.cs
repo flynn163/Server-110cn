@@ -357,6 +357,26 @@ public static partial class Client110LegionPreBakalModule
                         operLists[slot] = memberOper;
                     }
 
+                    // Q21099 ([大魔法师的次元回廊] 落星字体)：超越记忆通关时按对应领主发放落星字体任务道具
+                    if (tier.IsTranscendence && member.Character.Gameplay.Quests.Active.ContainsKey(21099))
+                    {
+                        uint starFontItemId = dungeonId switch
+                        {
+                            100003180u => 10338758u, // 太初之惧·摩罗斯
+                            100003185u => 10338759u, // 门之主人·卡隆
+                            100003190u => 10338760u, // 黑暗之眼根源
+                            100003195u => 10338761u, // 隐藏露滴者
+                            100003200u => 10338762u, // 光之女
+                            _ => 0u
+                        };
+                        if (starFontItemId != 0)
+                        {
+                            grantItems.Add((starFontItemId, 1u));
+                            if (!rules.IsDefault)
+                                rules = rules.Add(null);
+                        }
+                    }
+
                     lock (member.OwnState.SyncRoot)
                     {
                         member.OwnState.CloisterPhaseRewardUsed[clearedPhase] = 1;
@@ -545,6 +565,14 @@ public static partial class Client110LegionPreBakalModule
 
                         basicLists[slot] = memberBasic;
                         additionalLists[slot] = memberAdditional;
+                    }
+
+                    // Q22481 ([幽暗岛] 五行残片)：因果毁灭难度通关最终关 (100003433) 发放流动的五行残片
+                    if (tier.IsLiberation && dungeonId == 100003433u && member.Character.Gameplay.Quests.Active.ContainsKey(22481))
+                    {
+                        grantItems.Add((10350713u, 1u));
+                        if (!rules.IsDefault)
+                            rules = rules.Add(null);
                     }
 
                     lock (member.OwnState.SyncRoot)

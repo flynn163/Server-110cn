@@ -352,17 +352,28 @@ internal static class Client110SkinStorageTests
         Check.Equal((ushort)40, Client110SkinStoragePackets.ReadChangeEmotion(new PacketWriter(2).U16(40).Bytes()));
         Check.Bytes([1, 40, 0], Client110SkinStoragePackets.ChangeEmotionAccepted(40));
 
-        // 6. N2 Mode 0 exact offsets +0x3e (PartyFrameId) and +0x6f (WeaponSkinId) inside 196B profile header.
+        // 6. N2 Mode 0 exact offsets +0x3a (PartyFrame), +0x3e (PartyRequestFrame), +0x92 (CharacterInfoBg),
+        //    +0xbf (PartyListFrame), and +0x6f (WeaponSkinId) inside 196B profile header.
         var stats = new byte[LocalEntryPackets.StatsBytes];
         var view = new LocalCharacterView(7, "TestHero", 0, 110, 1, 1, stats, true)
         {
             Fame = 52000,
             PartyFrameId = 20027,
+            PartyRequestFrameId = 50008,
+            CharacterInfoBgId = 60001,
+            PartyListFrameId = 80001,
             WeaponSkinId = 27098
         };
         byte[] mode0 = Client110EntryPackets.Mode0(view);
         // Mode0 prefix: U8(0) + U16(1) + U8(group) + U8(ch) = 5 bytes before 196B raw profile block.
+        Check.Equal(0x3a, Client110EntryPackets.Mode0PartyFrameOffset);
+        Check.Equal(0x3e, Client110EntryPackets.Mode0PartyRequestFrameOffset);
+        Check.Equal(0x92, Client110EntryPackets.Mode0CharacterInfoBgOffset);
+        Check.Equal(0xbf, Client110EntryPackets.Mode0PartyListFrameOffset);
         Check.Equal(20027u, BinaryPrimitives.ReadUInt32LittleEndian(mode0.AsSpan(5 + Client110EntryPackets.Mode0PartyFrameOffset, 4)));
+        Check.Equal(50008u, BinaryPrimitives.ReadUInt32LittleEndian(mode0.AsSpan(5 + Client110EntryPackets.Mode0PartyRequestFrameOffset, 4)));
+        Check.Equal(60001u, BinaryPrimitives.ReadUInt32LittleEndian(mode0.AsSpan(5 + Client110EntryPackets.Mode0CharacterInfoBgOffset, 4)));
+        Check.Equal(80001u, BinaryPrimitives.ReadUInt32LittleEndian(mode0.AsSpan(5 + Client110EntryPackets.Mode0PartyListFrameOffset, 4)));
         Check.Equal(27098u, BinaryPrimitives.ReadUInt32LittleEndian(mode0.AsSpan(5 + Client110EntryPackets.Mode0WeaponSkinOffset, 4)));
         Check.Equal(52000u, BinaryPrimitives.ReadUInt32LittleEndian(mode0.AsSpan(5 + Client110EntryPackets.Mode0FameOffset, 4)));
         return Task.CompletedTask;
@@ -439,6 +450,18 @@ internal static class Client110SkinStorageTests
         Check.Equal(60001u, afterFrames.CharacterInfoBg);
         Check.Equal(80001u, afterFrames.PartyListFrame);
         Check.Equal(4, ackFrames.Count(x => x != 0));
+
+        // Changing any individual non-main frame subtype must also mark appearanceChanged so N2 Mode 0 broadcasts.
+        var snapAfterFrames = snap with { Character = afterFrames };
+        var (_, _, reqChanged) = Client110SkinStorageRules.ApplySelect(
+            snapAfterFrames, new(2, 0, Client110SkinStorageRules.Pad10([20027u, 60001u, 80001u])), 0, now, catalog);
+        Check.True(reqChanged);
+        var (_, _, bgChanged) = Client110SkinStorageRules.ApplySelect(
+            snapAfterFrames, new(3, 0, Client110SkinStorageRules.Pad10([20027u, 50008u, 80001u])), 0, now, catalog);
+        Check.True(bgChanged);
+        var (_, _, listChanged) = Client110SkinStorageRules.ApplySelect(
+            snapAfterFrames, new(4, 0, Client110SkinStorageRules.Pad10([20027u, 50008u, 60001u])), 0, now, catalog);
+        Check.True(listChanged);
 
         // Fighter (job=1) selecting 430000162 resolves to group 430000161 owned on account.
         var (afterCutIn, _, _) = Client110SkinStorageRules.ApplySelect(

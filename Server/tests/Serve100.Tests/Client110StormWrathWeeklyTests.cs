@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using Serve100.Game;
+using Serve100.Host;
 
 namespace Serve100.Tests;
 
@@ -17,6 +18,8 @@ public static class Client110StormWrathWeeklyTests
             AccountBindingAndReset);
         yield return ("110CN weekly Storm's Wrath retries without fatigue and closes all modes on a jointly committed dungeon death",
             RetryAndJointClear);
+        yield return ("110CN weekly Storm's Wrath appends PVF special clear card materials while preserving gold",
+            SpecialClearCardRewards);
         yield return ("110CN weekly Storm's Wrath applies party binding and clear to every member only after the shared commit",
             PartyTransactions);
     }
@@ -89,6 +92,52 @@ public static class Client110StormWrathWeeklyTests
         Check.Equal((ushort)30,LocalStormWrathWeeklyRules.Admission(closed,Reset.AddDays(7)).Cost);
         Check.True(!LocalStormWrathWeeklyRules.Claimed(committed,Reset.AddDays(7)));
         return Task.CompletedTask;
+    }
+
+    private static Task SpecialClearCardRewards()
+    {
+        var templates=new StormWrathTestItemTemplates();
+        var planner=new Client110AdvancedClearCardPlanner(templates,null,clock:()=>Reset);
+        var (account,_)=Fixture(99,LocalAdventureState.Empty);
+
+        // 普通难度 (100003221): 保留原有金币 + 追加 10333178 (1~3) & 10333179 (1~3)
+        var normalRun=Run(account,Normal,20261203L);
+        var baseFree=new LocalDungeonCardRewardPlan("PVFFreeCard/v1",Hash,Gold:8888u,Items:[]);
+        var normalMerged=planner.AppendStormWrathSpecialReward(normalRun,account.Selected!,baseFree);
+        Check.True(normalMerged is not null);
+        Check.Equal(8888u,normalMerged!.Gold);
+        Check.Equal(2,normalMerged.Items.Length);
+        Check.Equal(Client110AdvancedClearCardPlanner.StormWrathDarkEyeStorageId,normalMerged.Items[0].Template.TemplateId);
+        Check.True(normalMerged.Items[0].StackCount is >=1u and <=3u);
+        Check.Equal(Client110AdvancedClearCardPlanner.StormWrathEfficientDarkEyeStorageId,normalMerged.Items[1].Template.TemplateId);
+        Check.True(normalMerged.Items[1].StackCount is >=1u and <=3u);
+
+        // 勇士难度 (100003294): existing=null 兜底 ZeroGoldFreePolicy + 7~10 个
+        var heroRun=Run(account,Hero,20261203L);
+        var heroMerged=planner.AppendStormWrathSpecialReward(heroRun,account.Selected!,null);
+        Check.True(heroMerged is not null);
+        Check.Equal(LocalDungeonSettlementRules.ZeroGoldFreePolicy,heroMerged!.Policy);
+        Check.Equal(0u,heroMerged.Gold);
+        Check.Equal(2,heroMerged.Items.Length);
+        Check.Equal(Client110AdvancedClearCardPlanner.StormWrathDarkEyeStorageId,heroMerged.Items[0].Template.TemplateId);
+        Check.True(heroMerged.Items[0].StackCount is >=7u and <=10u);
+        Check.Equal(Client110AdvancedClearCardPlanner.StormWrathEfficientDarkEyeStorageId,heroMerged.Items[1].Template.TemplateId);
+        Check.True(heroMerged.Items[1].StackCount is >=7u and <=10u);
+        return Task.CompletedTask;
+    }
+
+    private sealed class StormWrathTestItemTemplates : ILocalItemTemplates
+    {
+        private readonly ImmutableDictionary<uint,LocalItemTemplate> _map=ImmutableDictionary<uint,LocalItemTemplate>.Empty
+            .Add(Client110AdvancedClearCardPlanner.StormWrathDarkEyeStorageId,
+                new LocalItemTemplate(Client110AdvancedClearCardPlanner.StormWrathDarkEyeStorageId,
+                    LocalItemKind.Stackable,105,152,ushort.MaxValue,1000,0,1,ushort.MaxValue,Client110StormWrathWeeklyTests.Hash))
+            .Add(Client110AdvancedClearCardPlanner.StormWrathEfficientDarkEyeStorageId,
+                new LocalItemTemplate(Client110AdvancedClearCardPlanner.StormWrathEfficientDarkEyeStorageId,
+                    LocalItemKind.Stackable,105,152,ushort.MaxValue,1000,0,1,ushort.MaxValue,Client110StormWrathWeeklyTests.Hash));
+
+        public string Hash=>Client110StormWrathWeeklyTests.Hash;
+        public LocalItemTemplate? Get(uint id)=>_map.TryGetValue(id,out var tpl)?tpl:null;
     }
 
     private static async Task PartyTransactions()

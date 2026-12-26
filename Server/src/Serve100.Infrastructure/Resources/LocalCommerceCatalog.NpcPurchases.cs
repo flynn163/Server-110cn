@@ -12,6 +12,7 @@ public sealed partial class LocalCommerceCatalog
     private readonly List<NpcProductGap> _npcProductGaps=[];
     public ImmutableArray<NpcProductGap> ProductGaps=>_npcProductGaps.ToImmutableArray();
     public ImmutableArray<LocalItemTemplate> NpcPurchaseTemplates=>_npc.Values.Concat(_raidOffers.Values).Concat(_dungeonNpc.Values).Concat(_valorTraceMedals.Values)
+        .Concat(_tradingSystem.Values)
         .Where(offer=>offer.Purchase is not null)
         .SelectMany(offer=>offer.Purchase!.Payments.Select(payment=>payment.Template).Append(offer.Purchase.Product))
         .Concat(Daphne?.Templates ?? [])
@@ -27,7 +28,12 @@ public sealed partial class LocalCommerceCatalog
         if(shops.Count==0&&_resources.BudgetPolicy.IsClient110)
             shops=_townShops.Keys.Where(key=>key.Npc==npc).Select(key=>key.Shop).ToHashSet();
         var raidOffers=_raidOffers.Where(row=>row.Key.Npc==npc&&row.Key.Job==character.Job).Select(row=>row.Value).ToArray();
-        if(shops.Count==0&&_valorTraceMerchants.Contains(npc))return raidOffers.ToImmutableArray();
+        // 110CN 时空石商店没有 npcshop 摊位，限购计数由 tradingsystem.etc 的商品提供（ACK707 刷新依赖它）。
+        var tradingOffers=_tradingSystem.Where(row=>row.Key.Npc==npc
+            &&LocalItemRules.PermitsJob(row.Value.Purchase!.Product,character.Job))
+            .Select(row=>row.Value).ToArray();
+        if(shops.Count==0&&(_valorTraceMerchants.Contains(npc)||_tradingSystemMerchants.Contains(npc)))
+            return raidOffers.Concat(tradingOffers).DistinctBy(offer=>offer.TemplateId).OrderBy(offer=>offer.TemplateId).ToImmutableArray();
         if(shops.Count==0)
         {
             if(raidOffers.Length==0)throw new InvalidDataException("NPC has no visible qualified shop in the current area/story phase");
@@ -35,7 +41,8 @@ public sealed partial class LocalCommerceCatalog
         }
         return _npc.Where(row=>row.Key.Npc==npc&&row.Key.Job==character.Job&&shops.Contains(row.Key.Shop)
             &&ExpertOfferAllowed(character,npc,row.Key.Shop,row.Key.Item))
-            .Select(row=>row.Value).Concat(raidOffers).DistinctBy(offer=>offer.TemplateId).OrderBy(offer=>offer.TemplateId).ToImmutableArray();
+            .Select(row=>row.Value).Concat(raidOffers).Concat(tradingOffers)
+            .DistinctBy(offer=>offer.TemplateId).OrderBy(offer=>offer.TemplateId).ToImmutableArray();
     }
 
     public ImmutableArray<LocalNpcOffer> DungeonPurchaseOffers(LocalCharacter character,LocalDungeonDefinition dungeon,LocalDungeonRoom room,uint npc)

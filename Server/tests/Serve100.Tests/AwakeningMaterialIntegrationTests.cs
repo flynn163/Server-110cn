@@ -249,13 +249,13 @@ internal static partial class DungeonDropIntegrationTests
         BinaryPrimitives.WriteUInt16LittleEndian(expected.AsSpan(127),ushort.MaxValue);BinaryPrimitives.WriteUInt16LittleEndian(expected.AsSpan(129),owner);expected[133]=255;
         Check.Bytes(expected,body);
     }
-    private static async Task<(byte[] Update,byte[] Bag)> PickupSeal(Socket socket,byte[] body,ushort seq,ushort id,ushort slot,uint template,uint quantity,bool replay=false,int expiry=0,ushort? clearedSlot=null)
+    private static async Task<(byte[] Update,byte[] Bag)> PickupSeal(Socket socket,byte[] body,ushort seq,ushort id,ushort slot,uint template,uint quantity,bool replay=false,int expiry=0,ushort? clearedSlot=null,ushort? noticeSlot=null)
     {
         await LocalEntryTests.Send(socket,43,body,seq);Check.Bytes([1],(await LocalEntryTests.ReadExpected(socket,1,43,seq)).Body);
         if(!replay)
         {
             var expected=new byte[19];body.AsSpan(0,4).CopyTo(expected);BinaryPrimitives.WriteUInt16LittleEndian(expected.AsSpan(4),id);
-            BinaryPrimitives.WriteUInt16LittleEndian(expected.AsSpan(14),id);BinaryPrimitives.WriteUInt16LittleEndian(expected.AsSpan(16),slot);
+            BinaryPrimitives.WriteUInt16LittleEndian(expected.AsSpan(14),id);BinaryPrimitives.WriteUInt16LittleEndian(expected.AsSpan(16),noticeSlot??slot);
             Check.Bytes(expected,(await LocalEntryTests.ReadExpected(socket,0,39,seq)).Body);
         }
         byte[] update=(await LocalEntryTests.ReadExpected(socket,0,14,seq)).Body;

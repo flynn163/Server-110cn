@@ -222,6 +222,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                     return previous.Run.RequestedDungeon==enter.Dungeon
                         &&(previous.Run.Definition?.Difficulty==enter.Difficulty||previous.Run.NextTaskOriginalDifficulty==enter.Difficulty)
                         &&previous.Run.Definition?.ChallengeStage==enter.ChallengeStage
+                        &&MatchesHarlemHellReplay(previous.Run.Definition,enter.HellMode)
                         ?Replay(sender,participants,roster,LocalDungeonStatus.EntryReplay)
                         :Rejected(roster,"Conflicting entry during the current shared run");
                 }
@@ -915,7 +916,8 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         or 100003321u or 100003322u or 100003323u or 100003324u or 100003325u or 100003420u; // 代号：盖波加
 
     private static bool Supported(LocalDungeonDefinition? definition,int count)=>definition is not null
-        &&definition.MaximumPartyMembers>=count&&(definition.UsesOrdinaryRewards||definition is {Id:8523,OperationHope:not null,OperationHopeQuota:not null}
+        &&definition.MaximumPartyMembers>=count&&(definition.UsesOrdinaryRewards||definition.IsTrainingRoom
+            ||definition is {Id:8523,OperationHope:not null,OperationHopeQuota:not null}
             ||definition is {Id:LocalWisdomRules.Dungeon,WisdomReward:not null})&&definition.QuestConnections.IsEmpty
         &&definition.Tournament is null&&definition.RubyFloor is null&&definition.RubyResources is null&&!definition.Abaddon
         &&definition.Watcher is null&&definition.WatcherReward is null&&!definition.TowerOfGrief
@@ -958,6 +960,14 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
         // Retain a full comparison for independently materialized admission plans.
         return a == other || JsonSerializer.SerializeToUtf8Bytes(a).AsSpan()
             .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(other));
+    }
+    private static bool MatchesHarlemHellReplay(LocalDungeonDefinition? definition,byte hellMode)
+    {
+        if(definition?.HarlemHell is not {IsCosmoDungeon:false} cfg)return true;
+        byte expected=hellMode==0
+            ?LocalHarlemHellRules.ModeNone
+            :(hellMode>=2&&cfg.LegendHellRoom is not null?LocalHarlemHellRules.ModeCelestialRift:LocalHarlemHellRules.ModeOrdinaryHell);
+        return definition.ActiveHarlemHellMode==expected;
     }
     private static LocalPartyDungeonResult Replay(LocalPartyIdentity sender,Participant[] participants,LocalPartyRoster roster,LocalDungeonStatus status,string? result=null)
     {

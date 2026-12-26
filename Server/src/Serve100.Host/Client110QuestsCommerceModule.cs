@@ -56,7 +56,8 @@ public static class Client110QuestsCommerceModule
         bool unlockSpecialChannelQuests = false,
         ILocalExpertJobCatalog? expertJobs = null,
         Client110DaphneShelf? daphne = null,
-        Client110SeriaShelf? seria = null)
+        Client110SeriaShelf? seria = null,
+        ILocalCommerceCatalog? commerce = null)
     {
         var questHandler = new QuestHandler(quests, unlockSpecialChannelQuests, expertJobs);
         var pastQuestsHandler = new PastQuestsHandler(quests, unlockSpecialChannelQuests);
@@ -73,6 +74,7 @@ public static class Client110QuestsCommerceModule
             [Client110QuestPackets.QuestSkipByButtonOpcode] = new QuestSkipByButtonHandler(quests, unlockSpecialChannelQuests),
             [Client110CommercePackets.BuyOpcode] = new NpcBuyHandler(daphne, seria),
             [Client110CommercePackets.MaterialBuyOpcode] = new NpcMaterialBuy742Handler(),
+            [Client110CommercePackets.TradingSystemOpcode] = new TradingSystemOpenHandler(commerce),
             [22] = new NpcSellHandler(),
             [Client110CommercePackets.RepurchaseOpcode] = new RepurchaseHandler(),
             [Client110CommercePackets.ExperienceBookOpcode] = new ExperienceBookHandler(quests, unlockSpecialChannelQuests),
@@ -238,6 +240,42 @@ public static class Client110QuestsCommerceModule
             .Distinct()
             .Order()
             .ToArray();
+    }
+
+    internal static async ValueTask AdvanceClientActionQuestsAsync(
+        RouteContext context,
+        ushort sequence,
+        ILocalQuestCatalog? quests,
+        Func<LocalQuestDefinition, bool> predicate,
+        CancellationToken token,
+        bool unlockSpecialChannelQuests = false)
+    {
+        if (quests is null)
+            return;
+        var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+        if (account?.Selected is not { Gameplay.Initialized: true } character || !LocalEntryRules.Owns(account, context.Session.Id))
+            return;
+        bool changed = false;
+        foreach (var pair in character.Gameplay.Quests.Active)
+        {
+            var quest = quests.Get(pair.Key);
+            if (quest is null || !predicate(quest))
+                continue;
+            if (pair.Value.Remaining.IsDefaultOrEmpty || pair.Value.Remaining[0] == 0)
+                continue;
+            var effect = await context.Session.SubmitAsync(new LocalQuestTriggerCommand(quest.Id, 0, 0), token);
+            if (effect.Outcome is LocalGameplayOutcome
+                {
+                    Result: LocalGameplayStatus.Progressed or LocalGameplayStatus.Unchanged,
+                    Account.Selected: { } updated
+                })
+            {
+                character = updated;
+                changed = true;
+            }
+        }
+        if (changed)
+            await ProjectQuestsInternalAsync(context, sequence, character, quests, null, token, unlockSpecialChannelQuests);
     }
 
     internal static async ValueTask ProjectQuestsInternalAsync(
@@ -941,6 +979,40 @@ public static class Client110QuestsCommerceModule
         }
     }
 
+    // Native C885 (0x3326de0) 打开南瓜球的杂货箱等时空石商店；ACK885 (0x3326350) 成功固定 193B：
+    // U8(1) + U32(npcId) + [I32(count) + I32[30](particularItemIds)] + 64B 零，底部“物品交换”列表由它驱动。
+    private sealed class TradingSystemOpenHandler(ILocalCommerceCatalog? commerce) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            uint npc;
+            try
+            {
+                npc = Client110CommercePackets.ReadTradingSystem110(packet.Body);
+            }
+            catch (ProtocolException ex)
+            {
+                await SendAckAsync(context, Client110CommercePackets.TradingSystemOpcode, packet.Sequence,
+                    Client110CommercePackets.TradingSystemOpenRejected(4), token);
+                await context.RecordResultAsync("Client110TradingSystemRejected", ex.Message);
+                return new("Client110TradingSystemRejected", ex.Message);
+            }
+
+            if (commerce?.TradingSystemTrade is not { } trade || !trade.Merchants.Contains(npc))
+            {
+                await SendAckAsync(context, Client110CommercePackets.TradingSystemOpcode, packet.Sequence,
+                    Client110CommercePackets.TradingSystemOpenRejected(4), token);
+                await context.RecordResultAsync("Client110TradingSystemRejected", $"opcode=885; npc={npc}; reason=merchant");
+                return new("Client110TradingSystemRejected", "Trading system merchant is unavailable");
+            }
+
+            await SendAckAsync(context, Client110CommercePackets.TradingSystemOpcode, packet.Sequence,
+                Client110CommercePackets.TradingSystemOpenAccepted(npc, trade.ParticularItemIds(npc)), token);
+            await context.RecordResultAsync("Client110TradingSystemOpened", $"opcode=885; npc={npc}");
+            return new("Client110TradingSystemOpened", null);
+        }
+    }
+
     private sealed class NpcBuyHandler(Client110DaphneShelf? daphne, Client110SeriaShelf? seria) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
@@ -1024,7 +1096,8 @@ public static class Client110QuestsCommerceModule
     {
         var beforeAssets = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
         var result = await context.Session.SubmitAsync(
-            new LocalNpcBuyCommand(packet.Sequence, buy.TemplateId, buy.Count, buy.Npc, buy.Shop) { DisplayedWeek = displayedWeek }, token);
+            new LocalNpcBuyCommand(packet.Sequence, buy.TemplateId, buy.Count, buy.Npc, buy.Shop)
+                { DisplayedWeek = displayedWeek, BuyKind = buy.BuyKind }, token);
         var outcome = result.Outcome as LocalCommerceOutcome
             ?? throw new ProtocolException("Commerce owner omitted its result");
 

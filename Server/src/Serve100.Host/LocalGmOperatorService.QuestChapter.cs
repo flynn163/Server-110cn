@@ -38,6 +38,9 @@ public sealed partial class LocalGmOperatorService
 
         var updated = outcome.Account.Selected;
         int clearedCount = updated?.Gameplay.Quests.Cleared.Count ?? 0;
+        ushort[]? preserved = chapter.Key.Equals("complete_active",StringComparison.OrdinalIgnoreCase)
+            ? updated?.Gameplay.Quests.Active.Keys.Order().ToArray()
+            : null;
         if (updated is not null && findOnlineContext?.Invoke(session.Id) is { Client110Bridge: true } onlineContext)
         {
             try
@@ -62,7 +65,8 @@ public sealed partial class LocalGmOperatorService
             CharacterRevision: updated?.Revision ?? 0,
             AccountRevision: outcome.Assets?.AccountRevision ?? 0,
             ReadBack: true,
-            ClearedQuests: clearedCount);
+            ClearedQuests: clearedCount,
+            PreservedQuests: preserved);
     }
 
     public static async Task<LocalGmOperatorReply> CallQuestChapterAsync(

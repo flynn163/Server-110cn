@@ -288,6 +288,7 @@ public static partial class Program
             builder.Services.AddSingleton(sp=>new LocalUniqueAvatarActionCatalog(sp.GetRequiredService<PvfResourceProvider>()));
             builder.Services.AddSingleton(sp=>new LocalAvatarCloneCatalog(sp.GetRequiredService<PvfResourceProvider>()));
             builder.Services.AddSingleton<ILocalCommerceCatalog>(sp=>sp.GetRequiredService<LocalCommerceCatalog>());
+            builder.Services.AddSingleton<ILocalEpicPieceCatalog>(sp=>new LocalEpicPieceCatalog(sp.GetRequiredService<PvfResourceProvider>(),sp.GetRequiredService<LocalPvfItemTemplates>()));
             builder.Services.AddSingleton(sp=>new LocalPvfContainerCouponCatalog(sp.GetRequiredService<PvfResourceProvider>()));
             builder.Services.AddSingleton(sp=>new LocalPvfCargoStageGiftCatalog(sp.GetRequiredService<PvfResourceProvider>()));
             builder.Services.AddSingleton(sp=>new LocalEquipmentCraftCatalog(sp.GetRequiredService<PvfResourceProvider>(),sp.GetRequiredService<LocalCommerceCatalog>())
@@ -1015,12 +1016,16 @@ public static partial class Program
         {
             var fameCatalog=sp.GetRequiredService<Client110FameCatalog>();
             var collectBoxes=sp.GetService<ILocalCollectBoxes>();
+            var festival=sp.GetService<Client110FestivalCatalog>()??Client110FestivalCatalog.Empty;
             var growthCatalog=sp.GetService<ILocalClient110GrowthCatalog>();
             var petHatches=sp.GetService<ILocalPetHatchCatalog>();
             LocalActorProjection.Client110FameResolver=(account,character,assets)=>
                 fameCatalog.ComputeFame(account,character,assets,collectBoxes);
             LocalActorProjection.Client110GrowthCatalogResolver=()=>growthCatalog;
             LocalActorProjection.Client110PetHatchCatalogResolver=()=>petHatches;
+            LocalActorProjection.Client110FlagCatalog=sp.GetService<Client110AccountFlagCatalog>();
+            LocalActorProjection.Client110ActiveCollectBoxResolver=account=>
+                Client110FestivalItemsModule.ActiveCollectBox(account,festival,collectBoxes,DateTimeOffset.UtcNow);
 
             if(!strictEndgameGates && sp.GetService<LocalTownRoutes>() is {} townRoutes)
             {

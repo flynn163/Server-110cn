@@ -21,6 +21,7 @@ internal static class ItemQuickSlotsTests
         yield return("Item quick slots all six positions swaps split merge closed capacity and dedicated containers",Rules);
         yield return("Item quick slots ordinary weapon armor material quest and profession preserve identity across bag wear and cargo",AllTypesRules);
         yield return("Item quick slots acquisitions merge first then quick slots then bag with complete capacity and equipment policy",Acquisition);
+        yield return("Item quick slots canonical pickup preserves quick stack and emits single-slot delta without false gain",CanonicalPickupPreservesQuickSlot);
         yield return("Inventory acquisition native delta replaces consumed slot preserves wallet and excludes movement replay and owner changes",Projection);
         yield return("Item quick slots SQLite rollback reopen potion debit reward merge and discard preserve one UID",Storage);
     }
@@ -139,6 +140,36 @@ internal static class ItemQuickSlotsTests
             var next=LocalAssetsRules.PlanGrant(account,empty,new LocalAssetGrant(special,1,new(0,0)));
             Check.Equal((ushort)3,LocalItemRules.All(next).Single().Slot);
         }
+    }
+    private static async Task CanonicalPickupPreservesQuickSlot()
+    {
+        var f=await PotionTests.Fixture.Create();var account=f.F.Account;var empty=LocalItemRules.WithItems(f.F.Assets,[]);
+        var material=PotionTests.Template(702) with {FirstBagSlot=121,LastBagSlot=176,StackLimit=1000};
+        // 1. 快捷栏已有 100 个材料时，地面拾取 1 个新材料应原地堆叠为 101，不搬回材料栏且 N14 不产生清空/整组新增。
+        var quickRow=new LocalItemAsset(Guid.NewGuid(),material,100,0,3,new(0,0),new byte[119].ToImmutableArray(),[]);
+        var before=LocalItemRules.WithItems(empty,[quickRow]);
+        var after=LocalAssetMutations.PlanChange(account,before,[],[new(material,1,new(0,0))],new(),preferQuickSlots:false);
+        var merged=LocalItemRules.All(after).Single();
+        Check.Equal(quickRow.InstanceId,merged.InstanceId);
+        Check.Equal((ushort)3,merged.Slot);
+        Check.Equal(101u,merged.Count);
+        var deltas=Client110DungeonModule.BuildBagDeltaN14(before,after,refreshWallets:false);
+        Check.Equal(1,deltas.Count);
+        Check.Equal((ushort)1,BinaryPrimitives.ReadUInt16LittleEndian(deltas[0].AsSpan(1)));
+        Check.Equal((ushort)3,BinaryPrimitives.ReadUInt16LittleEndian(deltas[0].AsSpan(3)));
+        Check.Equal(material.TemplateId,BinaryPrimitives.ReadUInt32LittleEndian(deltas[0].AsSpan(5)));
+        Check.Equal(101u,BinaryPrimitives.ReadUInt32LittleEndian(deltas[0].AsSpan(9)));
+        // 2. 快捷栏已达堆叠上限时，新拾取的 1 个溢出到材料栏，快捷栏不动且不占用其他空快捷栏。
+        var fullQuick=LocalItemRules.WithItems(empty,[quickRow with {Count=1000}]);
+        var overflow=LocalAssetMutations.PlanChange(account,fullQuick,[],[new(material,1,new(0,0))],new(),preferQuickSlots:false);
+        var rows=LocalItemRules.All(overflow).OrderBy(r=>r.Slot).ToArray();
+        Check.Equal(2,rows.Length);
+        Check.Equal((ushort)3,rows[0].Slot);Check.Equal(1000u,rows[0].Count);
+        Check.Equal((ushort)121,rows[1].Slot);Check.Equal(1u,rows[1].Count);
+        // 3. 快捷栏与背包均无该材料时，地面拾取直接进入材料栏而非快捷栏。
+        var fresh=LocalAssetMutations.PlanChange(account,empty,[],[new(material,1,new(0,0))],new(),preferQuickSlots:false);
+        var freshRow=LocalItemRules.All(fresh).Single();
+        Check.Equal((ushort)121,freshRow.Slot);Check.Equal(1u,freshRow.Count);
     }
     private static async Task Projection()
     {

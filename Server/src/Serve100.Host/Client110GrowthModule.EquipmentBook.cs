@@ -18,23 +18,28 @@ namespace Serve100.Host;
 /// </summary>
 public static partial class Client110GrowthModule
 {
-    private static void RegisterEquipmentBookHandlers(Dictionary<ushort, IFrameHandler> handlers)
+    private static void RegisterEquipmentBookHandlers(
+        Dictionary<ushort, IFrameHandler> handlers,
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false)
     {
-        handlers[Client110EquipmentBookPackets.SeonUpgradeOpcode] = new SeonUpgrade2134Handler();
+        handlers[Client110EquipmentBookPackets.SeonUpgradeOpcode] = new SeonUpgrade2134Handler(quests, unlockSpecialChannelQuests);
         handlers[Client110EquipmentBookPackets.CarvingOpcode] = new Carving1721Handler();
-        handlers[Client110EquipmentBookPackets.FusionOpcode] = new Fusion1738Handler();
+        handlers[Client110EquipmentBookPackets.FusionOpcode] = new Fusion1738Handler(quests, unlockSpecialChannelQuests);
         handlers[Client110EquipmentBookPackets.SeparationOpcode] = new Separation1739Handler();
         handlers[Client110EquipmentBookPackets.FusionRerollOpcode] = new FusionReroll1740Handler();
-        handlers[Client110EquipmentBookPackets.BakalWeaponCraftOpcode] = new BakalWeaponCraft2074Handler();
-        handlers[Client110EquipmentBookPackets.BakalWeaponOptionChangeOpcode] = new BakalWeaponOptionChange2075Handler();
+        handlers[Client110EquipmentBookPackets.BakalWeaponCraftOpcode] = new BakalWeaponCraft2074Handler(quests, unlockSpecialChannelQuests);
+        handlers[Client110EquipmentBookPackets.BakalWeaponOptionChangeOpcode] = new BakalWeaponOptionChange2075Handler(quests, unlockSpecialChannelQuests);
         handlers[Client110EquipmentBookPackets.BakalWeaponFlameRollOpcode] = new BakalWeaponFlameRoll2091Handler();
-        handlers[Client110EquipmentBookPackets.BakalWeaponFlameApplyOpcode] = new BakalWeaponFlameApply2092Handler();
-        handlers[Client110EquipmentBookPackets.BakalAutoRollOpcode] = new BakalWeaponAutoRoll1903Handler();
+        handlers[Client110EquipmentBookPackets.BakalWeaponFlameApplyOpcode] = new BakalWeaponFlameApply2092Handler(quests, unlockSpecialChannelQuests);
+        handlers[Client110EquipmentBookPackets.BakalAutoRollOpcode] = new BakalWeaponAutoRoll1903Handler(quests, unlockSpecialChannelQuests);
     }
 
     // ======================== C2134 105→110 仙界装备升神 ========================
 
-    private sealed class SeonUpgrade2134Handler : IFrameHandler
+    private sealed class SeonUpgrade2134Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -66,6 +71,8 @@ public static partial class Client110GrowthModule
             bodies.Add((1, Client110EquipmentBookPackets.SeonUpgradeOpcode,
                 Client110EquipmentBookPackets.SeonUpgradeAccepted7((ushort)applied.ResultSlot, applied.ResultItemId)));
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 6), token, unlockSpecialChannelQuests);
             return new("Client110SeonUpgradeSucceeded");
         }
     }
@@ -126,7 +133,9 @@ public static partial class Client110GrowthModule
 
     // ======================== C1738 110CN 融合 & 星辰赋予 (失败必须 4B!) ========================
 
-    private sealed class Fusion1738Handler : IFrameHandler
+    private sealed class Fusion1738Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -166,6 +175,8 @@ public static partial class Client110GrowthModule
             bodies.Add((1, Client110EquipmentBookPackets.FusionOpcode,
                 Client110EquipmentBookPackets.FusionAccepted9(req.TargetSlot, applied.ResultItemId, req.TargetList, req.IsMistGearFlag)));
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 12), token, unlockSpecialChannelQuests);
             return new("Client110FusionSucceeded");
         }
     }
@@ -250,7 +261,9 @@ public static partial class Client110GrowthModule
 
     // ======================== C2074 巴卡尔融合武器制作 ========================
 
-    private sealed class BakalWeaponCraft2074Handler : IFrameHandler
+    private sealed class BakalWeaponCraft2074Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -283,13 +296,17 @@ public static partial class Client110GrowthModule
             bodies.Add((1, Client110EquipmentBookPackets.BakalWeaponCraftOpcode,
                 Client110EquipmentBookPackets.BakalWeaponCraftAccepted9((ushort)applied.ResultSlot, applied.ResultItemId)));
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 12), token, unlockSpecialChannelQuests);
             return new("Client110BakalWeaponCraftSucceeded");
         }
     }
 
     // ======================== C2075 巴卡尔融合武器第 1/2 条属性变更 ========================
 
-    private sealed class BakalWeaponOptionChange2075Handler : IFrameHandler
+    private sealed class BakalWeaponOptionChange2075Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -320,6 +337,8 @@ public static partial class Client110GrowthModule
             var bodies = BuildEquipmentGrowthProjection(context, outcome.Account.Selected, before, assets, req.TargetList, req.TargetSlot);
             bodies.Add((1, Client110EquipmentBookPackets.BakalWeaponOptionChangeOpcode, Client110EquipmentBookPackets.BakalWeaponOptionChangeAccepted1()));
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 13), token, unlockSpecialChannelQuests);
             return new("Client110BakalWeaponOptionChangeSucceeded");
         }
     }
@@ -365,7 +384,9 @@ public static partial class Client110GrowthModule
 
     // ======================== C2092 巴卡尔融合武器龙焰结果保留/应用 ========================
 
-    private sealed class BakalWeaponFlameApply2092Handler : IFrameHandler
+    private sealed class BakalWeaponFlameApply2092Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -397,13 +418,17 @@ public static partial class Client110GrowthModule
                 context, outcome.Account.Selected, before, assets, applied.ResultList, (ushort)applied.ResultSlot);
             bodies.Add((1, Client110EquipmentBookPackets.BakalWeaponFlameApplyOpcode, Client110EquipmentBookPackets.BakalWeaponFlameApplyAccepted1()));
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 13), token, unlockSpecialChannelQuests);
             return new("Client110BakalWeaponFlameApplySucceeded");
         }
     }
 
     // ======================== C1903 巴卡尔武器龙焰自动连洗 (失败必须 9B!) ========================
 
-    private sealed class BakalWeaponAutoRoll1903Handler : IFrameHandler
+    private sealed class BakalWeaponAutoRoll1903Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -443,6 +468,8 @@ public static partial class Client110GrowthModule
             bodies.Add((1, Client110EquipmentBookPackets.BakalAutoRollOpcode,
                 Client110EquipmentBookPackets.BakalWeaponAutoRollAccepted7(req.SubType, req.Kind, applied.AutoRollValue)));
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 13), token, unlockSpecialChannelQuests);
             return new("Client110BakalAutoRollSucceeded");
         }
     }

@@ -705,27 +705,6 @@ public static class LocalAssetMutations
                     throw new InvalidDataException("Identity-preserving grant must transfer an exact committed reserved asset");
             }
             LocalItemRules.Validate(sample,before,pending:true);uint left=grant.Count;
-            if(placement==Placement.CanonicalBag&&grant.Template.Kind==LocalItemKind.Stackable
-                &&!grant.Template.AccountCommonInventory&&!shared&&LocalItemQuickSlots.Eligible(grant.Template))
-            {
-                // A ground pickup uses the canonical ordinary bag range. If
-                // an earlier grant put the same stack in a quick position,
-                // relocate that committed stack before applying the pickup so
-                // the durable row and the native pickup packets agree.
-                var quick=items.Where(x=>x.Location==destination&&LocalItemQuickSlots.Slot(x.Slot)
-                    &&!x.Attributes.Locked&&(x.Raw119.Length!=119||x.Raw119[LocalInventorySortRules.Client110BagSortLockOffset]==0)
-                    &&LocalItemRules.Stack(x,sample)).OrderBy(x=>x.Slot).FirstOrDefault();
-                if(quick is not null)
-                {
-                    int canonical=Enumerable.Range(first,last-first+1)
-                        .FirstOrDefault(n=>items.All(x=>x.InstanceId==quick.InstanceId||x.Location!=destination||x.Slot!=n),-1);
-                    if(canonical>=0)
-                    {
-                        items.Remove(quick);
-                        items.Add(quick with {Slot=checked((ushort)canonical)});
-                    }
-                }
-            }
             // Purchases finish ordinary bag merges and new stacks before touching
             // quick positions. Never move an existing quick stack on checkout.
             bool bagFirst=placement==Placement.Purchase&&destination==0&&!shared

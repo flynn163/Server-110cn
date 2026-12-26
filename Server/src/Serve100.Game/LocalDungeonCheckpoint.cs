@@ -87,6 +87,8 @@ public sealed record LocalDungeonCheckpoint(string Policy,string RunJson,uint El
             ||character.Gameplay.Progression.Hp==0)
             throw new InvalidDataException("Ordinary dungeon checkpoint does not describe a living supported run");
         var prepared=catalog.GetForCharacter(saved.Gate,original.Dungeon,character,0,[],original.Difficulty,saved.Seed,original.ChallengeStage);
+        if(prepared is not null&&prepared.SuddenMissionConfig is not null)
+            prepared=LocalSuddenDungeonMissionRules.ApplyEntry(prepared,saved.Seed);
         if(prepared is null||prepared.ResourceHash!=original.ResourceHash||prepared.MazeIndex!=original.MazeIndex
             ||prepared.Id!=original.Dungeon||prepared.Difficulty!=original.Difficulty||prepared.ChallengeStage!=original.ChallengeStage
             ||prepared.ResourceVariant!=original.ResourceVariant)

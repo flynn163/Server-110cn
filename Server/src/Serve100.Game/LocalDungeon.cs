@@ -56,6 +56,8 @@ public sealed record LocalDungeonRoom(byte X, byte Y, uint MapId, ImmutableArray
 }
 public sealed record LocalDungeonDefinition(uint Id, byte MinimumLevel, byte MazeIndex, byte BossX, byte BossY, LocalDungeonRoom Start)
 {
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MistAnomalyActive { get; init; }
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public LocalEvildomChallengeResource? EvildomChallenge {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
@@ -141,6 +143,8 @@ public sealed record LocalDungeonDefinition(uint Id, byte MinimumLevel, byte Maz
     public ImmutableArray<ImmutableArray<uint>> DifficultyDropItems { get; init; }=[];
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool HasClient110DropGroups { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<ImmutableArray<int>> DifficultyDropGroupIds { get; init; }
     public ImmutableArray<ushort> ChallengeStages {get;init;}=[];
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public ushort ChallengeStage {get;init;}
@@ -153,6 +157,10 @@ public sealed record LocalDungeonDefinition(uint Id, byte MinimumLevel, byte Maz
     public LocalAbaddonMechanics? AbaddonMechanics {get;init;}
     public ImmutableArray<LocalAbaddonMailReward> AbaddonMailRewards {get;init;}=[];
     public ImmutableArray<LocalDungeonWarp> Warps {get;init;}=[];
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public LocalSuddenDungeonMissionConfig? SuddenMissionConfig {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public LocalSuddenDungeonMissionActive? SuddenMission {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public bool AllowMoveWithLivingMonsters {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
@@ -243,6 +251,8 @@ public interface ILocalDungeonCatalog
     LocalDungeonDefinition? GetForCharacter(int gate,uint id,LocalCharacter character,uint questHint,ImmutableArray<ushort> eligibleQuests,byte difficulty,uint seed,ushort challengeStage)
         =>challengeStage==0?GetForCharacter(gate,id,character,questHint,eligibleQuests,difficulty,seed):null;
     LocalClassicHellPlan? PrepareClassicHell(int gate,LocalDungeonDefinition definition,uint seed)=>null;
+    LocalDungeonDefinition? GetForCharacter(int gate,uint id,LocalCharacter character,uint questHint,ImmutableArray<ushort> eligibleQuests,byte difficulty,uint seed,ushort challengeStage,bool mistAnomalyActive)
+        =>GetForCharacter(gate,id,character,questHint,eligibleQuests,difficulty,seed,challengeStage);
     LocalDungeonDefinition? GetPartyWisdomForCharacter(int gate,LocalCharacter character,byte difficulty,uint seed)=>null;
     LocalDungeonDefinition? GetWisdomForCharacter(int gate,LocalCharacter character,byte difficulty,uint seed,bool potionBoost)
         =>potionBoost?null:GetForCharacter(gate,LocalWisdomRules.Dungeon,character,0,[],difficulty,seed);
@@ -690,6 +700,7 @@ public sealed record LocalDungeonEnterCommand(uint Dungeon, bool NormalOptions, 
     public byte Difficulty { get; init; }
     public ushort ChallengeStage { get; init; }
     public byte HellMode { get; init; }
+    public bool MistAnomalyActive { get; init; }
     public bool DirectMoveReplaceActive { get; init; }
     [JsonIgnore] public LocalDungeonState? ExpectedPriorRun { get; init; }
     public bool ClassicHellRequested {get;init;}
@@ -849,6 +860,7 @@ public static class LocalDungeonNavigation
         if(rooms.Length>256 || scenes.Any(r=>r.Monsters.Length+r.Companions.Length>byte.MaxValue
                 ||r.Monsters.Any(m=>m.HellPhase!=0&&(!(definition.Id==LocalWisdomRules.Dungeon&&m.HellPhase is 1 or 2 or 3 or 8
                     ||definition.Id==LocalDungeonCombatRules.ArbitratorDungeonId&&m.HellPhase is 1 or 2
+                    ||LocalMistHellpartyRules.IsMistDungeon(definition.Id)&&m.HellPhase is 1 or 2
                     ||LocalHarlemHellRules.IsSupportedDungeon(definition.Id)&&m.HellPhase is 1 or 2
                     ||definition is {ClassicHellActive:true,ClassicHell:{} hell}&&r.X==hell.X&&r.Y==hell.Y
                         &&hell.Room.Monsters.Contains(m))
@@ -1515,7 +1527,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                             for(int candidate=run.NextTaskPreferredDifficulty!.Value;candidate>=1;candidate--)
                             {
                                 byte candidateDifficulty=(byte)candidate;
-                                var candidateDef=catalog.GetForCharacter(run.Gate,selectedDungeon,resourceCharacter,hint,eligible,candidateDifficulty,seed,enter.ChallengeStage);
+                                var candidateDef=catalog.GetForCharacter(run.Gate,selectedDungeon,resourceCharacter,hint,eligible,candidateDifficulty,seed,enter.ChallengeStage,enter.MistAnomalyActive);
                                 if(candidateDef is null)continue;
                                 if(candidateDef.SelectEnterDifficulty(hint,candidateDifficulty) is not {} resolvedCandidate)continue;
                                 if(!LocalDungeonDifficultyRules.CanEnterDifficulty(character,resolvedCandidate.Id,resolvedCandidate.Difficulty,out _))continue;
@@ -1537,7 +1549,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                                 break;
                             }
                         }
-                        definition??=catalog.GetForCharacter(run.Gate,selectedDungeon,resourceCharacter,hint,eligible,enter.Difficulty,seed,enter.ChallengeStage);
+                        definition??=catalog.GetForCharacter(run.Gate,selectedDungeon,resourceCharacter,hint,eligible,enter.Difficulty,seed,enter.ChallengeStage,enter.MistAnomalyActive);
                     }
                 }
                 catch(InvalidDataException ex){return Result(LocalDungeonStatus.Rejected,run,reason:ex.Message);}
@@ -1556,6 +1568,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 definition=difficultyDefinition;
                 if(definition.HarlemHell is not null)
                     definition=LocalHarlemHellRules.ApplyEntry(definition,enter.HellMode,seed);
+                if(definition.SuddenMissionConfig is not null)
+                    definition=LocalSuddenDungeonMissionRules.ApplyEntry(definition,seed);
                 if(!LocalDungeonDifficultyRules.CanEnterDifficulty(character,definition.Id,definition.Difficulty,out string? difficultyLockReason))
                     return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.Rejected,account,run,
                         Reason:difficultyLockReason)

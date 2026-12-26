@@ -94,6 +94,9 @@ public sealed partial class LocalExpertJobShopModule
             LocalSocialDelivery.SendFramesAsync(peer,sellerFrames,CancellationToken.None).AsTask());
         if(planned.Result.Tutorial is not null&&Quests is not null&&peer.Client110Bridge)
             await Client110QuestsCommerceModule.ProjectQuestsInternalAsync(peer,0,seller.Account.Selected!,Quests,seller.Assets!,CancellationToken.None);
+        if(packet.Opcode==519&&planned.Result.Successes!=0&&Quests is not null&&context.Client110Bridge)
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context,packet.Sequence,Quests,LocalQuestsRules.IsClient110EnchantQuest,CancellationToken.None);
         await context.RecordResultAsync("LocalExpertJobShopServed",$"opcode={packet.Opcode}; owner={owner}; fee={planned.Fee}; UI=NOT_OBSERVED");
         return new("LocalExpertJobShopServed");
     }

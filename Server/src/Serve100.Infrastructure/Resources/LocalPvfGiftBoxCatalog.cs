@@ -851,6 +851,7 @@ public sealed class LocalPvfGiftBoxCatalog
             or "suitable job" or "action usable place" or "need material" or "usable datetime" or "usable period"
             or "cool time" or "cooltime group" or "sub type" or "usable place"
             or "purchase limit" or "daily purchase limit" or "reset daily purchase item" or "reset monthly purchase item"
+            or "purchase minimum level" or "use custom buy confirm msg"
             or "restrict buy level cashshop" or "npc buy on special weekdays" or "sell restriction servers" or "bidding start price"
             or "avatar package preview info" or "avatar booster preview" or "trade limit" or "trade limit max"=>true,
         // Pure display/UI metadata added in 110CN gift boxes (category labels, auto-select UI hints, broadcast/preview text).

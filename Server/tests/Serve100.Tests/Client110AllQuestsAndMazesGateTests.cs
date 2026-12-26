@@ -25,6 +25,8 @@ public static class Client110AllQuestsAndMazesGateTests
             RelaxedStoryMazeMoveWarpsAllClearBossAndScriptedDeaths);
         yield return ("110CN GM Web complete_active emergency jump clears active ordinary and question quests atomically",
             GmWebCompleteActiveQuestsEmergencyJump);
+        yield return ("110CN GM Web complete_active emergency jump preserves awakening, advancement, skill, TP and expert-job quests",
+            GmWebCompleteActiveQuestsPreservesProgression);
         yield return ("110CN gateway no-reply opcodes, C744/C735/C782 padding trim, mixed archer job mask & town speed potion",
             GatewayProtocolGuardTownSpeedPotionAndMixedArcherCashRules);
         yield return ("110CN quest chain fixes: C467 image comm, ExtraCinematicLayers, HuntEnemy(kind=1), dynamic ReachRange, retired prereqs/rewards & dynamic scenery",
@@ -589,6 +591,51 @@ public static class Client110AllQuestsAndMazesGateTests
         return Task.CompletedTask;
     }
 
+    private static Task GmWebCompleteActiveQuestsPreservesProgression()
+    {
+        static LocalQuestDefinition Define(ushort id, string grade = "side") => new(
+            id, LocalQuestKind.MeetNpc, -1, [1], new('E', 64), 75, 110, -1, 1, -1, grade, 0,
+            [], [], [], [], [], [], [], [], null);
+        var ordinary = Define(3145);
+        var growthGuide = Define(22001, "110lv growth guide") with { Client110Verified = true };
+        var awakening = Define(4929) with
+        {
+            AdvancementChain = 3,
+            AwakeningAward = new LocalQuestAwakening(-1, 1, 2)
+        };
+        var advancement = Define(4930) with { AdvancementChain = 3 };
+        var skillEffect = Define(4931) with { SkillEffects = [new LocalSkillQuestEffect(0, 91, true, false)] };
+        var expertJob = Define(4932) with { ExpertJobAward = 1 };
+        var tpAward = Define(4933) with { TpAward = 5 };
+        var creatureEvolution = Define(4934) with { CreatureEvolutionAward = 1 };
+        var catalog = new TestQuestCatalog(false, ordinary, growthGuide, awakening, advancement, skillEffect, expertJob, tpAward, creatureEvolution);
+        var active = ImmutableDictionary<ushort, LocalActiveQuest>.Empty;
+        foreach (ushort id in new ushort[] { 3145, 4929, 4930, 4931, 4932, 4933, 4934, 22001, 29999 })
+            active = active.Add(id, new LocalActiveQuest("h" + id, [1], []));
+        var original = CreateTestCharacter(level: 110, growType: 17) with
+        {
+            Gameplay = CreateTestCharacter(level: 110, growType: 17).Gameplay with
+            {
+                Quests = new LocalQuestState(active, ImmutableDictionary<ushort, byte>.Empty.Add(3000, 1))
+            }
+        };
+
+        var updated = LocalPastQuestsRules.CompleteActiveQuests(original, catalog);
+        Check.True(!updated.Gameplay.Quests.Active.ContainsKey(3145), "Ordinary active quest must still be clearable");
+        Check.Equal((byte)1, updated.Gameplay.Quests.Cleared[3145]);
+        foreach (ushort id in new ushort[] { 4929, 4930, 4931, 4932, 4933, 4934, 22001, 29999 })
+        {
+            Check.True(updated.Gameplay.Quests.Active.ContainsKey(id), $"Q{id} requires normal settlement and must stay active");
+            Check.Equal((byte)0, updated.Gameplay.Quests.Cleared.GetValueOrDefault(id));
+        }
+        Check.Equal((byte)1, updated.Gameplay.Quests.Cleared[3000]);
+        Check.Equal((byte)17, updated.Gameplay.Progression.GrowType);
+        Check.True(updated.Gameplay.Skills.SequenceEqual(original.Gameplay.Skills));
+        var idempotent = LocalPastQuestsRules.CompleteActiveQuests(updated, catalog);
+        Check.True(ReferenceEquals(updated, idempotent), "Only protected active quests must be a no-op");
+        return Task.CompletedTask;
+    }
+
     private static Task TownFatigueOwnership()
     {
         using var provider = new PvfResourceProvider(StartupPvfPath, StartupProfilePath, budgetPolicy: ResourceBudgetPolicy.Client110);
@@ -646,7 +693,9 @@ public static class Client110AllQuestsAndMazesGateTests
         // C212 now belongs to the disguise cancellation handler, never the silent observer.
         Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains((ushort)212));
         Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains(Client110PreferencePackets.UiLayoutSaveOpcode));
-        foreach (ushort op in new ushort[] { 782, 1462, 2068 })
+        Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains(Client110WeeklyDungeonPackets.RequestInfoOpcode));
+        Check.True(!Client110BridgeModule.ObservedNoReplyOpcodes.Contains(Client110WeeklyDungeonPackets.SetConfigOpcode));
+        foreach (ushort op in new ushort[] { 1462, 2068 })
             Check.True(Client110BridgeModule.ObservedNoReplyOpcodes.Contains(op), $"ObservedNoReplyOpcodes must contain {op}");
 
         // 2. AES 零填充剥离对账：C744(848B 保留、752B->744B)、C735(全零单块->0B)、C782(48B->32B)
@@ -660,9 +709,14 @@ public static class Client110AllQuestsAndMazesGateTests
         int bs735 = Client110PacketCrypto.BlockSize(735);
         Check.Equal(0, Client110PacketCodec.TrimKnownC2SPadding(1, 735, new byte[bs735]).Length);
 
-        byte[] c782Padded = new byte[32 + Client110PacketCrypto.BlockSize(782) / 2];
+        int bs782 = Client110PacketCrypto.BlockSize(782);
+        byte[] c782Padded = new byte[16 + bs782 / 2]; // 3B header + 1 char ("Test12345" = 4+9B) = 16B logical
         c782Padded[0] = 1;
-        Check.Equal(32, Client110PacketCodec.TrimKnownC2SPadding(1, 782, c782Padded).Length);
+        c782Padded[1] = 31;
+        c782Padded[2] = 1;
+        BinaryPrimitives.WriteUInt32LittleEndian(c782Padded.AsSpan(3), 9u);
+        System.Text.Encoding.ASCII.GetBytes("Test12345").CopyTo(c782Padded, 7);
+        Check.Equal(16, Client110PacketCodec.TrimKnownC2SPadding(1, 782, c782Padded).Length);
 
         // 3. 多职业混合弓箭手限职判定（UsableJobs 仅含低位旧职业时，ArcherPermitted=true 允许弓箭手 Job=16）
         string hash64 = new('b', 64);

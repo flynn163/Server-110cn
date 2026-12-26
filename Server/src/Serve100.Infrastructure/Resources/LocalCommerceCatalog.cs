@@ -65,7 +65,7 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
     public IReadOnlyDictionary<uint,LocalCashPurchasePolicy> CashPurchasePolicies {get;private set;}=ImmutableDictionary<uint,LocalCashPurchasePolicy>.Empty;
     public IReadOnlyDictionary<uint,uint> CharacterCashPurchaseLimits {get;private set;}=ImmutableDictionary<uint,uint>.Empty;
     public IReadOnlyDictionary<uint,LocalCashPurchasePolicy> CharacterCashPurchasePolicies {get;private set;}=ImmutableDictionary<uint,LocalCashPurchasePolicy>.Empty;
-    public ImmutableArray<uint> TemplateIds=>_npc.Values.Concat(_raidOffers.Values).Concat(_dungeonNpc.Values).Concat(_valorTraceMedals.Values).SelectMany(o=>o.Materials.Select(m=>m.TemplateId).Append(o.TemplateId)).Concat(_cash.Values.Where(o=>o.TargetBagExpansion==0 && o.TargetPersonalCargoCapacity==0 && o.TargetExtendedPersonalCargoCapacity==0 && o.TargetAccountCargoCapacity==0 && o.TargetAvatarExpansion==0 && o.NameTag is null && !o.RevivalCoins && o.PetTemplate is null && o.Premium is null && o.BattlePass is null && o.SkillStyle is null).Select(o=>o.TemplateId))
+    public ImmutableArray<uint> TemplateIds=>_npc.Values.Concat(_raidOffers.Values).Concat(_dungeonNpc.Values).Concat(_valorTraceMedals.Values).Concat(_tradingSystem.Values).SelectMany(o=>o.Materials.Select(m=>m.TemplateId).Append(o.TemplateId)).Concat(_cash.Values.Where(o=>o.TargetBagExpansion==0 && o.TargetPersonalCargoCapacity==0 && o.TargetExtendedPersonalCargoCapacity==0 && o.TargetAccountCargoCapacity==0 && o.TargetAvatarExpansion==0 && o.NameTag is null && !o.RevivalCoins && o.PetTemplate is null && o.Premium is null && o.BattlePass is null && o.SkillStyle is null).Select(o=>o.TemplateId))
         .Concat(_packages.Values.SelectMany(package=>package.Contents.Select(r=>r.Template.TemplateId)))
         .Concat(SeriaExchange is {} seria?new[]{seria.Product.TemplateId,seria.Material.TemplateId}:Array.Empty<uint>())
         .Concat(GiftTemplateIds)
@@ -92,6 +92,7 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
         PrepareDaphne();
         PrepareSeriaShop();
         PrepareValorTraceTrade(supported);
+        PrepareTradingSystemTrade(supported);
         PrepareRaidShops(supported);
         PrepareOculusMerchants(supported);
         // Only the matched native clear-visible Delilah role is admitted.
@@ -506,6 +507,9 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
         Ready();
         if (_resources.BudgetPolicy.IsClient110 && Client110SeriaStore.Matches(npc, shop))
             return Client110SeriaStore.Resolve(SeriaOffers, character, template);
+        // DNF.exe 0x5396aa2/0x5396ac4/0x5396aeb 不改写 g_shopId：命中时空石商品时由商人直接解析，
+        // 未命中时放行继续走该 NPC 的常规商店（如南瓜球普通商店 268）。
+        if(_tradingSystem.ContainsKey((npc,template))) return ResolveTradingSystemNpc(character,npc,template);
         if(shop==uint.MaxValue && ValorTraceTrade is not null) return ResolveValorTraceMedal(character,npc,template);
         if(_resources.BudgetPolicy.IsClient110 && npc==Client110DaphneStore.Npc && shop==0) return ResolveDaphne(character,template);
         bool isClient110=_resources.BudgetPolicy.IsClient110;

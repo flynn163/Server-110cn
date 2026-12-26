@@ -6,5 +6,5 @@ internal sealed partial class MySqlStateStore
 {
     public ValueTask<IPreparedLocalAssetsWrite> PrepareExpertJobAsync(LocalAccountSnapshot account,LocalAssetsSnapshot before,
         LocalExpertJobPlan plan,CancellationToken token)
-        =>PrepareGameplayChangeCore(account,before,plan.Character,plan.Assets,null,token,expertJob:plan);
+        =>PrepareGameplayChangeCore(account,before,plan.Character,plan.Assets,null,token,townScene:plan.TownScene,expertJob:plan);
 }

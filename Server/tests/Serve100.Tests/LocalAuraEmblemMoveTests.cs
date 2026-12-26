@@ -75,7 +75,7 @@ internal static partial class LocalAuraEmblemMoveTests
         Check.Equal(5u,BinaryPrimitives.ReadUInt32LittleEndian(ack2055.Body.AsSpan(5,4)));
 
         sent.Clear();
-        Check.Equal("Client110AuxiliaryObserved",(await routes[783].HandleAsync(new(TransportKind.Game,PacketDirection.ClientToServer,1,783,12,false,new byte[8],[]),ctx,default)).Outcome);
+        Check.False(routes.ContainsKey(Client110WeeklyDungeonPackets.SetConfigOpcode));
         Check.Equal("Client110AuxiliaryObserved",(await routes[1718].HandleAsync(new(TransportKind.Game,PacketDirection.ClientToServer,1,1718,13,false,new byte[16],[]),ctx,default)).Outcome);
         Check.Equal(0,sent.Count);
     }

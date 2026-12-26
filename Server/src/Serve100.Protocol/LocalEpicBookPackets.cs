@@ -3,8 +3,8 @@ namespace Serve100.Protocol;
 public static class LocalEpicBookPackets
 {
     public const ushort Opcode=1140;
-    // 0341EC77 registers 033FA010. Mode zero clears the book, then each pair
-    // sets an absolute count in the map consumed by the epic book window.
+    // 110CN client E33229FD: RVA 3FFA1CC registers 3FD5470. Mode zero clears the book, then each pair
+    // sets an absolute count (RVA 333EA49-333EA5A), followed by the epic book UI refresh.
     public static byte[] Snapshot(IReadOnlyDictionary<uint,int> counts)
     {
         var writer=new PacketWriter().U8(0).I32(counts.Count);

@@ -2307,6 +2307,40 @@
         "0x2a89ea0",
         "0x1245160"
       ]
+    },
+    {
+      "transport": "game",
+      "direction": "C2S",
+      "opcode": 885,
+      "name_cn": "TradingSystemOpen",
+      "name_en": "ENUM_CMDPACKET_TRADING_SYSTEM",
+      "logical_len": "4",
+      "server_status": "implemented",
+      "server_handler": "Serve100.Host.Client110QuestsCommerceModule.TradingSystemOpenHandler",
+      "wire_layout": "U32 npcId",
+      "notes": "110CN opens the trading-system shop (npc 609 pumpkin box); logical body is 4B, C2S is zero-padded to slot3 Twofish256 bs=16B so Client110PacketCodec.TrimKnownC2SPadding registers 885=>4.",
+      "verified_source": "DNF.exe 110CN 0x3326de0 + protocol-db",
+      "expects_ack": 1,
+      "client_rvas": [
+        "0x3326de0"
+      ]
+    },
+    {
+      "transport": "game",
+      "direction": "ACK",
+      "opcode": 885,
+      "name_cn": "TradingSystemOpenAck",
+      "name_en": "ENUM_CMDPACKET_TRADING_SYSTEM",
+      "logical_len": "193",
+      "server_status": "implemented",
+      "server_handler": "Serve100.Protocol.Client110CommercePackets.TradingSystemOpenAccepted",
+      "wire_layout": "success 193B = U8(1) + U32(npcId) + [I32(count) + I32[30](particularItemIds)] + 64B zero; failure 3B = U8(0) + U16(error)",
+      "notes": "The 124B particular item list drives the bottom item-exchange list; the trailing 64B stays zero so the client uses etc/tradingsystem.etc static prices (buy 8332 / sell 6666).",
+      "verified_source": "DNF.exe 110CN 0x3326350 + protocol-db",
+      "expects_ack": 0,
+      "client_rvas": [
+        "0x3326350"
+      ]
     }
   ],
   "functions": [
@@ -3425,6 +3459,30 @@
       "verified_source": "DNF.exe 47.0.16.0 SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B 静态反汇编",
       "related_opcodes": [
         "C39"
+      ]
+    },
+    {
+      "rva": "0x15b9800",
+      "name": "AccountCargoTable::FindStageByCapacity",
+      "domain": "inventory_assets",
+      "summary_cn": "在etc/accountcargo.etc红黑树map中精确查找capacity对应的阶段结构体(首字段+4为GoldLimit); 若capacity不在表中(如256超出表上限240)返回NULL(0x15b983d)",
+      "verified_source": "DNF.exe 静态反汇编 0x15b9800..0x15b983f (2026-12-24)",
+      "related_opcodes": [
+        "N13",
+        "C307",
+        "C308"
+      ]
+    },
+    {
+      "rva": "0x659d620",
+      "name": "AccountCargoTable::FindNextUpgradeStage",
+      "domain": "inventory_assets",
+      "summary_cn": "在etc/accountcargo.etc红黑树map中查找capacity对应节点并返回下一升级阶段结构体; 最高阶段240或不在表中时返回NULL",
+      "verified_source": "DNF.exe 静态反汇编 0x659d620..0x659d6ab (2026-12-24)",
+      "related_opcodes": [
+        "N13",
+        "C305",
+        "C306"
       ]
     }
   ],
@@ -5315,6 +5373,49 @@
         "0x523eb60",
         "0xc1bb0",
         "0x61e7700"
+      ]
+    },
+    {
+      "flow_id": "client110_forge430_modes_and_ack13",
+      "domain": "entry_assets",
+      "title": "110CN C430 锻造模式(固定锻造券Mode=0/单条随机券Mode=2/便携锻造炉Mode=1..2)与ACK430统一13B",
+      "sequence_summary": "DNF.exe 0x144687690(SendC430, r8b=mode)有4处调用：固定锻造券(0x142e920f2)传Mode=0、随机锻造券/便携炉(0x1430c00cc)传Mode=2、常规炉/便携炉(0x1444daf52/0x1444daf0a)传g_forgeMode(0/1)。ACK430消费者(0x1444d7a60)对所有Mode统一消费相同13B：U8(1)+U16(matSlot)+U32(remaining)+U8(prev)+U8(result)+U8(new)+U8(list)+U16(slot)。",
+      "pitfalls": "1) 100CN固定锻造券发Mode=1而110CN发Mode=0，服务端若沿用Mode!=1会拒绝全部44张固定锻造券；2) 单条[enchant random]锻造券(2683788)因RandomValues为空也会被拒Mode=2；3) Forge430Handler在Mode=0跨级(+0->+7)时不可调要求+1步进的Forged()，须改走ForgedRandomTicket()。",
+      "verified_source": "DNF.exe 110CN 反汇编 0x144687690/0x142e920f2/0x1430c00cc/0x1444dae63..0x1444daf52/0x1444d7a60 + 抓包 frames.jsonl 2026-12-24T16:20:12..16:21:53",
+      "related_opcodes": [
+        "C430",
+        "ACK430"
+      ],
+      "related_rvas": [
+        "0x4687690",
+        "0x2e920f2",
+        "0x30c00cc",
+        "0x44daf0a",
+        "0x44daf52",
+        "0x44d7a60"
+      ]
+    },
+    {
+      "flow_id": "account_cargo_deposit_capacity_240_limit_110cn",
+      "domain": "inventory_assets",
+      "title": "110CN账号仓库点击存入金币按钮时N13 list=12容量不可超过etc/accountcargo.etc上限240",
+      "sequence_summary": "客户端打开账号仓库点击存入金币弹窗时在0x55fef86取全局AccountCargoMgr(0xb498ed8)并调用0x15b9800精确查找当前AccountCargoCapacity，随后在0x55fef92直接读取[rax+4](金币上限)并与当前金币求差计算最大可存入金额。",
+      "pitfalls": "1) etc/accountcargo.etc最高阶段为240(金币上限800000000)，无256阶段；2) 0x55fef92对0x15b9800返回值未判空，若服务端下发N13 list=12 capacity=256，点击存入按钮在发C307前即空指针(0xC0000005)闪退；3) 服务端GM拉满上限应为240，且Client110AssetsPackets.Cargo应对存量>240且无240+槽位物品的账号下发钳制为240。",
+      "verified_source": "DNF.exe 静态反汇编 + Script.pvf etc/accountcargo.etc + frames.jsonl(d5117841) (2026-12-24)",
+      "related_opcodes": [
+        "N13",
+        "C307",
+        "ACK307",
+        "C308",
+        "ACK308"
+      ],
+      "related_rvas": [
+        "0x15b9800",
+        "0x659d620",
+        "0x55fef86",
+        "0x55fef92",
+        "0x55fc055",
+        "0x55fc179"
       ]
     }
   ]

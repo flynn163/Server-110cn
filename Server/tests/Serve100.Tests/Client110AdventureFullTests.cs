@@ -22,6 +22,7 @@ internal static class Client110AdventureFullTests
         yield return ("110CN MonsterCollection C2021-2023/N2208-2213 wire layout & padding trim", MonsterCollectionWireAndPadding);
         yield return ("110CN MonsterCollection refine/decompose/upgrade/group-reward/drop/grant rules", MonsterCollectionRulesAndFullLoop);
         yield return ("110CN ItemDictionaryBookmark C2032/N2224 wire layout & state transitions", ItemDictionaryBookmarkWireAndState);
+        yield return ("110CN WeeklyDungeonInfo C782/ACK782/N706 & C783/N708 config persistence", WeeklyDungeonInfoAndConfig);
         yield return ("110CN real Script.pvf loads AdventureCollection, MonsterCollection & Arad Gabriel", RealPvfIntegration);
     }
 
@@ -995,11 +996,219 @@ internal static class Client110AdventureFullTests
         {
             AdventureProfileSeedCommand seed => ValueTask.FromResult(new CommandEffect("Seed", new AdventureProfileSeedOutcome(seed.Account, seed.Channel))),
             LocalAdventureRequest adv => LocalAdventureRules.ExecuteAsync(Store, adv, context, token),
+            LocalAdventureWeeklyDungeonConfigCommand weeklyCfg => LocalAdventureWeeklyDungeonConfigRules.ExecuteAsync(Store, weeklyCfg, context, token),
             LocalCharacterInfoCommand => ValueTask.FromResult(new CommandEffect("LocalCharacterInfo",
                 new LocalEntryOutcome(LocalEntryStatus.CharacterInfo, context.Snapshot.Get<LocalAccountSnapshot>()!))),
             Client110AchievementProjectCommand when achievementProjection is not null => ValueTask.FromResult(
                 new CommandEffect("Achievement", new Client110AchievementOutcome(achievementProjection))),
             _ => ValueTask.FromResult(new CommandEffect("Unhandled"))
         };
+    }
+
+    private sealed class WeeklyDungeonTestAdvancedStore(Client110AdvancedDungeonWeeklyState state) : IClient110AdvancedDungeonStore
+    {
+        public Task<Client110AdvancedDungeonWeeklyState> ReadWeeklyAsync(string account, CancellationToken token)
+            => Task.FromResult(state);
+        public Task<Client110AdvancedDungeonWeeklyState> MutateWeeklyAsync(
+            string account,
+            Func<Client110AdvancedDungeonWeeklyState, Client110AdvancedDungeonWeeklyState> mutator,
+            CancellationToken token)
+            => Task.FromResult(mutator(state));
+        public Task<Client110NoblessePersistedState> ReadNoblesseAsync(string account, CancellationToken token)
+            => throw new NotSupportedException();
+        public Task<Client110NoblessePersistedState> MutateNoblesseAsync(
+            string account,
+            Func<Client110NoblessePersistedState, Client110NoblessePersistedState> mutator,
+            CancellationToken token)
+            => throw new NotSupportedException();
+        public Task<Client110ElvenmerePersistedState> ReadElvenmereAsync(string account, CancellationToken token)
+            => throw new NotSupportedException();
+        public Task<Client110ElvenmerePersistedState> MutateElvenmereAsync(
+            string account,
+            Func<Client110ElvenmerePersistedState, Client110ElvenmerePersistedState> mutator,
+            CancellationToken token)
+            => throw new NotSupportedException();
+        public Task<LocalAssetsSnapshot?> ReadAccountCharacterAssetsAsync(string account, ushort characterId, CancellationToken token)
+            => Task.FromResult<LocalAssetsSnapshot?>(null);
+        public Task<bool> DeliverSystemMailToAccountCharacterAsync(
+            string account, ushort characterId, string sender, LocalSystemMailDraft draft, uint itemId, CancellationToken token)
+            => throw new NotSupportedException();
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareNoblesseRewardsAsync(
+            LocalAccountSnapshot account, LocalAssetsSnapshot assets, Client110NoblesseDistribution distribution, CancellationToken token)
+            => throw new NotSupportedException();
+    }
+
+        private static async Task WeeklyDungeonInfoAndConfig()
+        {
+            // 1. Verify C782 variable-length padding trim (>32B multi-character request must NOT truncate to 32B)
+            byte[] c782Logical;
+            {
+                using var ms = new MemoryStream();
+                ms.WriteByte(1); // serverGroup
+                ms.WriteByte(31); // pre-bakal
+                ms.WriteByte(5); // 5 characters
+                foreach (string name in new[] { "Archer", "Creator", "GSD", "Exo", "PalaMi" })
+                {
+                    byte[] nb = System.Text.Encoding.ASCII.GetBytes(name);
+                    byte[] len = new byte[4];
+                    BinaryPrimitives.WriteUInt32LittleEndian(len, (uint)nb.Length);
+                    ms.Write(len);
+                    ms.Write(nb);
+                }
+                c782Logical = ms.ToArray();
+            }
+            Check.True(c782Logical.Length > 32, "5-character C782 must exceed 32 bytes");
+            int paddedLen = ((c782Logical.Length + 7) / 8) * 8;
+            byte[] c782Padded = new byte[paddedLen];
+            c782Logical.CopyTo(c782Padded, 0);
+            byte[] c782Trimmed = Client110PacketCodec.TrimKnownC2SPadding(1, Client110WeeklyDungeonPackets.RequestInfoOpcode, c782Padded);
+            Check.Equal(c782Logical.Length, c782Trimmed.Length);
+            var parsedReq = Client110WeeklyDungeonPackets.ReadRequestInfo(c782Trimmed);
+            Check.Equal((byte)1, parsedReq.ServerGroup);
+            Check.Equal((byte)31, parsedReq.DungeonType);
+            Check.Equal(5, parsedReq.CharacterNames.Length);
+            Check.Equal("PalaMi", parsedReq.CharacterNames[4]);
+
+            // 2. Verify C783 5B padding trim (8B -> 5B)
+            byte[] c783Padded = [28, 31, 32, 34, 0xFF, 0, 0, 0];
+            byte[] c783Trimmed = Client110PacketCodec.TrimKnownC2SPadding(1, Client110WeeklyDungeonPackets.SetConfigOpcode, c783Padded);
+            Check.Equal(5, c783Trimmed.Length);
+            var parsedCols = Client110WeeklyDungeonPackets.ReadSetConfig(c783Trimmed);
+            Check.True(parsedCols.SequenceEqual(new byte[] { 28, 31, 32, 34, 0xFF }));
+
+            // 3. Seed an account with a Lv106 and a Lv110 character + StormWrath + AdvancedDungeon usage
+            var now = new DateTimeOffset(2026, 4, 16, 12, 0, 0, TimeSpan.FromHours(8));
+            long weekKey = Client110AdvancedDungeonWeeklyRules.CurrentWeek(now);
+            var stats = new LocalCharacterStats(new Dictionary<string, long>
+            {
+                ["hp_max"] = 1000, ["mp_max"] = 500, ["strength"] = 100, ["vitality"] = 80,
+                ["intelligence"] = 90, ["spirit"] = 70, ["fire_resistance"] = 0, ["water_resistance"] = 0,
+                ["dark_resistance"] = 0, ["light_resistance"] = 0, ["inventory_limit"] = 100,
+                ["hp_regen_speed"] = 10, ["mp_regen_speed"] = 10, ["move_speed"] = 1000,
+                ["attack_speed"] = 1000, ["cast_speed"] = 1000, ["hit_recovery"] = 500,
+                ["jump_power"] = 100, ["weight"] = 10000
+            }.ToImmutableDictionary());
+            var lv106 = new LocalCharacter(101, 0, "Archer", 0, 106, 0, 1, stats, 38, 1, 450, 210, 5, 0, "");
+            var lv110 = new LocalCharacter(102, 1, "Creator", 10, 110, 0, 1, stats, 38, 1, 450, 210, 5, 0, "");
+            var stormWeek = new LocalStormWrathWeek(
+                weekKey,
+                ImmutableArray.Create((ushort)102),
+                ImmutableArray.Create((ushort)102));
+            var advState = LocalAdventureState.Empty with
+            {
+                Name = "TestAdv",
+                CreatedDate = 20260401,
+                StormWrathWeek = stormWeek
+            };
+
+            await using var session = new GameSession(16, new AdventureProfileTestExecutor(null));
+            var account = new LocalAccountSnapshot("cloud:101", session.Id, 1, LocalEntryPhase.TownReady, [lv106, lv110], lv110)
+            {
+                Adventure = advState
+            };
+            await session.SubmitAsync(new AdventureProfileSeedCommand(account, new LocalChannelState(LocalChannelKind.Town)), default);
+
+            var advWeekly = new Client110AdvancedDungeonWeeklyState(
+                weekKey,
+                ImmutableDictionary<ushort, ImmutableDictionary<uint, Client110AdvancedDungeonUsageEntry>>.Empty.Add(
+                    102,
+                    ImmutableDictionary<uint, Client110AdvancedDungeonUsageEntry>.Empty
+                        .Add(Client110AdvancedDungeonWeeklyRules.DcodDungeonId, new(EntryUsed: 3, RewardUsed: 3))
+                        .Add(Client110AdvancedDungeonWeeklyRules.GaeBolgF1DungeonId, new(EntryUsed: 2, RewardUsed: 1))));
+
+            var routes = Client110WeeklyDungeonModule.Routes(
+                offlineStore: null,
+                advancedStore: new WeeklyDungeonTestAdvancedStore(advWeekly),
+                clock: () => now).ToDictionary(k => k.Key.Opcode, v => v.Value);
+
+            var sent = new List<WirePacket>();
+            var ctx = new RouteContext(
+                session,
+                (frame, _) =>
+                {
+                    sent.Add(PacketCodec.Decode(frame, TransportKind.Game, PacketDirection.ServerToClient));
+                    return ValueTask.CompletedTask;
+                },
+                (_, _) => ValueTask.CompletedTask)
+            {
+                Client110Bridge = true
+            };
+
+            // 4. Send C783 -> persists WeeklyDungeonConfig to session account snapshot (no ACK)
+            await routes[Client110WeeklyDungeonPackets.SetConfigOpcode].HandleAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110WeeklyDungeonPackets.SetConfigOpcode, 1, false, c783Trimmed, c783Trimmed),
+                ctx, default);
+            Check.Equal(0, sent.Count);
+            var updatedAccount = session.Snapshot.Get<LocalAccountSnapshot>()!;
+            Check.True(updatedAccount.Adventure.WeeklyDungeonConfig is { IsDefault: false } savedCfg
+                && savedCfg.SequenceEqual(new byte[] { 28, 31, 32, 34, 0xFF }));
+            Check.False(advState.Same(updatedAccount.Adventure));
+
+            // 5. SynchronizeTown110Async pushes N708 with those exact 5 bytes
+            await Client110AccountFlagModule.SynchronizeTown110Async(ctx, updatedAccount, 2, default);
+            var n708 = sent.SingleOrDefault(p => p.Opcode == Client110WeeklyDungeonPackets.ConfigNoticeOpcode);
+            Check.True(n708 is not null, "SynchronizeTown110Async must push N708 when WeeklyDungeonConfig is saved");
+            Check.Equal(5, n708!.Body.Length);
+            Check.True(n708.Body.SequenceEqual(new byte[] { 28, 31, 32, 34, 0xFF }));
+
+            // 6. Send C782 -> receives ACK782([1]) + N706 with both Archer (Lv106) and Creator (Lv110)
+            sent.Clear();
+            byte[] c782Body;
+            {
+                using var ms = new MemoryStream();
+                ms.WriteByte(1);
+                ms.WriteByte(31);
+                ms.WriteByte(2);
+                foreach (string name in new[] { "Archer", "Creator" })
+                {
+                    byte[] nb = System.Text.Encoding.ASCII.GetBytes(name);
+                    byte[] len = new byte[4];
+                    BinaryPrimitives.WriteUInt32LittleEndian(len, (uint)nb.Length);
+                    ms.Write(len);
+                    ms.Write(nb);
+                }
+                c782Body = ms.ToArray();
+            }
+            await routes[Client110WeeklyDungeonPackets.RequestInfoOpcode].HandleAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110WeeklyDungeonPackets.RequestInfoOpcode, 3, false, c782Body, c782Body),
+                ctx, default);
+            Check.Equal(2, sent.Count);
+            Check.Equal(Client110WeeklyDungeonPackets.RequestInfoOpcode, sent[0].Opcode);
+            Check.Equal((byte)1, sent[0].Body[0]);
+            Check.Equal(Client110WeeklyDungeonPackets.InfoNoticeOpcode, sent[1].Opcode);
+
+            // Verify N706 wire layout
+            byte[] n706 = sent[1].Body;
+            Check.Equal((byte)1, n706[0]); // serverGroup
+            Check.Equal((byte)2, n706[1]); // 2 characters
+            int pos = 2;
+
+            // Row 0: Archer (Lv106)
+            uint name0Len = BinaryPrimitives.ReadUInt32LittleEndian(n706.AsSpan(pos));
+            pos += 4;
+            Check.Equal("Archer", System.Text.Encoding.ASCII.GetString(n706, pos, (int)name0Len));
+            pos += (int)name0Len;
+            ReadOnlySpan<byte> row0 = n706.AsSpan(pos, Client110WeeklyDungeonPackets.CharacterStructBytes);
+            Check.Equal((byte)1, row0[0x160 + 27]); // Lv106 can enter Ozma (100-cap)
+            Check.Equal((byte)1, row0[0x160 + 15]); // Lv106 can enter Siroco (100-cap)
+            Check.Equal((byte)0, row0[0x160 + 31]); // Lv106 cannot enter Pre-Bakal (110-cap)
+            Check.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(row0[(31 * 4)..])); // NOT -100 sentinel
+            pos += Client110WeeklyDungeonPackets.CharacterStructBytes;
+
+            // Row 1: Creator (Lv110)
+            uint name1Len = BinaryPrimitives.ReadUInt32LittleEndian(n706.AsSpan(pos));
+            pos += 4;
+            Check.Equal("Creator", System.Text.Encoding.ASCII.GetString(n706, pos, (int)name1Len));
+            pos += (int)name1Len;
+            ReadOnlySpan<byte> row1 = n706.AsSpan(pos, Client110WeeklyDungeonPackets.CharacterStructBytes);
+            Check.Equal((byte)1, row1[0x160 + 31]); // Lv110 can enter Pre-Bakal
+            Check.Equal((byte)1, row1[0x160 + 33]); // Lv110 can enter Gaebolg
+            Check.Equal((byte)1, row1[0x160 + 40]); // Lv110 can enter DCOD
+            Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(row1[(30 * 4)..])); // StormWrath weekly cleared = 1
+            Check.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(row1[(40 * 4)..])); // DCOD weekly used = 3
+            Check.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(row1[(33 * 4)..])); // Gaebolg weekly used = 2
+            Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(row1[(0x18C + 33 * 4)..])); // Gaebolg reward used = 1
+            pos += Client110WeeklyDungeonPackets.CharacterStructBytes;
+            Check.Equal(n706.Length, pos);
     }
 }

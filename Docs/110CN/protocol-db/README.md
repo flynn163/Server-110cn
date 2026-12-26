@@ -7,11 +7,11 @@
 | 维度 | 数量 | 说明 |
 | :--- | ---: | :--- |
 | **协议总记录 (`packets`)** | **4177** | C2S: 1317 / ACK: 1149 / NOTI: 1711 |
-| **客户端函数 (`functions`)** | **495** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
-| **关键流程/避坑 (`flows`)** | **202** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
+| **客户端函数 (`functions`)** | **497** | 含 Ghidra 符号、精标函数及关键反序列化原语 |
+| **关键流程/避坑 (`flows`)** | **203** | 跨包顺序、13B基类头、dl_flag 极性等核心规则 |
 | **DNF.exe 二进制直扫** | C2S 1297 / ACK 1147 / NOTI 1708 | 附官方枚举名表 CMD 2163 + NOTI 2475 |
-| **C2S 服务端对接状态** | implemented 340 / silent 25 / missing 952 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
-| **协议验证层级** | curated 837 / index_asset 0 / auto_binary 3334 / auto_server 6 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
+| **C2S 服务端对接状态** | implemented 341 / silent 25 / missing 951 | 自动解析 `GameplayRoutes.CreateClient110BridgeRoutes` 与 `Client110BridgeModule` |
+| **协议验证层级** | curated 839 / index_asset 0 / auto_binary 3332 / auto_server 6 | 合并优先级：`overrides/*.json` > `index-110cn` > 二进制/源码自动扫描 |
 
 ## 2. 常用秒查与增量回写命令
 
@@ -44,7 +44,7 @@ python build_knowledge_db.py --no-cache
 
 | 业务域 (`domain`) | 总协议数 | C2S | ACK | NOTI | C2S 已实现 | C2S 静默 | 精标 (`curated`) |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `uncategorized` | 1132 | 334 | 324 | 474 | 1 | 4 | 1 |
+| `uncategorized` | 1130 | 333 | 323 | 474 | 1 | 4 | 1 |
 | `dungeon_combat` | 733 | 224 | 160 | 349 | 38 | 5 | 102 |
 | `events_misc` | 360 | 70 | 75 | 215 | 10 | 2 | 23 |
 | `inventory_assets` | 280 | 99 | 100 | 81 | 23 | 0 | 53 |
@@ -74,6 +74,7 @@ python build_knowledge_db.py --no-cache
 | `pet` | 3 | 0 | 0 | 3 | 0 | 0 | 3 |
 | `weiyang` | 3 | 1 | 1 | 1 | 1 | 0 | 3 |
 | `mall_premium` | 2 | 0 | 0 | 2 | 0 | 0 | 2 |
+| `manual_updates` | 2 | 1 | 1 | 0 | 1 | 0 | 2 |
 | `quests_npc` | 2 | 1 | 1 | 0 | 1 | 0 | 2 |
 | `town` | 2 | 1 | 1 | 0 | 1 | 0 | 2 |
 | `activity` | 1 | 0 | 0 | 1 | 0 | 0 | 1 |
@@ -83,6 +84,10 @@ python build_knowledge_db.py --no-cache
 
 ## 4. 高频关键流程与避坑速查 (`flows`)
 
+- **`account_cargo_deposit_capacity_240_limit_110cn`** (`inventory_assets`) — **110CN账号仓库点击存入金币按钮时N13 list=12容量不可超过etc/accountcargo.etc上限240**
+  - 流程：客户端打开账号仓库点击存入金币弹窗时在0x55fef86取全局AccountCargoMgr(0xb498ed8)并调用0x15b9800精确查找当前AccountCargoCapacity，随后在0x55fef92直接读取[rax+4](金币上限)并与当前金币求差计算最大可存入金额。
+  - 避坑：1) etc/accountcargo.etc最高阶段为240(金币上限800000000)，无256阶段；2) 0x55fef92对0x15b9800返回值未判空，若服务端下发N13 list=12 capacity=256，点击存入按钮在发C307前即空指针(0xC0000005)闪退；3) 服务端GM拉满上限应为240，且Client110AssetsPackets.Cargo应对存量>240且无240+槽位物品的账号下发钳制为240。
+  - 关联包：`N13, C307, ACK307, C308, ACK308`
 - **`account_material_inventory44_vs_common45_native_shop`** (`inventory_assets`) — **110CN账号材料44与账号共用45的原生tag、商店计数及N13容量边界**
   - 流程：1) [stack in account inventory] I32==1 -> token5E29 -> template+1A30 -> CountMaterialsAcrossCargos选择list44；[stack in account common item inventory]空标志 -> token5F0B -> template+1A5A -> list45。2) 商店[material account inventory type]空标志将resourc
   - 避坑：不得把数字账号材料tag与空common tag等价，也不得为解决计数迁入45、伪造第二份客户端库存或仅追加N13/list0制造完成。旧普通背包材料需要沿原资产owner、完整UID和同次事务迁入正确账号库存；客户端原生静态代码不证明生产迁移或UI验收已通过。N550扩容结构与64以上容量本轮未验证，不能宣称支持256槽。

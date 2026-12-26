@@ -16,19 +16,23 @@ public sealed partial class LocalDungeonCatalog
 
     // 110 级 8 大普通/英豪白图末尾挂载的孤立紧急任务占位房（SuddenDungeonMissionSystem/Map/400004859_Dummy.map）。
     private const uint SuddenDungeonMissionDummyMapId = 400004859u;
+    private const string SuddenDungeonMissionEtcPath = "contents/2022/110levelextensionsystem/suddendungeonmissionsystem/etc/suddendungeonmissionsystem.etc";
     private const string Client110DungeonFamePath = "etc/dungeonetc/antievilinfo.etc";
     private static readonly string[] DifficultyNames = ["normal", "expert", "master", "king", "slayer"];
 
     private sealed record Client110NormalDungeon(
         ImmutableDictionary<int, LocalDungeonDefinition> Mazes,
-        ImmutableArray<ImmutableArray<(int Maze, uint Weight)>> Layouts)
+        ImmutableArray<ImmutableArray<(int Maze, uint Weight)>> Layouts,
+        LocalDungeonDefinition? WatchValueMaze = null)
     {
         public LocalDungeonDefinition Default => Mazes[0];
 
-        public LocalDungeonDefinition? Select(byte difficulty, uint seed)
+        public LocalDungeonDefinition? Select(byte difficulty, uint seed, bool mistAnomalyActive = false)
         {
             if (difficulty >= Layouts.Length)
                 return null;
+            if (mistAnomalyActive && WatchValueMaze is not null)
+                return WatchValueMaze.SelectDifficulty(difficulty);
             var available = Layouts[difficulty];
             if (available.IsEmpty)
                 return null;
@@ -78,6 +82,9 @@ public sealed partial class LocalDungeonCatalog
             return ImmutableDictionary<int, ImmutableDictionary<uint, Client110NormalDungeon>>.Empty;
         }
         var fameByDungeon = ReadClient110DungeonFame(fameText, ids);
+        var suddenMissionTable = TryReadSuddenDungeonMissionTable(scriptBudget);
+        var mistHellGroups = ParseArbitratorHellGroups(monsters, scriptBudget);
+        TryConfigureMistHellpartyFromEtc(scriptBudget);
         var parsedCache = new Dictionary<uint, Client110NormalDungeon?>();
         var byGate = ImmutableDictionary.CreateBuilder<int, ImmutableDictionary<uint, Client110NormalDungeon>>();
 
@@ -89,7 +96,7 @@ public sealed partial class LocalDungeonCatalog
                 if (!parsedCache.TryGetValue(id, out var bound))
                 {
                     bound = fameByDungeon.TryGetValue(id, out var fame)
-                        ? TryParseClient110NormalDungeon(id, dungeons, maps, monsters, aics, objectTypes, scriptBudget, fame)
+                        ? TryParseClient110NormalDungeon(id, dungeons, maps, monsters, aics, objectTypes, scriptBudget, fame, suddenMissionTable, mistHellGroups)
                         : null;
                     parsedCache[id] = bound;
                 }
@@ -188,7 +195,9 @@ public sealed partial class LocalDungeonCatalog
         ResourceIndex? aics,
         LocalMonsterObjectTypes objectTypes,
         int scriptBudget,
-        ImmutableArray<uint?> fame)
+        ImmutableArray<uint?> fame,
+        SuddenDungeonMissionEtcTable? suddenMissionTable = null,
+        IReadOnlyDictionary<int, (uint Code, byte Type)[]>? mistHellGroups = null)
     {
         if (!dungeons.Entries.TryGetValue(id, out var dgnPath))
             return null;
@@ -214,7 +223,16 @@ public sealed partial class LocalDungeonCatalog
                     optionalRank: true,
                     isClient110: true) ?? throw new InvalidDataException($"Missing 110CN normal dungeon {id}/{maze}");
 
-                parsed = StripIsolatedSuddenMissionDummyRooms(parsed) with { Client110FameByDifficulty = fame };
+                var dummyRoom = parsed.Rooms.FirstOrDefault(r => r.MapId == SuddenDungeonMissionDummyMapId);
+                var suddenConfig = dummyRoom is not null && suddenMissionTable is not null
+                    ? suddenMissionTable.BuildForDungeon(id, dummyRoom.X, dummyRoom.Y)
+                    : null;
+
+                parsed = StripIsolatedSuddenMissionDummyRooms(parsed) with
+                {
+                    Client110FameByDifficulty = fame,
+                    SuddenMissionConfig = suddenConfig
+                };
                 LocalMainlineDungeonCatalog.RequireReachable(parsed);
                 return parsed;
             }
@@ -233,7 +251,26 @@ public sealed partial class LocalDungeonCatalog
                 }
             }
             available = available.Select(rows => rows.Where(row => mazes.ContainsKey(row.Maze)).ToImmutableArray()).ToImmutableArray();
-            return new(mazes.ToImmutable(), available);
+            LocalDungeonDefinition? watchValueMaze = null;
+            if (LocalMistHellpartyRules.IsMistDungeon(id) && dgnText.Contains("[WatchValue]", StringComparison.Ordinal))
+            {
+                try
+                {
+                    var watchParsed = ParseMaze(1);
+                    watchValueMaze = AttachMistAnomalyHellParty(
+                        watchParsed,
+                        dgnText,
+                        mapId => maps.Entries.TryGetValue(mapId, out var mapPath)
+                            ? resources.ReadDungeonMapText(mapPath, scriptBudget)
+                            : throw new InvalidDataException($"110CN mist anomaly map {mapId} is missing"),
+                        mistHellGroups);
+                }
+                catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or OverflowException)
+                {
+                    // 异常迷宫解析失败时降级为仅常规迷宫，不阻断白海普通本启动。
+                }
+            }
+            return new(mazes.ToImmutable(), available, watchValueMaze);
         }
         catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or OverflowException)
         {
@@ -275,5 +312,246 @@ public sealed partial class LocalDungeonCatalog
         var reachableRooms = definition.Rooms.Where(r => visited.Contains((r.X, r.Y))).ToImmutableArray();
         var start = reachableRooms.Single(r => r.X == definition.Start.X && r.Y == definition.Start.Y);
         return definition with { Rooms = reachableRooms, Start = start };
+    }
+
+    private void TryConfigureMistHellpartyFromEtc(int scriptBudget)
+    {
+        try
+        {
+            string hell = resources.ReadText("etc/hellparty.etc", scriptBudget);
+            long[] guide = Numbers(Section(hell, "mist guide line value", optional: true));
+            long[] baseRising = Numbers(Section(hell, "mist base rising value", optional: true));
+            double[] partyRates = Doubles(Section(hell, "mist party rates", optional: true));
+            double[] dailyRates = Doubles(Section(hell, "mist daily rates", optional: true));
+            long[] dailyLimit = Numbers(Section(hell, "daily dreamy reward limit", optional: true));
+            int guideLine = guide is [> 0 and <= 10000] ? (int)guide[0] : LocalMistHellpartyRules.DefaultGuideLine;
+            int rising = baseRising is [> 0 and <= 1000] ? (int)baseRising[0] : LocalMistHellpartyRules.DefaultBaseRisingValue;
+            byte limit = dailyLimit is [> 0 and <= byte.MaxValue] ? (byte)dailyLimit[0] : LocalMistHellpartyRules.DefaultDailyRewardLimit;
+            LocalMistHellpartyRules.Configure(new LocalMistHellpartyConfig(
+                guideLine,
+                rising,
+                partyRates.Length > 0 ? partyRates.ToImmutableArray() : LocalMistHellpartyConfig.Default.PartyRates,
+                dailyRates.Length > 0 ? dailyRates.ToImmutableArray() : LocalMistHellpartyConfig.Default.DailyRates,
+                limit));
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException or OverflowException)
+        {
+            // 非 110CN 或缺少 hellparty.etc 时保持默认参数。
+        }
+    }
+
+    private static double[] Doubles(string text)
+        => string.IsNullOrWhiteSpace(text)
+            ? []
+            : text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .Select(token => double.TryParse(token, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double v) && double.IsFinite(v) && v > 0 ? v : -1)
+                .Where(v => v > 0)
+                .ToArray();
+
+    private static LocalDungeonDefinition AttachMistAnomalyHellParty(
+        LocalDungeonDefinition definition,
+        string dgnText,
+        Func<uint, string> readMap,
+        IReadOnlyDictionary<int, (uint Code, byte Type)[]>? hellGroups)
+    {
+        var flagged = definition with { MistAnomalyActive = true };
+        if (hellGroups is null || hellGroups.Count == 0)
+            return flagged;
+
+        long[] sealIds = Numbers(Section(dgnText, "seal door map index", optional: true));
+        if (sealIds is not [> 0 and <= uint.MaxValue])
+            return flagged;
+        uint sealMapId = (uint)sealIds[0];
+        var anomalyRoom = flagged.Rooms.FirstOrDefault(r => r.MapId == sealMapId);
+        if (anomalyRoom is null)
+            return flagged;
+
+        string mapText = readMap(anomalyRoom.MapId);
+        string specialBlock = Block(mapText, "special passive object");
+        if (string.IsNullOrEmpty(specialBlock) || !specialBlock.Contains("`[hellparty]`", StringComparison.Ordinal))
+            return flagged;
+
+        long[] triples = Numbers(specialBlock.Split("`[hellparty]`", StringSplitOptions.None)[1].Split('`')[0]);
+        if (triples.Length < 3 || triples.Length % 3 != 0)
+            return flagged;
+
+        // 白海异常房三元组：(groupId, weight, phase)
+        // phase=1 (246..251) 为 Phase1 领主组；phase=8/9 (252/253 -> 109016105/109016106) 为 Phase2 掉落假人。
+        var phaseEntries = triples.Chunk(3)
+            .Select(t => (GroupId: (int)t[0], Weight: t[1], RawPhase: (ushort)t[2]))
+            .Where(t => t.Weight > 0 && hellGroups.ContainsKey(t.GroupId) && (t.RawPhase == 1 || t.RawPhase is 8 or 9))
+            .OrderBy(t => t.RawPhase == 1 ? 1 : 2)
+            .ThenBy(t => t.GroupId)
+            .ToArray();
+        if (phaseEntries.Length == 0)
+            return flagged;
+
+        var actors = anomalyRoom.Monsters.ToBuilder();
+        var hashInput = new System.Text.StringBuilder(flagged.ResourceHash).Append("\nMistAnomalyHellParty/v1");
+        foreach (var entry in phaseEntries)
+        {
+            ushort hellPhase = entry.RawPhase == 1 ? (ushort)1 : (ushort)2;
+            foreach (var (code, rawType) in hellGroups[entry.GroupId])
+            {
+                byte monsterType = hellPhase == 2 && LocalMistHellpartyRules.IsMistAnomalyDropDummyCode(code)
+                    ? (byte)3
+                    : rawType == 3 ? (byte)3 : (byte)0;
+                actors.Add(new LocalDungeonMonster(code, 140, monsterType, BlocksRoom: true) { HellPhase = hellPhase });
+                hashInput.Append('\n').Append(hellPhase).Append(':').Append(code).Append(':').Append(monsterType);
+            }
+        }
+
+        var updatedRoom = anomalyRoom with { Monsters = actors.ToImmutable() };
+        var updatedRooms = flagged.Rooms
+            .Select(r => r.X == anomalyRoom.X && r.Y == anomalyRoom.Y ? updatedRoom : r)
+            .ToImmutableArray();
+        var updatedStart = flagged.Start.X == anomalyRoom.X && flagged.Start.Y == anomalyRoom.Y ? updatedRoom : flagged.Start;
+        string hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(hashInput.ToString()))).ToLowerInvariant();
+        return flagged with { Rooms = updatedRooms, Start = updatedStart, ResourceHash = hash };
+    }
+
+    internal sealed record SuddenDungeonMissionEtcTable(
+        ImmutableDictionary<uint, uint> AppearProbabilityByDungeon,
+        ImmutableDictionary<uint, (byte X, byte Y)> PortalRoomByDungeon,
+        ImmutableArray<SuddenDungeonMissionEtcRow> Missions)
+    {
+        public LocalSuddenDungeonMissionConfig? BuildForDungeon(uint dungeonId, byte dummyX, byte dummyY)
+        {
+            if (!AppearProbabilityByDungeon.TryGetValue(dungeonId, out uint appearProb) || appearProb == 0)
+                return null;
+            if (!PortalRoomByDungeon.TryGetValue(dungeonId, out var portal))
+                return null;
+            if (Missions.IsDefaultOrEmpty)
+                return null;
+
+            var entries = ImmutableArray.CreateBuilder<LocalSuddenDungeonMissionEntry>(Missions.Length);
+            foreach (var row in Missions)
+            {
+                var diffMap = ImmutableDictionary.CreateBuilder<byte, ImmutableArray<LocalSuddenDungeonMissionRewardItem>>();
+                if (row.EtcRewardsByDungeonDifficulty.TryGetValue(dungeonId, out var perDiff))
+                {
+                    foreach (var (diff, items) in perDiff)
+                        diffMap[diff] = items;
+                }
+                entries.Add(new LocalSuddenDungeonMissionEntry(
+                    row.MissionIndex,
+                    row.MapId,
+                    row.PassiveObjectId,
+                    row.AppearWeight,
+                    row.BaseRewards,
+                    diffMap.ToImmutable()));
+            }
+
+            return new LocalSuddenDungeonMissionConfig(
+                dummyX,
+                dummyY,
+                portal.X,
+                portal.Y,
+                appearProb,
+                entries.ToImmutable());
+        }
+    }
+
+    internal sealed record SuddenDungeonMissionEtcRow(
+        int MissionIndex,
+        uint MapId,
+        uint PassiveObjectId,
+        uint AppearWeight,
+        ImmutableArray<LocalSuddenDungeonMissionRewardItem> BaseRewards,
+        ImmutableDictionary<uint, ImmutableDictionary<byte, ImmutableArray<LocalSuddenDungeonMissionRewardItem>>> EtcRewardsByDungeonDifficulty);
+
+    private SuddenDungeonMissionEtcTable? TryReadSuddenDungeonMissionTable(int scriptBudget)
+    {
+        string text;
+        try { text = resources.ReadText(SuddenDungeonMissionEtcPath, scriptBudget); }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+        return ParseSuddenDungeonMissionEtc(text);
+    }
+
+    internal static SuddenDungeonMissionEtcTable ParseSuddenDungeonMissionEtc(string text)
+    {
+        var appearByDungeon = ImmutableDictionary.CreateBuilder<uint, uint>();
+        long[] appearNums = Numbers(Block(text, "appear dungeon index", optional: true));
+        for (int i = 0; i + 2 < appearNums.Length; i += 3)
+        {
+            if (appearNums[i] > 0 && appearNums[i] <= uint.MaxValue && appearNums[i + 1] > 0)
+                appearByDungeon[(uint)appearNums[i]] = (uint)appearNums[i + 1];
+        }
+
+        var portalByDungeon = ImmutableDictionary.CreateBuilder<uint, (byte X, byte Y)>();
+        long[] fixedObjNums = Numbers(Block(text, "fixed object by dungeon index", optional: true));
+        for (int i = 0; i + 2 < fixedObjNums.Length; i += 3)
+        {
+            if (fixedObjNums[i] > 0 && fixedObjNums[i] <= uint.MaxValue
+                && fixedObjNums[i + 1] >= 0 && fixedObjNums[i + 1] <= byte.MaxValue
+                && fixedObjNums[i + 2] >= 0 && fixedObjNums[i + 2] <= byte.MaxValue)
+            {
+                portalByDungeon[(uint)fixedObjNums[i]] = ((byte)fixedObjNums[i + 1], (byte)fixedObjNums[i + 2]);
+            }
+        }
+
+        var missions = ImmutableArray.CreateBuilder<SuddenDungeonMissionEtcRow>();
+        int missionIndex = 0;
+        foreach (var section in Matches(text, @"^\[dungeon mission\]\s*([\s\S]*?)^\[/dungeon mission\]"))
+        {
+            string body = section.Groups[1].Value;
+            long[] addInfo = Numbers(Section(body, "add info", optional: true));
+            long[] weightNums = Numbers(Section(body, "appear probability", optional: true));
+            long[] baseNums = Numbers(Section(body, "base reward", optional: true));
+            long[] etcNums = Numbers(Block(body, "etc reward", optional: true));
+
+            if (addInfo.Length >= 2 && addInfo[0] > 0 && addInfo[0] <= uint.MaxValue)
+            {
+                uint mapId = (uint)addInfo[0];
+                uint passiveObjId = addInfo[1] > 0 && addInfo[1] <= uint.MaxValue ? (uint)addInfo[1] : 0u;
+                uint weight = weightNums.Length > 0 && weightNums[0] > 0 ? (uint)weightNums[0] : 0u;
+
+                var baseRewards = ImmutableArray.CreateBuilder<LocalSuddenDungeonMissionRewardItem>();
+                for (int i = 0; i + 1 < baseNums.Length; i += 2)
+                {
+                    if (baseNums[i] > 0 && baseNums[i] <= uint.MaxValue && baseNums[i + 1] > 0)
+                        baseRewards.Add(new((uint)baseNums[i], (uint)baseNums[i + 1]));
+                }
+
+                var etcByDungeon = new Dictionary<uint, Dictionary<byte, ImmutableArray<LocalSuddenDungeonMissionRewardItem>.Builder>>();
+                for (int i = 0; i + 3 < etcNums.Length; i += 4)
+                {
+                    if (etcNums[i] <= 0 || etcNums[i] > uint.MaxValue
+                        || etcNums[i + 1] < 0 || etcNums[i + 1] > byte.MaxValue
+                        || etcNums[i + 2] <= 0 || etcNums[i + 2] > uint.MaxValue
+                        || etcNums[i + 3] <= 0)
+                        continue;
+
+                    uint dgnId = (uint)etcNums[i];
+                    byte diff = (byte)etcNums[i + 1];
+                    if (!etcByDungeon.TryGetValue(dgnId, out var byDiff))
+                        etcByDungeon[dgnId] = byDiff = [];
+                    if (!byDiff.TryGetValue(diff, out var list))
+                        byDiff[diff] = list = ImmutableArray.CreateBuilder<LocalSuddenDungeonMissionRewardItem>();
+                    list.Add(new((uint)etcNums[i + 2], (uint)etcNums[i + 3]));
+                }
+
+                var frozenEtc = etcByDungeon.ToImmutableDictionary(
+                    kv => kv.Key,
+                    kv => kv.Value.ToImmutableDictionary(d => d.Key, d => d.Value.ToImmutable()));
+
+                missions.Add(new SuddenDungeonMissionEtcRow(
+                    missionIndex,
+                    mapId,
+                    passiveObjId,
+                    weight,
+                    baseRewards.ToImmutable(),
+                    frozenEtc));
+            }
+            missionIndex++;
+        }
+
+        return new SuddenDungeonMissionEtcTable(
+            appearByDungeon.ToImmutable(),
+            portalByDungeon.ToImmutable(),
+            missions.ToImmutable());
     }
 }

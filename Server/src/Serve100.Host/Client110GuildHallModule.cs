@@ -40,24 +40,31 @@ public static class Client110GuildHallModule
     {
         ArgumentNullException.ThrowIfNull(baseView);
         ArgumentNullException.ThrowIfNull(ext);
+        return Client110GuildHallPackets.BuildGuildInfo110(baseView, grade, CaptureGuildInfo(ext), reformState);
+    }
 
+    internal static Client110GuildInfoOverrides CaptureGuildInfo(Client110GuildRecord ext)
+    {
         byte guardianLevel = Client110GuildStateStore.GuardianLevel(ext);
         (byte guildClass, byte guildLevel) = Client110GuildRules.ComputeGuildClassAndLevel(guardianLevel, ext.Experience);
 
-        var overrides = new Client110GuildInfoOverrides(
+        uint recommendedChannel = ext.RecommendedChannel;
+        uint recommendedServerGroup = recommendedChannel > 0 ? Client110ChannelDirectoryPackets.DefaultServerGroup : 0u;
+
+        return new Client110GuildInfoOverrides(
             NameOverride: ext.NameOverride,
             Mark32: ext.Mark32,
-            GradeNames: ext.GradeNames,
-            GradePermissions: ext.GradePermissions,
+            GradeNames: [.. ext.GradeNames],
+            GradePermissions: [.. ext.GradePermissions],
             ReformClass: guildClass,
             ReformLevel: guildLevel,
             Experience: ext.Experience,
             TodayGuildExperience: ext.WeeklyContribution,
             PublicFunds: ext.PublicFunds,
             GuildCrystal: ext.GuildCrystal,
-            LegacyFundOverride: ext.LegacyGoldFund);
-
-        return Client110GuildHallPackets.BuildGuildInfo110(baseView, grade, overrides, reformState);
+            LegacyFundOverride: ext.LegacyGoldFund,
+            RecommendedChannelServerGroup: recommendedServerGroup,
+            RecommendedChannelId: recommendedChannel);
     }
 
     public static IFrameHandler WrapHallAction(

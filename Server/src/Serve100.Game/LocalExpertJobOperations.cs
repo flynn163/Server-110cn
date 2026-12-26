@@ -20,16 +20,17 @@ public sealed record LocalExpertJobResult(ushort Successes,ushort Failures,Immut
 }
 public sealed record LocalExpertJobPlan(LocalExpertJobCommand Request,int Seed,long At,LocalCharacter Character,
     LocalAssetsSnapshot Assets,LocalExpertJobResult Result,ILocalExpertJobCatalog Catalog,ILocalItemTemplates Templates,
-    ILocalEquipmentCraftCatalog Equipment,ILocalCommerceCatalog Commerce,ILocalClient110GrowthCatalog? Growth110=null);
+    ILocalEquipmentCraftCatalog Equipment,ILocalCommerceCatalog Commerce,ILocalClient110GrowthCatalog? Growth110=null,
+    LocalChannelTownScene? TownScene=null);
 
 public static class LocalExpertJobOperations
 {
     public static LocalExpertJobPlan Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalExpertJobCommand request,
         ILocalExpertJobCatalog catalog,ILocalItemTemplates templates,ILocalEquipmentCraftCatalog equipment,ILocalCommerceCatalog commerce,
-        int seed,long now,ILocalClient110GrowthCatalog? growth110=null)
+        int seed,long now,ILocalClient110GrowthCatalog? growth110=null,LocalChannelTownScene? townScene=null)
     {
-        LocalEquipmentCraftRules.RequireTown(account);LocalAssetsRules.Validate(before,account);
-        var character=account.Selected!;var state=character.Gameplay.ExpertJob??throw new InvalidDataException("Character has no expert job");
+        LocalEquipmentCraftRules.RequireTown(account,townScene);LocalAssetsRules.Validate(before,account);
+        var character=account.Selected!;var serviceCharacter=townScene?.TownCharacter(account)??character;var state=character.Gameplay.ExpertJob??throw new InvalidDataException("Character has no expert job");
         LocalExpertJobRules.Validate(state);
         var definition=catalog.FindJob(state.Job)??throw new InvalidDataException("Expert-job rules are unavailable");
         if(request.Owner!=0&&request.Owner!=character.Id)throw new InvalidDataException("Expert service owner is not the current character");
@@ -118,7 +119,7 @@ public static class LocalExpertJobOperations
             }
             case LocalExpertJobOperation.Upgrade:
             {
-                RequireService(character,request,commerce);
+                RequireService(serviceCharacter,request,commerce);
                 if(state.Job!=3||state.MachineLevel>=state.Level)throw new InvalidDataException("Disassembly machine needs a higher expert level");
                 var currentRepair=definition.Repairs.SingleOrDefault(row=>row.Level==state.MachineLevel)
                     ??throw new InvalidDataException("Current machine durability rule is unavailable");
@@ -155,7 +156,7 @@ public static class LocalExpertJobOperations
             }
             case LocalExpertJobOperation.GiveUp:
             {
-                RequireService(character,request,commerce);
+                RequireService(serviceCharacter,request,commerce);
                 var costs=definition.GiveUpCosts;var clearQuests=definition.GiveUpClearQuests;
                 if(costs.IsDefaultOrEmpty||clearQuests.IsDefaultOrEmpty)
                     throw new InvalidDataException("Expert-job give-up rules are unavailable");
@@ -198,11 +199,11 @@ public static class LocalExpertJobOperations
         var next=LocalAssetMutations.PlanChange(account,before,debits,grants,new(Gold:gold),receipt,afterCharacter,
             debitTime:DateTimeOffset.FromUnixTimeSeconds(now),expertJobBeads:beadProduct==0?null:ImmutableHashSet.Create(beadProduct));
         if(changed is not null)next=LocalItemRules.WithItems(next,LocalItemRules.All(next).Select(item=>item.InstanceId==target!.InstanceId?changed:item));
-        return new(request,seed,now,afterCharacter,next,result,catalog,templates,equipment,commerce,growth110);
+        return new(request,seed,now,afterCharacter,next,result,catalog,templates,equipment,commerce,growth110,townScene);
     }
     public static void ValidatePlan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalExpertJobPlan plan)
     {
-        var expected=Plan(account,before,plan.Request,plan.Catalog,plan.Templates,plan.Equipment,plan.Commerce,plan.Seed,plan.At,plan.Growth110);
+        var expected=Plan(account,before,plan.Request,plan.Catalog,plan.Templates,plan.Equipment,plan.Commerce,plan.Seed,plan.At,plan.Growth110,plan.TownScene);
         if(!LocalAssetsRules.SameAccountFacts(account with {Selected=expected.Character},account with {Selected=plan.Character})
             ||plan.Assets.Owner!=expected.Assets.Owner||plan.Assets.Epoch!=expected.Assets.Epoch
             ||plan.Assets.CharacterId!=expected.Assets.CharacterId||plan.Assets.Revision!=expected.Assets.Revision

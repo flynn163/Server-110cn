@@ -16,7 +16,7 @@ namespace Serve100.Host;
 public sealed record LocalGmOperatorReply(string Status,Guid OperationId,string? Reason=null,long CurrentCera=0,
     LocalGmCeraAuditResult? Grant=null,long CharacterRevision=0,long AccountRevision=0,bool ReadBack=false,
     long CurrentGold=0,LocalGmWalletAuditResult? WalletGrant=null,LocalGmWisdomSupplyResult? WisdomSupply=null,ushort CurrentFatigue=0,
-    LocalGmMailAuditResult? MailGrant=null,int ClearedQuests=0);
+    LocalGmMailAuditResult? MailGrant=null,int ClearedQuests=0,ushort[]? PreservedQuests=null);
 public sealed record LocalGmMailBatchCommand(LocalGmMailGrantCommand[] Items);
 public sealed record LocalGmMailBatchReply(LocalGmOperatorReply[] Replies);
 public sealed record LocalGmWalletBatchCommand(LocalGmWalletGrantCommand[] WalletItems);

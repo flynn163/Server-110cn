@@ -136,6 +136,8 @@ public sealed record LocalEquipmentCraftCommand(ushort Sequence,LocalEquipmentCr
     public ImmutableArray<uint> RequestedMaterialIds {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? CostOptionId {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowClient110ForgeModes {get;init;}
 }
 public sealed record LocalEquipmentCraftInput(LocalEquipmentCraftCommand Command,Guid InstanceId,int Draw,
     LocalEquipmentCraftQuote Quote,string SourceHash,string EnchantHash)
@@ -255,14 +257,18 @@ public static partial class LocalEquipmentCraftRules
             ?LocalItemRules.All(before).SingleOrDefault(row=>row.Location==0&&row.Slot==command.MaterialSlot):null;
         var portable=portableSource is null?null:catalog.FindPortableDevice(portableSource.Template.TemplateId);
         if(!ticket && portable is null)catalog.RequireAccess(TownCharacter(account,townScene),command);
-        bool forgeTicket=ticket&&command.Method==LocalEquipmentCraftMethod.Forge&&(command.Mode==1 || command.Mode==2 && ticketDef is {RandomValues.IsDefaultOrEmpty:false});
-        bool forgePortableMode2=!ticket&&portable is {Method:LocalEquipmentCraftMethod.Forge}&&command.Mode==2;
+        bool forgeTicket=ticket&&command.Method==LocalEquipmentCraftMethod.Forge
+            &&(command.Mode==1
+                || command.Mode==2 && (command.AllowClient110ForgeModes || ticketDef is {RandomValues.IsDefaultOrEmpty:false})
+                || command.Mode==0 && command.AllowClient110ForgeModes);
+        bool forgePortableMode=!ticket&&portable is {Method:LocalEquipmentCraftMethod.Forge}
+            &&(command.Mode==2 || command.AllowClient110ForgeModes && command.Mode==1);
         bool safeUpgrade=!ticket&&portable is null&&command.SafeUpgrade;
         if(safeUpgrade && command.Method is not (LocalEquipmentCraftMethod.Reinforce or LocalEquipmentCraftMethod.Amplify))
             throw new InvalidDataException("Safe equipment upgrade only supports reinforce or amplify");
         bool allowProtection=!ticket&&!safeUpgrade&&command.Method is LocalEquipmentCraftMethod.Reinforce or LocalEquipmentCraftMethod.Amplify;
         if(command.List is not (0 or 3) || !ticket && ((!allowProtection && command.ProtectionSlot!=-1) || command.NpcMaterialSlot!=-1)
-            || command.Mode!=0&&!forgeTicket&&!forgePortableMode2
+            || command.Mode!=0&&!forgeTicket&&!forgePortableMode
             || !ticket && command.Selection is not (-1 or 0) || ticket && command.Selection is < -1 or > 6
             || !Enum.IsDefined(command.Method) || command.DisplayName is null || command.DisplayName.Length>256
             || command.MaterialSlot< -1 || command.ProtectionSlot< -1 || ticket && command.MaterialSlot<0)throw new InvalidDataException("Unsupported equipment crafting mode, ticket or context");
@@ -599,8 +605,11 @@ public static partial class LocalEquipmentCraftRules
         if(ticket.TemplateId!=ticketRow.Template.TemplateId || ticket.ResourceHash!=ticketRow.Template.ResourceHash)
             throw new InvalidDataException("Equipment ticket resource differs from the saved instance");
         bool isRandomTicket=!ticket.RandomValues.IsDefaultOrEmpty;
+        bool validForgeMode=command.AllowClient110ForgeModes
+            ? command.Mode is 0 or 1 or 2
+            : (isRandomTicket?command.Mode is 1 or 2:command.Mode==1);
         if(ticket.Kind==LocalEquipmentTicketKind.Forge
-            ?command.Method!=LocalEquipmentCraftMethod.Forge||(isRandomTicket?command.Mode is not (1 or 2):command.Mode!=1)
+            ?command.Method!=LocalEquipmentCraftMethod.Forge||!validForgeMode
                 ||(isRandomTicket?ticket.RandomValues.Any(v=>v.Value is <1 or >8):ticket.Level is <1 or >8)
                 ||ticket.ChancePercent is <1 or >100
                 ||command.ProtectionSlot!=-1||command.NpcMaterialSlot!=-1||command.BookAction!=-1||command.Selection!=-1

@@ -33,6 +33,7 @@ internal static class Program
                 configuration=configuration.Where(x=>x.Item1=="Effective configuration shares server local environment priority and runtime path checks");
             }
             var tests=Group(nameof(Client110TransportTests),Client110TransportTests.Cases())
+                .Concat(Group(nameof(EpicBookCraftTests),EpicBookCraftTests.Cases()))
                 .Concat(Group(nameof(Client110CreatureQuestTests),Client110CreatureQuestTests.Cases()))
                 .Concat(Group(nameof(Client110FixedAwakeningTests),Client110FixedAwakeningTests.Cases()))
                 .Concat(Group("EricaTown",LocalTownResourceTests.EricaCases()))
@@ -85,6 +86,7 @@ internal static class Program
         .Concat(Group(nameof(Client110HostSemiRaidTests),Client110HostSemiRaidTests.Cases()))
         .Concat(Group(nameof(Client110HostRaidTests),Client110HostRaidTests.Cases()))
 .Concat(Group(nameof(Client110MainlineQuestFixTests),Client110MainlineQuestFixTests.Cases()))
+                .Concat(Group(nameof(Client110EnchantGuideQuestTests),Client110EnchantGuideQuestTests.Cases()))
                 .Concat(Group(nameof(Client110Quest7903Tests),Client110Quest7903Tests.Cases()))
                 .Concat(Group(nameof(Client110MainlineAuditTests),Client110MainlineAuditTests.Cases()))
                 .Concat(suite=="full"?Group("Client110ArcherMainlineMySql",Client110MainlineAuditTests.ArcherMySqlCases()):[])
@@ -117,6 +119,8 @@ internal static class Program
                 .Concat(Group(nameof(Client110BattlePassAndAttendanceTests),Client110BattlePassAndAttendanceTests.Cases()))
                 .Concat(Group(nameof(Client110Feedback20261209Tests),Client110Feedback20261209Tests.Cases()))
                 .Concat(Group(nameof(Client110GrowthSupportTests),Client110GrowthSupportTests.Cases()))
+                .Concat(Group(nameof(Client110SuddenDungeonMissionTests),Client110SuddenDungeonMissionTests.Cases()))
+                .Concat(Group(nameof(Client110MistHellpartyTests),Client110MistHellpartyTests.Cases()))
                 .Concat(Group(nameof(LocalHarlemHellTests),LocalHarlemHellTests.Cases()))
                 .Concat(Group(nameof(Client110DumplingHouseProtocolTests),Client110DumplingHouseProtocolTests.Cases()))
                 .Concat(Group(nameof(Client110DumplingHousePlayTests),Client110DumplingHousePlayTests.Cases()))
@@ -126,7 +130,7 @@ internal static class Program
                 .Concat(Group(nameof(Client110EquipmentCraftTests),Client110EquipmentCraftTests.Cases()))
                 .Concat(suite=="full"?Group("Client110WorkshopMySql",Client110EquipmentCraftTests.WorkshopMySqlCases()):[])
                 .Concat(Group(nameof(Client110EquipmentBookTests),Client110EquipmentBookTests.Cases()))
-                .Concat(Group(nameof(LocalPartyTransportTests),LocalPartyTransportTests.Cases())).Concat(Group(nameof(LocalPartyWorldTests),LocalPartyWorldTests.Cases())).Concat(Group(nameof(LocalPartyProtocolTests),LocalPartyProtocolTests.Cases())).Concat(Group(nameof(LocalPartyTcpTests),LocalPartyTcpTests.Cases())).Concat(suite=="full"?Group(nameof(LocalPartyTcpTests),LocalPartyTcpTests.MySqlCases()):[]).Concat(Group(nameof(LocalPlayerTradeProtocolTests),LocalPlayerTradeProtocolTests.Cases())).Concat(Group(nameof(LocalPlayerTradeTests),LocalPlayerTradeTests.Cases())).Concat(Group(nameof(SessionCoordinationTests),SessionCoordinationTests.Cases())).Concat(Group(nameof(NpcPurchaseTests),NpcPurchaseTests.Cases())).Concat(suite=="full"?Group(nameof(NpcPurchaseTests),NpcPurchaseTests.FullCases()):[]).Concat(Group(nameof(SeriaExchangeTests),SeriaExchangeTests.Cases())).Concat(suite=="full"?Group(nameof(SeriaExchangeTests),SeriaExchangeTests.FullCases()):[]).Concat(Group(nameof(BuildIdentity),BuildIdentity.Cases())).Concat(Group(nameof(GoldExpansionTests),GoldExpansionTests.Cases())).Concat(Group(nameof(ArchitectureTests),ArchitectureTests.Cases())).Concat(Group(nameof(LocalProjectionGateTests),LocalProjectionGateTests.Cases())).Concat(Group(nameof(ProtocolTests),ProtocolTests.Cases())).Concat(Group(nameof(LifecycleTests),lifecycle)).Concat(Group(nameof(TcpTests),TcpTests.Cases())).Concat(Group(nameof(CounterTests),CounterTests.Cases(suite=="full"))).Concat(Group(nameof(LocalEntryTests),LocalEntryTests.Cases()))
+                .Concat(Group(nameof(LocalPartyTransportTests),LocalPartyTransportTests.Cases())).Concat(Group(nameof(LocalPartyWorldTests),LocalPartyWorldTests.Cases())).Concat(Group(nameof(LocalPartyProtocolTests),LocalPartyProtocolTests.Cases())).Concat(Group(nameof(LocalPartyTcpTests),LocalPartyTcpTests.Cases())).Concat(suite=="full"?Group(nameof(LocalPartyTcpTests),LocalPartyTcpTests.MySqlCases()):[]).Concat(Group(nameof(LocalPlayerTradeProtocolTests),LocalPlayerTradeProtocolTests.Cases())).Concat(Group(nameof(LocalPlayerTradeTests),LocalPlayerTradeTests.Cases())).Concat(Group(nameof(SessionCoordinationTests),SessionCoordinationTests.Cases())).Concat(Group(nameof(NpcPurchaseTests),NpcPurchaseTests.Cases())).Concat(Group(nameof(Client110TradingSystemTests),Client110TradingSystemTests.Cases())).Concat(suite=="full"?Group(nameof(NpcPurchaseTests),NpcPurchaseTests.FullCases()):[]).Concat(Group(nameof(SeriaExchangeTests),SeriaExchangeTests.Cases())).Concat(suite=="full"?Group(nameof(SeriaExchangeTests),SeriaExchangeTests.FullCases()):[]).Concat(Group(nameof(BuildIdentity),BuildIdentity.Cases())).Concat(Group(nameof(GoldExpansionTests),GoldExpansionTests.Cases())).Concat(Group(nameof(ArchitectureTests),ArchitectureTests.Cases())).Concat(Group(nameof(LocalProjectionGateTests),LocalProjectionGateTests.Cases())).Concat(Group(nameof(ProtocolTests),ProtocolTests.Cases())).Concat(Group(nameof(LifecycleTests),lifecycle)).Concat(Group(nameof(TcpTests),TcpTests.Cases())).Concat(Group(nameof(CounterTests),CounterTests.Cases(suite=="full"))).Concat(Group(nameof(LocalEntryTests),LocalEntryTests.Cases()))
                 .Concat(suite=="full"?Group(nameof(LocalPlayerTradeTests),LocalPlayerTradeTests.FullCases()):[])
                 .Concat(Group(nameof(LocalAuctionTests),LocalAuctionTests.Cases()))
                 .Concat(Group(nameof(LocalAuctionMarketTests),LocalAuctionMarketTests.Cases()))

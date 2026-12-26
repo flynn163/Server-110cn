@@ -65,7 +65,7 @@ internal static class Client110GameplayRoutes
         var expertJobs110 = services.GetService<ILocalExpertJobCatalog>();
         if (quests110 is not null)
         {
-            foreach (var kvp in Client110QuestsCommerceModule.BuildCommandHandlers(quests110, unlockSpecialChannelQuests110, expertJobs110, daphne, seria))
+            foreach (var kvp in Client110QuestsCommerceModule.BuildCommandHandlers(quests110, unlockSpecialChannelQuests110, expertJobs110, daphne, seria, commerce110))
             {
                 var key = RouteTableBuilder.GameKey(kvp.Key);
                 if (kvp.Key == LocalEntryPackets.QuestAcceptOpcode)
@@ -159,9 +159,14 @@ internal static class Client110GameplayRoutes
                 cargoTransportCatalog110 is null ? null : ids => cargoTransportCatalog110.Prepare(ids)),
             "Client110CargoTransport");
         builder.Wrap(RouteTableBuilder.GameKey(Client110CargoTransportPackets.Opcode), LocalSessionProjectionGate.Serialize);
+        if (services.GetService<ILocalEpicPieceCatalog>() is not null)
+        {
+            builder.AddRangeUnique(Client110EpicBookCraftModule.Routes(), "Client110EpicBookCraft");
+            builder.Wrap(RouteTableBuilder.GameKey(Client110EpicBookCraftPackets.Opcode), LocalSessionProjectionGate.Serialize);
+        }
         if (services.GetService<LocalClient110WorkshopCatalog>() is { } workshop110)
         {
-            builder.AddRangeUnique(Client110RecipeEnchantModule.Routes(workshop110), "Client110RecipeEnchant");
+            builder.AddRangeUnique(Client110RecipeEnchantModule.Routes(workshop110, quests110, unlockSpecialChannelQuests110), "Client110RecipeEnchant");
             builder.Wrap(RouteTableBuilder.GameKey(Client110RecipeEnchantPackets.RecipeOpcode), LocalSessionProjectionGate.Serialize);
             builder.Wrap(RouteTableBuilder.GameKey(Client110RecipeEnchantPackets.PortableEnchantOpcode), LocalSessionProjectionGate.Serialize);
         }
@@ -189,7 +194,7 @@ internal static class Client110GameplayRoutes
                     unlockSpecialChannelQuests: unlockSpecialChannelQuests110),
                 "LocalExpertJob");
         }
-        foreach (var kvp in Client110GrowthModule.BuildCommandHandlers(battlePass110))
+        foreach (var kvp in Client110GrowthModule.BuildCommandHandlers(battlePass110, quests110, unlockSpecialChannelQuests110))
             builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110Growth");
         var returnCatalog = services.GetService<Client110ReturnSupport>()?.Catalog;
         var achievements = services.GetService<Client110AchievementSupport>()?.Catalog;
@@ -201,7 +206,7 @@ internal static class Client110GameplayRoutes
         var mainMission = services.GetService<Client110MainMissionSupport>()?.Catalog;
         if (mainMission is not null)
             builder.AddUnique(RouteTableBuilder.GameKey(Client110MainMissionPackets.Command),
-                Client110MainMissionModule.Handler(mainMission, returnCatalog), "Client110MainMission");
+                Client110MainMissionModule.Handler(mainMission, returnCatalog, quests110, unlockSpecialChannelQuests110), "Client110MainMission");
         if (returnCatalog is not null)
             builder.AddUnique(RouteTableBuilder.GameKey(Client110ReturnPackets.Opcode),
                 Client110ReturnModule.CommandHandler(returnCatalog, services.GetService<Client110GuildStateStore>(),
@@ -217,6 +222,12 @@ internal static class Client110GameplayRoutes
         builder.AddRangeUnique(
             Client110AccountFlagModule.Routes(services.GetService<Client110AccountFlagCatalog>()),
             "Client110AccountFlag");
+        builder.AddRangeUnique(
+            Client110WeeklyDungeonModule.Routes(
+                services.GetService<ILocalGmOfflineGrantStore>(),
+                services.GetService<IClient110AdvancedDungeonStore>(),
+                clock110),
+            "Client110WeeklyDungeon");
         if (quests110 is not null && services.GetService<LocalEntryModule>()?.AdventureDirectory is { } adventureDirectory110)
             builder.AddRangeUnique(LocalAdventureEconomyModule.Routes(adventureDirectory110, quests110), "LocalAdventureEconomy");
         var advCollectionStore = services.GetService<Client110AdventureCollectionSupport>()?.Catalog is not null
@@ -231,7 +242,7 @@ internal static class Client110GameplayRoutes
             builder.AddRangeUnique(Client110MonsterCollectionModule.Routes(monsterCollectionCatalog110), "Client110MonsterCollection");
         var itemDictBookmarkStore110 = services.GetService<IClient110ItemDictionaryBookmarkStore>();
         if (itemDictBookmarkStore110 is not null)
-            builder.AddRangeUnique(Client110ItemDictionaryBookmarkModule.Routes(), "Client110ItemDictionaryBookmark");
+            builder.AddRangeUnique(Client110ItemDictionaryBookmarkModule.Routes(quests110, unlockSpecialChannelQuests110), "Client110ItemDictionaryBookmark");
         bool aradGabrielEnabled = services.GetService<LocalAradGabrielSupport>()?.Catalog is { Enabled: true }
             && services.GetService<ILocalAradGabrielStore>() is not null;
         if (services.GetService<LocalEntryModule>()?.AdventureDirectory is { } aradDirectory110
@@ -531,7 +542,7 @@ internal static class Client110GameplayRoutes
             builder.ApplyAdapter(expertShop110.Routes, "LocalExpertJobShop");
 
         // 15. 110CN BUFF 增益强化登记（C1421 / S1421 / N1360 / N1361）
-        builder.ApplyAdapter(routes => LocalBuffRegistrationModule.Routes(routes, clock110), "LocalBuffRegistration");
+        builder.ApplyAdapter(routes => LocalBuffRegistrationModule.Routes(routes, clock110, quests110, unlockSpecialChannelQuests110), "LocalBuffRegistration");
 
         // 16. 110CN 宠物饱食度时钟同步（副本 60s 消耗 / 城镇 360s 恢复，下发 10B N103）
         if (services.GetService<LocalCommerceCatalog>()?.PetCare is { } petCare110)

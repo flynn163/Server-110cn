@@ -425,6 +425,8 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                             paidCard=paidCardRewards?.Plan(cardDrawRun,rewardWeight,account.Selected!,luck);
                             freeCard=LocalClient110GoldRewards.Apply(run,LocalStormLaneCardRewards.Apply(run,freeCard));
                             paidCard=LocalClient110GoldRewards.Apply(run,LocalStormLaneCardRewards.Apply(run,paidCard));
+                            if(LocalStormWrathWeeklyRules.Supports(run.Definition.Id)&&advancedClearCards is not null)
+                                freeCard=advancedClearCards.AppendStormWrathSpecialReward(cardDrawRun,account.Selected!,freeCard);
                             if(blackDiamondActive&&!run.Definition.DisableBlackDiamondCardReward&&paidCard is {UnavailableReason:null})
                                 paidCard=paidCard with {Cost=0,BlackDiamondFree=true};
                             if(LocalStormLaneRules.Supported(run.Definition.Id)||LocalClient110GoldRewards.Supported(run.Definition.Id)

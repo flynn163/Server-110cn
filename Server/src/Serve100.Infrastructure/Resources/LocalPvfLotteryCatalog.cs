@@ -31,7 +31,7 @@ public sealed class LocalPvfLotteryCatalog:ILocalLotteryCatalog
     private static readonly HashSet<string> SourceFields=new(StringComparer.Ordinal)
     {"name","name2","explain","flavor text","grade","attach type","rarity","weight","value","usable job","minimum level",
         "icon","icon mark","field image","stackable type","price","move wav","int data","stack limit","expiration date","usable period",
-        "need material","purchase limit","lottery use material","lottery use cost","lottery use need item","fix upgrade","broadcast type","daily delete item","weekly delete item","action usable place","item category"};
+        "need material","purchase limit","purchase minimum level","use custom buy confirm msg","lottery use material","lottery use cost","lottery use need item","fix upgrade","broadcast type","daily delete item","weekly delete item","action usable place","item category"};
     private static readonly HashSet<string> Client110ExtraSourceFields=new(StringComparer.Ordinal)
     {"icon marks","action type","impossible contents","cool time","item drop effect","hide booster info",
         "additional effect ani","daily purchase limit","sell price","trade limit","item group name",

@@ -19,6 +19,8 @@ public sealed partial record LocalAdventureState
     public uint CreatedDate {get;init;}
     public int LastLoginDay {get;init;}
     public uint ConsecutiveLoginDays {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableArray<byte>? WeeklyDungeonConfig {get;init;}
     public ImmutableDictionary<ushort,ushort> Representatives {get;init;}=ImmutableDictionary<ushort,ushort>.Empty;
     public LocalAdventureState WithLoginObserved(DateTimeOffset now)
     {
@@ -35,8 +37,17 @@ public sealed partial record LocalAdventureState
             &&(left is null||left.All(pair=>right?.TryGetValue(pair.Key,out var entry)==true&&entry==pair.Value));
     }
 
+    private bool SameWeeklyDungeonConfig(LocalAdventureState other)
+    {
+        var left=WeeklyDungeonConfig;
+        var right=other.WeeklyDungeonConfig;
+        if(left is null && right is null)return true;
+        if(left is null || right is null)return false;
+        return !left.Value.IsDefault && !right.Value.IsDefault && left.Value.SequenceEqual(right.Value);
+    }
+
     public bool Same(LocalAdventureState other)=>ReferenceEquals(this,other)||
-        SummerStage2023==other.SummerStage2023 && SameSummerStageOperations(other) && Name==other.Name && CreatedDate==other.CreatedDate && LastLoginDay==other.LastLoginDay && ConsecutiveLoginDays==other.ConsecutiveLoginDays && SelectedChallengeCategory==other.SelectedChallengeCategory && Arad.Same(other.Arad) && SameEconomy(other) && SameStories(other) && SameAccountFlag(other) &&
+        SummerStage2023==other.SummerStage2023 && SameSummerStageOperations(other) && Name==other.Name && CreatedDate==other.CreatedDate && LastLoginDay==other.LastLoginDay && ConsecutiveLoginDays==other.ConsecutiveLoginDays && SelectedChallengeCategory==other.SelectedChallengeCategory && Arad.Same(other.Arad) && SameEconomy(other) && SameStories(other) && SameAccountFlag(other) && SameWeeklyDungeonConfig(other) &&
         (StormWrathWeek is null?other.StormWrathWeek is null:StormWrathWeek.Same(other.StormWrathWeek)) &&
         Representatives.Count==other.Representatives.Count &&
         Representatives.All(pair=>other.Representatives.TryGetValue(pair.Key,out ushort id)&&id==pair.Value);
@@ -114,6 +125,60 @@ public static class LocalAdventureLoginRules
             var write=await login.PrepareLoginStreakAsync(account,command.Now,token);
             var success=new CommandEffect("LocalAdventureLogin",new LocalAdventureOutcome(0,write.Proposed,PublishAccount:true));
             return new("LocalAdventureLogin",Prepared:new Prepared(write,success));
+        }
+        catch(LocalEntryPersistenceException){return Reply(3);}
+    }
+
+    private sealed class Prepared(IPreparedLocalEntryWrite write,CommandEffect success):IPreparedCommandEffect
+    {
+        public CommandEffect Success=>success;
+        public CommandEffect? Commit(){write.Commit();return null;}
+        public void Dispose()=>write.Dispose();
+    }
+}
+
+public interface ILocalAdventureWeeklyDungeonConfigStore
+{
+    ValueTask<IPreparedLocalEntryWrite> PrepareWeeklyDungeonConfigAsync(
+        LocalAccountSnapshot account,
+        ImmutableArray<byte> columns,
+        CancellationToken token);
+}
+
+public sealed record LocalAdventureWeeklyDungeonConfigCommand(ImmutableArray<byte> Columns):SessionCommand;
+
+public static class LocalAdventureWeeklyDungeonConfigRules
+{
+    public const int ColumnCount=5;
+    public const byte Unselected=0xFF;
+    public const byte MaxKnownType=43;
+
+    public static bool IsValidColumn(byte value)=>value==Unselected || value<=MaxKnownType;
+    public static bool IsValid(ImmutableArray<byte> columns)
+        =>!columns.IsDefault && columns.Length==ColumnCount && columns.All(IsValidColumn);
+
+    public static async ValueTask<CommandEffect> ExecuteAsync(
+        ILocalEntryStore store,
+        LocalAdventureWeeklyDungeonConfigCommand command,
+        CommandContext context,
+        CancellationToken token)
+    {
+        var account=context.Snapshot.Get<LocalAccountSnapshot>()??LocalAccountSnapshot.Empty(context.SessionId);
+        if(!LocalEntryRules.Owns(account,context.SessionId))throw new LocalEntryLeaseException();
+        CommandEffect Reply(ushort error)=>new("LocalAdventureWeeklyDungeonConfig",new LocalAdventureOutcome(error,account));
+        if(!IsValid(command.Columns))return Reply(3);
+        if(account.Adventure.WeeklyDungeonConfig is {IsDefault:false} existing && existing.SequenceEqual(command.Columns))
+            return Reply(0);
+        if(store is not ILocalAdventureWeeklyDungeonConfigStore configStore)
+        {
+            var nextAccount=account with {Adventure=account.Adventure with {WeeklyDungeonConfig=command.Columns}};
+            return new("LocalAdventureWeeklyDungeonConfig",new LocalAdventureOutcome(0,nextAccount,PublishAccount:true));
+        }
+        try
+        {
+            var write=await configStore.PrepareWeeklyDungeonConfigAsync(account,command.Columns,token);
+            var success=new CommandEffect("LocalAdventureWeeklyDungeonConfig",new LocalAdventureOutcome(0,write.Proposed,PublishAccount:true));
+            return new("LocalAdventureWeeklyDungeonConfig",Prepared:new Prepared(write,success));
         }
         catch(LocalEntryPersistenceException){return Reply(3);}
     }

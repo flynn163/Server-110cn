@@ -55,6 +55,11 @@ public static class LocalNpcPurchaseRules
         var buyer=account.Selected!;var request=proof.Request;
         var offer=Resolve(account,proof,catalog);
         var rule=offer.Purchase??throw new InvalidDataException("NPC purchase rule is unavailable");
+        // 110CN 时空石商店的同一个商品由 C21 buyKind 选择支付方式：
+        // buyKind 2 扣 [need material]，0/1 扣 [item list] 金币价；两者共用 .stk 的 [daily purchase limit]。
+        var tradingMaterial=offer.TradingSystem&&(offer.UnitPrice==0||request.BuyKind==LocalTradingSystemTrade.MaterialBuyKind);
+        var payments=offer.TradingSystem&&!tradingMaterial?ImmutableArray<LocalNpcPayment>.Empty:rule.Payments;
+        var unitPrice=tradingMaterial?0:offer.UnitPrice;
         var product=rule.Product;
         uint count=offer.Equipment&&request.Count==0?1:request.Count;
         var limits=Limits(rule);
@@ -68,15 +73,15 @@ public static class LocalNpcPurchaseRules
             ||offer.Equipment&&count!=1
             ||!LocalItemRules.PermitsJob(product,buyer.Job)
                 &&!(rule.AccountGiftBox&&!offer.Equipment&&product.PvfGiftItem&&rule.Limit is {Account:true})
-            ||buyer.Level<Math.Max(product.MinimumLevel,rule.MinimumLevel)
+            ||buyer.Level<(offer.Equipment?rule.MinimumLevel:Math.Max(product.MinimumLevel,rule.MinimumLevel))
             ||proof.QualitySeed!=(product.Kind==LocalItemKind.Stackable?0:proof.QualitySeed)
             ||product.Kind!=LocalItemKind.Stackable&&proof.QualitySeed is 0 or >=999999999
             ||rule.Payments.IsDefault||rule.Payments.Length>2
             ||rule.Payments.Select(p=>p.Template.TemplateId).Distinct().Count()!=rule.Payments.Length
             ||rule.Payments.Any(p=>p.Count==0||p.Template.Kind!=LocalItemKind.Stackable||p.Template.TemplateId==product.TemplateId)
-            ||offer.UnitPrice==0&&rule.Payments.IsEmpty&&limits.IsEmpty)
+            ||unitPrice==0&&payments.IsEmpty&&limits.IsEmpty)
             throw new InvalidDataException("NPC product, buyer, quantity or payment rules are invalid");
-        long gold=checked((long)offer.UnitPrice*count);
+        long gold=checked((long)unitPrice*count);
         if(gold>before.Gold)throw new InvalidDataException("Insufficient NPC purchase gold");
         long? notBefore=null,deadline=null;
         foreach(var limit in limits)
@@ -88,7 +93,7 @@ public static class LocalNpcPurchaseRules
         }
         var debits=ImmutableArray.CreateBuilder<LocalAssetDebit>();
         var allItems=LocalItemRules.All(before);
-        foreach(var payment in rule.Payments)
+        foreach(var payment in payments)
         {
             ulong left=checked((ulong)payment.Count*count);
             if(payment.Template.AccountMaterialInventory)
@@ -210,6 +215,7 @@ public static class LocalNpcPurchaseRules
         {
             LocalNpcPurchaseProof purchase => Plan(account,before,purchase,catalog),
             LocalValorTraceGoldProof sale => LocalValorTraceTrade.PlanGold(account,before,sale,catalog),
+            LocalTradingSystemSaleProof sale => LocalTradingSystemTrade.PlanSale(account,before,sale,catalog),
             _ => throw new InvalidDataException("NPC trade proof is unavailable")
         };
         if(!LocalAssetsRules.SameAccountFacts(account with {Selected=expected.Character},account with {Selected=character})

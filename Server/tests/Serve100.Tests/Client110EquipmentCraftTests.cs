@@ -1056,6 +1056,56 @@ public static class Client110EquipmentCraftTests
         byte[] ack430 = Client110FestivalItemsPackets.ForgedRandomTicket(0, 9, 66, 1, 0, 6, true);
         Check.Equal(13, ack430.Length);
         Check.Equal((byte)6, ack430[9]);
+
+        // 110CN 固定锻造券(+7 装备锻造券 10008749)发送 Mode=0：未开 AllowClient110ForgeModes 时保持 100CN 拒绝，开启后放行并直达 +7
+        var fixedForge7 = MakeStack(10008749u, 67, 2);
+        var singleRandomForge6 = MakeStack(2683788u, 68, 2);
+        var portableForge = MakeStack(490011807u, 69, 2);
+        var extraAssets = MakeAssets(account, 0, weapon, fixedForge7, singleRandomForge6, portableForge);
+        var extraTemplates = new SyntheticTemplates(LocalItemRules.All(extraAssets).ToDictionary(r => r.Template.TemplateId, r => r.Template));
+        catalog.Tickets[10008749u] = new(10008749u, LocalEquipmentTicketKind.Forge, 7, ImmutableArray<(int, int)>.Empty, HashA);
+        catalog.Tickets[2683788u] = new(2683788u, LocalEquipmentTicketKind.Forge, 6, ImmutableArray<(int, int)>.Empty, HashA)
+        { TargetSlotGroup = 1, TargetRarities = [0, 1, 2, 3, 5, 6] };
+        catalog.Portables[490011807u] = new(490011807u, LocalEquipmentCraftMethod.Forge, 1, 110, HashA)
+        { MinimumUpgradeLevel = 0, MaximumUpgradeLevel = 8 };
+        catalog.ForgeQuoter = (_, _) => new(0, 10002496u, 10, 50_000, 1, 0, ImmutableDictionary<uint, uint>.Empty) { ResourceHash = HashA };
+
+        Check.Throws<InvalidDataException>(() => LocalEquipmentCraftRules.Plan(
+            account, extraAssets,
+            new LocalEquipmentCraftCommand(4, LocalEquipmentCraftMethod.Forge, 0, 9, 10001u, MaterialSlot: 67, Mode: 0),
+            catalog, extraTemplates, draw: 0));
+
+        var fixedForge7Plan = LocalEquipmentCraftRules.Plan(
+            account, extraAssets,
+            new LocalEquipmentCraftCommand(5, LocalEquipmentCraftMethod.Forge, 0, 9, 10001u, MaterialSlot: 67, Mode: 0)
+            { AllowClient110ForgeModes = true },
+            catalog, extraTemplates, draw: 0);
+        Check.True(fixedForge7Plan.Result.Succeeded && fixedForge7Plan.Result.PreviousLevel == 0 && fixedForge7Plan.Result.NewLevel == 7);
+        LocalEquipmentCraftRules.ValidateTransition(account, extraAssets, account.Selected!, fixedForge7Plan.Assets, catalog, extraTemplates);
+        byte[] ackFixed7 = Client110FestivalItemsPackets.ForgedRandomTicket(0, 9, 67, 1, 0, 7, true);
+        Check.Equal(13, ackFixed7.Length);
+        Check.Equal((byte)7, ackFixed7[9]);
+
+        // 110CN 单条 [enchant random] 锻造券(2683788 +6锻造券)发送 Mode=2 且 RandomValues 为空
+        var singleRandomPlan = LocalEquipmentCraftRules.Plan(
+            account, extraAssets,
+            new LocalEquipmentCraftCommand(6, LocalEquipmentCraftMethod.Forge, 0, 9, 10001u, MaterialSlot: 68, Mode: 2)
+            { AllowClient110ForgeModes = true },
+            catalog, extraTemplates, draw: 0);
+        Check.True(singleRandomPlan.Result.Succeeded && singleRandomPlan.Result.NewLevel == 6);
+        LocalEquipmentCraftRules.ValidateTransition(account, extraAssets, account.Selected!, singleRandomPlan.Assets, catalog, extraTemplates);
+
+        // 110CN 便携式锻造炉兼容 Mode=1 与 Mode=2
+        foreach (byte mode in new byte[] { 1, 2 })
+        {
+            var portablePlan = LocalEquipmentCraftRules.Plan(
+                account, extraAssets,
+                new LocalEquipmentCraftCommand(7, LocalEquipmentCraftMethod.Forge, 0, 9, 10001u, MaterialSlot: 69, Mode: mode)
+                { AllowClient110ForgeModes = true },
+                catalog, extraTemplates, draw: 99_999);
+            Check.True(portablePlan.Result.Succeeded && portablePlan.Result.NewLevel == 1);
+            LocalEquipmentCraftRules.ValidateTransition(account, extraAssets, account.Selected!, portablePlan.Assets, catalog, extraTemplates);
+        }
         return Task.CompletedTask;
     }
 

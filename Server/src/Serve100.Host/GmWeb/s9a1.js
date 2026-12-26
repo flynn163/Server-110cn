@@ -2895,7 +2895,7 @@ if ($('maint-fill-runes')) $('maint-fill-runes').onclick = () => {
 };
 if ($('maint-fill-storage')) $('maint-fill-storage').onclick = () => {
   const ch = focusedCharacter(); if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }
-  runMaintenance({ kind: 'FillStorageCapacity' }, `确定为角色「${ch.name}」(#${ch.characterId}) 把仓库容量全部拉满？\n个人仓库/扩展仓库 → 264 格，账号金库 → 256 格，背包扩展 → 24。`);
+  runMaintenance({ kind: 'FillStorageCapacity' }, `确定为角色「${ch.name}」(#${ch.characterId}) 把仓库容量全部拉满？\n个人仓库/扩展仓库 → 264 格，账号金库 → 240 格，背包扩展 → 24。`);
 };
 if ($('maint-unlock-slots')) $('maint-unlock-slots').onclick = () => {
   const ch = focusedCharacter(); if (!ch) { show('请先在左侧点击选择一个角色。', true); return; }

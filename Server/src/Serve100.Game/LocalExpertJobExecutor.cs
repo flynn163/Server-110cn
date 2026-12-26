@@ -30,19 +30,23 @@ public sealed class LocalExpertJobExecutor(ILocalAssetsStore store,ILocalExpertJ
         if(!LocalEntryRules.Owns(account,context.SessionId))return Reject("Expert-job owner is retired",true);
         try
         {
-            LocalEquipmentCraftRules.RequireTown(account);
             var dungeon=context.Snapshot.Get<LocalDungeonState>();
             if(dungeon?.Current(account)!=true)dungeon=null;
             if(context.Snapshot.Get<LocalTownRecovery>()?.Current(account)==true
                 ||dungeon is not null&&!AvailableInDungeon(request.Operation,account,dungeon,context.Snapshot))
                 return Reject("Expert operation is unavailable during a scene transition");
+            var townScene=dungeon is null
+                ?LocalChannelTownScene.CaptureTown(context,account)
+                :CaptureSpecialLobbyDungeonScene(context.Snapshot,context.SessionId,account);
+            LocalEquipmentCraftRules.RequireTown(account,townScene);
             var before=await store.ReadAssetsAsync(account,token);token.ThrowIfCancellationRequested();LocalAssetsRules.Validate(before,account);
-            string scene=$"{account.OwnerGuid:N}:{account.Epoch}:{account.Selected!.Id}:{account.Selected.Town}:{account.Selected.Area}:{dungeon?.RunId}:{dungeon?.Scene?.X}:{dungeon?.Scene?.Y}:{dungeon?.Scene?.MapId}";
+            string location=townScene is not null?townScene.TownIdentity:$"{account.Selected!.Town}:{account.Selected.Area}";
+            string scene=$"{account.OwnerGuid:N}:{account.Epoch}:{account.Selected!.Id}:{location}:{dungeon?.RunId}:{dungeon?.Scene?.X}:{dungeon?.Scene?.Y}:{dungeon?.Scene?.MapId}";
             if(context.Snapshot.Get<LocalExpertJobReplay>() is {} replay&&replay.Request.SameRequest(request)&&replay.Scene==scene
                 &&replay.Revision==before.Revision&&replay.AccountRevision==before.AccountRevision)
                 return new("LocalExpertJob",replay.Outcome with {Account=account,Assets=before,Apply=false,Replayed=true});
             long now=(clock?.Invoke()??DateTimeOffset.UtcNow).ToUnixTimeSeconds();
-            var plan=LocalExpertJobOperations.Plan(account,before,request,catalog,templates,equipment,commerce,RandomNumberGenerator.GetInt32(int.MaxValue),now,growth110);
+            var plan=LocalExpertJobOperations.Plan(account,before,request,catalog,templates,equipment,commerce,RandomNumberGenerator.GetInt32(int.MaxValue),now,growth110,townScene);
             var write=await store.PrepareExpertJobAsync(account,before,plan,token);
             try
             {
@@ -85,6 +89,22 @@ public sealed class LocalExpertJobExecutor(ILocalAssetsStore store,ILocalExpertJ
             &&snapshot.Get<LocalRaidDungeonState>()?.RunId!=run.RunId
             &&run is {Definition:{} definition,GuildParty:null,WeiyangEntry:null,ExileEntry:null,BlackPurgatoryEntry:null,EvildomWarProof:null,EvildomChallengeProof:null}
             &&LocalOperationHopeAdmission.OrdinaryDungeonDefinition(definition);
+    }
+    private static LocalChannelTownScene? CaptureSpecialLobbyDungeonScene(SessionSnapshot snapshot,Guid sessionId,LocalAccountSnapshot account)
+    {
+        var channel=snapshot.Get<LocalChannelState>();
+        if(!LocalEntryRules.Owns(account,sessionId)||account.Selected is not {} character
+            ||account.Phase!=LocalEntryPhase.Selected
+            ||channel is not {Kind:LocalChannelKind.SpecialLobby,Ready:true,PendingPlacement:false,Position:{} point}
+            ||channel.SpecialChannelId==0
+            ||snapshot.Get<LocalTownRecovery>()?.Current(account)==true
+            ||snapshot.Get<LocalFateState>()?.Current(account)==true
+            ||snapshot.Get<LocalArcadeState>() is {Closed:false} arcade&&arcade.BelongsTo(account))
+            return null;
+        var scene=new LocalChannelTownScene(account.OwnerGuid,account.Epoch,character.Id,point)
+            {Kind=LocalChannelKind.SpecialLobby,ChannelId=channel.SpecialChannelId,
+                SelectionGeneration=channel.SelectionGeneration,RelaxedClient110Admission=channel.RelaxedClient110Admission};
+        return LocalChannelTownScene.ReadyTown(account,scene)?scene:null;
     }
     private sealed class Prepared(IPreparedLocalAssetsWrite write,CommandEffect success,CommandEffect failure,long? expires,Func<DateTimeOffset>? clock):IPreparedCommandEffect
     {

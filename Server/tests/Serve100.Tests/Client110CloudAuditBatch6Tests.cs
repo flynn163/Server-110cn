@@ -27,6 +27,7 @@ internal static class Client110CloudAuditBatch6Tests
         yield return ("P1-9c C22 sale codec allows 110CN emblems and list=7 pet items while preserving 100-cap contract", MultiListSaleAndEmblems);
         yield return ("P1-9d C18 discard encodes non-zero list in ACK18 and removes list=7 SpecialAssets through validation", SpecialListDiscardAndAck18List);
         yield return ("P2-10 C267/C268/C269+N251/N252 item lock lifecycle, C47 (11B) drop, and C338 (9B) limit cube wire & state machine", ItemLockDropAndLimitCubeEndToEnd);
+        yield return ("P2-10b Online expired security unlock auto-settles, emits N252, and unblocks inventory move", OnlineExpiredItemLockSettlesAndUnblocksMove);
         yield return ("P2-11 Locked/sort-locked stackable materials stack incoming grants and mail while preserving lock state", LockedMaterialAcquisitionStacksAndPreservesLocks);
         yield return ("P2-12 C1492 other-user buff swap wire/codec & Elvenmere N2201/C2014/ACK2014 wire/codec/rewards", OtherBuffSwap1492AndElvenmereWireCodec);
         yield return ("P2-13 Mall 110CN slot-kit/avatar-520/gold offers, Gate 358/398 split, Gate 350 storm/watcher & C36 unset sentinel", MallAvatar520GatesAndTownSentinelRules);
@@ -583,12 +584,137 @@ internal static class Client110CloudAuditBatch6Tests
 
         var acc5 = LocalAssetsRules.ProposedGameplayAccount(acc4, assets4, unlockingSpecialChar, assets4);
         var assets5 = assets4 with { Revision = acc5.Selected!.Revision };
+        Check.True(!LocalItemLockRules.HasExpiredUnlock(acc5, assets5, t0 + LocalItemLockRules.UnlockDelaySeconds - 1));
+        Check.True(LocalItemLockRules.HasExpiredUnlock(acc5, assets5, t0 + LocalItemLockRules.UnlockDelaySeconds));
         var (expiredChar, expiredAssets, unlockedSlots) = LocalItemLockRules.PlanExpire(acc5, assets5, t0 + LocalItemLockRules.UnlockDelaySeconds + 1);
         Check.Equal(1, unlockedSlots.Length);
         Check.Equal(((byte)7, (ushort)162), unlockedSlots[0]);
         Check.True(!expiredChar.Gameplay.SpecialAssets.Items[0].Attributes.Locked);
+        Check.True(!LocalItemLockRules.HasExpiredUnlock(
+            acc5 with { Selected = expiredChar, Characters = [expiredChar] }, expiredAssets, t0 + LocalItemLockRules.UnlockDelaySeconds + 1));
         LocalAssetsRules.ValidateGameplayPlan(acc5, assets5, expiredChar, expiredAssets);
         return Task.CompletedTask;
+    }
+
+    private static async Task OnlineExpiredItemLockSettlesAndUnblocksMove()
+    {
+        long nowUnix = 1_798_126_400L;
+        int expireCommands = 0;
+        var executor = new InlineItemLockExpireExecutor(cmd =>
+        {
+            if (cmd is LocalClient110ItemLockExpireCommand expire)
+            {
+                expireCommands++;
+                return expire;
+            }
+            return null;
+        });
+        await using var session = new GameSession(16, executor);
+
+        var account = CreateAccount() with { OwnerGuid = session.Id };
+        var broomTpl = new LocalItemTemplate(106040538, LocalItemKind.Equipment, 9, 64, 12, 1, 0, 95, 1024, SampleHash)
+        {
+            WornSlotIsNative = true,
+            MaximumDurability = 45
+        };
+        var broom = new LocalItemAsset(
+            Guid.NewGuid(),
+            broomTpl,
+            Count: 1,
+            Location: 0,
+            Slot: 63,
+            Attributes: new LocalItemAttributes(763754184, 45, Locked: true) { UnlockAt = nowUnix - 10 },
+            Raw119: new byte[119].ToImmutableArray(),
+            Detail: []);
+        var before = new LocalAssetsSnapshot(session.Id, account.Epoch, account.Selected!.Id, 1, [])
+        {
+            Items = [broom],
+            BagExpansion = 24,
+            AccountRevision = account.AssetRevision
+        };
+        var moveReq = new LocalAssetMove(1, 0, 62, 0, 0, 0, 63, broomTpl.TemplateId, 0, uint.MaxValue, 0, 0)
+        {
+            Client110WearMove = true
+        };
+
+        // 1. 到期未结算前仍会按 Locked=true 拦截移动
+        Check.True(LocalItemLockRules.HasExpiredUnlock(account, before, nowUnix));
+        Check.True(!LocalItemLockRules.HasExpiredUnlock(account, before, nowUnix - 11));
+        Check.Throws<InvalidDataException>(() => LocalAssetsRules.PlanContainerMove(account, before, moveReq));
+
+        // 2. 通过真实 Session + RouteContext 触发 SettleExpiredItemLocksAsync，验证自动清锁与 N252 推送
+        await session.SubmitAsync(new SeedLockTestStates([account, before]));
+
+        var sent = new List<WirePacket>();
+        var context = new RouteContext(
+            session,
+            (raw, _) =>
+            {
+                sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            },
+            (_, _) => ValueTask.CompletedTask)
+        {
+            Client110Bridge = true
+        };
+
+        bool settled = await Client110AssetsSkillsModule.SettleExpiredItemLocksAsync(
+            context, 0, DateTimeOffset.FromUnixTimeSeconds(nowUnix), CancellationToken.None);
+        Check.True(settled);
+        Check.Equal(1, expireCommands);
+        Check.Equal(1, sent.Count);
+        Check.Equal(Client110ItemLockPackets.ItemUnlockNoticeOpcode, sent[0].Opcode);
+        Check.Bytes(Client110ItemLockPackets.ItemUnlockNotice(0, 63), sent[0].Body);
+
+        var updatedAssets = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+        var updatedAccount = session.Snapshot.Get<LocalAccountSnapshot>()!;
+        var unlockedBroom = LocalItemRules.All(updatedAssets).Single();
+        Check.True(!unlockedBroom.Attributes.Locked);
+        Check.True(unlockedBroom.Attributes.UnlockAt is null);
+        Check.True(!LocalItemLockRules.HasExpiredUnlock(updatedAccount, updatedAssets, nowUnix));
+
+        // 3. 再次结算幂等：无重复提交、无重复发包
+        bool settledAgain = await Client110AssetsSkillsModule.SettleExpiredItemLocksAsync(
+            context, 0, DateTimeOffset.FromUnixTimeSeconds(nowUnix), CancellationToken.None);
+        Check.True(settledAgain);
+        Check.Equal(1, expireCommands);
+        Check.Equal(1, sent.Count);
+
+        // 4. 结算后背包内换格直接放行
+        var moved = LocalAssetsRules.PlanContainerMove(updatedAccount, updatedAssets, moveReq);
+        Check.Equal((ushort)62, LocalItemRules.All(moved.Next).Single().Slot);
+    }
+
+    private sealed record SeedLockTestStates(ImmutableArray<IModuleState> States) : SessionCommand;
+    private sealed record SeedLockOutcome(ImmutableArray<IModuleState> StateChanges) : IModuleOutcome
+    {
+        public string Status => "Seeded";
+    }
+
+    private sealed class InlineItemLockExpireExecutor(Func<SessionCommand, LocalClient110ItemLockExpireCommand?> onExpire) : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+        {
+            if (command is SeedLockTestStates seed)
+                return ValueTask.FromResult(new CommandEffect("Seed", new SeedLockOutcome(seed.States)));
+
+            if (onExpire(command) is { } expire)
+            {
+                var acc = context.Snapshot.Get<LocalAccountSnapshot>()!;
+                var ast = context.Snapshot.Get<LocalAssetsSnapshot>()!;
+                var (nextChar, nextAssets, unlocked) = LocalItemLockRules.PlanExpire(acc, ast, expire.NowUnix);
+                var nextAcc = unlocked.IsDefaultOrEmpty
+                    ? acc
+                    : LocalAssetsRules.ProposedGameplayAccount(acc, ast, nextChar, nextAssets);
+                var outcome = new LocalAssetsOutcome(LocalAssetsStatus.Projected, nextAcc, nextAssets,
+                    Apply: true, ApplyAccount: true)
+                {
+                    UnlockedItemSlots = unlocked
+                };
+                return ValueTask.FromResult(new CommandEffect("LocalAssets", outcome));
+            }
+            throw new InvalidOperationException($"Unexpected command {command.GetType().Name}");
+        }
     }
 
     private static Task LockedMaterialAcquisitionStacksAndPreservesLocks()

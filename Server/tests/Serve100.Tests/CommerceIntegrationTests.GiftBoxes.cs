@@ -182,6 +182,12 @@ internal static partial class CommerceIntegrationTests
         var accepted=LocalGiftBoxRules.Open(account,before,65,[new(GiftStackId,0),new(20,0)],definition,GiftNow);
         Check.Equal(8L,LocalItemRules.All(accepted).Sum(row=>(long)row.Count));
         var limited=Parse(source+category+"[maximum level]\n19\n");Check.Equal((byte)19,limited.MaximumLevel);
+        var shopFields="[purchase minimum level]\n105\n[use custom buy confirm msg]\n`confirm`\n";
+        var shopGated=Parse(source+category+shopFields);Check.Equal(2,shopGated.SelectionCount);Check.Equal(1,shopGated.Categories.Length);
+        var shopGated110=LocalPvfGiftBoxCatalog.Parse(GiftTemplate(GiftBoxId),source+category+shopFields,Resolve,null,isClient110:true);
+        Check.Equal(2,shopGated110.SelectionCount);
+        var openedShopGated=LocalGiftBoxRules.Open(account,before,65,[new(GiftStackId,0),new(20,0)],shopGated,GiftNow);
+        Check.Equal(8L,LocalItemRules.All(openedShopGated).Sum(row=>(long)row.Count));
         Check.Throws<InvalidDataException>(()=>LocalGiftBoxRules.Open(account,before,65,[new(GiftStackId,0),new(20,0)],limited,GiftNow));
         Check.Throws<InvalidDataException>(()=>LocalGiftBoxRules.Open(account,before,65,[new(GiftStackId,0),new(999999,0)],definition,GiftNow));
         Check.Throws<InvalidDataException>(()=>LocalGiftBoxRules.Open(account,before,65,[new(20,0),new(999999,0)],definition,GiftNow));

@@ -363,11 +363,11 @@ public static class Client110GuildManageModule
             var updated = extStore.Mutate(membership.Id, now, rec =>
             {
                 rec.GradePermissions[grade] = authorityMask;
-                return (rec.NameOverride, rec.Mark32);
+                return Client110GuildHallModule.CaptureGuildInfo(rec);
             }, coreGuild, persist: true);
 
             await SendAckAsync(context, packet, Client110GuildManagePackets.ChangeGradeAuthorityAck(grade, authorityMask), token);
-            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, updated.NameOverride, updated.Mark32, packet.Sequence, token);
+            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, updated, packet.Sequence, token);
             await context.RecordResultAsync("Client110GuildGradeAuthorityUpdated", $"guild={membership.Id}; grade={grade}; mask=0x{authorityMask:X}");
             return new("Client110GuildGradeAuthorityUpdated");
         }
@@ -397,11 +397,11 @@ public static class Client110GuildManageModule
             var updated = extStore.Mutate(membership.Id, now, rec =>
             {
                 rec.GradeNames[grade] = trimmed;
-                return (rec.NameOverride, rec.Mark32);
+                return Client110GuildHallModule.CaptureGuildInfo(rec);
             }, coreGuild, persist: true);
 
             await SendAckAsync(context, packet, Client110GuildManagePackets.ChangeGradeNameAck(), token);
-            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, updated.NameOverride, updated.Mark32, packet.Sequence, token);
+            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, updated, packet.Sequence, token);
             await context.RecordResultAsync("Client110GuildGradeNameUpdated", $"guild={membership.Id}; grade={grade}");
             return new("Client110GuildGradeNameUpdated");
         }
@@ -485,10 +485,10 @@ public static class Client110GuildManageModule
                 return new("Client110GuildMarkInvalid", "Zero mark value");
             }
 
-            string nameOverride = extStore.Mutate(membership.Id, now, rec =>
+            var updated = extStore.Mutate(membership.Id, now, rec =>
             {
                 rec.Mark32 = mark32;
-                return rec.NameOverride;
+                return Client110GuildHallModule.CaptureGuildInfo(rec);
             }, coreGuild, persist: true);
 
             await SendAckAsync(context, packet, Client110GuildManagePackets.ChangeMarkAck(), token);
@@ -499,7 +499,7 @@ public static class Client110GuildManageModule
                 Client110GuildManagePackets.MarkChangedNotice(membership.Id),
                 packet.Sequence);
             await BroadcastToGuildPeersAsync(context, membership.Id, [n60], includeSelf: true, token);
-            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, nameOverride, mark32, packet.Sequence, token);
+            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, updated, packet.Sequence, token);
 
             await context.RecordResultAsync("Client110GuildMarkChanged", $"guild={membership.Id}; mark32=0x{mark32:X8}");
             return new("Client110GuildMarkChanged");
@@ -527,11 +527,11 @@ public static class Client110GuildManageModule
                 return new("Client110GuildRenameInvalid", "Invalid guild name");
             }
 
-            uint mark32 = extStore.Mutate(membership.Id, now, rec =>
+            var updated = extStore.Mutate(membership.Id, now, rec =>
             {
                 rec.NameOverride = newName;
                 rec.CachedName = newName;
-                return rec.Mark32;
+                return Client110GuildHallModule.CaptureGuildInfo(rec);
             }, coreGuild, persist: true);
 
             await SendAckAsync(context, packet, Client110GuildManagePackets.ChangeGuildNameAck(), token);
@@ -542,7 +542,7 @@ public static class Client110GuildManageModule
                 Client110GuildManagePackets.GuildNameChangedNotice(newName),
                 packet.Sequence);
             await BroadcastToGuildPeersAsync(context, membership.Id, [n218], includeSelf: true, token);
-            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, newName, mark32, packet.Sequence, token);
+            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, updated, packet.Sequence, token);
 
             await context.RecordResultAsync("Client110GuildRenamed", $"guild={membership.Id}; name={newName}");
             return new("Client110GuildRenamed");
@@ -567,11 +567,11 @@ public static class Client110GuildManageModule
             var updated = extStore.Mutate(membership.Id, now, rec =>
             {
                 rec.RecommendedChannel = channelId;
-                return (rec.NameOverride, rec.Mark32);
+                return Client110GuildHallModule.CaptureGuildInfo(rec);
             }, coreGuild, persist: true);
 
             await SendAckAsync(context, packet, Client110GuildManagePackets.RecommendChannelAck(), token);
-            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, updated.NameOverride, updated.Mark32, packet.Sequence, token);
+            await BroadcastGuildInfoRefreshAsync(context, membership.Id, coreGuild, updated, packet.Sequence, token);
             await context.RecordResultAsync("Client110GuildRecommendChannelSet", $"guild={membership.Id}; channel={channelId}");
             return new("Client110GuildRecommendChannelSet");
         }
@@ -888,8 +888,7 @@ public static class Client110GuildManageModule
         RouteContext context,
         uint guildId,
         LocalGuildSnapshot? coreGuild,
-        string nameOverride,
-        uint mark32,
+        Client110GuildInfoOverrides updated,
         ushort sequence,
         CancellationToken token)
     {
@@ -897,6 +896,8 @@ public static class Client110GuildManageModule
             return;
 
         var view = LocalGuildModule.InfoView(coreGuild);
+        string nameOverride = updated.NameOverride;
+        uint mark32 = updated.Mark32;
         if (!string.IsNullOrWhiteSpace(nameOverride) && IsValidCp936Text(nameOverride, 1, 49))
             view = view with { Name = nameOverride };
         // LocalGuildPackets.Validate 要求 Mark 在 1..15 范围；新版 32 位会标通过 N60 触发客户端重载
@@ -907,7 +908,8 @@ public static class Client110GuildManageModule
         {
             byte[] n70 = NoticeFrame(
                 70,
-                LocalGuildPackets.Info(view, grade, peer.Client110Bridge),
+                peer.Client110Bridge ? Client110GuildHallPackets.BuildGuildInfo110(view, grade, updated)
+                    : LocalGuildPackets.Info(view, grade),
                 sequence);
             await LocalSocialDelivery.SendFramesAsync(
                 peer,

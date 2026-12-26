@@ -501,6 +501,9 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
             .Select(LocalGameplayResourceText.Integers)
             .Where(b=>!isClient110||!b.IsEmpty).ToArray();
         var dungeonInfo=dungeonBlocks.Length==0?ImmutableArray<int>.Empty:dungeonBlocks[^1];
+        // 110CN 龙跃武器任务 Q29000 (epicjob2_atfght_con01.qst) 的 [dungeon info] 仅写了单个正整数 3085，缺省难度位补 -1。
+        if(isClient110&&dungeonInfo.Length==1&&dungeonInfo[0]>0)
+            dungeonInfo=[dungeonInfo[0],-1];
         if(!isClient110&&dungeonBlocks.Any(block=>!block.SequenceEqual(dungeonBlocks[0])))
             throw new InvalidDataException("Conflicting quest dungeon info declarations");
         bool collectionDifficulty=kind==LocalQuestKind.Seeking&&grade is "epic" or "side" or "mission" or "achievement" or "daily mission";
@@ -673,11 +676,26 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
             (_,selectionRows,_)=ItemRewards(selectionText,selection:true,isClient110:isClient110);
             if(selectionRows.IsEmpty||selectionRows.Length>ushort.MaxValue)throw new InvalidDataException("Selectable quest reward rows are empty or exceed the wire index");
         }
+        // 弓箭手旧版成就一觉 (2/4) Q21102/Q21139 在 PVF 中要求 D53 minDiff=2，但 D53 仅开放 [0, 1]（普通/冒险）；
+        // 与中文描述“要求地下城难度为冒险级以上”对齐，将难度门槛收敛到 1。
+        if(isClient110&&id is 21102 or 21139&&kind==LocalQuestKind.HuntMonster&&data.Length>=4&&data[0]==53&&data[1]==2)
+            data=data.SetItem(1,1);
         return new(id,kind,subtype,data,sourceHash,(byte)low,(byte)high,job,grow,awakening,grade,(ushort)parent,required,answers.ToImmutable(),collisions,targets,nonTargets,children,materials,rewards,award)
             {ExpertJobAward=expertJobAward,ExpertTutorialJob=expertTutorialJob,FateIntroduction=fateIntroduction,HasUnsupportedEligibility=unsupportedEligibility,AccountStory=accountStory,AccountShared=accountShared,GoldAward=goldAward,GoldRequirement=goldRequirement,TpAward=tpAward,QuestionChoices=questionChoices,CanAbandon=Scalar("cant giveup",0)==0,RewardRows=rewardRows,DestinationDungeons=destinationDungeons,DestinationRequirements=destinationRequirements,AdvancementChain=chain,TownCinematicTarget=cinematicTarget,DropRules=LocalMainlineQuestDrops.Parse(id,grade,kind,materials,destinationDungeons,text,isClient110),
-                LegacyUpperAwakening=legacyUpper,AcceptItems=ParseAcceptanceItems(text,kind,materials,isClient110),SelectionRewardRows=selectionRows,CascadeClear=Data("casecade clear").Select(IdValue).Where(cid=>!isClient110||cid!=id).Distinct().ToImmutableArray(),SkillEffects=SkillEffects(text,isClient110),Client110Verified=isClient110,HiddenFromNpc=isClient110&&(LocalSeonHiddenQuestRules.MatchesSource(id,sourceHash)||Scalar("exposed by npc",1)==0||isLegacyEvent),ObjectiveType=isClient110?type:null,PercentExperienceAward=percentExpAward,
+                LegacyUpperAwakening=legacyUpper,AcceptItems=ParseAcceptanceItems(text,kind,materials,isClient110),SelectionRewardRows=selectionRows,CascadeClear=Data("casecade clear").Select(IdValue).Where(cid=>!isClient110||cid!=id).Distinct().ToImmutableArray(),SkillEffects=SkillEffects(text,isClient110),Client110Verified=isClient110,HiddenFromNpc=isClient110&&(LocalSeonHiddenQuestRules.MatchesSource(id,sourceHash)||Scalar("exposed by npc",1)==0||isLegacyEvent||IsClient110UnavailableContentQuest(id,(byte)low)),ObjectiveType=isClient110?type:null,PercentExperienceAward=percentExpAward,
                 CreatureRequirement=creatureRequirement,CreatureEvolutionAward=creatureEvolutionAward};
     }
+    private static bool IsClient110UnavailableContentQuest(ushort id,byte minimumLevel)
+        => minimumLevel>110 // Q999 (Lv255) 及 Lv254/255 废弃称号任务
+            || id is 2929 // 悲叹之塔 (D5115..5214 未实装)
+                or 4099 or 4100 // 旧异界空图 (D120/D121 无怪物)
+                or (>= 4741 and <= 4745) // 旧决斗场主线链 (前置 Q4740 隐藏且 Q4745 要求不存在的物品模板 2)
+                or (>= 6400 and <= 6403) // 眩惑之塔 (D7601..7703 未实装)
+                or 6405 or 8714 // 魔界大战护石任务 (D5416/5422/5436/100000225/100002670 未实装)
+                or 8683 // 超时空之战 (D400000016 未实装)
+                or 8755 or 8758 or 8761 or 8764 or 8768 or 8771 or 8774 // 永恒大陆 [巨龙的秘宝] 7 领主未实装
+                or 21071 or 21072 or 21073 // 旧循环地下城 (D7147..7149 未实装)
+                or 6546 or 6548 or 6558 or 6559 or (>= 6600 and <= 6649) or 6745 or 20858 or 20861; // 已移除旧副本/缺模板的旧称号簿任务
     private static ImmutableArray<LocalQuestItemRequirement> ParseAcceptanceItems(string text,LocalQuestKind kind,
         ImmutableArray<LocalQuestItemRequirement> materials,bool isClient110=false)
     {

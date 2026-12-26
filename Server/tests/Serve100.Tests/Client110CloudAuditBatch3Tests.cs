@@ -21,6 +21,44 @@ internal static class Client110CloudAuditBatch3Tests
             CargoTransport110CatalogCompatibility);
         yield return ("110CN C27: LocalPvfLotteryCatalog admits 110CN metadata (set trade limit/broadcast 0/bidding/confirm/monthly/duplicate fix upgrade/stacked count) with 100-cap zero regression",
             Lottery110CatalogExpansionAndZeroRegression);
+        yield return ("110CN gift box and lottery source scripts allow purchase minimum level and use custom buy confirm msg",
+            GiftAndLotteryShopPurchaseFieldsAllowed);
+    }
+
+    private static Task GiftAndLotteryShopPurchaseFieldsAllowed()
+    {
+        const string shopFields = "[purchase minimum level]\n105\n[use custom buy confirm msg]\n`confirm`\n";
+        var boxTemplate = new LocalItemTemplate(990010u, LocalItemKind.Stackable, 1, 120, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, new string('A', 64))
+        { PvfGiftItem = true, WeaponQualification = LocalWeaponQualification.None };
+        var rewardTemplate = new LocalItemTemplate(990011u, LocalItemKind.Stackable, 1, 120, ushort.MaxValue, 1000, 0, 1, ushort.MaxValue, new string('B', 64))
+        { PvfGiftItem = true, WeaponQualification = LocalWeaponQualification.None };
+        LocalGiftBoxReward Resolve(uint id, uint count, string? reason) => new(id, count, rewardTemplate);
+        const string boxSource = "[stackable type]\n`[booster selection]` 0\n[attach type]\n`[account]`\n[usable job]\n`[all]`\n[/usable job]\n[minimum level]\n1\n[stack limit]\n10\n[booster selection num]\n2\n[booster category num]\n2 1 1\n";
+        const string boxCategory = "[booster select category]\n0 0\n[default select]\n1 990011\n[etc]\n990011 1 990011 1\n[/etc]\n[/booster select category]\n";
+        Check.Equal(2, LocalPvfGiftBoxCatalog.Parse(boxTemplate, boxSource + boxCategory + shopFields, Resolve).SelectionCount);
+        Check.Equal(1, LocalPvfGiftBoxCatalog.Parse(boxTemplate, boxSource + boxCategory + shopFields, Resolve, null, isClient110: true).Categories.Length);
+
+        // 袖珍罐源脚本携带商店购买元数据字段时，100 与 110 两种模式均应通过白名单解析。
+        const string potBody = "[name]\n`Shop Field Pot`\n[grade]\n1\n[rarity]\n4\n[usable job]\n`[all]`\n[/usable job]\n[attach type]\n`[trade]`\n[minimum level]\n1\n[stackable type]\n`[upgradable legacy]` 1\n"
+            + shopFields + "[int data]\n990011 100 1\n[/int data]\n";
+        const string rewardMatText = "[name]\n`Reward Mat`\n[grade]\n1\n[rarity]\n2\n[usable job]\n`[all]`\n[/usable job]\n[attach type]\n`[trade]`\n[minimum level]\n1\n[stackable type]\n`[material]` 0\n[stack limit]\n1000\n";
+        var texts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["stackable/990010.stk"] = potBody,
+            ["stackable/990011.stk"] = rewardMatText
+        };
+        var indices = new Dictionary<string, IReadOnlyDictionary<long, string>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["stackable"] = new Dictionary<long, string> { [990010] = "stackable/990010.stk", [990011] = "stackable/990011.stk" },
+            ["equipment"] = new Dictionary<long, string>()
+        };
+        var catalog100 = new LocalPvfLotteryCatalog(new CommerceResourceTexts(texts, indices, ResourceBudgetPolicy.Default100));
+        Check.Equal(1, catalog100.Prepare([990010u]));
+        Check.True(catalog100.FindLottery(990010u) is not null);
+        var catalog110 = new LocalPvfLotteryCatalog(new CommerceResourceTexts(texts, indices, ResourceBudgetPolicy.Client110));
+        Check.Equal(1, catalog110.Prepare([990010u]));
+        Check.True(catalog110.FindLottery(990010u) is not null);
+        return Task.CompletedTask;
     }
 
     private static Task CargoTransport110WireVectors()

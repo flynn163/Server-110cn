@@ -123,7 +123,9 @@ internal sealed class Client110MonsterCollectionModule(Client110MonsterCollectio
         ushort sequence,
         RouteContext context,
         Client110MonsterCollectionCatalog? catalog,
-        CancellationToken token)
+        CancellationToken token,
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false)
     {
         var effect = await context.Session.SubmitAsync(new Client110MonsterPieceUseItemCommand(dto.Slot, dto.Action), token);
         if (effect.Outcome is not Client110MonsterCollectionOutcome outcome || outcome.Error != 0)
@@ -138,6 +140,8 @@ internal sealed class Client110MonsterCollectionModule(Client110MonsterCollectio
             Client110FestivalItemsPackets.ItemActionOpcode, sequence, LocalQuestTicketPackets.Accepted(dto)), token);
         if (outcome.BeforeAssets is not null && outcome.Assets is not null)
             await Client110AssetsSkillsModule.ProjectOrdinaryBagChange110Async(context, sequence, outcome.BeforeAssets, outcome.Assets, token);
+        await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+            context, sequence, quests, LocalQuestsRules.IsClient110UseMonsterPieceQuest, token, unlockSpecialChannelQuests);
         return new("Client110MonsterPieceUsed", $"slot={dto.Slot}; col={outcome.UpdatedCollectionNo}");
     }
 
@@ -267,13 +271,14 @@ internal sealed class Client110MonsterCollectionModule(Client110MonsterCollectio
         => context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 1, opcode, sequence, body), token);
 }
 
-internal sealed class Client110ItemDictionaryBookmarkModule : IFrameHandler
+internal sealed class Client110ItemDictionaryBookmarkModule(ILocalQuestCatalog? quests = null, bool unlockSpecialChannelQuests = false) : IFrameHandler
 {
-    public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes()
+    public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes(
+        ILocalQuestCatalog? quests = null, bool unlockSpecialChannelQuests = false)
     {
         yield return new(
             new RouteKey(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110ItemDictionaryBookmarkPackets.RequestOpcode),
-            LocalSessionProjectionGate.Serialize(new Client110ItemDictionaryBookmarkModule()));
+            LocalSessionProjectionGate.Serialize(new Client110ItemDictionaryBookmarkModule(quests, unlockSpecialChannelQuests)));
     }
 
     public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
@@ -288,6 +293,11 @@ internal sealed class Client110ItemDictionaryBookmarkModule : IFrameHandler
             return new("Client110ItemDictionaryBookmarkRejected", (effect.Outcome as Client110ItemDictionaryBookmarkOutcome)?.Reason ?? "Rejected");
 
         await SendListNoticeAsync(context, packet.Sequence, outcome.State, token);
+        await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+            context, packet.Sequence, quests,
+            q => LocalQuestsRules.IsClient110EncyclopediaBookmarkQuest(q)
+                || LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 19),
+            token, unlockSpecialChannelQuests);
         return new("Client110ItemDictionaryBookmarkUpdated", $"op={req.Operation}; cat={req.Category}; item={req.ItemId}");
     }
 

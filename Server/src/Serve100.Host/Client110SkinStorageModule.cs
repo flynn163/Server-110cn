@@ -140,9 +140,12 @@ public static class Client110SkinStorageModule
         await SendAllAsync(context, sequence, frames, token);
 
         // Fallback when entry did not preload skin storage: refresh self + same-area peers with N2 Mode 0
-        // so UserInfo+0x4f8 / UserInfo+0x50c reflect the equipped party frame / weapon skin.
+        // so UserInfo+0x4f0/+0x4f8/+0x590/+0x5c0/+0x50c reflect the equipped frames / weapon skin.
         if (!preloaded
             && (snap.Character.PartyFrame != Client110SkinStorageRules.DefaultPartyFrame
+                || snap.Character.PartyRequestFrame != Client110SkinStorageRules.DefaultRequestFrame
+                || snap.Character.CharacterInfoBg != Client110SkinStorageRules.DefaultCharacterInfoBg
+                || snap.Character.PartyListFrame != Client110SkinStorageRules.DefaultPartyListFrame
                 || snap.Character.WeaponSkin != 0))
         {
             await BroadcastAppearanceNowAsync(context, sequence, snapshot, audience ?? new(), token);

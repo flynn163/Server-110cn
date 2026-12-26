@@ -85,6 +85,10 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         LocalAssetsSnapshot before,LocalCharacter nextCharacter,LocalAssetsSnapshot next,CancellationToken token)
         =>PrepareGameplayChangeCore(expected,before,nextCharacter,next,null,token,
             deathScope:DeathReadScope.Full);
+    public ValueTask<IPreparedLocalAssetsWrite> PrepareEpicBookMutationAsync(LocalAccountSnapshot expected,
+        LocalAssetsSnapshot before,LocalEpicBookMutationProof proof,CancellationToken token,LocalChannelTownScene? scene=null)
+        =>PrepareGameplayChangeCore(expected,before,proof.Character,proof.Assets,null,token,epicBookMutation:proof,townScene:scene,
+            inventoryAction:proof.InventoryAction);
     public ValueTask<IPreparedLocalAssetsWrite> PrepareEpicBookSelectionAsync(LocalAccountSnapshot expected,
         LocalAssetsSnapshot before,LocalCharacter character,LocalAssetsSnapshot next,LocalEpicBookSelection selection,
         ILocalCommerceCatalog catalog,LocalChannelTownScene? scene,CancellationToken token)
@@ -231,7 +235,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         LocalAccountStoryPlan? accountStory=null,LocalAccountQuestCompletionPlan? accountQuest=null,LocalAccountQuestSyncPlan? accountQuestSync=null,LocalEpicBookSelection? epicBook=null,ILocalCommerceCatalog? epicBookCatalog=null,LocalCardUpgradePlan? cardUpgrade=null,
         LocalInventoryAction? inventoryAction=null,LocalMedalGemEquipPlan? medalGem=null,
         LocalClient110AccountFlagPlan? accountFlag=null,Client110AccountFlagCatalog? accountFlagCatalog=null,
-        bool allowAccountCargoUpgrade=false,bool allowBattlePassUpdate=false)
+        bool allowAccountCargoUpgrade=false,bool allowBattlePassUpdate=false,LocalEpicBookMutationProof? epicBookMutation=null)
     {
         try
         {
@@ -240,6 +244,12 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(accountQuest is not null)LocalAccountQuestRules.ValidateCompletionPlan(expected,before,accountQuest);
         if(accountQuestSync is not null)LocalAccountQuestRules.ValidateSyncPlan(expected,before,accountQuestSync);
         if(epicBook is not null)LocalEpicBookRules.Verify(expected,before,nextCharacter,next,epicBook,epicBookCatalog!);
+        if(epicBookMutation is not null)
+        {
+            if(epicBook is not null||!ReferenceEquals(next,epicBookMutation.Assets)||!ReferenceEquals(nextCharacter,epicBookMutation.Character))
+                throw new InvalidDataException("Epic book mutation must be an exclusive source-bound plan");
+            epicBookMutation.Verify(expected,before);
+        }
         arad?.Validate(expected,before);
         gmGrant?.Validate(expected,before,nextCharacter,next);
         if(adventurePurchase is not null)adventurePurchaseRules!.Validate(expected,before,adventurePurchase);
@@ -428,7 +438,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
         if(premium is not null||skillStyle is not null)verifiedAssets=verifiedAssets with {CashPurchases=before.CashPurchases};
         if(midsummer is not null)verifiedAssets=verifiedAssets with {Summer2021=before.Summer2021};
         if(backgroundUnlock is not null)verifiedAssets=verifiedAssets with {Backgrounds=before.Backgrounds};
-        if(epicBook is not null)verifiedAssets=verifiedAssets with {EpicPieces=before.EpicPieces};
+        if(epicBook is not null||epicBookMutation is not null)verifiedAssets=verifiedAssets with {EpicPieces=before.EpicPieces};
         if(rental is not null||rentalClear is not null)verifiedAssets=verifiedAssets with {RentalPoints=before.RentalPoints};
         if(luckyBox is not null)verifiedAssets=verifiedAssets with {TreasureGauge=before.TreasureGauge};
         if(automaticRepair is not null)verifiedAssets=LocalAutomaticRepairRules.RestoreTargets(before,verifiedAssets,automaticRepair);
@@ -918,7 +928,7 @@ internal sealed partial class MySqlStateStore : ILocalAssetsStore, ILocalMedalGe
                     await RecordInventoryAuditAsync(db,transaction,expected.Account,before,materialized,action,_clock.GetUtcNow().ToUnixTimeSeconds(),token);
                 write.StageMetrics.AssetRowsDone=Stopwatch.GetTimestamp();
             }
-            if(epicBook is not null)
+            if(epicBook is not null||epicBookMutation is not null)
             {
                 byte[] key=StrictUtf8.GetBytes("epic-book:v1:"+expected.Account);
                 var value=new FoundationValue(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(key)),key,

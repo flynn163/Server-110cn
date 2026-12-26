@@ -98,6 +98,17 @@ internal static class Client110AccountFlagModule
         await LocalAdventureEconomyModule.SendProgressAsync(context, account, sequence, token);
         if (directory is not null && account.Adventure.Name is not null && account.Phase == LocalEntryPhase.TownReady && !directory.Challenges.IsEmpty)
             await LocalAdventureModule.SendChallengeList(context, account, directory, sequence, token);
+        if (account.Adventure.WeeklyDungeonConfig is { IsDefault: false, Length: Client110WeeklyDungeonPackets.ColumnCount } weeklyCfg)
+        {
+            await context.SendAsync(
+                PacketCodec.EncodeGame(
+                    PacketDirection.ServerToClient,
+                    0,
+                    Client110WeeklyDungeonPackets.ConfigNoticeOpcode,
+                    sequence,
+                    Client110WeeklyDungeonPackets.ConfigNotice(weeklyCfg.AsSpan())),
+                token);
+        }
     }
 
     public static IEnumerable<KeyValuePair<RouteKey, IFrameHandler>> Routes(Client110AccountFlagCatalog? catalog = null)

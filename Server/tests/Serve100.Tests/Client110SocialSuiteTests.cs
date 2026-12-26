@@ -53,6 +53,8 @@ public static class Client110SocialSuiteTests
         yield return ("110CN one-way friends receive N1742 without reciprocal or stranger status leakage",()=>CommunityStatusFlow(true));
         yield return ("110CN Social Codec trims trade C10(11B)/C24(1B), party C10(13/15B), batch mail C315, auction and guild C2S padding", SocialCodecTrimmingSuite);
         yield return ("110CN N2 Mode 3 inspect layout emits 67B header (+0x00 advLevel, +0x1b fame), Mode1 worn block, +8B after NameTag and tail", InspectMode3FullLayout);
+        yield return ("110CN N2 Mode 0 inspect header carries account gems and medal and Mode 3 carries crystal contract and active collect box", InspectMode0FlagAndCrystalContract);
+        yield return ("110CN peer Mode3 projection uses target collect box and active crystal contract selection", PeerMode3UsesTargetBoxAndCrystalContract);
         yield return ("110CN Chat full channels: private N65 (online/offline), guild N65, standard megaphone N118 + 188B N14, and linked N356/N357/N358", ChatAllChannelsAndMegaphones);
         yield return ("110CN Player trade 188B N15 offer/gold/remove layouts and C10/C24 decoding preserve 100-cap 153B isolation", Trade188And153Isolation);
         yield return ("110CN Guild wire protocols: N70 -5B, ACK261/N237 188B cargo, N59 -1B while keeping 100-cap intact", Guild110WireLayouts);
@@ -192,6 +194,8 @@ public static class Client110SocialSuiteTests
             Gameplay = LocalGameplayProfile.Empty with
             {
                 Initialized = true,
+                Skills = [new(321, 12, 0), new(197, 4, 1)],
+                SkillStyles = new(1, new([new(197, 6, 0)], 0, 0)),
                 Progression = LocalProgressionState.Empty with { Hp = 100, Mp = 100 }
             }
         };
@@ -203,7 +207,19 @@ public static class Client110SocialSuiteTests
             Fame = 45678,
             PersonalPowerWarPoints = 999
         };
-        byte[] body = Client110EntryPackets.Mode3(view);
+        var singlePage = view with { SkillStyle = 255, Skills = [new(0, 197, 9)], SecondSkills = null };
+        var singleBody = Client110EntryPackets.Mode3(singlePage);
+        Check.Equal(byte.MaxValue, singleBody[5 + Client110EntryPackets.Mode3CrystalContractOffset]);
+        Check.Bytes([9, 9], singleBody.AsSpan(5 + 0x0b, 2).ToArray());
+        Check.Bytes([255, 1, 197, 0, 9, 1, 197, 0, 9], singleBody.AsSpan(210, 9).ToArray());
+        Check.Bytes([0, 0], singleBody[^2..]);
+
+        byte[] body = Client110EntryPackets.Mode3(view with { CrystalContractSelection = 2 }, new(13, [1234u, 4567u]));
+        var self = Client110EntryPackets.Mode1(view);
+        Check.Equal(byte.MaxValue, self[5 + Client110EntryPackets.Mode1CrystalContractOffset]);
+        Check.Equal((byte)2, Client110EntryPackets.Mode1(view with { CrystalContractSelection = 2 })[5 + Client110EntryPackets.Mode1CrystalContractOffset]);
+        Check.Bytes([6, 4], self.AsSpan(5 + 0x13, 2).ToArray());
+        Check.Bytes([6, 4], body.AsSpan(5 + 0x0b, 2).ToArray());
         var reader = new PacketReader(body);
         Check.Equal((byte)3, reader.U8());
         Check.Equal((ushort)1, reader.U16());
@@ -211,6 +227,7 @@ public static class Client110SocialSuiteTests
         Check.Equal((byte)19, reader.U8());
         var header67 = reader.Raw(Client110EntryPackets.Mode3HeaderBytes);
         Check.Equal(35u, BinaryPrimitives.ReadUInt32LittleEndian(header67.Slice(Client110EntryPackets.Mode3AdventureLevelOffset, 4)));
+        Check.Equal((byte)2, header67[Client110EntryPackets.Mode3CrystalContractOffset]);
         Check.Equal(45678u, BinaryPrimitives.ReadUInt32LittleEndian(header67.Slice(Client110EntryPackets.Mode3FameOffset, 4)));
         Check.Equal((ushort)88, reader.U16());
         _ = reader.U64();
@@ -226,9 +243,9 @@ public static class Client110SocialSuiteTests
         Check.Equal(0u, reader.U32());
         Check.Equal(0u, reader.U32());
         Check.Equal(0u, reader.U32());
-        Check.Equal(view.SkillStyle, reader.U8());
-        Check.Equal((byte)0, reader.U8());
-        Check.Equal((byte)0, reader.U8());
+        byte[] trees = [1, 1, 197, 0, 6, 2, 197, 0, 4, 0x41, 1, 12];
+        Check.Bytes(trees, reader.Raw(trees.Length).ToArray());
+        Check.Bytes(trees, self.AsSpan(207, trees.Length).ToArray());
         Check.Equal((byte)0, reader.U8()); // petLevel
         _ = reader.Raw(17);
         Check.Equal(0u, reader.U32());
@@ -238,9 +255,83 @@ public static class Client110SocialSuiteTests
         Check.Equal((byte)0, reader.U8());
         Check.Equal((byte)0, reader.U8());
         Check.Equal(0u, reader.U32());
-        Check.Equal((byte)0, reader.U8());
+        Check.Bytes([1, 13, 1, 0, 0, 0, 0, 1, 2], reader.Raw(9).ToArray());
+        Check.Equal(1234u, reader.U32());
+        Check.Equal(4567u, reader.U32());
         Check.Equal((byte)0, reader.U8());
         reader.End();
+        return Task.CompletedTask;
+    }
+
+    private static async Task PeerMode3UsesTargetBoxAndCrystalContract()
+    {
+        await using var s = new GameSession(16, new ChatTestExecutor());
+        var hero = new LocalCharacter(88, 0, "目标角色", 0, 110, 1700000000u, 1, DefaultStats, 38, 0, 500, 200, 5, 3, ResourceHash)
+        {
+            Gameplay = LocalGameplayProfile.Empty with
+            {
+                Initialized = true,
+                CrystalContractSelection = 2,
+                Progression = LocalProgressionState.Empty with { Hp = 100, Mp = 100 }
+            }
+        };
+        var channel = new LocalChannelState(LocalChannelKind.Town, Ready: true);
+        long expires = DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
+        var account = new LocalAccountSnapshot("target", s.Id, 1, LocalEntryPhase.TownReady, [hero], hero)
+        {
+            Premium = LocalAccountPremium.Empty with { CrystalExpiresAt = expires }
+        };
+        await s.SubmitAsync(new TestStateCmd(account, channel));
+        var ctx = new RouteContext(s, (_, _) => ValueTask.CompletedTask, (_, _) => ValueTask.CompletedTask)
+        {
+            ChannelId = LocalChannelCatalog.TownId,
+            Client110Bridge = true,
+            NativeChannelInformation = true
+        };
+        var targetView = LocalEntryModule.View(account.Selected!);
+        byte[] boxState = LocalCollectBoxPackets.State(13, true, 0, true, [1234u]);
+
+        var previous = LocalActorProjection.Client110ActiveCollectBoxResolver;
+        LocalActorProjection.Client110ActiveCollectBoxResolver = acc =>
+            acc.OwnerGuid == s.Id ? new LocalActiveCollectBoxView(13, [1234u]) : null;
+        try
+        {
+            byte[] peerMode3 = LocalActorProjection.Mode3(ctx, s.Snapshot, s.Id, targetView);
+            Check.Equal((byte)2, peerMode3[5 + Client110EntryPackets.Mode3CrystalContractOffset]);
+            Check.Equal((byte)1, peerMode3[^(boxState.Length + 2)]);
+            Check.True(boxState.AsSpan().SequenceEqual(peerMode3.AsSpan(peerMode3.Length - boxState.Length - 1, boxState.Length)));
+            Check.Equal((byte)0, peerMode3[^1]);
+
+            byte[] mismatched = LocalActorProjection.Mode3(ctx, s.Snapshot, Guid.NewGuid(), targetView);
+            Check.Equal(byte.MaxValue, mismatched[5 + Client110EntryPackets.Mode3CrystalContractOffset]);
+            Check.Equal((byte)0, mismatched[^2]);
+            Check.Equal((byte)0, mismatched[^1]);
+
+            var expired = account with { Premium = LocalAccountPremium.Empty };
+            await s.SubmitAsync(new TestStateCmd(expired, channel));
+            byte[] noPremium = LocalActorProjection.Mode3(ctx, s.Snapshot, s.Id, LocalEntryModule.View(expired.Selected!));
+            Check.Equal(byte.MaxValue, noPremium[5 + Client110EntryPackets.Mode3CrystalContractOffset]);
+        }
+        finally
+        {
+            LocalActorProjection.Client110ActiveCollectBoxResolver = previous;
+        }
+    }
+
+    private static Task InspectMode0FlagAndCrystalContract()
+    {
+        var view = new LocalCharacterView(88, "剑魂测试", 0, 110, 0, 1700000000u, new byte[LocalEntryPackets.StatsBytes], true);
+        byte[] emptyFlag = Client110EntryPackets.Mode0(view);
+        Check.True(emptyFlag.AsSpan(5 + 0x97, 40).ToArray().All(b => b == 0));
+
+        var flag = new LocalAccountFlagView(100380070u, 12, 90004u, 90008u, 90016u, 90024u);
+        byte[] body = Client110EntryPackets.Mode0(view, default, flag);
+        Check.Equal(90004u, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(5 + 0x97, 4)));
+        Check.Equal(90008u, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(5 + 0x9f, 4)));
+        Check.Equal(90016u, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(5 + 0xa7, 4)));
+        Check.Equal(90024u, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(5 + 0xaf, 4)));
+        Check.Equal(100380070u, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(5 + 0xb7, 4)));
+        Check.Equal((byte)12, body[5 + 0xbb]);
         return Task.CompletedTask;
     }
 

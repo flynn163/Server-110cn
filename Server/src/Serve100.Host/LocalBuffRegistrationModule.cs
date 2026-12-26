@@ -24,13 +24,13 @@ public static class LocalBuffRegistrationModule
         return true;
     }
     public static IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> Routes(IEnumerable<KeyValuePair<RouteKey,IFrameHandler>> routes,
-        Func<DateTimeOffset>? clock=null)
+        Func<DateTimeOffset>? clock=null,ILocalQuestCatalog? quests=null,bool unlockSpecialChannelQuests=false)
     {
         var sent=new ConditionalWeakTable<GameSession,Projection>();var time=clock??(()=>DateTimeOffset.UtcNow);
         foreach(var route in routes)
             yield return route.Key is {Transport:TransportKind.Game,Direction:PacketDirection.ClientToServer,Class:1}
                 ?new(route.Key,LocalItemActionModule.Wrap(route.Value,handler=>new ProjectionHandler(handler,sent,time))):route;
-        yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,1421),new RegistrationHandler(sent,time));
+        yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,1421),new RegistrationHandler(sent,time,quests,unlockSpecialChannelQuests));
         yield return new(new(TransportKind.Game,PacketDirection.ClientToServer,1,LocalBuffRegistrationPackets.OtherUserSwitchInvenListOpcode),
             new OtherUserSwitchInvenHandler(time));
     }
@@ -54,7 +54,11 @@ public static class LocalBuffRegistrationModule
     }
     private static ValueTask Send(RouteContext context,ushort opcode,ushort sequence,byte[] body,CancellationToken token)
         =>context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,opcode,sequence,body),token);
-    private sealed class RegistrationHandler(ConditionalWeakTable<GameSession,Projection> sent,Func<DateTimeOffset> clock):IFrameHandler
+    private sealed class RegistrationHandler(
+        ConditionalWeakTable<GameSession,Projection> sent,
+        Func<DateTimeOffset> clock,
+        ILocalQuestCatalog? quests=null,
+        bool unlockSpecialChannelQuests=false):IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
         {
@@ -77,6 +81,9 @@ public static class LocalBuffRegistrationModule
                 var proj=sent.GetOrCreateValue(context.Session);
                 proj.Last=new(outcome.Account.OwnerGuid,outcome.Account.Epoch,character.Id,assets.Revision);
                 proj.LastSlots=slots;
+                if(accepted&&character.Gameplay.BuffRegistration is {Items.Count:>0})
+                    await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                        context,packet.Sequence,quests,LocalQuestsRules.IsClient110EquippedSwitchItemQuest,token,unlockSpecialChannelQuests);
             }
             if(!accepted)await Send(context,488,packet.Sequence,LocalServerNoticePackets.Announcement(Failure(outcome.Result,outcome.Reason)),token);
             return new("LocalBuffRegistration"+outcome.Result,outcome.Reason);

@@ -67,6 +67,7 @@ internal static partial class NpcPurchaseTests
         yield return("110CN B6 trade legacy Thursday NPC quota keeps its live week over Monday reset",()=>LegacyNpcWeek(true));
         yield return("110CN B6 trade legacy Thursday NPC quota rejects rollback from the first Monday bucket",()=>LegacyNpcWeek(false));
         yield return("NPC checkout fills matching bag and empty bag before quick stacks without moving player items",PurchasePlacement);
+        yield return("110CN NPC equipment purchase ignores equip minimum level when purchase minimum level is unset",NpcEquipmentPurchaseLevel);
         yield return("110CN GaeBolg 125 energy core exchanges preserve both super-core box costs quotas and opening rewards",GaeBolgExchangeRules);
         yield return("110CN GaeBolg direct rewards and entry publish the same inventory44 core quantity",GaeBolgInventory44Projection);
         yield return("Raid shop converters native slots reply widths and strict resource group",OzmaConverterWire);
@@ -236,6 +237,52 @@ internal static partial class NpcPurchaseTests
         Check.Equal((byte)0,remaining.Location);Check.Equal(6u,remaining.Count);
         Check.Throws<InvalidDataException>(()=>Offer(Guild("material"),f.Account.Selected!));
         Check.True(LocalItemRules.SameAssets(f.Assets,await f.AssetsStore.ReadAssetsAsync(f.Account,default)));
+    }
+    private static Task NpcEquipmentPurchaseLevel()
+    {
+        const uint npc=486,shop=247,staff=106030639;
+        var baseProduct=Offer(Catalog(),CashOwlPurchaseTests.Character).Purchase!.Product;
+        var equip=baseProduct with {TemplateId=staff,Kind=LocalItemKind.Weapon,FirstBagSlot=9,LastBagSlot=64,MinimumLevel=95,StackLimit=1,UsableJobs=ushort.MaxValue,WornSlot=12,MaximumDurability=38,TradePolicy=null};
+        var offer=new LocalNpcOffer(staff,1,true){Purchase=new(equip,[],null,0)};
+        var restrictedOffer=new LocalNpcOffer(staff,1,true){Purchase=new(equip,[],null,95)};
+        LocalAccountSnapshot AccountFor(byte level)
+        {
+            var character=CashOwlPurchaseTests.Character with {Level=level};
+            return new("local",Guid.NewGuid(),1,LocalEntryPhase.TownReady,[character],character);
+        }
+        var account90=AccountFor(90);
+        var before=new LocalAssetsSnapshot(account90.OwnerGuid,1,account90.Selected!.Id,0,[]){Gold=10000};
+        var proof=new LocalNpcPurchaseProof(new(1,staff,1,npc,shop),Now,500000000);
+
+        // 未配置 [purchase minimum level] 时装备不再受穿戴等级 95 限制；显式配置后按购买门槛拦截。
+        var plan=LocalNpcPurchaseRules.Plan(account90,before,proof,new FixedOfferCatalog(offer));
+        Check.Equal(9999L,plan.Assets.Gold);
+        Check.Throws<InvalidDataException>(()=>LocalNpcPurchaseRules.Plan(account90,before,proof,new FixedOfferCatalog(restrictedOffer)));
+        var account95=AccountFor(95);
+        var before95=before with {Owner=account95.OwnerGuid,CharacterId=account95.Selected!.Id};
+        Check.Equal(9999L,LocalNpcPurchaseRules.Plan(account95,before95,proof,new FixedOfferCatalog(restrictedOffer)).Assets.Gold);
+
+        // 非装备商品仍取 [minimum level] 与 [purchase minimum level] 的较大值。
+        var stack=baseProduct with {MinimumLevel=95,StackLimit=99};
+        var stackOffer=new LocalNpcOffer(stack.TemplateId,1,false){Purchase=new(stack,[],null,0)};
+        Check.Throws<InvalidDataException>(()=>LocalNpcPurchaseRules.Plan(account90,before,proof with {QualitySeed=0,Request=proof.Request with {Template=stack.TemplateId}},new FixedOfferCatalog(stackOffer)));
+        return Task.CompletedTask;
+    }
+    private sealed class FixedOfferCatalog(LocalNpcOffer offer):ILocalCommerceCatalog
+    {
+        public bool AllowsAccountCargoPurchaseMaterials=>false;
+        public LocalNpcOffer ResolveNpc(LocalCharacter character,uint npc,uint shop,uint template)=>offer;
+        public LocalNpcOffer ResolveDungeonNpc(LocalCharacter character,LocalDungeonDefinition dungeon,LocalDungeonRoom room,uint npc,uint shop,uint template)=>offer;
+        public LocalNpcOffer ResolveSummonedDelilah(LocalCharacter character,LocalDungeonDefinition dungeon,LocalDungeonRoom room,uint template)=>throw new NotImplementedException();
+        public void RequireNpc(LocalCharacter character,uint npc){}
+        public void RequireSale(LocalCharacter character,uint npc,uint shop){}
+        public void RequireDisassembly(LocalCharacter character,uint npc){}
+        public uint SalePrice(uint template)=>10;
+        public IReadOnlyDictionary<uint,uint> DisassemblyRewards(uint template,Random? random=null)=>ImmutableDictionary<uint,uint>.Empty;
+        public IReadOnlyDictionary<uint,uint> NpcDisassemblyRewards(uint template)=>ImmutableDictionary<uint,uint>.Empty;
+        public LocalCashOffer ResolveCash(LocalCharacter character,uint commodity)=>throw new NotImplementedException();
+        public LocalCashPackageOffer ResolvePackage(uint template)=>throw new NotImplementedException();
+        public LocalAccountCargoDefinition? AccountCargo=>null;
     }
     private static async Task Payments()
     {

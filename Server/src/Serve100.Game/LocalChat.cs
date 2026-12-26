@@ -23,15 +23,17 @@ public sealed record LocalChatOutcome(string Status,LocalAccountSnapshot Account
 }
 public static class LocalChatRules
 {
-    // C416 from the matching client wrapped its item label in DEL DEL [label] DEL.
-    private static readonly Regex ItemLabel=new(@"\x7f\x7f\[[^\p{Cc}]+\]\x7f",RegexOptions.CultureInvariant);
+    // 110CN client (0x1441d2e80) skips one leading DEL at index 0 and wraps each item label
+    // in DEL [label] DEL (so message-start links appear as DEL DEL [label] DEL, followed by
+    // DEL [label2] DEL for adjacent/subsequent links). Legacy tests may also use DEL DEL [label] DEL.
+    private static readonly Regex ItemLabel=new(@"\x7f{1,2}\[([^\p{Cc}]+)\]\x7f",RegexOptions.CultureInvariant);
 
     public static bool ValidMessage(string text,byte linkCount)
     {
         if(string.IsNullOrWhiteSpace(text)||text.Length>255)return false;
         if(linkCount==0||!text.Contains('\u007f'))return !text.Any(char.IsControl);
         int labels=0;
-        var visible=ItemLabel.Replace(text,match=>{labels++;return match.Value[3..^2];});
+        var visible=ItemLabel.Replace(text,match=>{labels++;return match.Groups[1].Value;});
         return labels==linkCount&&!visible.Any(char.IsControl);
     }
     public static bool Ready(SessionSnapshot snapshot)

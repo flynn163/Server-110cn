@@ -12,6 +12,7 @@ internal static class LocalPartyDungeonGuardMaintenanceTests
     {
         yield return("Shared dungeon rejects personal skill, quest and pet reports with native replies when the member scene is unbound",PersonalReports);
         yield return("Shared dungeon member saves shortcuts, combo, commands and client preferences on its own character",SharedSkillSettings);
+        yield return("Training room5000 party saves personal damage and stopwatch only in practice",TrainingRoomReports);
         yield return("Shared dungeon selection and loading project the current owner's reward counts without spending them",SpecialRewardCounts);
         yield return("Shared dungeon guard preserves real personal pet clock checkpoints without changing the run",PetClock);
         yield return("Shared dungeon guard preserves real personal luck accrual without changing the run",LuckClock);
@@ -53,6 +54,25 @@ internal static class LocalPartyDungeonGuardMaintenanceTests
             new LocalDungeonSpecialRewardCountCommand(),new(Guid.NewGuid(),f.Session.Snapshot),default));
         Check.Equal(3,f.Store.Reads);
     }
+    private static async Task TrainingRoomReports()
+    {
+        await using var f=await Fixture.Create();
+        var damage=new LocalTrainingRoomDamageSaveCommand(99001,2,[new(101,5,150000)],false);
+        var stopwatch=new LocalTrainingRoomStopwatchSaveCommand(99001,12345,false);
+        await f.Session.SubmitAsync(new Seed([new LocalChannelState(LocalChannelKind.Town,true)]));
+        Check.True((await f.Session.SubmitAsync(damage)).Outcome is LocalGameplayOutcome {Result:LocalGameplayStatus.Rejected});
+        Check.Equal(0,f.Store.Commits);
+
+        var run=f.Run with {Gate=102,Definition=f.Run.Definition! with {Id=5000,IsTrainingRoom=true,UsesOrdinaryRewards=false}};
+        await f.Session.SubmitAsync(new Seed([run]));
+        await f.Session.SubmitAsync(damage);
+        await f.Session.SubmitAsync(stopwatch);
+        var record=f.Store.Account.Selected!.Gameplay.TrainingRoom!.Monsters.Single();
+        Check.Equal(150000UL,record.Modes[2].TotalDamage);
+        Check.Equal(12345U,record.StopwatchMs);
+        f.UnchangedRun(run);
+    }
+
     private static async Task SharedSkillSettings()
     {
         await using var f=await Fixture.Create();

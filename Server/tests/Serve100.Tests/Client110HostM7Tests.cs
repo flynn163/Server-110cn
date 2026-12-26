@@ -1520,16 +1520,24 @@ public static class Client110HostM7Tests
         Check.Equal((byte)110, cap110.TargetLevel);
         Check.Throws<InvalidDataException>(() => LocalLevel100CapsuleResources.Parse(capsuleTemplate, capsule110Text, isClient110: false));
 
-        // 3) C510 admits a resolved 110CN package (490714396) when commerce catalog resolves it even if absent from springPackages.
+        // 3) C510 admits a resolved 110CN package (490714396) when commerce catalog resolves it even if absent from springPackages,
+        //    and also admits a fixed [usable cera package] resolved via FindGiftBox/EnsureGiftBox (RequestOpcode == 510, e.g. 490790021 with coin/title rewards),
+        //    while rejecting selection gift boxes (RequestOpcode == 160) and unlisted items.
         var catalog = Client110FestivalCatalog.LoadFromDirectory(Path.Combine(Program.Root, "Data", "110CN"));
         var ny2024Box = Harness.MakeStackable(slot: 65, templateId: 490714396u, count: 1u);
         var unlistedBox = Harness.MakeStackable(slot: 66, templateId: 9999992u, count: 1u);
+        var fixedGiftPkg = Harness.MakeStackable(slot: 67, templateId: 490790021u, count: 1u);
+        var selectionGiftBox = Harness.MakeStackable(slot: 68, templateId: 490790022u, count: 1u);
         var rewardTemplate = new LocalItemTemplate(490714226u, LocalItemKind.Stackable, 121, 176, 0, 1000, 0, 1, ushort.MaxValue, SampleHash) { CashPackageReward = true };
-        var stubCommerce = new StubCashPackageCommerce(new LocalCashPackageOffer(ny2024Box.Template with { CashPackage = true }, [new LocalCashPackageContent(rewardTemplate, 2u)]));
+        var fixedGiftDef = new LocalGiftBoxDefinition(fixedGiftPkg.Template with { CashPackage = true }, -1, [new([new(1u, 30u, null) { Wallet = new(Coin: 30u) }], [])]);
+        var selectionGiftDef = new LocalGiftBoxDefinition(selectionGiftBox.Template, 1, [new([new(rewardTemplate.TemplateId, 1u, rewardTemplate)], [])]);
+        var stubCommerce = new StubCashPackageCommerce(
+            new LocalCashPackageOffer(ny2024Box.Template with { CashPackage = true }, [new LocalCashPackageContent(rewardTemplate, 2u)]),
+            [fixedGiftDef, selectionGiftDef]);
 
         await using var harness = await Harness.CreateAsync(
             catalog: catalog,
-            initialItems: [ny2024Box, unlistedBox],
+            initialItems: [ny2024Box, unlistedBox, fixedGiftPkg, selectionGiftBox],
             commerce: stubCommerce);
 
         var ok510 = await harness.DispatchAsync(510, new PacketWriter(3).U16(65).U8(0).Bytes(), seq: 1);
@@ -1537,6 +1545,16 @@ public static class Client110HostM7Tests
         harness.ClearSent();
         var rej510 = await harness.DispatchAsync(510, new PacketWriter(3).U16(66).U8(0).Bytes(), seq: 2);
         Check.Equal("Client110CashPackageRejected", rej510.Outcome);
+
+        await using var fixedGiftHarness = await Harness.CreateAsync(
+            catalog: catalog,
+            initialItems: [fixedGiftPkg, selectionGiftBox],
+            commerce: stubCommerce);
+        var fixedGiftOk510 = await fixedGiftHarness.DispatchAsync(510, new PacketWriter(3).U16(67).U8(0).Bytes(), seq: 1);
+        Check.Equal("Client110CashPackagePackageOpened", fixedGiftOk510.Outcome);
+        fixedGiftHarness.ClearSent();
+        var selectionRej510 = await fixedGiftHarness.DispatchAsync(510, new PacketWriter(3).U16(68).U8(0).Bytes(), seq: 2);
+        Check.Equal("Client110CashPackageRejected", selectionRej510.Outcome);
 
         // 4) LocalAncientHeroLuckyBoxModule emits 188B N14 ordinary bag delta on Client110Bridge == true.
         harness.ClearSent();
@@ -2137,12 +2155,14 @@ public static class Client110HostM7Tests
         public LocalAncientHeroLuckyBoxDefinition? FindLuckyBox(uint template) => template == def.Source.TemplateId ? def : null;
     }
 
-    private sealed class StubCashPackageCommerce(LocalCashPackageOffer allowedOffer) : ILocalCommerceCatalog
+    private sealed class StubCashPackageCommerce(LocalCashPackageOffer allowedOffer, LocalGiftBoxDefinition[]? giftBoxes = null) : ILocalCommerceCatalog
     {
         public LocalNpcOffer ResolveNpc(LocalCharacter character, uint npc, uint shop, uint template) => throw new NotImplementedException();
         public LocalCashOffer ResolveCash(LocalCharacter character, uint commodity) => throw new NotImplementedException();
         public LocalCashPackageOffer ResolvePackage(uint template)
             => template == allowedOffer.Template.TemplateId ? allowedOffer : throw new InvalidDataException("Unavailable");
+        public LocalGiftBoxDefinition? FindGiftBox(uint template)
+            => giftBoxes?.FirstOrDefault(box => box.Template.TemplateId == template);
         public uint SalePrice(uint template) => 0;
         public IReadOnlyDictionary<uint, uint> DisassemblyRewards(uint template, Random? random = null) => ImmutableDictionary<uint, uint>.Empty;
         public void RequireNpc(LocalCharacter character, uint npc) { }

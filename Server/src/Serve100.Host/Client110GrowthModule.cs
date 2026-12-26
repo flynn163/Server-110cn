@@ -18,24 +18,26 @@ public static partial class Client110GrowthModule
     internal const string OptionGrowthSucceeded = "Client110OptionGrowthSucceeded";
 
     public static Dictionary<ushort, IFrameHandler> BuildCommandHandlers(
-        Func<LocalBattlePassDefinition?>? battlePass = null)
+        Func<LocalBattlePassDefinition?>? battlePass = null,
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false)
     {
         var handlers = new Dictionary<ushort, IFrameHandler>
         {
-            [Client110GrowthPackets.OptionGrowthOpcode] = new OptionGrowth2012Handler(battlePass),
+            [Client110GrowthPackets.OptionGrowthOpcode] = new OptionGrowth2012Handler(battlePass, quests, unlockSpecialChannelQuests),
             [Client110GrowthPackets.OptionTransmitOpcode] = new OptionTransmit2013Handler(battlePass),
             [Client110GrowthPackets.EquipChangeOpcode] = new EquipChange2082Handler(),
             [Client110GrowthPackets.OptionLotteryOpcode] = new OptionLottery2053Handler(),
             [Client110GrowthPackets.OptionLevelLotteryOpcode] = new OptionLevelLottery2054Handler(),
-            [Client110GrowthPackets.MistGearExchangeOpcode] = new MistGearExchange1561Handler(),
-            [Client110GrowthPackets.CollectionExtractOpcode] = new CollectionExtract2135Handler(),
-            [Client110GrowthPackets.CollectionCollectOpcode] = new CollectionCollect2136Handler(),
-            [Client110GrowthPackets.EquipmentSpecificitySaveOpcode] = new EquipmentSpecificitySave2137Handler(),
+            [Client110GrowthPackets.MistGearExchangeOpcode] = new MistGearExchange1561Handler(quests, unlockSpecialChannelQuests),
+            [Client110GrowthPackets.CollectionExtractOpcode] = new CollectionExtract2135Handler(quests, unlockSpecialChannelQuests),
+            [Client110GrowthPackets.CollectionCollectOpcode] = new CollectionCollect2136Handler(quests, unlockSpecialChannelQuests),
+            [Client110GrowthPackets.EquipmentSpecificitySaveOpcode] = new EquipmentSpecificitySave2137Handler(quests, unlockSpecialChannelQuests),
             [Client110GrowthPackets.BakalWeaponEffectOpcode] = LocalSessionProjectionGate.Serialize(new BakalWeaponEffectHandler()),
             [Client110GrowthPackets.WeaponCloneTransformOpcode] = new WeaponCloneTransform1978Handler(isSkin: false),
             [Client110GrowthPackets.SkinCloneTransformOpcode] = new WeaponCloneTransform1978Handler(isSkin: true)
         };
-        RegisterEquipmentBookHandlers(handlers);
+        RegisterEquipmentBookHandlers(handlers, quests, unlockSpecialChannelQuests);
         return handlers;
     }
 
@@ -196,7 +198,10 @@ public static partial class Client110GrowthModule
 
     // ======================== C2012 装备属性成长 / 成长券 / 等级转移 ========================
 
-    private sealed class OptionGrowth2012Handler(Func<LocalBattlePassDefinition?>? battlePass = null) : IFrameHandler
+    private sealed class OptionGrowth2012Handler(
+        Func<LocalBattlePassDefinition?>? battlePass = null,
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -237,6 +242,8 @@ public static partial class Client110GrowthModule
             {
                 await Client110MallGiftModule.ProjectBattlePass110Async(context, packet.Sequence, outcome.Account, passDefinition, token);
             }
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, LocalQuestsRules.IsClient110OptionUpgradeQuest, token, unlockSpecialChannelQuests);
             return new(OptionGrowthSucceeded);
         }
     }
@@ -431,7 +438,9 @@ public static partial class Client110GrowthModule
 
     // ======================== C1561 星辰百变装备兑换券 (成功 13B / 失败 15B!) ========================
 
-    private sealed class MistGearExchange1561Handler : IFrameHandler
+    private sealed class MistGearExchange1561Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -481,13 +490,17 @@ public static partial class Client110GrowthModule
                 Client110GrowthPackets.MistGearExchangeAccepted13(applied.ExchangeType, applied.ResultItemId, applied.ResultSlot)));
 
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 16), token, unlockSpecialChannelQuests);
             return new("Client110MistGearExchangeSucceeded");
         }
     }
 
     // ======================== C2135 / C2136 定制属性图鉴提取与兑换 ========================
 
-    private sealed class CollectionExtract2135Handler : IFrameHandler
+    private sealed class CollectionExtract2135Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -527,11 +540,15 @@ public static partial class Client110GrowthModule
 
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
             await context.RecordResultAsync("Client110CollectionExtractSucceeded", JsonSerializer.Serialize(new { req.ItemId, req.Slot, outcome.Applied?.ResultItemId, outcome.Applied?.ResultSlot }));
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 5), token, unlockSpecialChannelQuests);
             return new("Client110CollectionExtractSucceeded");
         }
     }
 
-    private sealed class CollectionCollect2136Handler : IFrameHandler
+    private sealed class CollectionCollect2136Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -572,6 +589,8 @@ public static partial class Client110GrowthModule
 
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
             await context.RecordResultAsync("Client110CollectionCollectSucceeded", JsonSerializer.Serialize(new { req.GroupId, req.OptionId, req.ExchangeCount, applied.ResultItemId, applied.RewardCount }));
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 5), token, unlockSpecialChannelQuests);
             return new("Client110CollectionCollectSucceeded");
         }
     }
@@ -715,7 +734,9 @@ public static partial class Client110GrowthModule
 
     // ======================== C2137 / N2432 神界装备特性 / 天赋书 ========================
 
-    private sealed class EquipmentSpecificitySave2137Handler : IFrameHandler
+    private sealed class EquipmentSpecificitySave2137Handler(
+        ILocalQuestCatalog? quests = null,
+        bool unlockSpecialChannelQuests = false) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -763,6 +784,8 @@ public static partial class Client110GrowthModule
                 (1, Client110GrowthPackets.EquipmentSpecificitySaveOpcode, Client110GrowthPackets.EquipmentSpecificitySaveAccepted1())
             };
             await Client110FestivalItemsModule.SendAllAsync(context, packet.Sequence, bodies, token);
+            await Client110QuestsCommerceModule.AdvanceClientActionQuestsAsync(
+                context, packet.Sequence, quests, static q => LocalQuestsRules.IsClient110EquipmentSystemQuest(q, 15), token, unlockSpecialChannelQuests);
             return new("Client110EquipmentSpecificitySucceeded");
         }
     }

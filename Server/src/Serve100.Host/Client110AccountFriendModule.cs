@@ -189,7 +189,8 @@ public sealed class Client110AccountFriendModule(
                     Memo: entry.Memo,
                     OfflineSeconds: 0,
                     IsOfflineMode: hiddenOffline,
-                    GroupIndex: entry.GroupIndex));
+                    GroupIndex: entry.GroupIndex,
+                    StatusFlags: communityStatus));
             }
             else
             {

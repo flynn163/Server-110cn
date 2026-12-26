@@ -29,14 +29,17 @@ internal static partial class ExpertJobOperationTests
         public LocalExpertJobRecipe? FindRecipe(uint id)=>id==Recipe.RecipeId?Recipe:null;
         public LocalExpertJobRecipe? FindRecipe(byte id,uint index)=>IndexCollision is {} collision&&id==collision.Job&&index==collision.RecipeIndex?collision:id==Recipe.Job&&index==Recipe.RecipeIndex?Recipe:null;
         public LocalExpertJobCard? FindCard(uint id)=>Card?.CardId==id?Card:null;
+        public LocalExpertJobDisassemblyQuote? QuoteDisassembly(uint template,byte machine,uint gold,byte state,Random random,bool selfService=true)
+            =>new([new(Material,3)],3,5);
     }
     internal sealed class Commerce : ILocalCommerceCatalog
     {
+        public ushort? ServiceTown {get;set;}
         public LocalNpcOffer ResolveNpc(LocalCharacter character,uint npc,uint shop,uint template)=>throw new NotSupportedException();
         public LocalCashOffer ResolveCash(LocalCharacter character,uint commodity)=>throw new NotSupportedException();
-        public uint SalePrice(uint template)=>0;
+        public uint SalePrice(uint template)=>1000;
         public IReadOnlyDictionary<uint,uint> DisassemblyRewards(uint template,Random? random=null)=>ImmutableDictionary<uint,uint>.Empty;
-        public void RequireNpc(LocalCharacter character,uint npc){if(npc!=144)throw new InvalidDataException();}
+        public void RequireNpc(LocalCharacter character,uint npc){if(npc!=144||(ServiceTown is {} town&&character.Town!=town))throw new InvalidDataException("NPC 144 unavailable in current town");}
     }
     internal static (LocalAccountSnapshot Account,LocalAssetsSnapshot Assets,Catalog Catalog) Fixture(byte job=2)
     {
@@ -67,6 +70,7 @@ internal static partial class ExpertJobOperationTests
         yield return("Expert production falls back to account, personal and extended personal cargo materials in order",CargoMaterials);
         yield return("Expert machine native repair scales missing durability and upgrade requires a full lower-level machine",Maintenance);
         yield return("Expert bead production preserves upgraded card without changing existing plain beads",Beads);
+        yield return("Expert disassembly and repair work in ready special lobby and settled special dungeon while enforcing channel NPC town",SpecialLobbyDisassembly);
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {yield return("Expert production MySQL rejects forged proof rolls back replays and restores after reconnect",Storage);}
@@ -242,5 +246,131 @@ internal static partial class ExpertJobOperationTests
         Check.Equal((ushort)300,plan.Character.Gameplay.ExpertJob!.Durability);
         LocalExpertJobOperations.ValidatePlan(a,b,plan);
         return Task.CompletedTask;
+    }
+    private sealed class MemoryExpertStore(LocalAccountSnapshot account,LocalAssetsSnapshot assets) : ILocalAssetsStore
+    {
+        public LocalAccountSnapshot Account {get;private set;}=account;
+        public LocalAssetsSnapshot Assets {get;private set;}=assets;
+        public LocalExpertJobPlan? LastPlan {get;private set;}
+        public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected,CancellationToken token)=>Task.FromResult(Assets);
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalAssetsSnapshot next,CancellationToken token)=>throw new NotSupportedException();
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareExpertJobAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalExpertJobPlan plan,CancellationToken token)
+        {
+            plan.TownScene?.RequireTown(expected);
+            LocalExpertJobOperations.ValidatePlan(expected,before,plan);
+            LastPlan=plan;
+            long nextRevision=checked(before.Revision+1);
+            var materialized=LocalItemRules.WithItems(plan.Assets with {Revision=nextRevision},
+                LocalItemRules.All(plan.Assets).Select(item=>item.InstanceId==Guid.Empty?item with {InstanceId=Guid.NewGuid()}:item));
+            var grants=LocalAssetMutations.Granted(before,materialized);
+            materialized=LocalReceiptChanges.MapNewReceipts(before,materialized,
+                receipt=>receipt with {Revision=nextRevision,Grants=LocalReceiptChanges.MaterializedGrants(receipt,materialized,grants)});
+            var nextAccount=LocalAssetsRules.ProposedGameplayAccount(expected,before,plan.Character,materialized);
+            return ValueTask.FromResult<IPreparedLocalAssetsWrite>(new Write(this,nextAccount,materialized));
+        }
+        public ValueTask<IPreparedLocalAssetsWrite> PrepareGameplayChangeAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot before,LocalCharacter character,LocalAssetsSnapshot next,CancellationToken token)=>throw new NotSupportedException();
+        private sealed class Write(MemoryExpertStore owner,LocalAccountSnapshot nextAccount,LocalAssetsSnapshot nextAssets) : IPreparedLocalAssetsWrite
+        {
+            public LocalAccountSnapshot ProposedAccount=>nextAccount;
+            public LocalAssetsSnapshot ProposedAssets=>nextAssets;
+            public void Commit(){owner.Account=nextAccount;owner.Assets=nextAssets;}
+            public void Dispose(){}
+        }
+    }
+    private static async Task SpecialLobbyDisassembly()
+    {
+        var(townAccount,baseAssets,catalog)=Fixture(3);
+        var equipTemplate=new LocalItemTemplate(700,LocalItemKind.Equipment,9,64,17,1,40,1,ushort.MaxValue,new('A',64)){WornSlotIsNative=true};
+        var assets=LocalAssetsRules.PlanGrant(townAccount,baseAssets,LocalGiftBoxRules.Grant(equipTemplate,1,DateTimeOffset.FromUnixTimeSeconds(Now)));
+        assets=LocalItemRules.WithItems(assets,LocalItemRules.All(assets).Select(item=>item with {InstanceId=item.InstanceId==Guid.Empty?Guid.NewGuid():item.InstanceId}));
+        var equip=assets.Items.Single(item=>item.Template.TemplateId==700);
+        var selected=townAccount.Selected! with
+        {
+            Revision=assets.Revision,
+            Gameplay=townAccount.Selected.Gameplay with
+            {
+                ExpertJob=townAccount.Selected.Gameplay.ExpertJob! with {Level=2,Experience=20,Durability=250}
+            }
+        };
+        var account=townAccount with {Phase=LocalEntryPhase.Selected,Selected=selected,Characters=[selected]};
+        var store=new MemoryExpertStore(account,assets);
+        var commerce=new Commerce{ServiceTown=39};
+        var executor=new LocalExpertJobExecutor(store,catalog,new Templates(),Equipment,commerce,new FoundationExecutor(),()=>DateTimeOffset.FromUnixTimeSeconds(Now));
+        var exileLobby=new LocalChannelState(LocalChannelKind.SpecialLobby,Ready:true,Position:new(93,1,300,200,5))
+            {SpecialChannelId=72,PendingPlacement=false,RelaxedClient110Admission=true};
+
+        CommandContext Context(params IModuleState[] extra)
+        {
+            var states=ImmutableDictionary<Type,IModuleState>.Empty
+                .Add(typeof(LocalAccountSnapshot),store.Account)
+                .Add(typeof(LocalAssetsSnapshot),store.Assets);
+            foreach(var item in extra)states=states.SetItem(item.GetType(),item);
+            return new(store.Account.OwnerGuid,new(true,0,null,states));
+        }
+
+        // 1) Pure Selected phase without a ready special lobby is still rejected.
+        var noChannel=await executor.ExecuteAsync(new LocalExpertJobCommand(1,LocalExpertJobOperation.Disassemble,Owner:selected.Id){SourceSlots=[9]},Context(),default);
+        Check.Equal("Rejected",((LocalExpertJobOutcome)noChannel.Outcome!).Status);
+
+        // 2) Pending/unready special lobby is rejected.
+        var unready=await executor.ExecuteAsync(new LocalExpertJobCommand(2,LocalExpertJobOperation.Disassemble,Owner:selected.Id){SourceSlots=[9]},
+            Context(exileLobby with {PendingPlacement=true}),default);
+        Check.Equal("Rejected",((LocalExpertJobOutcome)unready.Outcome!).Status);
+
+        // 3) Ready special lobby (Exile Mountains Town=93) succeeds for personal disassembly and binds TownScene.
+        var disEffect=await executor.ExecuteAsync(new LocalExpertJobCommand(3,LocalExpertJobOperation.Disassemble,Owner:selected.Id){SourceSlots=[9]},
+            Context(exileLobby),default);
+        Check.True(disEffect.Prepared is not null,((LocalExpertJobOutcome?)disEffect.Outcome)?.Reason??"disEffect null");
+        using(var write=disEffect.Prepared!)
+        {
+            Check.True(write.Commit() is null);
+            var outcome=(LocalExpertJobOutcome)write.Success.Outcome!;
+            Check.Equal("Completed",outcome.Status);
+            Check.Equal((ushort)247,outcome.Account.Selected!.Gameplay.ExpertJob!.Durability);
+            Check.True(!outcome.Assets!.Items.Any(i=>i.InstanceId==equip.InstanceId));
+            Check.Equal((ushort)93,store.LastPlan!.TownScene!.Position.Town);
+        }
+
+        // 4) Machine repair works in ready special lobby.
+        var repairEffect=await executor.ExecuteAsync(new LocalExpertJobCommand(4,LocalExpertJobOperation.Repair),Context(exileLobby),default);
+        Check.True(repairEffect.Prepared is not null,((LocalExpertJobOutcome?)repairEffect.Outcome)?.Reason??"repairEffect null");
+        using(var write=repairEffect.Prepared!)
+        {
+            Check.True(write.Commit() is null);
+            var outcome=(LocalExpertJobOutcome)write.Success.Outcome!;
+            Check.Equal("Completed",outcome.Status);
+            Check.Equal((ushort)300,outcome.Account.Selected!.Gameplay.ExpertJob!.Durability);
+        }
+
+        // 5) Upgrade requires NPC 144 in the current channel town (93), not the saved town (39).
+        var upgradeRejected=await executor.ExecuteAsync(new LocalExpertJobCommand(5,LocalExpertJobOperation.Upgrade),Context(exileLobby),default);
+        Check.Equal("Rejected",((LocalExpertJobOutcome)upgradeRejected.Outcome!).Status);
+
+        // 6) Settled special-lobby dungeon allows personal disassembly.
+        var equip2=equip with {InstanceId=Guid.NewGuid(),Slot=10};
+        var withEquip2=store.Assets with {Items=store.Assets.Items.Add(equip2)};
+        var room=new LocalDungeonRoom(0,0,1,[]);
+        var dungeon=new LocalDungeonState(store.Account.OwnerGuid,store.Account.Epoch,selected.Id,LocalDungeonPhase.Ready,
+            Gate:0,Permissions:[12361],Definition:new LocalDungeonDefinition(12361,100,0,0,0,room),Seed:1)
+            {RunId=Guid.NewGuid(),Room=room,DungeonCleared=true,Client110SpecialLobbyEntry=true};
+        var settled=new LocalDungeonSettlementState(store.Account.OwnerGuid,store.Account.Epoch,selected.Id,dungeon.RunId,
+            BossActor:402,ResultSent:true);
+        var dungeonStore=new MemoryExpertStore(store.Account,withEquip2);
+        var dungeonExecutor=new LocalExpertJobExecutor(dungeonStore,catalog,new Templates(),Equipment,commerce,new FoundationExecutor(),()=>DateTimeOffset.FromUnixTimeSeconds(Now));
+        var dungeonCtx=new CommandContext(store.Account.OwnerGuid,new(true,0,null,ImmutableDictionary<Type,IModuleState>.Empty
+            .Add(typeof(LocalAccountSnapshot),store.Account)
+            .Add(typeof(LocalAssetsSnapshot),withEquip2)
+            .Add(typeof(LocalChannelState),exileLobby)
+            .Add(typeof(LocalDungeonState),dungeon)
+            .Add(typeof(LocalDungeonSettlementState),settled)));
+        var dungeonDis=await dungeonExecutor.ExecuteAsync(new LocalExpertJobCommand(6,LocalExpertJobOperation.Disassemble,Owner:selected.Id){SourceSlots=[10]},dungeonCtx,default);
+        Check.True(dungeonDis.Prepared is not null,((LocalExpertJobOutcome?)dungeonDis.Outcome)?.Reason??"dungeonDis null");
+        using(var write=dungeonDis.Prepared!)
+        {
+            Check.True(write.Commit() is null);
+            var outcome=(LocalExpertJobOutcome)write.Success.Outcome!;
+            Check.Equal("Completed",outcome.Status);
+            Check.Equal((ushort)297,outcome.Account.Selected!.Gameplay.ExpertJob!.Durability);
+        }
     }
 }

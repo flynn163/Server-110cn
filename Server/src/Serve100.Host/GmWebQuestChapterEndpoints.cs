@@ -65,9 +65,12 @@ public static partial class GmWebCommand
                     request.RequestId, "110CN GM Web 主线章节定位");
                 var reply = await storage.CallQuestChapterAsync(intent, timeout.Token);
                 bool ok = reply.Status is "Granted" or "Unchanged" && reply.ReadBack;
+                ushort[] preserved = reply.PreservedQuests ?? [];
+                string detail = ok
+                    ? $"清理前置任务 {reply.ClearedQuests} 条" + (preserved.Length > 0 ? $"，保留未清理任务 {preserved.Length} 条" : "")
+                    : reply.Reason ?? reply.Status;
                 audit?.Append(new(DateTimeOffset.UtcNow, "QuestChapter", reply.Status, target.Account, target.CharacterId, target.Name,
-                    request.RequestId.ToString("D"), $"110主线章节：{chapter.Label}",
-                    ok ? $"清理前置任务 {reply.ClearedQuests} 条" : reply.Reason));
+                    request.RequestId.ToString("D"), $"110主线章节：{chapter.Label}", detail));
                 return ok
                     ? Results.Json(new
                     {
@@ -77,7 +80,8 @@ public static partial class GmWebCommand
                         characterName = target.Name,
                         chapterKey = chapter.Key,
                         chapterLabel = chapter.Label,
-                        clearedQuests = reply.ClearedQuests
+                        clearedQuests = reply.ClearedQuests,
+                        preservedQuests = preserved
                     })
                     : Results.Json(new
                     {

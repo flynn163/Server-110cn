@@ -26,6 +26,8 @@ internal static class LocalGrowthGuideEquipmentRules
         }
         if (quest.Subtype == 5)
             return data.Length == 4 && data[0] == 1 && OrdinarySlot(data[1]) && data[2] == 2 && data[3] > 0;
+        if (quest.Subtype == 10)
+            return data.Length >= 2 && data[0] == 1;
         if (quest.Subtype is 1 or 7)
         {
             bool validCount = data[0] is >= 1 and <= 12 || (quest.Subtype == 7 && data[0] == -1);
@@ -84,6 +86,8 @@ internal static class LocalGrowthGuideEquipmentRules
         var data = quest.Data.AsSpan();
         if (quest.Subtype == 5)
             return item.Slot == data[1] && catalog.ReadEquipmentGrowthGuideCraftFame(item, assets) >= data[3];
+        if (quest.Subtype == 10)
+            return item.Slot == 12 && item.Attributes.BakalWeaponEffectRegistered;
         if (quest.Subtype == 3)
             return item.Slot == data[1];
         if (quest.Subtype == 4)

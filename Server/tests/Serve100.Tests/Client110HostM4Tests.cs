@@ -767,7 +767,7 @@ public static partial class Client110HostM4Tests
         var (_, recoverySent) = await host.SendAsync(35, BuildPositionBody(84, 249, 5), seq: 30);
         Check.Equal(2, recoverySent.Count(p => p.Class == 0 && p.Opcode == 2)); // Mode 0 + Mode 1
         Check.True(!recoverySent.Any(p => p.Class == 0 && p.Opcode == 13), "C35 return confirmation must not rebuild the bag a second time");
-        Check.Equal(3 + 15 * 188, recoverySent.Single(p => p.Class == 0 && p.Opcode == 14).Body.Length);
+        Client110M2Tests.AssertOrdinaryWornRestore(recoverySent.Single(p => p.Class == 0 && p.Opcode == 14).Body);
         Check.True(recoverySent.Any(p => p.Class == 0 && p.Opcode == Client110QuestPackets.ActiveQuestsOpcode), "C35 recovery must emit 110CN N561");
         Check.True(recoverySent.Any(p => p.Class == 0 && p.Opcode == Client110QuestPackets.ClearedQuestsOpcode), "C35 recovery must emit 110CN N342");
         Check.True(recoverySent.Any(p => p.Class == 0 && p.Opcode == 120), "C35 recovery must emit N120");

@@ -465,7 +465,7 @@ public static class Client110HostRaidTests
             Check.True(mode1Idx >= 0 && wornN14Idx == mode1Idx + 1 && wornN14Idx < n28Idx,
                 "Scene110 must emit 188B N14(list=3) worn restore immediately after N2 Mode1 and before N28");
             var wornN14 = sceneFrames[wornN14Idx];
-            Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornN14.Body.Length);
+            Client110M2Tests.AssertOrdinaryWornRestore(wornN14.Body);
             Check.Equal(WornWeaponTemplateId, BinaryPrimitives.ReadUInt32LittleEndian(wornN14.Body.AsSpan(3 + 2, 4)));
 
             if (raidType == 7)
@@ -664,7 +664,8 @@ public static class Client110HostRaidTests
 
         var mode0Frame = applicant.Push.Snapshot().First(p => p.Class == 0 && p.Opcode == 2 && p.Body.Length > 0 && p.Body[0] == 0);
         var leaderActor = LocalEntryModule.View(leader.Session.Snapshot.Get<LocalAccountSnapshot>()!.Selected!);
-        Check.Bytes(LocalActorProjection.Mode0(applicant.Context, leaderActor), mode0Frame.Body);
+        var leaderSnapshot = leader.Session.Snapshot;
+            Check.Bytes(LocalActorProjection.Mode0(applicant.Context, leaderSnapshot, leaderActor), mode0Frame.Body);
 
         // 2. Applicant searches via C825(kind=0) -> N743 SearchResults (+1B/row in 110CN)
         applicant.ClearAll();

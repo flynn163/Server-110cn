@@ -32,7 +32,7 @@ public static partial class Client110FestivalItemsModule
             if (dto.Action is 324 or 325 or 342 or 343 or 344 && epicOptionCrystalHandler is not null)
                 return await epicOptionCrystalHandler(dto, packet.Sequence, context, token);
             if (dto.Action == Client110MonsterCollectionModule.AddMonsterPieceAction507 && monsterCollectionCatalog is not null)
-                return await Client110MonsterCollectionModule.HandleUsePieceItem507Async(dto, packet.Sequence, context, monsterCollectionCatalog, token);
+                return await Client110MonsterCollectionModule.HandleUsePieceItem507Async(dto, packet.Sequence, context, monsterCollectionCatalog, token, quests, unlockSpecialChannelQuests);
             if (dto.Action == LocalRidingPotionRules.Action && ridingPotions is not null
                 && context.Session.Snapshot.Get<LocalAssetsSnapshot>() is { } ridingAssets
                 && LocalItemRules.All(ridingAssets).SingleOrDefault(row => row.Location == dto.List && row.Slot == dto.Slot) is { } ridingSource

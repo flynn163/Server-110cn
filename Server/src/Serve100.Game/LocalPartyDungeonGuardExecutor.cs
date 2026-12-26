@@ -75,6 +75,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 or LocalSkillQuickSlotSortCommand or LocalSkillCommandSaveCommand or LocalSkillCommandLockCommand or LocalSkillAdditionalDataCommand
                 or LocalComboChainSaveCommand or LocalCinematicSkipCommand or LocalQuestNotificationsCommand
                 or LocalStoryDigestUpdateCommand or LocalSynopsisReadCommand or LocalDungeonAndLifeTutorialCommand or LocalGrowthGuideWeaponCommand
+                or LocalTrainingRoomDamageSaveCommand or LocalTrainingRoomStopwatchSaveCommand
                 or LocalClassChangeCommand or LocalClassReplacementCommand or LocalClassTicketCommand
                 or LocalQuestAcceptCommand or LocalQuestAbandonCommand or LocalQuestTriggerCommand or LocalQuestCompleteCommand
                 or LocalQuestAnswerCommand or LocalDuelTrainingManualCommand or LocalPastQuestsCommand
@@ -129,6 +130,7 @@ public sealed class LocalPartyDungeonGuardExecutor(ICommandExecutor inner) : ICo
                 &&account.Selected?.Id==run.CharacterId&&snapshot.Get<LocalChannelState>() is {Ready:true,PendingPlacement:false};
         return currentScene&&command switch
         {
+            LocalTrainingRoomDamageSaveCommand or LocalTrainingRoomStopwatchSaveCommand=>run.Definition?.IsTrainingRoom==true,
             // Only the leader's preview/cancel is personal. Confirmation and consumption stay with the party coordinator.
             LocalWeiyangDungeonCommand {Operation:0 or 1}=>LocalWeiyangEntryScene.IsClearedWeiyangRun(account,run)
                 &&run.WeiyangEntry?.Party?.Leader==run.CharacterId,

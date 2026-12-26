@@ -65,4 +65,13 @@ public static class Client110AdvancedClearCards
 public interface IClient110AdvancedClearCardPlanner
 {
     LocalDungeonCardRewardPlan? Plan(LocalDungeonState run, LocalCharacter character);
+
+    /// <summary>
+    /// 为风暴逆鳞（每周 100003221/100003220/100003294）在保留原有普通翻牌（含 ×4 金币）的基础上，
+    /// 追加 PVF etc/dungeonspecialreward.etc 定义的特殊翻牌材料（黑暗之眼储能器 + 高效黑暗之眼储能器）。
+    /// </summary>
+    LocalDungeonCardRewardPlan? AppendStormWrathSpecialReward(
+        LocalDungeonState run,
+        LocalCharacter character,
+        LocalDungeonCardRewardPlan? existing) => existing;
 }

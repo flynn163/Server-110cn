@@ -288,7 +288,8 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
             return Result(LocalDungeonCombatStatus.Rejected,actor,"Operation Hope marker requires its zero-reward ACT exit after the bound enemies die");
         bool nonBlockingRemoval=companion==0&&!terminal&&!stormCleanup&&LocalDungeonCinematicDestroy.Rule(room,index) is null
             &&!LocalDungeonScriptTerminal.IsTarget(run,room,monster)&&LocalDungeonCombatRules.IsNonBlockingCinematicRemoval(report,monster,run.Definition,room);
-        bool unattributed=hopeMarker||scriptedBoss||transformedBoss||aicBoss||gaeBolgPhase4Scripted||noblesseScripted||nonBlockingRemoval||companion==0&&!terminal&&!stormCleanup&&LocalDungeonCinematicDestroy.Rule(room,index) is null
+        bool suddenMissionClear=LocalSuddenDungeonMissionRules.IsClearDummy(run.Definition,room,monster);
+        bool unattributed=hopeMarker||scriptedBoss||transformedBoss||aicBoss||gaeBolgPhase4Scripted||noblesseScripted||nonBlockingRemoval||suddenMissionClear||companion==0&&!terminal&&!stormCleanup&&LocalDungeonCinematicDestroy.Rule(room,index) is null
             &&(room.X!=run.Definition!.BossX||room.Y!=run.Definition!.BossY||selfDestruct)&&LocalDungeonCombatRules.IsUnattributedDeath(report,monster)
             &&(LocalDungeonCombatRules.UnattributedParticipantsInRoom(run,room,report)
                 ||LocalDungeonCombatRules.UnattributedParticipantsInOtherRooms(run,room,report))
@@ -598,7 +599,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         catch(InvalidDataException error){return Result(LocalDungeonCombatStatus.Rejected,actor,error.Message);}
         bool apcIndependent=!removal&&drops is ILocalDungeonApcDropCatalog apcSource&&apcSource.SupportsApcIndependent(run,monster);
         bool wisdomPillarReward=LocalWisdomRules.IsPillarRewardActor(run,monster);
-        bool pillarReward=wisdomPillarReward||LocalDungeonCombatRules.IsArbitratorDropDummy(run.Definition,monster);
+        bool pillarReward=wisdomPillarReward||LocalDungeonCombatRules.IsArbitratorDropDummy(run.Definition,monster)||LocalMistHellpartyRules.IsMistAnomalyDropDummy(run.Definition,monster);
         bool weiyangReward=run.WeiyangEntry is not null&&LocalWeiyangGroundRewards.GetDomain(run,room,actor,monster).Role!="static";
         bool weiyangStatic=run.WeiyangEntry is not null&&drops is ILocalWeiyangStaticChestDropCatalog chestSource&&chestSource.SupportsStaticChest(run,actor,monster);
         bool noDrops=run.Definition.DisableDrops||!pillarReward&&(removal||!weiyangReward&&!weiyangStatic&&!run.Definition.AllowsOrdinaryMonsterDrops||monster.AiScriptIndex is not null&&!apcIndependent||monster.HellPhase==8);
@@ -726,7 +727,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         }
         catch(InvalidDataException error){return Result(LocalDungeonCombatStatus.Rejected,actor,error.Message);}
         string result=JsonSerializer.Serialize(deathResult);
-        LocalAssetsSnapshot nextAssets;long abaddonMailId=0;
+        LocalAssetsSnapshot nextAssets;long abaddonMailId=0;LocalSuddenDungeonMissionRewardOutcome? suddenMissionReward=null;
         try
         {
             nextAssets=LocalAssetMutations.PlanChange(account,assets,[],questDrop.Grants,new(),new(key,input,result),nextCharacter);
@@ -736,6 +737,9 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
             if(clear&&run.Definition.Abaddon)nextAssets=LocalAbaddonRules.AttachRoom(nextAssets,nextRun,key);
             if(clear&&run.Definition.Abaddon)
                 (nextCharacter,nextAssets,abaddonMailId)=LocalAbaddonMailRules.Floor(nextCharacter,nextAssets,nextRun,key,_time.GetUtcNow());
+            if(suddenMissionClear)
+                (nextCharacter,nextAssets,suddenMissionReward)=LocalSuddenDungeonMissionRules.TryGrantCompletionRewards(
+                    account,nextCharacter,nextAssets,nextRun,questItems,_time.GetUtcNow());
             nextAssets=LocalOculusBossDropRules.Attach(nextAssets,key,bossDrop?.Proof);
             nextAssets=LocalDungeonFirstHuntRules.Attach(nextAssets,key,firstHunt);
         }
@@ -823,7 +827,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
                 {
                     // Battle Pass / main-mission proof is auxiliary progression; never fault monster death or disconnect the player.
                     battlePassCombat=null;
-                    write=growth is null?preyClear is not null||stageClear is not null
+                    write=growth is null?preyClear is not null||stageClear is not null||suddenMissionReward is not null
                         ?await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token)
                         :await store.PrepareDungeonDeathAsync(account,assets,nextCharacter,nextAssets,token)
                         :await store.PreparePetGrowthAsync(account,assets,growth,token);
@@ -831,7 +835,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
             }
             else
             {
-                write=growth is null?preyClear is not null||stageClear is not null
+                write=growth is null?preyClear is not null||stageClear is not null||suddenMissionReward is not null
                     ?await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token)
                     :await store.PrepareDungeonDeathAsync(account,assets,nextCharacter,nextAssets,token)
                     :await store.PreparePetGrowthAsync(account,assets,growth,token);
@@ -841,7 +845,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         catch(InvalidDataException error){return Result(LocalDungeonCombatStatus.Rejected,actor,error.Message);}
         try
         {
-            if(abaddonMailId==0)LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);
+            if(abaddonMailId==0&&(suddenMissionReward is null||suddenMissionReward.MailId==0))LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);
             else LocalCommerceExecutor.ValidatePrepared(account,assets,nextCharacter,
                 LocalBattlePassGameplayProgress.Normalize(write,account,assets,nextCharacter,nextAssets),write.ProposedAccount,write.ProposedAssets);
             bool questChanged=!questDrop.Grants.IsEmpty||!LocalItemRules.SameProfile(character.Gameplay with {Progression=nextCharacter.Gameplay.Progression,DungeonCheckpoint=nextCharacter.Gameplay.DungeonCheckpoint,ArbitratorGauge=nextCharacter.Gameplay.ArbitratorGauge},nextCharacter.Gameplay);
@@ -851,6 +855,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
                     RaidExecution=preyClear?.Execution??stageClear?.Execution,RaidPlans=preyClear?.Plans??stageClear?.Plans??[],
                     RaidDungeon=preyClear?.BindCommitted(write.ProposedAssets)??stageClear?.BindCommitted(write.ProposedAssets),
                     PetGrowth=growth?.Notification,
+                    SuddenMissionReward=suddenMissionReward,
                     ProvenanceVersion=stormCleanup?LocalStormLaneRules.SourceVersion(stormProof!):summoned is not null?LocalDungeonSummonRules.Version:unattributed?LocalDungeonCombatRules.UnattributedVersion:terminal?LocalDungeonScriptTerminal.SourceVersion(scriptProof!):report.GmAuthorized?LocalDungeonCombatRules.GmVersion:cleanup?LocalDungeonCombatRules.BossCleanupVersion:companion!=0?LocalDungeonCombatRules.CompanionVersion:LocalDungeonCombatRules.Version});
             return new("LocalDungeonCombat",Prepared:new LocalDungeonPreparedEffect(write,accepted,
                 Result(LocalDungeonCombatStatus.Rejected,actor,"Commit rolled back")));

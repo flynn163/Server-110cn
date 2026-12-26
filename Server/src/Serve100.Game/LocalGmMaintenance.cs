@@ -457,21 +457,26 @@ public static class LocalGmMaintenanceRules
             }
             case LocalGmMaintenanceKind.FillStorageCapacity:
             {
-                const ushort maxPersonal = 264, maxExtended = 264, maxAccount = 256;
+                // 110CN etc/accountcargo.etc 最高阶段为 240 格，超过 240 会导致客户端点击存入金币时查表空指针闪退
+                const ushort maxPersonal = 264, maxExtended = 264, maxAccount = 240;
                 const byte maxBag = 24;
+                bool hasLegacyHighAccountSlot = LocalItemRules.All(before).Any(x => x.Location == 12 && x.Slot >= maxAccount);
+                ushort targetAccount = before.AccountCargoCapacity > maxAccount && hasLegacyHighAccountSlot
+                    ? before.AccountCargoCapacity
+                    : maxAccount;
                 if (before.PersonalCargoCapacity >= maxPersonal && before.ExtendedPersonalCargoCapacity >= maxExtended
-                    && before.AccountCargoCapacity >= maxAccount && before.BagExpansion >= maxBag)
+                    && before.AccountCargoCapacity == targetAccount && before.BagExpansion >= maxBag)
                     throw new InvalidDataException("仓库与背包容量已经全部拉满");
                 audit = new(command.Kind, before.Cera, before.Cera, before.Gold, before.Gold, before.Coin, before.Coin,
                     character.Gameplay.Progression.Fatigue, character.Gameplay.Progression.Fatigue,
                     character.Gameplay.Progression.FatigueLimit, 0, 0, 0,
-                    $"仓库容量已拉满：个人仓库 {before.PersonalCargoCapacity}->{maxPersonal}，扩展仓库 {before.ExtendedPersonalCargoCapacity}->{maxExtended}，账号金库 {before.AccountCargoCapacity}->{maxAccount}，背包扩展 {before.BagExpansion}->{maxBag}");
+                    $"仓库容量已拉满：个人仓库 {before.PersonalCargoCapacity}->{maxPersonal}，扩展仓库 {before.ExtendedPersonalCargoCapacity}->{maxExtended}，账号金库 {before.AccountCargoCapacity}->{targetAccount}，背包扩展 {before.BagExpansion}->{maxBag}");
                 nextAssets = LocalAssetMutations.PlanChange(account, before, [], [], new(),
                     new(key, input, JsonSerializer.Serialize(audit)), nextChar) with
                 {
                     PersonalCargoCapacity = maxPersonal,
                     ExtendedPersonalCargoCapacity = maxExtended,
-                    AccountCargoCapacity = maxAccount,
+                    AccountCargoCapacity = targetAccount,
                     BagExpansion = maxBag,
                     LastMove = before.LastMove
                 };

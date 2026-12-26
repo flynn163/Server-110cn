@@ -2,8 +2,8 @@ using System.Text;
 
 namespace Serve100.Protocol;
 
-public sealed record Client110FriendRow(byte Server, ushort OnlineUid, string Name, byte Level, uint Job,
-    byte GrowType, byte Status);
+public sealed record Client110FriendRow(byte Server, ushort ChannelNo, string Name, byte Level, uint Job,
+    byte GrowType, byte Status, bool IsOfflineMode = false);
 public sealed record Client110FriendRequest(byte Server, string Name);
 
 public static class Client110FriendPackets
@@ -41,15 +41,23 @@ public static class Client110FriendPackets
     }
 
     public static byte[] FriendList(bool full, IReadOnlyList<Client110FriendRow> rows)
+        => FriendRows(full ? 0 : 1, rows);
+
+    public static byte[] FriendUpdated(IReadOnlyList<Client110FriendRow> rows)
+        => FriendRows(3, rows);
+
+    private static byte[] FriendRows(int kind, IReadOnlyList<Client110FriendRow> rows)
     {
         if (rows.Count > MaximumRows)
             throw new ProtocolException("Too many 110CN friends");
-        var writer = new PacketWriter().I32(full ? 0 : 1).I32(rows.Count);
+        var writer = new PacketWriter().I32(kind).I32(rows.Count);
         foreach (var row in rows)
         {
-            // Neutral values for optional invitation, group and channel-detail fields.
-            writer.U8(row.Server).U16(row.OnlineUid).Block(EncodeName(row.Name))
-                .U8(row.Level).U32(row.Job).U8(row.GrowType).U8(0).U32(0).U8(0)
+            // N273 row parser (DNF.exe 0x4abb9a0): U8 server, U16 channelNo (0=offline), StringBlock name,
+            // U8 level, U32 job, U8 growType, U8 unk3a, U32 unk44, U8 isOfflineMode, U8 status, U32 unkA8.
+            writer.U8(row.Server).U16(row.ChannelNo).Block(EncodeName(row.Name))
+                .U8(row.Level).U32(row.Job).U8(row.GrowType).U8(0).U32(0)
+                .U8(row.IsOfflineMode ? (byte)1 : (byte)0)
                 .U8(row.Status).U32(0);
         }
         return writer.Bytes();

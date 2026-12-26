@@ -361,7 +361,7 @@ public static class Client110HostRubyHopeBPTests
         Check.True(ent1736 >= 0 && ent1737 == ent1736 + 1 && ent1738 == ent1737 + 1 && entAck16 > ent1738,
             "Ruby Gate=180 C16 must emit N1736, N1737, N1738 before ACK16");
         Check.Equal(41, entSent.Single(p => p.Class == 0 && p.Opcode == 28).Body.Length);
-        Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, entSent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 3).Body.Length);
+        Client110M2Tests.AssertOrdinaryWornRestore(entSent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 3).Body);
 
         Check.Equal("LocalDungeonLoaded", (await host.SendAsync(37, new byte[8], seq++)).Result.Outcome);
 
@@ -449,7 +449,7 @@ public static class Client110HostRubyHopeBPTests
             Check.Bytes(LocalEvildomWarPackets.Counters(LocalOperationHopeLayout.Dungeon, 1, 5),
                 entSent.Single(p => p.Class == 0 && p.Opcode == LocalEvildomWarPackets.CountersOpcode).Body);
             Check.Equal(41, entSent.Single(p => p.Class == 0 && p.Opcode == 28).Body.Length);
-            Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, entSent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 3).Body.Length);
+            Client110M2Tests.AssertOrdinaryWornRestore(entSent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 3).Body);
 
             var (loadRes, loadSent) = await hopeHost.SendAsync(37, new byte[8], seq++);
             Check.Equal("LocalDungeonLoaded", loadRes.Outcome);
@@ -538,7 +538,7 @@ public static class Client110HostRubyHopeBPTests
             var (entRes, entSent) = await bpHost.SendAsync(16, BuildEnterBody(100000522u, difficulty: 0), seq++);
             Check.Equal("LocalDungeonEntryStarted", entRes.Outcome);
             Check.Equal(41, entSent.Single(p => p.Class == 0 && p.Opcode == 28).Body.Length);
-            Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, entSent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 3).Body.Length);
+            Client110M2Tests.AssertOrdinaryWornRestore(entSent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 3).Body);
 
             Check.Equal("LocalDungeonLoaded", (await bpHost.SendAsync(37, new byte[8], seq++)).Result.Outcome);
             ushort bossActor = LocalDungeonNavigation.ActorBase(bpHost.Run);

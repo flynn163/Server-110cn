@@ -3,6 +3,8 @@ using System.Buffers.Binary;
 namespace Serve100.Protocol;
 
 public sealed record LocalCollectBoxRequest(byte Box,ushort Slot,uint Item);
+public readonly record struct LocalActiveCollectBoxView(byte Box, IReadOnlyList<uint> Items);
+
 public static class LocalCollectBoxPackets
 {
     public static LocalCollectBoxRequest Read(ushort opcode,ReadOnlySpan<byte> body)

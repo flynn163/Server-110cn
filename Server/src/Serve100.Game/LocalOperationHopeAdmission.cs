@@ -36,7 +36,8 @@ public static class LocalOperationHopeAdmission
 
     internal static bool OrdinaryPartyDefinition(LocalDungeonDefinition definition,int members)
         =>members>=2&&members<=LocalPartyDungeonEntryRules.MaximumMembers(definition)&&definition.MaximumPartyMembers>=members
-        &&OrdinaryDungeonDefinition(definition,allowHellCapable:OrdinaryRouteWithHellFlag(definition));
+        &&(definition is {IsTrainingRoom:true,HellDungeon:false}
+            ||OrdinaryDungeonDefinition(definition,allowHellCapable:OrdinaryRouteWithHellFlag(definition)));
 
     // [hell dungeon] also marks whole DGN files that have ordinary routes.
     // Only admit verified routes, never a new abyss mode based on its party size alone.

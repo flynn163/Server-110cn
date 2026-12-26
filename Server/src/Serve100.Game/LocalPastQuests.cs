@@ -25,7 +25,7 @@ public static class LocalPastQuestsRules
 {
     public static readonly ImmutableArray<Client110MainlineChapter> Client110MainlineChapters=
     [
-        new("complete_active","⚡ 一键完成当前所有已接任务 (防卡死应急)",0,0,"直接将当前角色任务栏内所有进行中任务标记为已完成并同步刷新，无需重登"),
+        new("complete_active","⚡ 一键完成可清理的已接任务 (防卡死应急)",0,0,"仅将可应急清除的进行中任务标记为已完成并同步刷新；成长指南及觉醒、转职、技能、TP、副职业/宠物进阶等需正常结算的任务保留且不发奖励"),
         new("lv109_done","直达 Lv.110 机械七战神起点 (Q13721)",13488,13721,"清空 Lv.1~109 全部过去主线，直接开启 110 级第一章：机械七战神实验室"),
         new("meister_done","直达 伊斯大陆主线起点 (Q13735)",13734,13735,"清完机械七战神主线，直接开启 失落之地：伊斯大陆 主线"),
         new("ispins_done","直达 机械崛起 / 巴卡尔主线起点 (Q21004)",13763,21004,"清完伊斯大陆主线，直接开启 机械崛起：开战 / 巴卡尔攻坚战 主线"),
@@ -38,6 +38,18 @@ public static class LocalPastQuestsRules
     public static Client110MainlineChapter? FindClient110Chapter(string? key)
         =>string.IsNullOrWhiteSpace(key)?null:Client110MainlineChapters.FirstOrDefault(c=>string.Equals(c.Key,key.Trim(),StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// Whether the administrative emergency clear must leave an active quest untouched.
+    /// These quests have progression or skill/TP settlement beyond a cleared flag. Unknown
+    /// definitions are also retained because their side effects cannot be ruled out.
+    /// Growth guides remain managed by their normal synchronization and are never bulk-cleared.
+    /// </summary>
+    public static bool IsEmergencyClearProtected(LocalQuestDefinition? quest)
+        => quest is null || LocalQuestsRules.IsGrowthGuide(quest)
+            || quest.AdvancementChain!=0 || quest.AwakeningAward is not null
+            || quest.ExpertJobAward!=0 || quest.TpAward!=0 || quest.CreatureEvolutionAward!=0
+            || !quest.SkillEffects.IsEmpty;
+
     public static LocalCharacter CompleteActiveQuests(LocalCharacter character,ILocalQuestCatalog? quests=null)
     {
         if(!character.Gameplay.Initialized)throw new InvalidDataException("请先用角色进入游戏初始化后再执行任务清理");
@@ -47,7 +59,7 @@ public static class LocalPastQuestsRules
         bool changed=false;
         foreach(var (id,progress) in character.Gameplay.Quests.Active)
         {
-            if(quests is not null&&LocalQuestsRules.IsGrowthGuide(quests.Get(id)))
+            if(quests is not null&&IsEmergencyClearProtected(quests.Get(id)))
             {
                 keptActive[id]=progress;
                 continue;

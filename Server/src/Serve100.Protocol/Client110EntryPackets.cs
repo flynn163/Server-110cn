@@ -23,16 +23,22 @@ public static class Client110EntryPackets
     public const byte MaximumJob = 16;                    // 0..15 legacy jobs + 16 (110CN Archer)
     public const int TownChangeRequestBytes = 25;         // Native 0x3a3f87a / 0x58b92e9 producer
     public const int Mode0ProfileBytes = 196;             // Native 0x4306452 ReadRaw(0xC4)
-    public const int Mode0PartyFrameOffset = 0x3e;        // Native 0x43075c3 -> 0x14b00135e (U32 main party frame subType==0)
-    public const int Mode0WeaponSkinOffset = 0x6f;        // Native 0x43071e1 -> 0x14b00138f (U32 weapon skin type==4)
+    public const int Mode0PartyFrameOffset = 0x3a;        // Native 0x430759d -> 0x14b00135a -> UserInfo+0x4f0 (U32 main party frame subType==0)
+    public const int Mode0PartyRequestFrameOffset = 0x3e; // Native 0x43075c3 -> 0x14b00135e -> UserInfo+0x4f8 (U32 party request frame subType==2)
+    public const int Mode0WeaponSkinOffset = 0x6f;        // Native 0x43071e1 -> 0x14b00138f -> UserInfo+0x50c (U32 weapon skin type==4)
     public const int Mode0FameOffset = 0x8a;              // Native 0x4307f4e -> 0x14b0013aa (U32 adventurer fame)
+    public const int Mode0CharacterInfoBgOffset = 0x92;   // Native 0x4306ab5/0x430706b -> 0x14b0013b2 -> UserInfo+0x590 (U32 character info bg subType==1)
+    private const int Mode0AccountFlagOffset = 0x97;      // 0x4306a00..0x4306a77: four gems, then the account flag (+0xb7).
+    public const int Mode0PartyListFrameOffset = 0xbf;    // Native 0x43075b0 -> 0x14b0013df -> UserInfo+0x5c0 (U32 party list frame subType==3)
     public const int Mode1HeaderBytes = 61;               // Native 0x4304eef ReadRaw(0x3D)
     public const int Mode1MasteryLevelOffset = 0x02;      // Native 0x430562d -> 0x14b0013ea (U32 mastery level)
     public const int Mode1MasteryExperienceOffset = 0x06; // Native 0x4305633 -> 0x14b0013ee (U64 mastery exp)
+    public const int Mode1CrystalContractOffset = 0x12;   // Native 0x4305a98 -> 0x14b0013fa -> 0x14489dab0 (U8 CUser+0x119b1; 0=Dark, 0xFF=none)
     public const int Mode1FameOffset = 0x15;              // Native 0x4305bd4 -> 0x14b0013fd (U32 adventurer fame)
     public const int Mode1EquipmentSpecificityOffset = 0x19; // Native 0x430575d..0x43057ad -> 0x14b001401..0x14b001424 (36B aligned)
     public const int Mode3HeaderBytes = 67;               // Native 0x4308098 ReadRaw(0x43)
     public const int Mode3AdventureLevelOffset = 0x00;    // Native 0x43084e8 -> 0x14489a770 (U32 adventure level)
+    public const int Mode3CrystalContractOffset = 0x0a;   // Native 0x43088d3 -> 0x14b00143a -> 0x14489dab0 (U8 CUser+0x119b1; 0=Dark, 0xFF=none)
     public const int Mode3FameOffset = 0x1b;              // Native 0x43087e7 -> 0x144a4d220 (U32 adventurer fame)
     public const int Mode3EquipmentSpecificityOffset = 0x1f; // Native 0x430871c..0x4308784 -> 0x14b00144f..0x14b001472 (36B aligned)
     public const int RosterEntryTailBytes = 80;           // Native 0x4305ea8..0x43062ce
@@ -593,7 +599,7 @@ public static class Client110EntryPackets
     public static byte[] Mode0(LocalCharacterView character)
         => Mode0(character, default);
 
-    public static byte[] Mode0(LocalCharacterView character, ReadOnlySpan<byte> gameOptions)
+    public static byte[] Mode0(LocalCharacterView character, ReadOnlySpan<byte> gameOptions, LocalAccountFlagView? accountFlag = null)
     {
         ArgumentNullException.ThrowIfNull(character);
         if (character.Id == 0 || character.Job > MaximumJob || character.Level == 0
@@ -609,14 +615,34 @@ public static class Client110EntryPackets
         }
         if (character.PartyFrameId != 0)
             BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0PartyFrameOffset, 4), character.PartyFrameId);
+        if (character.PartyRequestFrameId != 0)
+            BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0PartyRequestFrameOffset, 4), character.PartyRequestFrameId);
         if (character.WeaponSkinId != 0)
             BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0WeaponSkinOffset, 4), character.WeaponSkinId);
+        if (character.CharacterInfoBgId != 0)
+            BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0CharacterInfoBgOffset, 4), character.CharacterInfoBgId);
+        if (character.PartyListFrameId != 0)
+            BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0PartyListFrameOffset, 4), character.PartyListFrameId);
         // 0x4307823/0x4307845 -> userInfo+0x527/0x528. Kind 0 is a real set, -1 means absent.
         if (character.UniqueAvatarAction is { Action: < 1 or > 3 } or { Kind: > 42 })
             throw new ProtocolException("Invalid 110CN unique avatar state");
         raw[0x7a] = character.UniqueAvatarAction?.Action ?? 0;
         raw[0x7b] = character.UniqueAvatarAction?.Kind ?? byte.MaxValue;
         BinaryPrimitives.WriteUInt32LittleEndian(raw.AsSpan(Mode0FameOffset, 4), character.Fame);
+        if (accountFlag is { } flag)
+        {
+            var rows =
+                new (uint Id, byte Level)[]
+                {
+                    (flag.Gem0ItemId, 0), (flag.Gem1ItemId, 0), (flag.Gem2ItemId, 0), (flag.Gem3ItemId, 0), (flag.FlagItemId, flag.UpgradeLevel)
+                };
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var row = raw.AsSpan(Mode0AccountFlagOffset + i * 8, 8);
+                BinaryPrimitives.WriteUInt32LittleEndian(row, rows[i].Id);
+                row[4] = rows[i].Level;
+            }
+        }
 
         var worn = Equipment(character);
         var writer = new PacketWriter(1024 + worn.Count * 80)
@@ -670,6 +696,26 @@ public static class Client110EntryPackets
             .Bytes();
     }
 
+    private static void WriteSkill197Levels(Span<byte> levels, LocalCharacterView character)
+    {
+        levels[0] = character.Skills.FirstOrDefault(skill => skill.Id == 197)?.Level ?? 0;
+        levels[1] = character.SecondSkills is null
+            ? levels[0]
+            : character.SecondSkills.FirstOrDefault(skill => skill.Id == 197)?.Level ?? 0;
+    }
+
+    private static void WriteActorSkillTrees(PacketWriter writer, LocalCharacterView character)
+    {
+        writer.U8(character.SkillStyle);
+        for (int tree = 0; tree < 2; tree++)
+        {
+            var skills = tree == 0 ? character.Skills : character.SecondSkills ?? character.Skills;
+            writer.U8(checked((byte)skills.Count));
+            foreach (var skill in skills.OrderBy(s => s.Id))
+                writer.U16(skill.Id).U8(skill.Level);
+        }
+    }
+
     // Native N2 Mode 1 (0x42ff835 + 0x4304e60..0x43056ef).
     public static byte[] Mode1(LocalCharacterView character)
     {
@@ -684,6 +730,8 @@ public static class Client110EntryPackets
         // Mirror Mode0's mastery baseline so Mode1 never resets mastery to 0 in town or before N37.
         BinaryPrimitives.WriteUInt32LittleEndian(mode1Header.AsSpan(Mode1MasteryLevelOffset, 4), character.MasteryLevel);
         BinaryPrimitives.WriteUInt64LittleEndian(mode1Header.AsSpan(Mode1MasteryExperienceOffset, 8), character.MasteryExperience);
+        mode1Header[Mode1CrystalContractOffset] = character.CrystalContractSelection; // 0x4305a98 -> CUser+0x119b1
+        WriteSkill197Levels(mode1Header.AsSpan(0x13, 2), character); // 0x4305af1/0x4305afe
         BinaryPrimitives.WriteUInt32LittleEndian(mode1Header.AsSpan(Mode1FameOffset, 4), character.Fame);
         WriteAlignedEquipmentSpecificity36(mode1Header.AsSpan(Mode1EquipmentSpecificityOffset, 36), character.EquipmentSpecificity);
         var writer = new PacketWriter(4096 + worn.Count * 224)
@@ -720,17 +768,8 @@ public static class Client110EntryPackets
             .U16(character.BuffSkill).U8(0)                       // 0x43050bd -> 0x4304060
             .U32(character.NameTag?.TemplateId ?? 0)              // 0x43050c5 -> 0x4302440 (Raw 8)
             .U32(character.NameTag?.ExpiresAt ?? 0)
-            .U32(0).U32(0)                                        // 0x43050ce..50e0
-            .U8(character.SkillStyle);                            // 0x4305137
-
-        // 0x4305140..5265: two skill trees
-        for (int tree = 0; tree < 2; tree++)
-        {
-            var skills = tree == 0 ? character.Skills : character.SecondSkills ?? character.Skills;
-            writer.U8(checked((byte)skills.Count));
-            foreach (var skill in skills.OrderBy(s => s.Id))
-                writer.U16(skill.Id).U8(skill.Level);
-        }
+            .U32(0).U32(0);                                       // 0x43050ce..50e0
+        WriteActorSkillTrees(writer, character);                   // 0x4305137..5265
 
         return writer
             .U8(character.Pet?.Level ?? 0)                        // 0x43052bc
@@ -749,7 +788,7 @@ public static class Client110EntryPackets
     // Native N2 Mode 3 (0x14430019f -> 0x144307ff0): inspect peer equipment/detail popup (UI event 0x19b).
     // Uses 67B header (+0x00 AdventureLevel, +0x1b Fame), shares 0x143fc9220 worn/pet/jade block with Mode 1,
     // skips Mode 1 BuffSkill, appends 2xU32 after NameTag, and matches verified post-skill blocks.
-    public static byte[] Mode3(LocalCharacterView character)
+    public static byte[] Mode3(LocalCharacterView character, LocalActiveCollectBoxView? activeBox = null)
     {
         ArgumentNullException.ThrowIfNull(character);
         if (character.Id == 0 || character.Job > MaximumJob || character.Level == 0
@@ -759,6 +798,8 @@ public static class Client110EntryPackets
         var worn = Equipment(character);
         var mode3Header = new byte[Mode3HeaderBytes];
         BinaryPrimitives.WriteUInt32LittleEndian(mode3Header.AsSpan(Mode3AdventureLevelOffset, 4), character.AdventureLevel);
+        mode3Header[Mode3CrystalContractOffset] = character.CrystalContractSelection; // 0x43088d3 -> CUser+0x119b1
+        WriteSkill197Levels(mode3Header.AsSpan(0x0b, 2), character); // 0x43085a7/0x43085b3
         BinaryPrimitives.WriteUInt32LittleEndian(mode3Header.AsSpan(Mode3FameOffset, 4), character.Fame);
         WriteAlignedEquipmentSpecificity36(mode3Header.AsSpan(Mode3EquipmentSpecificityOffset, 36), character.EquipmentSpecificity);
 
@@ -793,19 +834,21 @@ public static class Client110EntryPackets
         foreach (var row in jade.OrderBy(r => r.Slot))
             writer.U8(row.Slot).U32(row.TemplateId).Raw(row.Native16);
 
-        return writer
+        writer
             .U32(character.NameTag?.TemplateId ?? 0)              // 0x1443081fd -> 0x144302440 ReadRaw(8)
             .U32(character.NameTag?.ExpiresAt ?? 0)
-            .U32(0).U32(0)                                        // 0x144308207, 0x14430821b (+8B vs 100-cap)
-            .U8(character.SkillStyle).U8(0).U8(0)                 // 0x144308264 -> 0x144304880 (style + 2 empty trees)
+            .U32(0).U32(0);                                       // 0x144308207, 0x14430821b (+8B vs 100-cap)
+        WriteActorSkillTrees(writer, character);                  // 0x144308264 -> 0x144304880
+        writer
             .U8(character.Pet?.Level ?? 0)                        // 0x144308273 ReadU8
             .Raw(new byte[17])                                    // 0x144308322 -> 0x144300910 (3*U32 + 4*U8 + U8 cnt=0)
             .U32(0)                                               // 0x14430847e ReadU32
             .U16(0).U32(character.PersonalPowerWarPoints).U32(0).U8(0).U8(0) // 0x144308486 -> 0x144302730 (12B)
             .U32(0)                                               // 0x144308498 U32(cnt=0)
-            .U8(0)                                                // 0x1443084e3 -> 0x144300fb0 U8(cnt=0)
-            .U8(0)                                                // 0x144308550 -> 0x1443013d0 U8(cnt=0)
-            .Bytes();
+            .U8(activeBox is null ? (byte)0 : (byte)1);           // 0x1443084e3 -> 0x144300fb0
+        if (activeBox is { } box)
+            writer.Raw(LocalCollectBoxPackets.State(box.Box, true, 0, true, box.Items));
+        return writer.U8(0).Bytes();                              // 0x144308550 -> 0x1443013d0
     }
 
     public static (ushort Index, string Confirmation) ReadDeleteRequest(ReadOnlySpan<byte> body)

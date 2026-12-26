@@ -27,6 +27,13 @@ internal static class AccountCargoGoldTests
         Check.Equal(2300792u,LocalAccountCargoPackets.ReadGold(Convert.FromHexString("781B2300")));
         Check.Bytes(Convert.FromHexString("01781B2300"),LocalAccountCargoPackets.GoldTransferred(2300792));
         Check.Bytes(Convert.FromHexString("0C0100781B23000000"),LocalAssetsPackets.Cargo(12,1,[],2300792));
+        // 110CN N13 list=12: legacy 256-slot accounts clamp wire capacity to 240 (etc/accountcargo.etc max stage)
+        // when no item occupies slot >= 240, preventing DNF.exe 0x55fef8d->0x15b9800 NULL deref on deposit click.
+        Check.Bytes(Convert.FromHexString("0CF000781B23000000"),Client110AssetsPackets.Cargo(12,256,[],2300792));
+        var slot239=new LocalBagItemView(239,3037,1,0,new byte[119]);
+        Check.Equal((ushort)240,BinaryPrimitives.ReadUInt16LittleEndian(Client110AssetsPackets.Cargo(12,256,[slot239],2300792).AsSpan(1,2)));
+        var slot245=new LocalBagItemView(245,3037,1,0,new byte[119]);
+        Check.Equal((ushort)256,BinaryPrimitives.ReadUInt16LittleEndian(Client110AssetsPackets.Cargo(12,256,[slot245],2300792).AsSpan(1,2)));
         foreach(int size in new[]{0,1,3,5,8})Check.Throws<ProtocolException>(()=>LocalAccountCargoPackets.ReadGold(new byte[size]));
         Check.Throws<ProtocolException>(()=>LocalAssetsPackets.Cargo(2,8,[],1));
         Check.Throws<ProtocolException>(()=>LocalAssetsPackets.Cargo(12,8,[],uint.MaxValue));

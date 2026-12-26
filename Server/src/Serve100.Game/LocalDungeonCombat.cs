@@ -114,6 +114,7 @@ public sealed record LocalDungeonCombatOutcome(LocalDungeonCombatStatus Result,L
     public string ProvenanceVersion { get; init; }=LocalDungeonCombatRules.Version;
     public LocalOculusState? Oculus { get; init; }
     public long AbaddonMailId {get;init;}
+    public LocalSuddenDungeonMissionRewardOutcome? SuddenMissionReward {get;init;}
     public LocalRaidExecutionState? RaidExecution {get;init;}
     public ImmutableArray<StageExecutionPlan> RaidPlans {get;init;}=[];
     public LocalRaidDungeonState? RaidDungeon {get;init;}

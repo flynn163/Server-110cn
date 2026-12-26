@@ -500,7 +500,7 @@ public static class Client110HostWeiyangTests
         Check.Bytes([1, 2, 3, 4, 5, 6, 7, 8, 21, 2, 1, 0, 0, 0, 12, 0, 0, 0], n1926);
 
         byte[] wornN14 = h.Sent[wornN14Idx].Body;
-        Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornN14.Length);
+        Client110M2Tests.AssertOrdinaryWornRestore(wornN14);
         Check.Equal((ushort)12, BinaryPrimitives.ReadUInt16LittleEndian(wornN14.AsSpan(3, 2)));
         Check.Equal(WornWeaponTemplateId, BinaryPrimitives.ReadUInt32LittleEndian(wornN14.AsSpan(5, 4)));
         Check.True(wornN14.AsSpan(3 + 153, 35).IndexOfAnyExcept((byte)0) < 0, "Worn N14(list=3) row tail must be zero");

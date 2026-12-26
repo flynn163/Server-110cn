@@ -16,7 +16,7 @@ namespace Serve100.Infrastructure.Resources;
 /// </summary>
 public sealed class LocalClient110EpicDropCatalog
 {
-    public const string Policy = "Client110EpicDrops/v9;pvf-105-fixed-and-custom-epics;customroutingway-dungeon-pools;balanced-1.5x;explicit-advanced-boss;clean-pool;no-mistgear-vouchers;dark-eye-battery-x10;seon-dim-mist;storm-castle-pvf-aligned;storm-wrath-pvf-aligned;arbitrator-pvf-groups-20300-20301-3-4-synced-hell-grade";
+    public const string Policy = "Client110EpicDrops/v10;pvf-105-fixed-and-custom-epics;customroutingway-dungeon-pools;balanced-1.5x;explicit-advanced-boss;clean-pool;no-mistgear-vouchers;dark-eye-battery-x10;seon-dim-mist;storm-castle-pvf-aligned;storm-wrath-pvf-aligned;arbitrator-pvf-groups-20300-20301-3-4-synced-hell-grade;advanced-pvf-group3-group4-bonus;normal-110-seon-pvf-materials;story-boss-5-10pct-only";
     public const decimal RateMultiplier = 1.5m;
     public const uint DarkEyeBatteryTemplateId = 10333178u;          // 黑暗之眼储能器
     public const uint EfficientDarkEyeBatteryTemplateId = 10333179u; // 高效黑暗之眼储能器（账号绑定）
@@ -77,6 +77,8 @@ public sealed class LocalClient110EpicDropCatalog
     private static readonly uint[] BossEpicPer10000 = [1500, 2200, 3000, 3800, 4500];
     private static readonly uint[] EliteEpicPer10000 = [250, 350, 500, 650, 800];
     private static readonly uint[] NormalEpicPer10000 = [15, 20, 30, 40, 50];
+    // - 110 级剧情本（[story mode] / 任务绑定）：仅领主保留 5%~10% 惊喜掉率，关闭小怪与精英史诗掉落
+    private static readonly uint[] StoryScenarioBossEpicPer10000 = [500, 650, 800, 1000, 1000];
     // - 均衡仲裁者（100003305 深渊柱子）：由 LocalArbitratorGaugeRules.PlanPillarOutcome 统一驱动（75% 出史诗、10% 双黄，与 N1774 光效一致）
     // - 风暴逆鳞（普通）：领主 75% 出 1 件（加沿途绿名/小怪整图期望 ~0.9 件/把）
     private const uint StormWrathBossPer10000 = 7500;
@@ -84,6 +86,12 @@ public sealed class LocalClient110EpicDropCatalog
     private const uint WeeklyAdvancedBossPer10000 = 13500;
     // - 贵族机要：暮色 (100003315) 中路 4 名领主（博尔特MX-3 / 破坏之国王 / 狂人锐珂 / 路巴特·多斯塔）分难度 105 史诗爆率（万分比）
     private static readonly uint[] NoblesseSemiLordEpicPer10000 = [3500, 4500, 5500, 5500, 5500];
+    // - 周常高级地下城（按 PVF [difficulty dropitem group list] 是否含 GROUP 3 / GROUP 4）副产爆率（万分比，按难度 0/1/2+）：
+    //   GROUP 3 = 深邃深渊之鳞 100 级神器换装；GROUP 4 = 领域之主 105 级自定义传说。
+    private static readonly uint[] AdvancedBossGroup3UniquePer10000 = [800, 1200, 1800];
+    private static readonly uint[] AdvancedBossGroup4LegendPer10000 = [1000, 1500, 2000];
+    private static readonly uint[] NoblesseSemiLordGroup3UniquePer10000 = [0, 400, 600];
+    private static readonly uint[] NoblesseSemiLordGroup4LegendPer10000 = [0, 500, 800];
     // 命中史诗时，自定义史诗占比（万分比，随难度 0..4 递增）
     private static readonly uint[] CustomEpicSharePer10000 = [1200, 1600, 2000, 2500, 3000];
     private const uint DungeonSpecificSharePer10000 = 6000;
@@ -99,9 +107,49 @@ public sealed class LocalClient110EpicDropCatalog
         or 100003312u            // 白云溪谷
         or 100003318u;           // 索利达里斯
 
+    private static bool Is110ClassicNormalDungeon(uint dungeonId) => dungeonId is
+        100002950u or 100002951u // 白色大地（普通/英豪）
+        or 100002952u or 100002953u // 圣殿贝里柯蒂斯
+        or 100002676u or 400001567u // 纳瑟乌森林
+        or 400001565u or 400001566u // 永恒之光研究所
+        or 100002962u or 100002963u // 柯涅恩山
+        or 100002705u or 100002706u // 昆法特
+        or 100002964u or 100002974u // 王之摇篮
+        or 100002965u or 100002969u; // 海伯伦的预言所
+
     private static bool IsSeonNormalDungeon(uint dungeonId) => dungeonId is >= 100003306u and <= 100003311u;
 
     private static bool IsSeonAdvancedDungeon(uint dungeonId) => dungeonId is 100003312u or 100003318u;
+
+    /// <summary>
+    /// 严格依据副本 PVF 的 [difficulty dropitem group list] 判断当前难度是否包含指定掉落组（例如 GROUP 3 深邃深渊之鳞 / GROUP 4 领域之主传说）；
+    /// 当合成单元测试未填充 DifficultyDropGroupIds 时，回退至与 110CN PVF 完全一致的难度表。
+    /// </summary>
+    internal static bool DungeonSupportsPvfDropGroup(LocalDungeonDefinition definition, int difficulty, int groupId)
+    {
+        if (!definition.DifficultyDropGroupIds.IsDefaultOrEmpty)
+        {
+            int slot = Math.Clamp(difficulty, 0, definition.DifficultyDropGroupIds.Length - 1);
+            return definition.DifficultyDropGroupIds[slot].Contains(groupId);
+        }
+
+        if (groupId is not (ArbitratorUniqueGroupId or ArbitratorLegendGroupId))
+            return false;
+
+        return definition.Id switch
+        {
+            // 机械七战神实验室 1/2 阶段、白云溪谷、索利达里斯：普通/冒险/勇士全难度含 GROUP 3 & 4
+            400001561u or 400001392u or 100003312u or 100003318u => true,
+            // 贵族机要：暮色、贵族机要原版、毁坏的寂静城：仅冒险及以上 (difficulty >= 1) 含 GROUP 3 & 4
+            100003315u or 400001978u or 100002627u => difficulty >= 1,
+            _ => false
+        };
+    }
+
+    private static bool IsStoryScenarioDungeon(LocalDungeonDefinition definition)
+        => definition.StoryExperience is not null
+            || !definition.QuestConnections.IsEmpty
+            || definition.Client110RelaxedStory;
 
     private static readonly string[] CustomEpicPrefixes =
     [
@@ -402,7 +450,7 @@ public sealed class LocalClient110EpicDropCatalog
             || !monster.BlocksRoom
             || monster.Dummy
             || monster.AiScriptIndex is not null
-            || monster.HellPhase != 0 && !LocalDungeonCombatRules.IsArbitratorDropDummy(definition, monster))
+            || monster.HellPhase != 0 && !LocalDungeonCombatRules.IsArbitratorDropDummy(definition, monster) && !LocalMistHellpartyRules.IsMistAnomalyDropDummy(definition, monster))
         {
             return [];
         }
@@ -412,7 +460,8 @@ public sealed class LocalClient110EpicDropCatalog
         if (LocalDungeonCatalog.IsStormCastleDungeon(definition.Id))
             return RollStormCastle(run, actor, monster, definition);
 
-        bool isArbitratorPillar = LocalDungeonCombatRules.IsArbitratorDropDummy(definition, monster);
+        bool isArbitratorPillar = LocalDungeonCombatRules.IsArbitratorDropDummy(definition, monster)
+            || LocalMistHellpartyRules.IsMistAnomalyDropDummy(definition, monster);
         if (isArbitratorPillar)
             return RollArbitratorPillar(run, actor, monster, generation, arbitratorBalancePity);
 
@@ -427,6 +476,7 @@ public sealed class LocalClient110EpicDropCatalog
         if (Client110AdvancedClearCards.IsBossOnlyDropDungeon(definition.Id) && !isBoss && !isNoblesseSemiLord)
             return [];
         bool isStormWrathBoss = isBoss && LocalDungeonCatalog.IsStormWrathDungeon(definition.Id);
+        bool isStoryScenario = IsStoryScenarioDungeon(definition);
 
         var random = new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, actor, monster, Hash);
         uint effectiveChance = isAdvancedBoss
@@ -435,26 +485,33 @@ public sealed class LocalClient110EpicDropCatalog
                 ? NoblesseSemiLordEpicPer10000[difficulty]
                 : isStormWrathBoss
                     ? StormWrathBossPer10000
-                    : isBoss
-                        ? BossEpicPer10000[difficulty]
-                        : isElite
-                            ? EliteEpicPer10000[difficulty]
-                            : NormalEpicPer10000[difficulty];
+                    : isStoryScenario
+                        ? (isBoss ? StoryScenarioBossEpicPer10000[difficulty] : 0u)
+                        : isBoss
+                            ? BossEpicPer10000[difficulty]
+                            : isElite
+                                ? EliteEpicPer10000[difficulty]
+                                : NormalEpicPer10000[difficulty];
 
         int guaranteed = (int)(effectiveChance / ProbabilityDenominator);
         uint remainder = effectiveChance % ProbabilityDenominator;
         int dropCount = guaranteed + (remainder > 0 && random.Next(ProbabilityDenominator) < remainder ? 1 : 0);
         dropCount = Math.Clamp(dropCount, 0, 4);
 
-        var rewards = ImmutableArray.CreateBuilder<LocalDungeonDropReward>(dropCount + 2);
+        var rewards = ImmutableArray.CreateBuilder<LocalDungeonDropReward>(dropCount + 4);
+        LocalDungeonDropCatalog.StableDraw? initialDurability = null;
+        LocalDungeonDropCatalog.StableDraw? qualityRandom = null;
+        void EnsureEquipmentGenerators()
+        {
+            if (initialDurability is null && generation is { DamagedEquipmentRatio: < 100 })
+                initialDurability = new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, actor, monster, generation.BindInitialDurability(Hash));
+            if (qualityRandom is null && generation is not null)
+                qualityRandom = new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, actor, monster, generation.Hash);
+        }
+
         if (dropCount > 0)
         {
-            var initialDurability = generation is { DamagedEquipmentRatio: < 100 }
-                ? new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, actor, monster, generation.BindInitialDurability(Hash))
-                : null;
-            var qualityRandom = generation is not null
-                ? new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, actor, monster, generation.Hash)
-                : null;
+            EnsureEquipmentGenerators();
 
             bool hasDungeonPool = _dungeonEpics.TryGetValue(definition.Id, out var dungeonPool) && !dungeonPool.IsEmpty;
             for (int i = 0; i < dropCount; i++)
@@ -466,11 +523,45 @@ public sealed class LocalClient110EpicDropCatalog
             }
         }
 
+        // 周常高级地下城领主与暮色中路 4 领主：严格按 PVF [difficulty dropitem group list] 产出
+        // GROUP 4（领域之主 105 自定义传说）与 GROUP 3（深邃深渊之鳞 100 神器换装）。
+        if (isAdvancedBoss || isNoblesseSemiLord)
+        {
+            int advTier = Math.Clamp(difficulty, 0, 2);
+            uint legendChance = isAdvancedBoss
+                ? AdvancedBossGroup4LegendPer10000[advTier]
+                : NoblesseSemiLordGroup4LegendPer10000[advTier];
+            if (legendChance > 0
+                && !_arbitrator.Legends.IsEmpty
+                && DungeonSupportsPvfDropGroup(definition, difficulty, ArbitratorLegendGroupId)
+                && random.Next(ProbabilityDenominator) < legendChance)
+            {
+                EnsureEquipmentGenerators();
+                var legend = _arbitrator.Legends[checked((int)random.Next((ulong)_arbitrator.Legends.Length))];
+                rewards.Add(CreateEquipmentDrop(legend, generation, initialDurability, qualityRandom, random));
+            }
+
+            uint uniqueChance = isAdvancedBoss
+                ? AdvancedBossGroup3UniquePer10000[advTier]
+                : NoblesseSemiLordGroup3UniquePer10000[advTier];
+            if (uniqueChance > 0
+                && !_arbitrator.Uniques.IsEmpty
+                && DungeonSupportsPvfDropGroup(definition, difficulty, ArbitratorUniqueGroupId)
+                && random.Next(ProbabilityDenominator) < uniqueChance)
+            {
+                EnsureEquipmentGenerators();
+                var unique = _arbitrator.Uniques[checked((int)random.Next((ulong)_arbitrator.Uniques.Length))];
+                rewards.Add(CreateEquipmentDrop(unique, generation, initialDurability, qualityRandom, random));
+            }
+        }
+
         if (isBoss)
         {
             AppendDarkEyeBatteryDrops(rewards, definition, difficulty, isAdvancedBoss, random);
             if (LocalDungeonCatalog.IsStormWrathDungeon(definition.Id))
                 AppendStormWrathMaterialDrops(rewards, definition, random);
+            else if (!isStoryScenario)
+                AppendNormalDungeonMaterialDrops(rewards, definition, difficulty, random);
         }
 
         if (isBoss || isElite)
@@ -911,6 +1002,53 @@ public sealed class LocalClient110EpicDropCatalog
                     AddMaterialReward(rewards, _storm.ShiningHarmoniousCrystal, RollRange(random, 5u, 10u));
                 AddGoldenBerylReward(rewards, random, 2u, 3u);
                 break;
+        }
+    }
+
+    /// <summary>
+    /// 110 级普通地下城（8 大白图普通/英豪 + 神界白海 6 张白图）领主常规材料补齐（对齐 PVF [difficulty dropitem group list]）：
+    /// - 8 大白图（普通/英豪）：炉岩核(10327281)、协调结晶体(10327282)、金绿柱石(10327283/10334795)；
+    /// - 神界白海 6 图（100003306..100003311）：雾核(10345004)、金绿柱石、炉岩核、协调结晶体 + 王者(8%)/噩梦(15%)概率扭曲的次元晶体(10336286)。
+    /// </summary>
+    private void AppendNormalDungeonMaterialDrops(
+        ImmutableArray<LocalDungeonDropReward>.Builder rewards,
+        LocalDungeonDefinition definition,
+        int difficulty,
+        LocalDungeonDropCatalog.StableDraw random)
+    {
+        if (Is110ClassicNormalDungeon(definition.Id))
+        {
+            (uint berylMin, uint berylMax, uint harmMin, uint harmMax, uint goldMin, uint goldMax) = difficulty switch
+            {
+                0 => (3u, 5u, 2u, 4u, 1u, 2u),
+                1 or 2 => (4u, 6u, 3u, 5u, 2u, 3u),
+                _ => (5u, 8u, 4u, 6u, 2u, 4u)
+            };
+            if (_storm.Beryl is not null)
+                AddMaterialReward(rewards, _storm.Beryl, RollRange(random, berylMin, berylMax));
+            if (_storm.HarmoniousCrystal is not null)
+                AddMaterialReward(rewards, _storm.HarmoniousCrystal, RollRange(random, harmMin, harmMax));
+            AddGoldenBerylReward(rewards, random, goldMin, goldMax);
+        }
+        else if (IsSeonNormalDungeon(definition.Id))
+        {
+            (uint coreMin, uint coreMax, uint berylMin, uint berylMax, uint harmMin, uint harmMax, uint goldMin, uint goldMax) = difficulty switch
+            {
+                <= 1 => (4u, 8u, 3u, 5u, 2u, 4u, 2u, 3u),
+                <= 3 => (6u, 12u, 4u, 6u, 3u, 5u, 2u, 4u),
+                _ => (10u, 16u, 5u, 8u, 4u, 6u, 3u, 5u)
+            };
+            if (_mistCore is not null)
+                AddMaterialReward(rewards, _mistCore, RollRange(random, coreMin, coreMax));
+            if (_storm.Beryl is not null)
+                AddMaterialReward(rewards, _storm.Beryl, RollRange(random, berylMin, berylMax));
+            if (_storm.HarmoniousCrystal is not null)
+                AddMaterialReward(rewards, _storm.HarmoniousCrystal, RollRange(random, harmMin, harmMax));
+            AddGoldenBerylReward(rewards, random, goldMin, goldMax);
+
+            uint cubeChance = difficulty switch { 3 => 800u, >= 4 => 1500u, _ => 0u };
+            if (cubeChance > 0 && _arbitrator.WarpedDimensionCube is not null && random.Next(ProbabilityDenominator) < cubeChance)
+                AddMaterialReward(rewards, _arbitrator.WarpedDimensionCube, 1u);
         }
     }
 

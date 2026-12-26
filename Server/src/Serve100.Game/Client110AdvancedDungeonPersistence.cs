@@ -17,7 +17,9 @@ public sealed record Client110AdvancedDungeonUsageEntry(
 /// </summary>
 public sealed record Client110AdvancedDungeonWeeklyState(
     long Week,
-    ImmutableDictionary<ushort, ImmutableDictionary<uint, Client110AdvancedDungeonUsageEntry>> ByCharacter)
+    ImmutableDictionary<ushort, ImmutableDictionary<uint, Client110AdvancedDungeonUsageEntry>> ByCharacter,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    LocalMistHellpartyState? MistHellparty = null)
 {
     public static Client110AdvancedDungeonWeeklyState Empty { get; } = new(
         0,
@@ -104,8 +106,16 @@ public static class Client110AdvancedDungeonWeeklyRules
 
     public static Client110AdvancedDungeonWeeklyState NormalizeForWeek(Client110AdvancedDungeonWeeklyState? state, long week)
     {
-        if (state is null || state.Week != week || state.ByCharacter is null)
-            return new Client110AdvancedDungeonWeeklyState(week, ImmutableDictionary<ushort, ImmutableDictionary<uint, Client110AdvancedDungeonUsageEntry>>.Empty);
+        if (state is null || state.ByCharacter is null)
+            return new Client110AdvancedDungeonWeeklyState(
+                week,
+                ImmutableDictionary<ushort, ImmutableDictionary<uint, Client110AdvancedDungeonUsageEntry>>.Empty,
+                state?.MistHellparty);
+        if (state.Week != week)
+            return new Client110AdvancedDungeonWeeklyState(
+                week,
+                ImmutableDictionary<ushort, ImmutableDictionary<uint, Client110AdvancedDungeonUsageEntry>>.Empty,
+                state.MistHellparty);
         return state;
     }
 

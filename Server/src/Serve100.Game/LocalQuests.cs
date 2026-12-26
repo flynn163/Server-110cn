@@ -292,6 +292,37 @@ public static partial class LocalQuestsRules
         =>q.Client110Verified&&q.Grade=="110lv growth guide"&&q.Kind==LocalQuestKind.ClientAction
             &&q.ObjectiveType is "new clear quest" or "awakening";
 
+    public const uint BeginnerWeaponOrbCardId = 10327798;
+    public static bool IsClient110GuideAction(LocalQuestDefinition? q, string objectiveType)
+        => q is { Client110Verified: true, Kind: LocalQuestKind.ClientAction,
+            UnsupportedReason: null, HasUnsupportedEligibility: false }
+            && q.ObjectiveType == objectiveType;
+    public static bool IsClient110EnchantQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "enchant");
+    public static bool IsClient110UpgradeItemQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "upgrade item");
+    public static bool IsClient110UpgradeItemSeparateQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "upgrade item separate");
+    public static bool IsClient110ChangeEquipmentTextureQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "change equipment texture");
+    public static bool IsClient110OptionUpgradeQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "use option upgrade");
+    public static bool IsClient110MainMissionQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "clear main mission");
+    public static bool IsClient110UseMonsterPieceQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "use monster piece");
+    public static bool IsClient110EncyclopediaBookmarkQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "encyclopedia bookmark");
+    public static bool IsClient110EquippedSwitchItemQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "equipped switch item index");
+    public static bool IsClient110EquippedItemIndexQuest(LocalQuestDefinition? q) => IsClient110GuideAction(q, "equipped item index");
+    public static bool IsClient110EquipmentSystemQuest(LocalQuestDefinition? q, int subtype)
+        => IsClient110GuideAction(q, "equipment system") && q!.Subtype == subtype;
+
+    public static bool HasWornTalisman(LocalCharacter c)
+        => c.Gameplay.SpecialAssets.Items.Any(i => i.Location == 3 && i.Template.Kind == LocalSpecialItemKind.RuneTotem);
+    public static bool HasSocketedRune(LocalCharacter c)
+        => c.Gameplay.SpecialAssets.Items.Any(i => i.Location == 46 && i.Slot is >= 320 and <= 328 && i.Template.Kind == LocalSpecialItemKind.RuneStone);
+    private static bool HasActiveContract(LocalCharacter c, LocalAssetsSnapshot assets)
+    {
+        if (c.Gameplay.CrystalContractSelection <= 5) return true;
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var p = assets.Premium;
+        return p.CrystalExpiresAt > now || p.ConquerorExpiresAt > now || p.SkillMasterExpiresAt > now
+            || p.GrowthExpiresAt > now || p.BlackDiamondExpiresAt > now;
+    }
+
     internal static bool IsSatisfiedClientStateObjective(LocalCharacter c,LocalQuestDefinition q,ILocalQuestCatalog catalog)
     {
         if(!q.Client110Verified||q.Kind!=LocalQuestKind.ClientAction)return false;
@@ -381,6 +412,24 @@ public static partial class LocalQuestsRules
             return LocalGrowthGuideEquipmentRules.Complete(c,assets,q,active,catalog)?0u:1u;
         if(q.Kind==LocalQuestKind.ClientAction)
         {
+            if(active.Remaining[0]!=0)
+            {
+                if(IsClient110EnchantQuest(q)
+                    &&LocalItemRules.All(assets).Any(row=>row.Attributes.Enchantment==BeginnerWeaponOrbCardId))
+                    return 0u;
+                if(IsClient110EquippedSwitchItemQuest(q)
+                    &&c.Gameplay.BuffRegistration is {Items.Count:>0})
+                    return 0u;
+                if(IsClient110EquippedItemIndexQuest(q)&&q.Subtype==2
+                    &&(q.Id==21343?HasSocketedRune(c):HasWornTalisman(c)))
+                    return 0u;
+                if(IsClient110GuideAction(q,"contract")&&HasActiveContract(c,assets))
+                    return 0u;
+                if(IsClient110EquipmentSystemQuest(q,14)
+                    &&!q.Data.IsDefaultOrEmpty&&q.Data[0]>0
+                    &&LocalItemRules.All(assets).Any(row=>row.Template.TemplateId==(uint)q.Data[0]))
+                    return 0u;
+            }
             bool satisfied=IsSatisfiedClientStateObjective(c,q,catalog);
             // Older active quests can have zero stored from a client callback. These
             // guide objectives read the character's saved facts on every projection.
@@ -568,7 +617,9 @@ public static partial class LocalQuestsRules
             &&(!q.Client110Verified||q.DestinationRequirements.IsDefaultOrEmpty
                 ||q.DestinationRequirements.Any(row=>row.Dungeon==dungeon&&LocalQuestDrops.MeetsDifficulty(row.MinimumDifficulty,difficulty,9)));
     internal static bool MatchesClearDungeonIndex(LocalQuestDefinition q,int dungeonId)
-        =>q.Client110Verified&&q.Subtype==2?q.Data.Contains(dungeonId):q.Data.Length>=2&&q.Data[0]==dungeonId;
+        =>q.Client110Verified&&q.Subtype==2?q.Data.Contains(dungeonId)
+            :q.Data.Length>=2&&(q.Data[0]==dungeonId
+                ||q.Client110Verified&&q.Data[0]==100000386&&dungeonId is 100000381 or 100002668);
     private static bool MatchesClearConditionDungeon(LocalQuestDefinition q,int dungeonId,int? difficulty=null)
     {
         if(q.Client110Verified)
@@ -1496,8 +1547,13 @@ public static partial class LocalQuestsRules
             }
             // [clear map] names a room map, whereas hunt/clear-condition rows
             // name a dungeon. Only a server-confirmed cleared room owns it.
-            else if(q.Kind==LocalQuestKind.ClearMap&&evidence.Kind==LocalQuestDungeonEventKind.RoomCleared&&q.Data[0]==evidence.MapId
-                &&MatchesClearMapDestination(q,(uint)evidence.Dungeon,evidence.Difficulty)&&next[0]>0){next[0]=0;changed=true;}
+            // Q7924 (暗精灵特工的背后) 在 110CN PVF 中指向已移除的旧地图 655956 (D36 暗黑城入口)，
+            // 改为通关 D36 即可推进。
+            else if(q.Kind==LocalQuestKind.ClearMap&&next[0]>0
+                &&(evidence.Kind==LocalQuestDungeonEventKind.RoomCleared&&q.Data[0]==evidence.MapId
+                    &&MatchesClearMapDestination(q,(uint)evidence.Dungeon,evidence.Difficulty)
+                    ||q.Client110Verified&&q.Id==7924&&evidence.Kind==LocalQuestDungeonEventKind.DungeonCleared&&evidence.Dungeon==36))
+            {next[0]=0;changed=true;}
             else if(q.Kind==LocalQuestKind.ClearCondition&&MatchesClearConditionDungeon(q,evidence.Dungeon,evidence.Difficulty)&&next[0]>0
                 &&(q.Subtype==11&&q.Data.Length==3&&q.Data[2]>1?evidence.Kind==LocalQuestDungeonEventKind.RoomCleared:evidence.Kind==LocalQuestDungeonEventKind.DungeonCleared))
             {next[0]--;changed=true;}

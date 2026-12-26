@@ -316,11 +316,10 @@ public static class Client110HostSemiRaidTests
             Check.True(n29Index > n28Index);
 
             var wornN14 = sent[wornN14Index].Body;
-            Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, wornN14.Length);
-            Check.Equal((ushort)15, BinaryPrimitives.ReadUInt16LittleEndian(wornN14.AsSpan(1, 2)));
+            Client110M2Tests.AssertOrdinaryWornRestore(wornN14);
             // Verify worn weapon slot 12 is preserved inside 188B N14(list=3).
             bool foundWeapon = false;
-            for (int i = 0; i < 15; i++)
+            for (int i = 0; i < 14; i++)
             {
                 var row = wornN14.AsSpan(3 + i * Client110AssetsPackets.ItemRowBytes, Client110AssetsPackets.ItemRowBytes);
                 if (BinaryPrimitives.ReadUInt16LittleEndian(row[0..2]) == 12)
@@ -482,7 +481,7 @@ public static class Client110HostSemiRaidTests
                 int n28Idx = sent.FindIndex(p => p is { Class: 0, Opcode: 28 });
                 Check.True(mode1Idx >= 0 && wornN14Idx > mode1Idx && wornN14Idx < n28Idx,
                     "110CN Exile entry must emit 188B N14(list=3) after Mode1 and before N28");
-                Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, sent[wornN14Idx].Body.Length);
+                Client110M2Tests.AssertOrdinaryWornRestore(sent[wornN14Idx].Body);
                 var runNow = f.Coordinator.For(f.Leader)!.Run;
                 Assert110N29CreateRoom(sent.Single(p => p is { Class: 0, Opcode: 29 }).Body, runNow.Room!.Monsters.Length);
             }
@@ -719,7 +718,7 @@ public static class Client110HostSemiRaidTests
             int n28Idx = sent.FindIndex(p => p is { Class: 0, Opcode: 28 });
             Check.True(mode1Idx >= 0 && wornN14Idx > mode1Idx && wornN14Idx < n28Idx,
                 "110CN Black Purgatory admission must emit 188B N14(list=3) after Mode1 and before N28");
-            Check.Equal(3 + 15 * Client110AssetsPackets.ItemRowBytes, sent[wornN14Idx].Body.Length);
+            Client110M2Tests.AssertOrdinaryWornRestore(sent[wornN14Idx].Body);
             Assert110N29CreateRoom(sent.Single(p => p is { Class: 0, Opcode: 29 }).Body, expectedMonsters: 1);
         }
 
