@@ -22,6 +22,8 @@ public static class Client110HostM7Tests
         yield return ("110CN cloud C507 action 227 pet skin ticket", CloudPetSkinAction227);
         yield return ("110CN C507 action359 consumes one Arbitrator gauge potion and projects persisted gauge", ArbitratorGaugeAction359);
         yield return ("110CN C44 automatic roar in a dungeon preserves the active quick slot and shared cooldown", QuickSlotRoar);
+        yield return ("110CN N528 C507 fatigue limits follow committed uses through rollback, replay and refusal",
+            FatigueUsageNotices);
         yield return ("110CN Host M7 C44 potion/pet-feed (10B N103) and C507 item actions (fatigue 11B N36, font, background, mileage, capsule, quest ticket)",
             PotionC44AndItemActionC507Flow);
         yield return ("110CN Host M7 C272 bead enchant (equipment+pet), C1015..1018 spring collect box, C26 disassemble and C430 forge",
@@ -540,7 +542,8 @@ public static class Client110HostM7Tests
 
         await using var harness = await Harness.CreateAsync(
             catalog: catalog,
-            initialItems: [springBox, unlistedItem, fullBagPackage]);
+            initialItems: [springBox, unlistedItem, fullBagPackage],
+            clock: () => DateTimeOffset.Parse("2026-11-23T12:00:00+08:00"));
 
         // 1) Opening unlisted item via C510 is rejected with 3B ACK before hitting domain executor.
         byte[] c510Unlisted = new PacketWriter(8).U16(66).U8(0).Raw(new byte[5]).Bytes(); // includes block zero padding
@@ -560,6 +563,8 @@ public static class Client110HostM7Tests
 
         var ack510 = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 510);
         Check.Bytes(LocalCommercePackets.CashPackageOpened(65), ack510.Body);
+        Check.Bytes([1, 0x34, 0x9c, 0x3f, 0x1d, 1, 0, 0],
+            harness.Sent.Single(p => p.Class == 0 && p.Opcode == 528).Body);
 
         var n14Bag0 = harness.Sent.Single(p => p.Class == 0 && p.Opcode == 14 && p.Body[0] == 0);
         ushort bag0DeltaCount = BinaryPrimitives.ReadUInt16LittleEndian(n14Bag0.Body.AsSpan(1));
@@ -821,6 +826,58 @@ public static class Client110HostM7Tests
         }
     }
 
+    private sealed class FatigueCatalog(LocalFatigueItemDefinition definition) : ILocalFatigueItemCatalog
+    {
+        public LocalFatigueItemDefinition? GetFatigueItem(uint template)
+            => template == definition.Template.TemplateId ? definition : null;
+    }
+
+    private static async Task FatigueUsageNotices()
+    {
+        var now = DateTimeOffset.Parse("2026-11-23T12:00:00+08:00");
+        byte[] use = Convert.FromHexString("410000000000003A0000000000000000000000");
+        foreach (byte limit in new byte[] { 0, 1, 3, 5 })
+        {
+            var template = new LocalItemTemplate(7005, LocalItemKind.Stackable, 65, 120, ushort.MaxValue,
+                99, 0, 1, ushort.MaxValue, SampleHash);
+            var bottle = Harness.MakeStackable(65, 7005, 6) with { Template = template };
+            var catalog = new FatigueCatalog(new(template, 5, 110, 0, null, ["village"]) { DailyLimit = limit });
+            var store = new ArbitratorPotionStore();
+            await using var harness = await Harness.CreateAsync(initialItems: [bottle], potionStore: store,
+                fatigueCatalog: catalog, clock: () => now);
+            store.FailCommitOnce = true;
+            var failed = await harness.DispatchAsync(507, use, 41);
+            Check.True(failed.Outcome == "Client110FatigueItemPersistenceFailure", failed.Detail ?? failed.Outcome);
+            Check.Equal((ushort)507, harness.Sent.Single().Opcode);
+            Check.Equal(6u, store.CurrentAssets.Items.Single().Count);
+            Check.Equal(0, store.Account.Selected!.Gameplay.FatigueItemUses.Count);
+
+            for (byte used = 1; used <= (limit == 0 ? 2 : limit); used++)
+            {
+                foreach (bool replay in new[] { false, true })
+                {
+                    harness.ClearSent();
+                    ushort sequence = (ushort)(40 + used);
+                    var result = await harness.DispatchAsync(507, use, sequence);
+                    Check.Equal(replay ? "Client110FatigueItemReplay" : "Client110FatigueItemUsed", result.Outcome);
+                    Check.Equal(6u - used, store.CurrentAssets.Items.Single().Count);
+                    Check.Equal((ushort)(100 + 5 * used), store.Account.Selected!.Gameplay.Progression.Fatigue);
+                    Check.True(harness.Sent.Select(p => p.Opcode).SequenceEqual(
+                        limit == 0 ? new ushort[] { 507, 36, 14 } : new ushort[] { 507, 36, 14, 528 }));
+                    if (limit == 0) continue;
+                    Check.Equal(sequence, harness.Sent[^1].Sequence);
+                    Check.Bytes([1, 0x5d, 0x1b, 0, 0, used, 0, 0], harness.Sent[^1].Body);
+                }
+            }
+            if (limit == 0) continue;
+            harness.ClearSent();
+            Check.Equal("Client110FatigueItemRejected", (await harness.DispatchAsync(507, use, 60)).Outcome);
+            Check.True(harness.Sent.Select(p => p.Opcode).SequenceEqual(new ushort[] { 507, 528 }));
+            Check.Bytes([1, 0x5d, 0x1b, 0, 0, limit, 0, 0], harness.Sent[^1].Body);
+            Check.Equal(6u - limit, store.CurrentAssets.Items.Single().Count);
+        }
+    }
+
     private static async Task PotionC44AndItemActionC507Flow()
     {
         var potion = Harness.MakeStackable(slot: 65, templateId: 2600010u, count: 3u);
@@ -873,6 +930,7 @@ public static class Client110HostM7Tests
         Check.Equal((ushort)156, BinaryPrimitives.ReadUInt16LittleEndian(n36.Body.AsSpan(2)));
         var n14Fat = harness.Sent.Single(p => p.Class == 0 && p.Opcode == 14);
         Check.Equal(3 + Client110AssetsPackets.ItemRowBytes, n14Fat.Body.Length);
+        Check.False(harness.Sent.Any(p => p.Opcode == 528));
 
         // 4) C507 action=203 damage font -> N1545 + ACK507 + 188B N14
         harness.ClearSent();
@@ -1221,11 +1279,16 @@ public static class Client110HostM7Tests
             ILocalPotionCatalog? potionCatalog = null,
             ArbitratorPotionStore? potionStore = null,
             int arbitratorGauge = 0,
-            bool inDungeon = false)
+            bool inDungeon = false,
+            Func<DateTimeOffset>? clock = null,
+            ILocalFatigueItemCatalog? fatigueCatalog = null)
         {
             var executor = new SyntheticExecutor();
             ICommandExecutor chain = potionCatalog is null ? executor
                 : new LocalPotionExecutor(potionStore!, potionCatalog, executor, towns: new SimpleReadyTownRoutes());
+            if (fatigueCatalog is not null)
+                chain = new LocalFatigueItemExecutor(potionStore!, fatigueCatalog, new SimpleReadyTownRoutes(), chain,
+                    () => clock!().ToUnixTimeMilliseconds());
             var session = new GameSession(64, chain);
 
             var entryStub = new DelegateHandler((_, _, _) => ValueTask.FromResult(new RouteResult("LocalEntryTownReady")));
@@ -1235,7 +1298,7 @@ public static class Client110HostM7Tests
                 new(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 143), entryStub)
             ];
             var routes = new RouteRegistry(LocalAncientHeroLuckyBoxModule.Routes(
-                Client110FestivalItemsModule.Routes(baseRoutes, catalog, collectBoxes: null, clock: null, battlePass: null, commerce: commerce, preparePetSkin: preparePetSkin)));
+                Client110FestivalItemsModule.Routes(baseRoutes, catalog, collectBoxes: null, clock: clock, battlePass: null, commerce: commerce, preparePetSkin: preparePetSkin)));
 
             var stats = new LocalCharacterStats(new Dictionary<string, long>
             {
@@ -2214,11 +2277,15 @@ public static class Client110HostM7Tests
                     {
                         Items = character.Gameplay.SpecialAssets.Items.Add(grantedAvatar).Add(grantedPet)
                     };
+                    var id = assets.Items.Single(i => i.Location == 0 && i.Slot == open.Slot).Template.TemplateId;
+                    var used = character.Gameplay.GiftBoxUses.SetItem(id,
+                        new(DateTimeOffset.Parse("2026-11-23T06:00:00+08:00").ToUnixTimeSeconds(), 0, 1, 0, 0, 0));
                     var (nextAcc, nextAssets) = Advance(account, assets with { Items = nextItems },
-                        character with { Gameplay = character.Gameplay with { SpecialAssets = nextSpecial } });
+                        character with { Gameplay = character.Gameplay with { SpecialAssets = nextSpecial, GiftBoxUses = used } });
                     return ValueTask.FromResult(new CommandEffect("CashPackage",
                         new LocalCommerceOutcome(LocalCommerceStatus.PackageOpened, nextAcc, nextAssets, Apply: true)
                         {
+                            OpenedBoxTemplate = id,
                             GiftSpecialGrants = [grantedAvatar, grantedPet]
                         }));
                 }

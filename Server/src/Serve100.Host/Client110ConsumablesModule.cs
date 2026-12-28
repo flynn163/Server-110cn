@@ -674,8 +674,15 @@ public static class Client110ConsumablesModule
             }
 
             var before = context.Session.Snapshot.Get<LocalAssetsSnapshot>();
+            int guildEmblemBonusBps = context.Client110Bridge
+                && Client110GuildRuntimeBridge.GuildExtStore is { } guildExt
+                && context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected is { Gameplay.Guild: { Id: > 0 } guild } ch
+                ? guildExt.GetActiveEmblemCompoundBonusBasisPoints(guild.Id, ch.Id, DateTimeOffset.UtcNow)
+                : 0;
             var effect = await context.Session.SubmitAsync(new LocalEmblemCompoundCommand(
-                packet.Sequence, rows.Select(r => new LocalEmblemCompoundInput(r.Slot, r.Template)).ToImmutableArray()), token);
+                packet.Sequence,
+                rows.Select(r => new LocalEmblemCompoundInput(r.Slot, r.Template)).ToImmutableArray(),
+                guildEmblemBonusBps), token);
             var result = effect.Outcome as LocalEmblemCompoundOutcome
                 ?? throw new ProtocolException("Compound owner omitted its result");
             if (result.Result == LocalAvatarCompoundStatus.LeaseLost)

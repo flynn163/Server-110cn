@@ -430,7 +430,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
                     try
                     {
                         for(int n=0;n<room.Monsters.Length;n++)
-                            if(room.Monsters[n] is {Type:3,Dummy:false})
+                            if(LocalDungeonCombatRules.RequiresCleanupBoss(run.Definition,room,n,index))
                             {
                                 ushort boss=checked((ushort)(first+n));
                                 if(run.DeadActors.Contains(boss))LocalDungeonCombatRules.ReadCommittedDeath(account,assets,run,room,boss);

@@ -24,9 +24,9 @@
       "logical_len": "成功 12B",
       "server_status": "implemented",
       "server_handler": "Client110QuestsCommerceModule.cs::ExperienceBookHandler",
-      "client_rvas": ["0x3f881d0", "0x3f88570", "0x3f887fa", "0x3f88f75"],
-      "wire_layout": "成功 U8(1) + U16LE 来源槽位 + U8 效果码 + U32LE 授予量 + U16LE 原生尾字段A + U16LE 原生尾字段B。本服普通经验和熟练度成功分支的两个尾字段写0。",
-      "notes": "type 0 进入 SP_GET 及两页技能点更新路径。type 1 显示经验并执行普通经验更新。type 25 复用 type 1 的本地化文本 0x304 显示授予量，随后走共同尾部，没有普通经验累加。本服熟练度消费选 type 25 作结果展示，提交后以 N37 同步持久化熟练度。还未取得原服对 [honorExpUp] 返回 type 25 的直接证据。资源内部 subtype 7 与 wire type 7 属于不同枚举。",
+      "client_rvas": ["0x3f881d0", "0x3f88570", "0x3f886d2", "0x3f887fa", "0x3f88f75"],
+      "wire_layout": "成功 U8(1) + U16LE 来源槽位 + U8 效果码 + U32LE 授予量 + U16LE 原生尾字段A + U16LE 原生尾字段B。本服普通经验、SP/TP技能书与熟练度成功分支的两个尾字段写0。",
+      "notes": "type 0(0x3f88570) 进入 SP_GET、本地化文本 0x303 及两页技能点 SP 更新路径（用于 1031 SP+5 / 1038 SP+20）。type 17/0x11(0x3f886d2) 进入 SP_GET、本地化文本 0x331c、GetTP(0x4a39ef0)+award->SetTP(0x4a3e290) 及 TP 窗口刷新路径（用于 1204 TP+1 / 1205 TP+5）。type 1(0x3f887fa) 显示经验并执行普通经验更新。type 25(0x3f88f75) 复用 type 1 的本地化文本 0x304 显示授予量，随后走共同尾部，没有普通经验累加。资源内部 subtype 7 与 wire type 7 属于不同枚举。",
       "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，3f881d0.asm、ack30-tail.asm、native-honor-exp-evidence.asm，另见 Client110CommercePackets.ExperienceBookAccepted。"
     },
     {
@@ -60,6 +60,15 @@
       "related_opcodes": ["C30", "ACK30"],
       "key_offsets": "0x5cc00f4 读 subtype，0x5cc00fd 减1，0x5cc0102 判上界，0x5cc033b 返回0。",
       "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，native-honor-exp-evidence.asm。"
+    },
+    {
+      "rva": "0x4571a30",
+      "name": "Client110_IsIncreaseStatusItem",
+      "class_or_module": "StackableFactory",
+      "summary_cn": "堆叠物工厂 0x456cc01 调用此函数判定是否构造走 C30 的状态增加类道具（0x4b59a00）。命中条件为资源 +0xA00 非零（即 [increase status type]）或模板 ID 在函数内硬编码的 130 个旧道具表中（包含 SP 书 1031/1038、TP 书 1204/1205 与旧经验书 1034..1037/1231/1232）。",
+      "related_opcodes": ["C30", "ACK30"],
+      "key_offsets": "0x4571a76 检查 resource+0xA00；0x4571a91..0x4571c90 跳转表命中 0x407(1031)/0x40e(1038)/0x4b4(1204)/0x4b5(1205)；0x456cc01 命中后分配 0xA60 字节调 0x4b59a00。",
+      "verified_source": "110CN DNF.exe SHA256 E33229FD15B3E331AC95D8ADD33F40BD8AAEFA9392C4BFB5173E51DE164DE22B，ImageBase 0x140000000，Capstone PE 反汇编 0x4571a30、0x456cb80、0x3f881d0。"
     }
   ],
   "flows": [

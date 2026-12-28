@@ -18,6 +18,12 @@ public sealed record LocalGuildDirectoryMember(uint Guild,string Name);
 public sealed record LocalGuildDirectoryDetail(LocalGuildDirectoryEntry Guild,uint Created,ushort Capacity);
 public sealed record LocalGuildDirectoryPage(uint Total,byte Page,ImmutableArray<LocalGuildDirectoryEntry> Guilds,
     ImmutableArray<LocalGuildDirectoryMember> Characters);
+// Whole-directory consumers must not truncate the live set at a client search page.
+public interface ILocalGuildIdIndex
+{
+    ValueTask<IReadOnlySet<uint>> ReadExistingGuildIdsAsync(LocalAccountSnapshot expected,CancellationToken token);
+}
+
 public interface ILocalGuildPanelStore:ILocalGuildStore,ILocalGuildApplicationStore
 {
     // Null search returns only the selected account's character memberships.

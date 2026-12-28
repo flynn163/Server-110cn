@@ -111,7 +111,7 @@ internal static class Client110CloudAuditBatch3Tests
 
     private static async Task CargoTransport110HostFlow()
     {
-        var catalog = new CargoTransportTests.Catalog();
+        var catalog = new CargoTransportTests.Catalog { DailyLimit = 1 };
         var (account, empty) = AvatarServiceTestSeed.Empty();
         var seeded = LocalAssetsRules.PlanGrant(
             account,
@@ -166,7 +166,7 @@ internal static class Client110CloudAuditBatch3Tests
         {
             prepareCalls++;
             preparedIds = ids.ToArray();
-        });
+        }, () => FixedNow);
 
         var frames = new List<WirePacket>();
         var context = new RouteContext(
@@ -176,7 +176,7 @@ internal static class Client110CloudAuditBatch3Tests
                 frames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
                 return ValueTask.CompletedTask;
             },
-            (_, _) => ValueTask.CompletedTask);
+            (_, _) => ValueTask.CompletedTask) { Client110Bridge = true };
 
         // 1) Normal 16B padded C549 transfer: ACK549 (10B) MUST precede 188B N13(list=12).
         byte[] body16 = new byte[16];
@@ -188,7 +188,10 @@ internal static class Client110CloudAuditBatch3Tests
         Check.True(res.Outcome == "Client110CargoTransportTransferred", $"Expected Client110CargoTransportTransferred, got {res.Outcome}: {res.Detail}");
         Check.Equal(1, prepareCalls);
         Check.True(preparedIds is not null && preparedIds.Contains(400u) && preparedIds.Contains(500u));
-        Check.Equal(2, frames.Count);
+        Check.Equal(3, frames.Count);
+        Check.Equal((ushort)528, frames[2].Opcode);
+        Check.Equal((byte)0, frames[2].Class);
+        Check.Bytes([1, 0x90, 1, 0, 0, 1, 0, 0], frames[2].Body);
 
         // Frame 0: ACK549 (10B), remaining = 10 - 6 = 4, destSlot = 0, reason = 0.
         Check.Equal((byte)1, frames[0].Class);
@@ -227,7 +230,9 @@ internal static class Client110CloudAuditBatch3Tests
         frames.Clear();
         var replayRes = await handler.HandleAsync(packet, context, default);
         Check.Equal("Client110CargoTransportReplay", replayRes.Outcome);
-        Check.Equal(3, frames.Count);
+        Check.Equal(4, frames.Count);
+        Check.Equal((ushort)528, frames[3].Opcode);
+        Check.Bytes([1, 0x90, 1, 0, 0, 1, 0, 0], frames[3].Body);
         Check.Equal((byte)1, frames[0].Class);
         Check.Equal((ushort)549, frames[0].Opcode);
         Check.Bytes(Client110CargoTransportPackets.Accepted(65, 9, 4, 0, 0), frames[0].Body);

@@ -17,6 +17,7 @@ internal static class ExperienceItemTests
         yield return("Experience item fixed percent inclusive table endpoints U32 rejection and exact level thresholds",Awards);
         yield return("Experience item U64 cumulative growth level100 cap and novice free skills retain profession and quests",Growth);
         yield return("110 mastery capsule consumes exactly one at Lv110 after class advancement via C30",MasteryCapsule);
+        yield return("110 SP and TP skill books grant points at max level sync skill builds and enforce level and U16 guards",SkillPointBooks);
         yield return("Experience item SQLite growth source debit shared cooldown replay reconnect and last unit are atomic",Lifecycle);
         yield return("Experience item source scene lifetime permission cancellation and SQL rollback preserve every fact",Guards);
         yield return("Experience item loaded dungeon guards projection flag and immediate replay bind run room and scene",Dungeon);
@@ -214,6 +215,109 @@ internal static class ExperienceItemTests
             Check.Throws<InvalidDataException>(()=>LocalExperienceItemRules.Plan(account with {Selected=invalid},
                 assets,use,definition,progression,SkillCatalog,TownCatalog,f.Now));
         }
+    }
+
+    private static async Task SkillPointBooks()
+    {
+        var f=await Fixture.Create();
+        var progression=new Progression{EffectiveMaxLevel=110};
+        var baseChar=f.F.Account.Selected!;
+        await f.F.Save(baseChar with
+        {
+            Level=110,
+            Gameplay=baseChar.Gameplay with
+            {
+                Progression=baseChar.Gameplay.Progression with {Experience=599500,Sp=100,Tp=20},
+                DuelSkills=new([new(10,1,12)],57,7)
+            }
+        });
+        var spTemplate=Template(1038);
+        var tpTemplate=Template(1205) with {MinimumLevel=50};
+        var grants=LocalAssetsRules.PlanGrant(f.F.Account,f.F.Assets,[new(spTemplate,2,new(0,0)),new(tpTemplate,2,new(0,0))]);
+        using(var write=await f.F.Store.PrepareGameplayChangeAsync(f.F.Account,f.F.Assets,f.F.Account.Selected!,grants,default))
+        {write.Commit();f.F.Account=write.ProposedAccount;f.F.Assets=write.ProposedAssets;}
+
+        ushort spSlot=LocalItemRules.All(f.F.Assets).Single(item=>item.Template.TemplateId==1038).Slot;
+        ushort tpSlot=LocalItemRules.All(f.F.Assets).Single(item=>item.Template.TemplateId==1205).Slot;
+        var spDef=new LocalExperienceItemDefinition(spTemplate,LocalExperienceItemKind.SkillPoint,20,[],110,0,null,[]){NativeBook=true};
+        var tpDef=new LocalExperienceItemDefinition(tpTemplate,LocalExperienceItemKind.TraitPoint,5,[],110,0,null,[]){NativeBook=true};
+        var executor=new LocalExperienceItemExecutor(f.Store,f.Catalog,progression,SkillCatalog,TownCatalog,new FoundationExecutor(),()=>f.Now);
+
+        // Dual skill style page 2 propagation + transition validation.
+        var styledChar=f.F.Account.Selected! with
+        {
+            Gameplay=f.F.Account.Selected!.Gameplay with {SkillStyles=new(0,new([new(10,3,8)],200,30))}
+        };
+        var styledSpPlan=LocalExperienceItemRules.Plan(f.F.Account with {Selected=styledChar},f.F.Assets,
+            new(20,spSlot,0,0,1038){NativeBook=true},spDef,progression,SkillCatalog,TownCatalog,f.Now);
+        Check.Equal((ushort)220,styledSpPlan.Character.Gameplay.SkillStyles!.Other.Sp);
+        LocalSkillStyles.ValidateTransition(styledChar.Gameplay,styledSpPlan.Character.Gameplay);
+        var styledTpPlan=LocalExperienceItemRules.Plan(f.F.Account with {Selected=styledChar},f.F.Assets,
+            new(20,tpSlot,0,0,1205){NativeBook=true},tpDef,progression,SkillCatalog,TownCatalog,f.Now);
+        Check.Equal((ushort)35,styledTpPlan.Character.Gameplay.SkillStyles!.Other.Tp);
+        LocalSkillStyles.ValidateTransition(styledChar.Gameplay,styledTpPlan.Character.Gameplay);
+
+        // SP +20 at max level (Lv110): updates active Sp and DuelSkills.Sp, leaves Level/Exp/Tp intact.
+        f.Catalog.Current=spDef;
+        var spEffect=await executor.ExecuteAsync(new LocalExperienceBookCommand(21,spSlot),f.Context(),default);
+        using(var prepared=spEffect.Prepared)
+        {
+            var outcome=(LocalExperienceItemOutcome)(prepared!.Commit()??prepared.Success).Outcome!;
+            Check.Equal(LocalExperienceItemStatus.Used,outcome.Result);
+            Check.Equal(0u,outcome.ExperienceAward);
+            Check.Equal(20u,outcome.SkillPointAward);
+            Check.Equal(0u,outcome.TraitPointAward);
+            var next=outcome.Account.Selected!;
+            Check.Equal((byte)110,next.Level);
+            Check.Equal(599500UL,next.Gameplay.Progression.Experience);
+            Check.Equal((ushort)120,next.Gameplay.Progression.Sp);
+            Check.Equal((ushort)20,next.Gameplay.Progression.Tp);
+            Check.Equal((ushort)77,next.Gameplay.DuelSkills!.Sp);
+            Check.Equal(1u,LocalItemRules.All(outcome.Assets!).Single(item=>item.Template.TemplateId==1038).Count);
+            f.F.Account=outcome.Account;f.F.Assets=outcome.Assets!;
+        }
+
+        // TP +5 at max level (Lv110): updates active Tp and DuelSkills.Tp.
+        f.Catalog.Current=tpDef;
+        var tpEffect=await executor.ExecuteAsync(new LocalExperienceBookCommand(22,tpSlot),f.Context(),default);
+        using(var prepared=tpEffect.Prepared)
+        {
+            var outcome=(LocalExperienceItemOutcome)(prepared!.Commit()??prepared.Success).Outcome!;
+            Check.Equal(LocalExperienceItemStatus.Used,outcome.Result);
+            Check.Equal(0u,outcome.ExperienceAward);
+            Check.Equal(0u,outcome.SkillPointAward);
+            Check.Equal(5u,outcome.TraitPointAward);
+            var next=outcome.Account.Selected!;
+            Check.Equal((ushort)120,next.Gameplay.Progression.Sp);
+            Check.Equal((ushort)25,next.Gameplay.Progression.Tp);
+            Check.Equal((ushort)12,next.Gameplay.DuelSkills!.Tp);
+            Check.Equal(1u,LocalItemRules.All(outcome.Assets!).Single(item=>item.Template.TemplateId==1205).Count);
+            f.F.Account=outcome.Account;f.F.Assets=outcome.Assets!;
+        }
+
+        // Persisted across reconnect.
+        await f.F.Reconnect(Guid.NewGuid());
+        Check.Equal((ushort)120,f.F.Account.Selected!.Gameplay.Progression.Sp);
+        Check.Equal((ushort)25,f.F.Account.Selected!.Gameplay.Progression.Tp);
+
+        // Below minimum level (Lv49 for TP book) is rejected cleanly without consuming the item.
+        var lowLevel=f.F.Account with {Selected=f.F.Account.Selected! with {Level=49}};
+        var tpUse=new LocalExperienceItemCommand(23,tpSlot,0,0,1205){NativeBook=true};
+        Check.Throws<InvalidDataException>(()=>LocalExperienceItemRules.Plan(lowLevel,f.F.Assets,tpUse,tpDef,progression,SkillCatalog,TownCatalog,f.Now));
+
+        // U16 overflow is rejected cleanly without consuming the item.
+        var nearCap=f.F.Account with
+        {
+            Selected=f.F.Account.Selected! with
+            {
+                Gameplay=f.F.Account.Selected!.Gameplay with
+                {
+                    Progression=f.F.Account.Selected.Gameplay.Progression with {Sp=ushort.MaxValue}
+                }
+            }
+        };
+        var spUse=new LocalExperienceItemCommand(24,spSlot,0,0,1038){NativeBook=true};
+        Check.Throws<OverflowException>(()=>LocalExperienceItemRules.Plan(nearCap,f.F.Assets,spUse,spDef,progression,SkillCatalog,TownCatalog,f.Now));
     }
 
     private static async Task Lifecycle()

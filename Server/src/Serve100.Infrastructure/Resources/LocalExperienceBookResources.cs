@@ -9,17 +9,30 @@ public static class LocalExperienceBookResources
         "name","explain","grade","attach type","rarity","weight","usable job","/usable job","minimum level",
         "stack limit","icon","field image","stackable type","price","value","move wav","use wav");
     public static bool IsBook(uint id)=>LocalExperienceBookRules.Amount(id)!=0;
+    public static bool IsSkillBook(uint id)=>LocalExperienceBookRules.SkillPointAmount(id)!=0||LocalExperienceBookRules.TraitPointAmount(id)!=0;
     internal static bool RequireMetadata(uint id,GiftResourceScript script)
     {
         if(!IsBook(id))return false;
+        ValidateBookFields(script,allowSubtype8:false,"Native experience book");
+        return true;
+    }
+    internal static bool RequireSkillBookMetadata(uint id,GiftResourceScript script)
+    {
+        if(!IsSkillBook(id))return false;
+        ValidateBookFields(script,allowSubtype8:true,"Native skill point book");
+        return true;
+    }
+    private static void ValidateBookFields(GiftResourceScript script,bool allowSubtype8,string label)
+    {
+        string stackableType=script.Section("stackable type");
+        bool validType=stackableType=="`[etc]` 1"||(allowSubtype8&&stackableType=="`[etc]` 8");
         if(script.Fields.Any(f=>!Fields.Contains(f.Name))||script.Fields.GroupBy(f=>f.Name).Any(g=>g.Count()!=1)
             ||script.Fields.Count(f=>f.Name=="usable job")!=1||script.Fields.Count(f=>f.Name=="/usable job")!=1
-            ||script.Section("/usable job").Length!=0||script.Section("stackable type")!="`[etc]` 1")
-            throw new InvalidDataException("Native experience book has unsupported or incomplete resource metadata");
+            ||script.Section("/usable job").Length!=0||!validType)
+            throw new InvalidDataException(label+" has unsupported or incomplete resource metadata");
         foreach(string field in new[]{"price","value"})
             if(script.Fields.Any(f=>f.Name==field)&&!uint.TryParse(script.Section(field),NumberStyles.None,CultureInfo.InvariantCulture,out _))
-                throw new InvalidDataException("Native experience book monetary metadata is invalid");
-        return true;
+                throw new InvalidDataException(label+" monetary metadata is invalid");
     }
     internal static bool IsMasteryCapsule(string text)=>text.Contains("`[honorExpUp]`",StringComparison.Ordinal);
 
@@ -63,5 +76,18 @@ public static class LocalExperienceBookResources
         if(!LocalItemRules.SameBoxSourceTemplate(template,acquired)||template.Kind!=LocalItemKind.Stackable||template.FirstBagSlot!=65)
             throw new InvalidDataException("Native mastery capsule acquisition identity changed");
         return new(template,LocalExperienceItemKind.Mastery,award,[],110,0,null,[]){NativeBook=true};
+    }
+
+    internal static LocalExperienceItemDefinition ParseSkillBook(LocalItemTemplate template,string text)
+    {
+        if(!RequireSkillBookMetadata(template.TemplateId,new GiftResourceScript(text)))
+            throw new InvalidDataException("Unknown native skill point book");
+        var acquired=LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(template.TemplateId,false,text,template.ResourceHash,isClient110:true);
+        if(!LocalItemRules.SameBoxSourceTemplate(template,acquired)||template.Kind!=LocalItemKind.Stackable||template.FirstBagSlot!=65)
+            throw new InvalidDataException("Native skill point book acquisition identity changed");
+        uint sp=LocalExperienceBookRules.SkillPointAmount(template.TemplateId);
+        uint tp=LocalExperienceBookRules.TraitPointAmount(template.TemplateId);
+        var kind=sp>0?LocalExperienceItemKind.SkillPoint:LocalExperienceItemKind.TraitPoint;
+        return new(template,kind,sp>0?sp:tp,[],110,0,null,[]){NativeBook=true};
     }
 }

@@ -90,16 +90,15 @@ internal static partial class ExpertJobHostTests
             await Send(buyer,job==3?(ushort)235:(ushort)593,10,body);Check.Equal((byte)0,buyerFrames[^1].Body[0]);
             const int PlacementX=64,PlacementY=35;
             var origin=sellerSession.Snapshot.Get<LocalAccountSnapshot>()!.Selected!;
-            await Open(job==1?PlacementX:0,job==1?PlacementY:0);
+            await Open(PlacementX,PlacementY);
             Check.Equal((byte)1,sellerFrames.First(frame=>frame.Opcode==590).Body[0]);
             Check.Equal((byte)LocalExpertJobShopPackets.DeployedState,sellerFrames.Single(frame=>frame.Opcode==525).Body[24]);
             Check.Equal(job==3?(byte)1:(byte)2,sellerFrames.Single(frame=>frame.Opcode==525).Body[7]);
-            Guid deployedId=Guid.Empty;
+            Guid deployedId=sellerSession.Snapshot.Get<LocalExpertJobShopState>()!.ShopId;
+            await Move(1,1,12);
+            await Move(PlacementX,PlacementY,13);
             if(job==1)
             {
-                deployedId=sellerSession.Snapshot.Get<LocalExpertJobShopState>()!.ShopId;
-                await Move(1,1,12);
-                await Move(PlacementX,PlacementY,13);
                 string prior=await Facts();
                 var active=sellerSession.Snapshot.Get<LocalExpertJobShopState>();
                 await Send(seller,591,14,new PacketWriter().U16(keeperId).Bytes());

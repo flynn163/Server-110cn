@@ -261,7 +261,10 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
     internal static LocalCharacterView View(LocalCharacter c, ushort remainingFatigue)
     {
         var growth=c.Gameplay.Progression.Present(c.Level);
-        return LocalSpecialAssetsModule.Decorate(c,new(c.Id,c.Name,c.Job,c.Level,c.Gameplay.Progression.GrowType,c.Created,Stats(c.Stats),!LocalTutorialRules.Pending(c),
+        var trainerBonus=c.Gameplay.Guild is {Id:>0} activeGuild && Client110GuildRuntimeBridge.GuildExtStore is {} guildExt
+            ? guildExt.GetActiveTrainerStatBonus(activeGuild.Id,c.Id,DateTimeOffset.UtcNow)
+            : Client110GuildTrainerStatBonus.Zero;
+        return LocalSpecialAssetsModule.Decorate(c,new(c.Id,c.Name,c.Job,c.Level,c.Gameplay.Progression.GrowType,c.Created,Stats(c.Stats,trainerBonus),!LocalTutorialRules.Pending(c),
             checked((byte)c.Town),checked((byte)c.Area),c.X,c.Y,c.Direction,c.State,
             Experience:growth.Experience,
             FatigueUsed:c.Gameplay.Initialized?checked((ushort)(c.Gameplay.Progression.FatigueLimit-remainingFatigue)): (ushort)0,
@@ -295,13 +298,17 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
         var progress=character.Gameplay.Progression;var view=progress.Present(character.Level);
         return LocalDungeonPackets.Loaded(character.Level,view.Experience,progress.Sp,progress.Tp,view.MasteryLevel,view.MasteryExperience);
     }
-    private static byte[] Stats(LocalCharacterStats s)
+    private static byte[] Stats(LocalCharacterStats s,Client110GuildTrainerStatBonus trainerBonus=default)
     {
+        long statAdd=trainerBonus.AllStats;
+        long speedAdd=trainerBonus.SpeedPercent*10L;
+        static ushort AddU16(long v,long add)=>checked((ushort)Math.Clamp(v+add,0,ushort.MaxValue));
+        static uint AddU32(long v,long add)=>checked((uint)Math.Clamp(v+add,0,uint.MaxValue));
         return LocalEntryPackets.Stats(new LocalStatsView(checked((uint)s.Get("hp_max")),checked((uint)s.Get("mp_max")),
-            checked((ushort)s.Get("strength")),checked((ushort)s.Get("vitality")),checked((ushort)s.Get("intelligence")),checked((ushort)s.Get("spirit")),
+            AddU16(s.Get("strength"),statAdd),AddU16(s.Get("vitality"),statAdd),AddU16(s.Get("intelligence"),statAdd),AddU16(s.Get("spirit"),statAdd),
             checked((short)s.Get("fire_resistance")),checked((short)s.Get("water_resistance")),checked((short)s.Get("dark_resistance")),checked((short)s.Get("light_resistance")),
-            checked((uint)s.Get("inventory_limit")),checked((ushort)s.Get("hp_regen_speed")),checked((ushort)s.Get("mp_regen_speed")),checked((uint)s.Get("move_speed")),
-            checked((ushort)s.Get("attack_speed")),checked((ushort)s.Get("cast_speed")),checked((ushort)s.Get("hit_recovery")),checked((ushort)s.Get("jump_power")),checked((uint)s.Get("weight"))));
+            checked((uint)s.Get("inventory_limit")),checked((ushort)s.Get("hp_regen_speed")),checked((ushort)s.Get("mp_regen_speed")),AddU32(s.Get("move_speed"),speedAdd),
+            AddU16(s.Get("attack_speed"),speedAdd),AddU16(s.Get("cast_speed"),speedAdd),checked((ushort)s.Get("hit_recovery")),checked((ushort)s.Get("jump_power")),checked((uint)s.Get("weight"))));
     }
     private sealed class Handler(LocalEntryModule module) : IFrameHandler
     {

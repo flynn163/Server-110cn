@@ -22,7 +22,19 @@ public static class LocalFatigueItemModule
         await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,36,sequence,body),token);
     }
 
-    internal static async ValueTask<bool> TryAutoRefreshOnlineDailyFatigueAsync(RouteContext context,DateTimeOffset now,CancellationToken token)
+    internal static async ValueTask<bool> TryAutoRefreshOnlineDailyFatigueAsync(RouteContext context,DateTimeOffset now,
+        CancellationToken token, long? observedDay = null)
+    {
+        var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+        if (!await RefreshOnlineFatigueAsync(context, now, token)) return false;
+        // Another command may already have restored fatigue before the connection observed the new day.
+        if (context.Client110Bridge && account?.Selected is { } character
+            && (observedDay ?? character.Gameplay.Progression.FatigueDay) < LocalProgressionRules.DayKey(now))
+            await Client110ItemUsage.SendAsync(context, 0, account, now, reset: true, token);
+        return true;
+    }
+
+    private static async ValueTask<bool> RefreshOnlineFatigueAsync(RouteContext context,DateTimeOffset now,CancellationToken token)
     {
         var snapshot=context.Session.Snapshot;
         if(!snapshot.Active||snapshot.Get<LocalDungeonState>() is {Phase:not LocalDungeonPhase.Idle})return false;

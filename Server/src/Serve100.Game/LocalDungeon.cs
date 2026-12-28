@@ -717,6 +717,7 @@ public sealed record LocalDungeonLoadedCommand : SessionCommand
 {
     public bool? NativeRequestIsNew { get; init; }
     internal DateTimeOffset ReceivedAt { get; } = DateTimeOffset.UtcNow;
+    public (Guid RunId, byte X, byte Y)? ExpectedRoom { get; init; }
 }
 public sealed record LocalDungeonSceneControlCommand(byte State,byte Kind) : SessionCommand;
 public sealed record LocalDungeonMoveCommand(byte X,byte Y) : SessionCommand
@@ -724,6 +725,7 @@ public sealed record LocalDungeonMoveCommand(byte X,byte Y) : SessionCommand
     // Shared movement plans must observe the same side of a landing boundary.
     internal DateTimeOffset ReceivedAt { get; init; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? VillageLandingSentAt { get; init; }
+    public (Guid RunId, byte X, byte Y)? ExpectedRoom { get; init; }
     public bool Layer { get; init; }
     public ushort Sequence { get; init; }
     public bool PartyFollower {get;init;}
@@ -1321,19 +1323,25 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         ??nativeTownGate
                         ??LocalSpecialChannelRules.Client110AdvancedDungeonGateByTownArea(character.Town,character.Area));
                 if(gate is null)return Result(LocalDungeonStatus.Rejected,run,reason:"Current area is not a supported dungeon gate");
-                if(gate==LocalGuildDungeonRules.Gate&&guildCatalog is {SupportsConquest:false})
+                if(gate==LocalGuildDungeonRules.Gate&&guildCatalog is {SupportsConquest:false,SupportsFreeEntry:false})
                     return Result(LocalDungeonStatus.Rejected,run,reason:LocalGuildDungeonRules.UnavailableConquest);
                 var permissions=catalog.AvailableForCharacter(gate.Value,character);
                 if(gate==LocalGuildDungeonRules.Gate)
                 {
-                    if(guildStore is null||guildCatalog is null)return Result(LocalDungeonStatus.Rejected,run,reason:"Guild dungeon persistent owner is unavailable");
-                    try
+                    if(guildCatalog is null)return Result(LocalDungeonStatus.Rejected,run,reason:"Guild dungeon persistent owner is unavailable");
+                    if(guildCatalog.SupportsConquest)
                     {
-                        var guild=await guildStore.ReadGuildDungeonAsync(account,token);
-                        LocalGuildGrowthRules.RequireMember(account,guild.Guild,guild.Progress);
-                        permissions=permissions.Where(id=>LocalGuildDungeonRules.Open(guildCatalog.Resources,guild.Progress.DungeonGauges,id)).ToImmutableArray();
+                        if(guildStore is null)return Result(LocalDungeonStatus.Rejected,run,reason:"Guild dungeon persistent owner is unavailable");
+                        try
+                        {
+                            var guild=await guildStore.ReadGuildDungeonAsync(account,token);
+                            LocalGuildGrowthRules.RequireMember(account,guild.Guild,guild.Progress);
+                            permissions=permissions.Where(id=>LocalGuildDungeonRules.Open(guildCatalog.Resources,guild.Progress.DungeonGauges,id)).ToImmutableArray();
+                        }
+                        catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     }
-                    catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
+                    else if(character.Gameplay.Guild is null)
+                        return Result(LocalDungeonStatus.Rejected,run,reason:"Guild membership is required for guild dungeons");
                 }
                 if(select.Target!=0 && !permissions.Contains(select.Target))
                     return Unavailable(select.Target,"Target is not permitted by this gate and level");
@@ -1395,7 +1403,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         return Result(LocalDungeonStatus.Rejected,run,reason:"Conflicting entry during an active run");
                     if(enter.Dungeon==LocalOperationHopeLayout.Dungeon&&character.Gameplay.OperationHopeEntries?.LastRun!=run.RunId)
                         return Result(LocalDungeonStatus.Rejected,run,reason:"Operation Hope admission was not committed for this run");
-                    if(LocalGuildDungeonRules.Supported(enter.Dungeon))
+                    if(LocalGuildDungeonRules.Supported(enter.Dungeon)&&guildCatalog is not {SupportsConquest:false,SupportsFreeEntry:true})
                     {
                         if(guildStore is null||guildCatalog is null)return Result(LocalDungeonStatus.Rejected,run,reason:"Guild dungeon persistent owner is unavailable");
                         try
@@ -1818,7 +1826,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                         catch(InvalidDataException error){return Result(LocalDungeonStatus.Rejected,run,reason:error.Message);}
                     }
                     LocalGuildDungeonEntryPlan? guildEntry=null;
-                    if(LocalGuildDungeonRules.Supported(definition.Id))
+                    if(LocalGuildDungeonRules.Supported(definition.Id)&&guildCatalog is not {SupportsConquest:false,SupportsFreeEntry:true})
                     {
                         if(guildStore is null||guildCatalog is null)return Result(LocalDungeonStatus.Rejected,run,reason:"Guild dungeon persistent owner is unavailable");
                         try
@@ -1845,6 +1853,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 started=LocalLostLandObjectDrops.SealRoom(started,started.Room??definition.Start,character.Id,itemTemplates);
                 return Result(LocalDungeonStatus.EntryStarted,started,true,actorSpace:allocation.Next);
             case LocalDungeonMoveCommand move:
+                if(move.ExpectedRoom is { } source && (run.Room is null || source!=(run.RunId,run.Room.X,run.Room.Y)))
+                    return Result(LocalDungeonStatus.Rejected,run,reason:"Party move source room changed");
                 if(!current||!loading||run.Death is not null&&(!move.PartyFollower||assetsStore is null
                     ||!(LocalGuildPartyDungeonCombatRules.DefeatedMember(account,await ReadAssets(),run)
                         ||run.Client110SpecialLobbyEntry&&LocalRevivalRules.HasCommittedPlayerDeath(await ReadAssets(),run))))
@@ -2091,6 +2101,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     return new("LocalDungeon",new LocalDungeonOutcome(LocalDungeonStatus.RoomStarted,account,changed,true){ClearSettlementState=true});
                 return Result(LocalDungeonStatus.RoomStarted,changed,true);
             case LocalDungeonLoadedCommand loaded:
+                if(loaded.ExpectedRoom is { } expectedRoom && (run.Room is null || expectedRoom!=(run.RunId,run.Room.X,run.Room.Y)))
+                    return Result(LocalDungeonStatus.Rejected,run,reason:"Party load source room changed");
                 if(!current || run.Phase is not (LocalDungeonPhase.Loading or LocalDungeonPhase.Ready))
                     return Result(LocalDungeonStatus.Rejected,run,reason:"No run is awaiting load completion");
                 var loadedRoom=run.Room??run.Definition!.Start;

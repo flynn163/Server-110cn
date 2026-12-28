@@ -7217,7 +7217,10 @@ public static class Client110RuntimeFixesTests
         Check.Equal((ushort)282, after4.Y);
         Check.True(selfSent.Any(f => f.Class == 1 && f.Opcode == 462 && f.Body.Length == 1 && f.Body[0] == 1));
         Check.True(selfSent.Any(f => f.Class == 0 && f.Opcode == 2), "Arriving player must receive target town peer N2 Mode0");
-        Check.True(oldPeer.Queued.Any(f => f.Class == 0 && f.Opcode == 23), "Old town peer must receive N23 area departure");
+        // Unrelated viewers remove the actor. N23 keeps a party or raid member visible in the group.
+        var departure = oldPeer.Queued.Single(f => f.Class == 0 && f.Opcode == 6);
+        Check.Bytes(LocalSocialPresencePackets.Remove(after4.Id), departure.Body);
+        Check.True(oldPeer.Queued.All(f => f.Class != 0 || f.Opcode != 23));
         Check.True(targetPeer.Queued.Any(f => f.Class == 0 && f.Opcode == 2)
             && targetPeer.Queued.Any(f => f.Class == 0 && f.Opcode == 23)
             && targetPeer.Queued.All(f => f.Class != 0 || f.Opcode != 24),

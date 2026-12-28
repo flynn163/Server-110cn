@@ -17,6 +17,7 @@ public sealed record LocalNpcPurchaseDefinition(LocalItemTemplate Product,Immuta
     // the actual inventory template: the opening path still checks [usable job].
     public bool AccountGiftBox {get;init;}
     public long? ShelfWeek {get;init;}
+    public byte? RequiredGuildMaxGrade {get;init;}
 }
 public abstract record LocalNpcTradeProof(DateTimeOffset PurchasedAt);
 public sealed record LocalNpcPurchaseProof(LocalNpcBuyCommand Request,DateTimeOffset PurchasedAt,uint QualitySeed)
@@ -81,6 +82,9 @@ public static class LocalNpcPurchaseRules
             ||rule.Payments.Any(p=>p.Count==0||p.Template.Kind!=LocalItemKind.Stackable||p.Template.TemplateId==product.TemplateId)
             ||unitPrice==0&&payments.IsEmpty&&limits.IsEmpty)
             throw new InvalidDataException("NPC product, buyer, quantity or payment rules are invalid");
+        if(rule.RequiredGuildMaxGrade is byte maxGuildGrade
+            && (buyer.Gameplay.Guild is not {Id:>0} guild || guild.Grade==0 || guild.Grade>maxGuildGrade))
+            throw new InvalidDataException("NPC product requires guild membership or higher guild grade");
         long gold=checked((long)unitPrice*count);
         if(gold>before.Gold)throw new InvalidDataException("Insufficient NPC purchase gold");
         long? notBefore=null,deadline=null;

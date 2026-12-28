@@ -12,6 +12,7 @@ public sealed record LocalGuildDungeonResources(string Hash,uint FinalDungeon,Im
 public interface ILocalGuildDungeonCatalog
 {
     bool SupportsConquest=>true;
+    bool SupportsFreeEntry=>SupportsConquest;
     bool PrepareConquestAvailability()=>SupportsConquest;
     LocalGuildDungeonResources Resources {get;}
     ImmutableArray<LocalDungeonDefinition> Definitions {get;}
@@ -31,7 +32,7 @@ public static class LocalGuildDungeonRules
     // native spawn indexes and remaining definition fields are retained.
     public static bool MatchesPrepared(LocalDungeonDefinition source,LocalDungeonDefinition candidate)
     {
-        if(!Supported(source.Id)||candidate.Id!=source.Id||candidate.BasisLevel is <50 or >100
+        if(!Supported(source.Id)||candidate.Id!=source.Id||candidate.BasisLevel is <50 or >110
             ||candidate.ResourceHash!=source.ResourceHash||source.Rooms.Length!=candidate.Rooms.Length
             ||source.Rooms.IsDefaultOrEmpty||candidate.Start is null)return false;
         var starts=candidate.Rooms.Where(r=>r.X==candidate.Start.X&&r.Y==candidate.Start.Y).ToArray();

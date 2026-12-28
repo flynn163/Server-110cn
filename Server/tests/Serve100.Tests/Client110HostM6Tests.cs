@@ -31,6 +31,8 @@ public static class Client110HostM6Tests
                 yield return ("110CN C160 MySQL Mist Batteries, Autumn tokens and GaeBolg cores refresh lists 45/44 on open, stack, batch and replay",
                     () => CommonGiftProjection(pvf, profile, mysql: true));
         }
+        yield return ("110CN N528 restores committed uses on entry, clears on character switch and ignores stale owners",
+            ItemUsageEntry);
         yield return ("110CN Host M6 entry C120 projects N53/N413/N68/N66/N1755/N889/N938, 188B special containers, Battle Pass N1850/419B N1851/25B N1852 (no N2090) and C63 appends N53",
             EntryC120ProjectsWalletContractsSpecialContainersAndBattlePass);
         yield return ("110CN Host M6 cash buy C64 with festival multi-buy bonus emits ACK64(24+8*n) + N53 + N413 + N68 + N843(13B) + N1026(4B) + N851 + 188B bags",
@@ -107,6 +109,7 @@ public static class Client110HostM6Tests
         var res120 = await harness.DispatchAsync(120, [], seq: 10);
         Check.Equal("LocalEntryTownReady", res120.Outcome);
         Check.Equal(1, harness.InnerEntryCalls);
+        Check.Bytes([0, 0, 0], harness.Sent.Single(p => p.Class == 0 && p.Opcode == 528).Body);
         Check.True(!harness.Sent.Any(p => p.Class == 0 && p.Opcode == 2090), "Must never emit legacy 100-cap N2090 in 110CN");
 
         // N53 wallet (13B)
@@ -394,6 +397,9 @@ public static class Client110HostM6Tests
         // ACK 160: 19B header (U16 displayMode) + 2 rewards (avatar + pet) * 11B = 41B
         var ack160 = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 160);
         Check.Equal(19 + 2 * 11, ack160.Body.Length);
+        var counts = harness.Sent.Single(p => p.Class == 0 && p.Opcode == 528);
+        Check.Equal((ushort)40, counts.Sequence);
+        Check.Bytes([1, 0x60, 0x45, 0xf, 0x0, 1, 0, 1, 0x60, 0x45, 0xf, 0x0, 2], counts.Body);
         var r160 = new PacketReader(ack160.Body);
         Check.Equal((byte)1, r160.U8());
         Check.Equal((ushort)0, r160.U16()); // U16 displayMode
@@ -809,6 +815,49 @@ public static class Client110HostM6Tests
             ImmutableDictionary<uint, LocalFateBoxRule>.Empty.Add(rule.Source.TemplateId, rule),
             SampleHash,
             ArchivedEventReactivated: true);
+    }
+
+    private static async Task ItemUsageEntry()
+    {
+        await using var harness = await Harness.CreateAsync();
+        var context = harness.CreateContext();
+        var session = context.Session;
+        var account = session.Snapshot.Get<LocalAccountSnapshot>()!;
+        var assets = session.Snapshot.Get<LocalAssetsSnapshot>()!;
+        var first = account.Selected!;
+        var second = first with { Id = 102, StorageSlot = 1 };
+        long monday = DateTimeOffset.Parse("2026-11-23T06:00:00+08:00").ToUnixTimeSeconds();
+        first = first with
+        {
+            Gameplay = first.Gameplay with
+            {
+                FatigueItemUses = first.Gameplay.FatigueItemUses.Add(1, new(20261123, 3)),
+                GiftBoxUses = first.Gameplay.GiftBoxUses.Add(2, new(monday, monday, 0, 1, 5, 0))
+            }
+        };
+        var saved = account with { Selected = first, Characters = [first, second] };
+        await session.SubmitAsync(new SeedCommand(saved, assets));
+        await harness.DispatchAsync(120, [], seq: 10);
+        var notices = harness.Sent.Where(p => p.Class == 0 && p.Opcode == 528).ToArray();
+        Check.Equal(2, notices.Length);
+        Check.Bytes([0, 0, 0], notices[0].Body);
+        Check.Bytes([1, 1, 0, 0, 0, 3, 1, 2, 0, 0, 0, 1, 1, 2, 0, 0, 0, 5], notices[1].Body);
+
+        harness.ClearSent();
+        await Client110ItemUsage.SendAsync(context, 0, saved, FixedNow.AddDays(1), reset: true, default);
+        Check.Equal(2, harness.Sent.Count);
+        Check.Bytes([0, 0, 0], harness.Sent[0].Body);
+        Check.Bytes([0, 1, 2, 0, 0, 0, 1, 1, 2, 0, 0, 0, 5], harness.Sent[1].Body);
+
+        harness.ClearSent();
+        await session.SubmitAsync(new SeedCommand(saved with { Selected = second }, assets with { CharacterId = second.Id }));
+        await harness.DispatchAsync(143, [], seq: 11);
+        Check.Bytes([0, 0, 0], harness.Sent.Single(p => p.Class == 0 && p.Opcode == 528).Body);
+        harness.ClearSent();
+        await Client110ItemUsage.SendAsync(context, 0, saved, FixedNow, reset: true, default);
+        await Client110ItemUsage.SendAsync(context, 0, saved with { Selected = second, Epoch = 2 }, FixedNow, true, default);
+        await Client110ItemUsage.SendAsync(harness.CreateContext(false), 0, saved with { Selected = second }, FixedNow, true, default);
+        Check.Equal(0, harness.Sent.Count);
     }
 
     private sealed class GiftOwner : ICommandExecutor
@@ -1281,7 +1330,9 @@ public static class Client110HostM6Tests
                     {
                         Items = character.Gameplay.SpecialAssets.Items.Add(grantedAvatar).Add(grantedPet)
                     };
-                    var nextChar = character with { Gameplay = character.Gameplay with { SpecialAssets = nextSpecial } };
+                    var used = character.Gameplay.GiftBoxUses.SetItem(1000800u,
+                        new LocalGiftBoxUseState(DateTimeOffset.Parse("2026-11-23T06:00:00+08:00").ToUnixTimeSeconds(), 0, 1, 0, 2, 0));
+                    var nextChar = character with { Gameplay = character.Gameplay with { SpecialAssets = nextSpecial, GiftBoxUses = used } };
                     var remainingItems = assets.Items.RemoveAll(r => r.Location == 0 && r.Slot == open.Slot);
                     var (nextAcc, committed) = Advance(account, assets with { Items = remainingItems }, nextChar);
                     var attachMap = ImmutableDictionary<uint, byte>.Empty

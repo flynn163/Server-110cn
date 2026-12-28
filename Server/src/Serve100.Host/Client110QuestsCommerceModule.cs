@@ -1374,7 +1374,11 @@ public static class Client110QuestsCommerceModule
                 throw new ProtocolException("Experience item account owner is retired");
 
             byte[] ackBody = outcome.Result == LocalExperienceItemStatus.Used
-                ? Client110CommercePackets.ExperienceBookAccepted(request.Slot, outcome.ExperienceAward, outcome.MasteryAward)
+                ? outcome.SkillPointAward > 0
+                    ? Client110CommercePackets.ExperienceBookAccepted(request.Slot, outcome.SkillPointAward, Client110CommercePackets.ExperienceBookKindSkillPoint)
+                    : outcome.TraitPointAward > 0
+                        ? Client110CommercePackets.ExperienceBookAccepted(request.Slot, outcome.TraitPointAward, Client110CommercePackets.ExperienceBookKindTraitPoint)
+                        : Client110CommercePackets.ExperienceBookAccepted(request.Slot, outcome.ExperienceAward, outcome.MasteryAward)
                 : LocalExperienceBookPackets.Rejected();
             await SendAckAsync(context, Client110CommercePackets.ExperienceBookOpcode, packet.Sequence, ackBody, token);
 
@@ -1419,6 +1423,8 @@ public static class Client110QuestsCommerceModule
                 request.Slot,
                 request.CountOrFlag,
                 outcome.ExperienceAward,
+                outcome.SkillPointAward,
+                outcome.TraitPointAward,
                 outcome.InDungeon,
                 outcome.Reason,
                 Level = outcome.Account.Selected?.Level

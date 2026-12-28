@@ -526,6 +526,7 @@ public static partial class Client110DungeonModule
                                 context.Session.Snapshot.Get<LocalChannelState>(),
                                 DateTimeOffset.UtcNow)));
 
+                uint displayedClearExp = checked(receipt.ClearExperienceAward + receipt.GuildClearExperienceAward);
                 byte[] n35 = partyFreeSeats is { Count: > 1 }
                     ? Client110DungeonPackets.SettlementCardsMultiSeatN35(
                         totals[0],
@@ -534,7 +535,7 @@ public static partial class Client110DungeonModule
                         totals[3],
                         partyFreeSeats,
                         receipt.PaidCardReward?.Cost ?? 0,
-                        receipt.ClearExperienceAward,
+                        displayedClearExp,
                         receipt.RankExperienceAward,
                         namedViews,
                         memberSlot,
@@ -548,7 +549,7 @@ public static partial class Client110DungeonModule
                         receipt.FreeCardReward?.Gold ?? 0,
                         receipt.PaidCardReward?.Cost ?? 0,
                         allFreeCardItems,
-                        receipt.ClearExperienceAward,
+                        displayedClearExp,
                         receipt.RankExperienceAward,
                         namedViews,
                         memberSlot,

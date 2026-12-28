@@ -100,14 +100,16 @@ internal sealed partial class MySqlStateStore:ILocalGuildStore
     }
     private async Task<LocalGuildSnapshot?> ReadGuildCoreAsync(MySqlConnection db,MySqlTransaction tx,LocalCharacter character,CancellationToken token)
     {
-        uint id,mark;string name;byte grade;ushort master;
-        using(var command=new MySqlCommand("SELECT g.id,g.name,g.mark,m.grade,g.master_id FROM local_guild_members m JOIN local_guilds g ON g.id=m.guild_id WHERE m.character_id=@character",db,tx))
+        uint id,mark,created;string name;byte grade;ushort master;
+        using(var command=new MySqlCommand("SELECT g.id,g.name,g.mark,m.grade,g.master_id,g.created FROM local_guild_members m JOIN local_guilds g ON g.id=m.guild_id WHERE m.character_id=@character",db,tx))
         {
             command.Parameters.AddWithValue("@character",(long)character.Id);await using var rows=await command.ExecuteReaderAsync(token);
             if(!await rows.ReadAsync(token))
             {if(character.Gameplay.Guild is not null)throw new InvalidDataException("Guild profile has no durable membership");return null;}
             id=checked((uint)rows.GetInt64(0));name=rows.GetString(1);mark=checked((uint)rows.GetInt64(2));grade=checked((byte)rows.GetInt64(3));
             master=checked((ushort)rows.GetInt64(4));
+            long createdRaw=rows.IsDBNull(5)?0L:rows.GetInt64(5);
+            created=createdRaw is >0 and <=uint.MaxValue?(uint)createdRaw:0u;
             if(await rows.ReadAsync(token))throw new InvalidDataException("Guild membership is not unique");
         }
         if(character.Gameplay.Guild!=new LocalGuildMembership(id,name,grade,mark))throw new InvalidDataException("Guild index differs from the character membership projection");
@@ -131,7 +133,7 @@ internal sealed partial class MySqlStateStore:ILocalGuildStore
         if(services.Memos.Keys.Any(key=>!members.Any(m=>m.Id==key)))throw new InvalidDataException("Guild service memo has no current member owner");
         var hall=_guildGrowthDefinition is {} definition&&!definition.HallNpcs.IsDefaultOrEmpty
             ?LocalGuildGrowthRules.Hall(progress,definition,DateTimeOffset.UtcNow):null;
-        return LocalGuildServicesRules.Project(new(id,name,mark,members.ToImmutable()){Progress=progress,Hall=hall},services);
+        return LocalGuildServicesRules.Project(new(id,name,mark,members.ToImmutable()){Progress=progress,Hall=hall,Created=created},services);
     }
     private sealed class GuildWrite(IPreparedLocalAssetsWrite inner,LocalGuildSnapshot guild):IPreparedLocalGuildWrite
     {

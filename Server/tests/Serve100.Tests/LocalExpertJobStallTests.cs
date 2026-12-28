@@ -392,10 +392,37 @@ internal static class LocalExpertJobStallTests
         public void RequireAccess(LocalCharacter character, LocalEquipmentCraftCommand command) => throw new NotSupportedException();
     }
 
+    private sealed record Move110Outcome(LocalAccountSnapshot Account) : IModuleOutcome
+    {
+        public string Status => "LocalEntryMotionSaved";
+        public ImmutableArray<IModuleState> StateChanges => [Account];
+    }
+
+    private sealed class Move110Handler(InMemoryExpertShopStore110 store) : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            ushort x = BinaryPrimitives.ReadUInt16LittleEndian(packet.Body.AsSpan(0, 2));
+            ushort y = BinaryPrimitives.ReadUInt16LittleEndian(packet.Body.AsSpan(2, 2));
+            var account = context.Session.Snapshot.Get<LocalAccountSnapshot>()!;
+            var moved = account.Selected! with { X = x, Y = y };
+            var nextAccount = account with { Selected = moved, Characters = [moved] };
+            var assets = context.Session.Snapshot.Get<LocalAssetsSnapshot>()!;
+            store.Put(new(nextAccount, assets));
+            var effect = new CommandEffect("LocalEntryMotionSaved", new Move110Outcome(nextAccount));
+            await context.Session.SubmitAsync(new DirectEffectCommand110(effect), token);
+            return new("LocalEntryMotionSaved");
+        }
+    }
+
+    private sealed record DirectEffectCommand110(CommandEffect Effect) : SessionCommand;
+
     private sealed class BootAndExec110(InMemoryExpertShopStore110 store, LocalSocialParticipant initial, ICommandExecutor inner) : ICommandExecutor
     {
         public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
         {
+            if (command is DirectEffectCommand110 direct)
+                return ValueTask.FromResult(direct.Effect);
             if (command is ObserveFrameCommand)
             {
                 var boundAcc = initial.Account with { OwnerGuid = context.SessionId };
@@ -503,14 +530,24 @@ internal static class LocalExpertJobStallTests
         peers = [buyerCtx, keeperCtx];
 
         var shopModule = new LocalExpertJobShopModule(store, resources, resources, resources, resources);
-        var shopRoutes = shopModule.Routes(LocalExpertJobModule.CommandRoutes(resources)).ToDictionary(k => k.Key.Opcode, v => v.Value);
+        var baseRoutes = LocalExpertJobModule.CommandRoutes(resources).Concat([
+            new KeyValuePair<RouteKey, IFrameHandler>(new(TransportKind.Game, PacketDirection.ClientToServer, 1, 623), new Move110Handler(store))
+        ]);
+        var shopRoutes = shopModule.Routes(baseRoutes).ToDictionary(k => k.Key.Opcode, v => v.Value);
         var projection = new LocalExpertJobShopProjection(shopModule);
 
-        // C590 开分解摊
+        // C590 开分解摊（从初始位置 (400,300) 摆到目标落点 (410,300)）
         byte[] c590 = new PacketWriter(16).U8(0).U32(1).U8(1).U32(Fee).U16(410).U16(300).U16(0).Bytes();
         await shopRoutes[590].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 590, 10, c590), TransportKind.Game, PacketDirection.ClientToServer), keeperCtx, default);
         Check.Equal((byte)1, keeperSent.Single(p => p.Class == 1 && p.Opcode == 590).Body[0]);
         Check.Equal(1, keeperSent.Count(p => p.Class == 0 && p.Opcode == 525));
+
+        // 模拟客户端自动走到分解机落位坐标 (405,300) -> (410,300)：不得触发 N526 关摊
+        keeperSent.Clear();
+        await shopRoutes[623].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 623, 101, new PacketWriter(4).U16(405).U16(300).Bytes()), TransportKind.Game, PacketDirection.ClientToServer), keeperCtx, default);
+        await shopRoutes[623].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 623, 102, new PacketWriter(4).U16(410).U16(300).Bytes()), TransportKind.Game, PacketDirection.ClientToServer), keeperCtx, default);
+        Check.Equal(0, keeperSent.Count(p => p.Class == 0 && p.Opcode == 526));
+        Check.True(keeperSession.Snapshot.Get<LocalExpertJobShopState>() is { Active: true, AnchorX: 410, AnchorY: 300 });
 
         // 城镇围观广播 N525
         projection.RefreshAll(() => peers);
@@ -543,5 +580,14 @@ internal static class LocalExpertJobStallTests
         Check.Equal(1, keeperSent.Count(p => p.Class == 0 && p.Opcode == 526));
         projection.RefreshAll(() => peers);
         Check.Equal(1, buyerSent.Count(p => p.Class == 0 && p.Opcode == 526));
+
+        // 再次开分解摊并落位后，若继续走离目标点 (411,300) 应正常触发 N526 收摊
+        keeperSent.Clear();
+        await shopRoutes[590].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 590, 14, c590), TransportKind.Game, PacketDirection.ClientToServer), keeperCtx, default);
+        Check.Equal((byte)1, keeperSent.Single(p => p.Class == 1 && p.Opcode == 590).Body[0]);
+        keeperSent.Clear();
+        await shopRoutes[623].HandleAsync(PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, 623, 103, new PacketWriter(4).U16(411).U16(300).Bytes()), TransportKind.Game, PacketDirection.ClientToServer), keeperCtx, default);
+        Check.Equal(1, keeperSent.Count(p => p.Class == 0 && p.Opcode == 526));
+        Check.True(keeperSession.Snapshot.Get<LocalExpertJobShopState>() is { Active: false });
     }
 }

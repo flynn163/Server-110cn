@@ -492,6 +492,7 @@ public static partial class Client110DungeonModule
         // Immediately restore all committed ordinary + special worn slots (avatar/pet/artifact/rune) before N28/N29.
         await Client110AssetsSkillsModule.ProjectAllWorn188Async(
             context, sequence, selected, ResolveEntryAssets(outcome, context), token);
+        await Client110GuildHallModule.ProjectDungeonGuildBuffsAsync(context, selected, sequence, token);
         if (definition.Tournament is not null)
         {
             await SendNoticeAsync(context, 372, sequence, LocalTournamentModule.Information(outcome.Run), token);

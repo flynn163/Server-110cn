@@ -67,7 +67,7 @@ public static class LocalGuildGrowthModule
                 {NativeInput=Input(packet),ExpectedMemberCapacity=capacity},true,token);
         }
     }
-    private static bool CommandText(string text,string prefix,out uint amount,out bool valid)
+    internal static bool CommandText(string text,string prefix,out uint amount,out bool valid)
     {
         amount=0;valid=false;
         if(!text.StartsWith(prefix,StringComparison.Ordinal))return false;

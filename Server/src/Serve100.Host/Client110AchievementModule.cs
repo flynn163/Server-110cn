@@ -107,7 +107,9 @@ internal sealed class Client110AchievementModule(Client110AchievementCatalog cat
             var result = await inner.HandleAsync(packet, context, token);
             if (before is not null && context.Session.Snapshot.Get<LocalAccountSnapshot>() is
                 { Phase: LocalEntryPhase.TownReady, Selected: { } after } && before.Id == after.Id
-                && (before.Level != after.Level || before.Gameplay.Quests.Cleared != after.Gameplay.Quests.Cleared))
+                && (before.Level != after.Level
+                    || before.Gameplay.Quests.Cleared != after.Gameplay.Quests.Cleared
+                    || (packet.Opcode == 46 && before.Revision != after.Revision)))
                 return await LocalSessionProjectionGate.RunAsync(context, token, async () =>
                 {
                     await ProjectAsync(packet, context, token);
@@ -117,7 +119,10 @@ internal sealed class Client110AchievementModule(Client110AchievementCatalog cat
         }
     }
 
-    public static async ValueTask ProjectAsync(WirePacket packet, RouteContext context, CancellationToken token)
+    public static ValueTask ProjectAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        => ProjectAsync(context, packet.Sequence, token);
+
+    public static async ValueTask ProjectAsync(RouteContext context, ushort sequence, CancellationToken token)
     {
         if (context.Session.Snapshot.Get<LocalAccountSnapshot>() is not { Phase: LocalEntryPhase.TownReady, Selected: not null })
             return;
@@ -125,9 +130,24 @@ internal sealed class Client110AchievementModule(Client110AchievementCatalog cat
         if (result.Outcome is not Client110AchievementOutcome { Projection: { } projection })
             return;
         await Client110FestivalItemsModule.SendNoticeAsync(context, Client110AchievementPackets.NoticeOpcode,
-            packet.Sequence, Client110AchievementPackets.Notice(projection.Categories.Select(Wire).ToArray(),
+            sequence, Client110AchievementPackets.Notice(projection.Categories.Select(Wire).ToArray(),
                 projection.Entries.Where(row => row.Stage > 1 || row.Progress > 0).Select(Wire).ToArray()), token);
-        await NotifyCategoryLevelUpIfNeededAsync(context, packet.Sequence, projection, token);
+        await NotifyCategoryLevelUpIfNeededAsync(context, sequence, projection, token);
+    }
+
+    public static async ValueTask TryProjectAsync(RouteContext context, ushort sequence, CancellationToken token)
+    {
+        try
+        {
+            await ProjectAsync(context, sequence, token);
+        }
+        catch (NotSupportedException)
+        {
+            // 轻量单测桩未挂载 Client110AchievementExecutor 时安全忽略
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+        }
     }
 
     public static async ValueTask<byte[]?> TryBuildNoticeBodyAsync(RouteContext context, CancellationToken token)

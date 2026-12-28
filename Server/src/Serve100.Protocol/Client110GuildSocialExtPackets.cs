@@ -218,11 +218,11 @@ public static class Client110GuildSocialExtPackets
 
     // ======================== 公会红包（C1294 / ACK1296 / C1297 / ACK1298 / N1256） ========================
 
-    /// <summary>读取 C1294 空包体（0B）。</summary>
+    /// <summary>读取 C1294 空包体（0B，兼容 110CN ECB 块零填充）。</summary>
     public static void ReadHongbaoList(ReadOnlySpan<byte> body)
     {
-        var reader = new PacketReader(body);
-        reader.End();
+        if (body.IndexOfAnyExcept((byte)0) >= 0)
+            throw new ProtocolException("C1294 expected empty body");
     }
 
     /// <summary>编码 ACK1294 成功包（15 + 44 * count B，硬上限 500 条）。</summary>
@@ -351,11 +351,11 @@ public static class Client110GuildSocialExtPackets
     /// <summary>编码 ACK1299 对称失败包（3B）。</summary>
     public static byte[] SpecRewardFailed(ushort error = 0) => Rejected3B(error);
 
-    /// <summary>读取 C1300 空包体（0B）。</summary>
+    /// <summary>读取 C1300 空包体（0B，兼容 110CN ECB 块零填充）。</summary>
     public static void ReadSpecInfo(ReadOnlySpan<byte> body)
     {
-        var reader = new PacketReader(body);
-        reader.End();
+        if (body.IndexOfAnyExcept((byte)0) >= 0)
+            throw new ProtocolException("C1300 expected empty body");
     }
 
     /// <summary>编码 ACK1300 成功包（1B NOOP：[1]，界面数据刷新靠紧随的 N1242 + N1241）。</summary>

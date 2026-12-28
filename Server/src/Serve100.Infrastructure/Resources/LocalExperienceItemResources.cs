@@ -22,11 +22,14 @@ public sealed class LocalExperienceItemResources : ILocalExperienceItemCatalog
     public LocalExperienceItemDefinition? GetExperienceItem(uint template)=>_definitions.GetValueOrDefault(template);
     public bool Prepare(LocalItemTemplate template,string text,bool isClient110=false)
     {
-        if(!LocalExperienceBookResources.IsBook(template.TemplateId)&&!text.Contains("[increase status type]",StringComparison.Ordinal))return false;
+        bool nativeExpBook=LocalExperienceBookResources.IsBook(template.TemplateId);
+        bool nativeSkillBook=isClient110&&LocalExperienceBookResources.IsSkillBook(template.TemplateId);
+        if(!nativeExpBook&&!nativeSkillBook&&!text.Contains("[increase status type]",StringComparison.Ordinal))return false;
         LocalExperienceItemDefinition parsed;
         try
         {
-            parsed=LocalExperienceBookResources.IsBook(template.TemplateId)?LocalExperienceBookResources.Parse(template,text,isClient110)
+            parsed=nativeExpBook?LocalExperienceBookResources.Parse(template,text,isClient110)
+                :nativeSkillBook?LocalExperienceBookResources.ParseSkillBook(template,text)
                 :isClient110&&LocalExperienceBookResources.IsMasteryCapsule(text)
                     ?LocalExperienceBookResources.ParseMasteryCapsule(template,text):Parse(template,text,isClient110);
         }

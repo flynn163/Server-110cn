@@ -1233,7 +1233,7 @@ public sealed class TcpServer : IAsyncDisposable
                     {
                         if(_nextDailyFatigueRetryStamp is null||stamp>=_nextDailyFatigueRetryStamp.Value)
                         {
-                            bool done=await LocalFatigueItemModule.TryAutoRefreshOnlineDailyFatigueAsync(Context(),now,_closed.Token);
+                            bool done=await LocalFatigueItemModule.TryAutoRefreshOnlineDailyFatigueAsync(Context(),now,_closed.Token,obs.DayKey);
                             if(done)
                             {
                                 _observedDailyFatigue=obs with {DayKey=today};

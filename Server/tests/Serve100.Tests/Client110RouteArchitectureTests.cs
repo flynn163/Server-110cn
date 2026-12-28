@@ -262,6 +262,7 @@ public static class Client110RouteArchitectureTests
         int idxBag = sent.FindIndex(p => p.Class == 0 && p.Opcode == Client110EntryPackets.CargoNoticeOpcode && p.Body.Length > 0 && p.Body[0] == 0);
         int idxActiveQuests = sent.FindIndex(p => p.Class == 0 && p.Opcode == Client110QuestPackets.ActiveQuestsOpcode);
         int idxCera = sent.FindIndex(p => p.Class == 0 && p.Opcode == Client110MallGiftPackets.CeraWalletNoticeOpcode);
+        int idxUsage = sent.FindIndex(p => p.Class == 0 && p.Opcode == 528);
         int idxEvent108 = sent.FindIndex(p => p.Class == 0 && p.Opcode == Client110FestivalItemsPackets.EventVisibilityOpcode);
         int idxSpecialReward1734 = sent.FindIndex(p => p.Class == 0 && p.Opcode == LocalDungeonSpecialRewardPackets.CountNotification);
         int idxSocialTown24 = sent.FindIndex(p => p.Class == 0 && p.Opcode == LocalEntryPackets.TownOpcode);
@@ -269,7 +270,8 @@ public static class Client110RouteArchitectureTests
         Check.True(idxBag >= 0, "Stage 1 AssetsSkills N13 bag missing");
         Check.True(idxActiveQuests > idxBag, "Stage 2 QuestsCommerce N561 must follow Stage 1 AssetsSkills");
         Check.True(idxCera > idxActiveQuests, "Stage 3 MallGift N53 must follow Stage 2 QuestsCommerce");
-        Check.True(idxEvent108 > idxCera, "Stage 4 Festival N108 must follow Stage 3 MallGift");
+        Check.True(idxUsage > idxCera && idxUsage < idxEvent108, "Stage 3 N528 must follow N53 and precede Stage 4 N108");
+        Check.Bytes([0, 0, 0], sent[idxUsage].Body);
         Check.True(idxSpecialReward1734 > idxEvent108, "Stage 5 DungeonSpecialRewards N1734 must follow Stage 4 Festival");
         Check.True(idxSocialTown24 > idxSpecialReward1734, "Stage 7 SocialVisibility N24 must follow gated entry stages");
     }

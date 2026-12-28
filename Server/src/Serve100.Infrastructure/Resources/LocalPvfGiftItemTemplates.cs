@@ -60,7 +60,8 @@ public static class LocalPvfGiftItemTemplates
             throw new InvalidDataException("Unsupported Siroco coin effect or use requirements");
         if(lotteryUseSource&&script.Section("stackable type")!=LotterySourceType)
             throw new InvalidDataException("Lottery use requires the exact source subtype");
-        bool experienceBook=!equipment&&LocalExperienceBookResources.RequireMetadata(id,script);
+        bool experienceBook=!equipment&&(LocalExperienceBookResources.RequireMetadata(id,script)
+            ||isClient110&&LocalExperienceBookResources.RequireSkillBookMetadata(id,script));
         bool questRuneSource=!equipment&&LocalQuestRewardItems.RuneBoxSource(id,script);
         bool runeGiftSource=!equipment&&LocalRuneGiftCatalog.RequireSourceMetadata(script,id);
         bool monsterSource=!equipment&&monsterTemplateSource&&LocalPvfMonsterSourceAcquisition.Matches(script);

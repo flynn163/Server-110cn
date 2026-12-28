@@ -558,7 +558,7 @@ internal static class Client110GameplayRoutes
         builder.AddRangeUnique(partyConnectArbitration110.Routes(), "Client110PartyConnectArbitration");
 
         if (achievementStore is not null)
-            builder.WrapManyGame([Client110QuestPackets.TriggerOpcode, LocalQuestTicketPackets.UseOpcode, 26, 30, 133],
+            builder.WrapManyGame([Client110QuestPackets.TriggerOpcode, LocalQuestTicketPackets.UseOpcode, 26, 30, 39, 46, 133],
                 Client110AchievementModule.AfterTownProgress);
         if (returnCatalog is not null)
             builder.WrapManyGame([19, 23, 26, 29, 35, 36, 46, 133, 507, 1421, 1418,

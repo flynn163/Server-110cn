@@ -40,6 +40,8 @@ internal static class QuestTicketRuleTests
         yield return("DPL upper coupon restores only the retired upper-stage endpoint and functional scroll",DplUpper);
         yield return("Verified all-quest ticket clears chained chapters whose prerequisites it also clears",AllTicketsSweepOwnPrerequisites);
         yield return("Quest ticket source qualification delegates expiry checks to LocalFixedExpirationPolicy",ExpirationPolicyDelegation);
+        yield return("All-quest tickets defer all awakening awards, clear out-of-order 2nd awakening & 12313/6413, and cover realization",AllQuestTicketsDeferAwakeningAwardsAndIncludeRealization);
+        yield return("Automatic awakening recovery repairs missing 12313/6413 for any all-quest ticket save without duplicate refund",LegacyAllQuestTicketAutoRecoveryWithout10319239Cooldown);
     }
 
     private static LocalCharacter Character(byte level=100,byte packed=1)=>new(1,0,"TICKET",0,level,1,0,
@@ -384,6 +386,94 @@ internal static class QuestTicketRuleTests
         // An ordinary ticket kind still refuses a pending external prerequisite.
         var side=Quest(703,30,"side") with {Required=[[700]]};
         Check.Throws<InvalidDataException>(()=>Complete(Character(),Ticket(LocalQuestTicketKind.Quest),side));
+        return Task.CompletedTask;
+    }
+
+    private sealed class DiscountAwakeningSkillCatalog : ILocalSkillCatalog
+    {
+        public LocalSkillDefinition Active2 {get;}=new(245,true,85,5,[10],[0,10,0,0,0,0],[1],[2],
+            [0,0,0, 0,10,10, 0,0,0, 0,0,0, 0,0,0, 0,0,0],[200],[],0,"SYNTHETIC")
+            {QuestDiscount=new(6413,[200])};
+        public bool SupportsBranch(byte job,byte grow)=>job==0&&grow==1;
+        public ImmutableArray<LocalLearnedSkill> Initial(byte job)=>[];
+        public LocalSkillDefinition? Get(byte job,ushort id)=>job==0&&id==245?Active2:null;
+        public ImmutableArray<LocalSkillDefinition> AutomaticAwakeningSkills(byte job)=>job==0?[Active2]:[];
+    }
+
+    private static Task AllQuestTicketsDeferAwakeningAwardsAndIncludeRealization()
+    {
+        var skillCatalog=new DiscountAwakeningSkillCatalog();
+        // 非 10319239 的 110 级完美任务完成券（如组合包 490031532、升级礼盒 490033795），VerifiedPerfectAll110=false。
+        var ticket=Ticket(LocalQuestTicketKind.All) with {TemplateId=490031532,MinimumLevel=110,VerifiedPerfectAll110=false};
+        LocalQuestTicketQuestDefinition[] chain=[
+            Quest(974,50,"achievement") with {Job=0,Grow=1,AdvancementChain=2},
+            Quest(977,50,"achievement") with {Job=0,Grow=1,AdvancementChain=2,AwakeningAward=new(0,1,1),Required=[[974]]},
+            // 二觉终点 4929 的 ID 小于前序 5143..5146（110CN PVF 53 个职业的真实结构）
+            Quest(4926,75,"achievement") with {Job=0,Grow=1,AdvancementChain=3},
+            Quest(4929,75,"achievement") with {Job=0,Grow=1,AdvancementChain=3,AwakeningAward=new(0,1,2),Required=[[5146]]},
+            Quest(5143,75,"achievement") with {Job=0,Grow=1,AdvancementChain=3,Required=[[4926]]},
+            Quest(5144,75,"achievement") with {Job=0,Grow=1,AdvancementChain=3,Required=[[5143]]},
+            Quest(5145,75,"achievement") with {Job=0,Grow=1,AdvancementChain=3,Required=[[5144]]},
+            Quest(5146,75,"achievement") with {Job=0,Grow=1,AdvancementChain=3,Required=[[5145]]},
+            // 三觉终点 6423 的 ID 小于二觉阶段卷轴任务 12313（级联清除 6413 并解锁 245 免费自动学习）
+            Quest(12301,97,"epic"),
+            Quest(6420,100,"achievement") with {AdvancementChain=4,Required=[[6413],[12313]]},
+            Quest(6421,100,"achievement") with {AdvancementChain=4,Required=[[6420]]},
+            Quest(6422,100,"achievement") with {AdvancementChain=4,Required=[[6421]]},
+            Quest(6423,100,"achievement") with {AdvancementChain=4,AwakeningAward=new(-1,-1,3),Required=[[6422]]},
+            Quest(12313,100,"achievement") with {AdvancementChain=4,Required=[[12301]],CascadeClear=[6413],
+                Targets=[new(-1,-1,2)],SkillEffects=[new(0,245,true,false)]}
+        ];
+        var res=LocalQuestTicketRules.Complete(Character(110,1),ticket,chain.ToImmutableArray(),skillCatalog);
+        var p=res.Character.Gameplay;
+        Check.Equal((byte)0x31,p.Progression.GrowType);
+        foreach(ushort qid in new ushort[]{974,977,4926,5143,5144,5145,5146,4929,12301,12313,6413,6420,6421,6422,6423})
+            Check.Equal((byte)1,p.Quests.Cleared.GetValueOrDefault(qid));
+        Check.Equal((byte)6,p.Skills.Single(s=>s.Id==245).Level);
+
+        // 外传职业（黑暗武士 Job=9）二觉自觉 grade="realization" 且 5138 < 6867..6870
+        var dk=Character(110,0) with {Job=9};
+        LocalQuestTicketQuestDefinition[] dkChain=[
+            Quest(3423,50,"epic") with {Job=9,AdvancementChain=2,AwakeningAward=new(9,0,1)},
+            Quest(5135,75,"realization") with {Job=9,AdvancementChain=3},
+            Quest(5138,75,"realization") with {Job=9,AdvancementChain=3,AwakeningAward=new(9,0,2),Required=[[6870]]},
+            Quest(6867,75,"realization") with {Job=9,AdvancementChain=3,Required=[[5135]]},
+            Quest(6870,75,"realization") with {Job=9,AdvancementChain=3,Required=[[6867]]},
+            Quest(12301,97,"epic"),
+            Quest(6420,100,"achievement") with {AdvancementChain=4,Required=[[6413],[12313]]},
+            Quest(6423,100,"achievement") with {AdvancementChain=4,AwakeningAward=new(-1,-1,3),Required=[[6420]]},
+            Quest(12313,100,"achievement") with {AdvancementChain=4,Required=[[12301]],CascadeClear=[6413],Targets=[new(-1,-1,2)]}
+        ];
+        var dkRes=LocalQuestTicketRules.Complete(dk,ticket,dkChain.ToImmutableArray(),skillCatalog);
+        Check.Equal((byte)0x30,dkRes.Character.Gameplay.Progression.GrowType);
+        foreach(ushort qid in new ushort[]{3423,5135,6867,6870,5138,12301,12313,6413,6420,6423})
+            Check.Equal((byte)1,dkRes.Character.Gameplay.Quests.Cleared.GetValueOrDefault(qid));
+        return Task.CompletedTask;
+    }
+
+    private static Task LegacyAllQuestTicketAutoRecoveryWithout10319239Cooldown()
+    {
+        var skillCatalog=new DiscountAwakeningSkillCatalog();
+        var brokenCleared=ImmutableDictionary<ushort,byte>.Empty
+            .Add(12301,1).Add(6420,1).Add(6421,1).Add(6422,1).Add(6423,1);
+        var broken=Character(110,0x31) with
+        {
+            Gameplay=new([new(245,1,0)],new(0,100,25,0x31,156,156,0,100,100),
+                new(ImmutableDictionary<ushort,LocalActiveQuest>.Empty,brokenCleared),true)
+            {
+                QuestTicketCooldowns=ImmutableDictionary<uint,long>.Empty.Add(490031532,123456)
+            }
+        };
+        var account=LocalAccountSnapshot.Empty(Guid.NewGuid()) with {Epoch=1,Selected=broken,Characters=[broken],Phase=LocalEntryPhase.TownReady};
+        var now=new DateTimeOffset(2026,12,27,1,0,0,TimeSpan.Zero);
+        var repaired=LocalAutomaticAwakeningRules.Recover(account,skillCatalog,now);
+        Check.Equal((byte)1,repaired.Quests.Cleared.GetValueOrDefault((ushort)12313));
+        Check.Equal((byte)1,repaired.Quests.Cleared.GetValueOrDefault((ushort)6413));
+        Check.Equal((ushort)300,repaired.Progression.Sp);
+        Check.Equal((byte)6,repaired.Skills.Single(s=>s.Id==245).Level);
+        var again=LocalAutomaticAwakeningRules.Recover(account with {Selected=broken with {Gameplay=repaired}},skillCatalog,now);
+        Check.Equal((ushort)300,again.Progression.Sp);
+        Check.Equal((byte)6,again.Skills.Single(s=>s.Id==245).Level);
         return Task.CompletedTask;
     }
 

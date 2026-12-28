@@ -544,6 +544,8 @@ public static partial class Client110MallGiftModule
             await ProjectBattlePass110Async(effectiveContext, packet.Sequence, refreshedAccount, passDefinition, token);
         }
 
+        await Client110ItemUsage.SendAsync(effectiveContext, packet.Sequence, account, now, true, token);
+
         // Redline: never emit legacy 100-cap N2090 (reassigned to DUNGEON_AND_LIFE_CROPS in 110CN).
         state.Last = stamp;
     }

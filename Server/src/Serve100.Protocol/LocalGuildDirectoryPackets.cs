@@ -1,6 +1,6 @@
 namespace Serve100.Protocol;
 
-public sealed record LocalGuildDirectoryRow(uint Id,string Name,string Master,ushort Members,uint Mark,string Promotion="",uint Tags=0,byte RecruitmentMode=0);
+public sealed record LocalGuildDirectoryRow(uint Id,string Name,string Master,ushort Members,uint Mark,string Promotion="",uint Tags=0,byte RecruitmentMode=0,byte GuildClass=0,byte GuildLevel=1);
 public sealed record LocalGuildDirectoryCharacter(uint Guild,string Name);
 
 public static partial class LocalGuildPackets
@@ -10,7 +10,7 @@ public static partial class LocalGuildPackets
         var w=new PacketWriter().U8(1).U32(guild.Id);
         Text(w,guild.Name,256).U16(guild.Members);Text(w,guild.Master,256).U32(0);
         var tags=Enumerable.Range(0,7).Where(bit=>(guild.Tags&(1u<<bit))!=0).Select(bit=>(byte)bit).ToArray();
-        w.U8((byte)tags.Length).Raw(tags).Raw(LocalGuildServicesPackets.Notice(guild.Promotion)).U8(guild.RecruitmentMode).U32(guild.Tags).U32(0).U32(created).U32(capacity).U32(0).U8(0).U8(1);
+        w.U8((byte)tags.Length).Raw(tags).Raw(LocalGuildServicesPackets.Notice(guild.Promotion)).U8(guild.RecruitmentMode).U32(guild.Tags).U32(0).U32(created).U32(capacity).U32(0).U8(guild.GuildClass).U8(guild.GuildLevel);
         return w.Bytes();
     }
 
@@ -26,7 +26,7 @@ public static partial class LocalGuildPackets
             w.U32(guild.Id).U8(guild.RecruitmentMode).U32(guild.Tags).U16(guild.Members).U32(guild.Mark);
             Text(w,guild.Name,256);Text(w,guild.Master,256).Raw(LocalGuildServicesPackets.Notice(guild.Promotion));
             if(accountMembers is null)w.U32(0);
-            w.U8(0).U8(1); // Same reform class and level as N70.
+            w.U8(guild.GuildClass).U8(guild.GuildLevel); // Same reform class and level as N70.
         }
         if(accountMembers is not null)
         {

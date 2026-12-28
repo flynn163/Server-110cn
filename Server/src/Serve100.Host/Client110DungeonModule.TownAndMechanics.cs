@@ -76,6 +76,8 @@ public static partial class Client110DungeonModule
             await SendNoticeAsync(context, notice.Opcode, sequence, notice.Body, token);
         Client110MallGiftModule.RecordCrystalProjected(context.Session, outcome.Account, character.Id, crystalActive, inTown: true);
         await context.RecordResultAsync("Client110TownStateRestored", $"{triggerLabel} confirmed; 110CN actor/bag/quests restored");
+        // 副本内升级/通关（含组队/高级本/团本）退出回城后补发一次 N2176，确保客户端实时弹出成就红点。
+        await Client110AchievementModule.TryProjectAsync(context, sequence, token);
     }
 
     private sealed class TownRecoveryHandler(IFrameHandler inner, ILocalQuestCatalog? quests, bool unlockSpecialChannelQuests = false) : IFrameHandler

@@ -19,6 +19,7 @@ public sealed record LocalGuildSnapshot(uint Id,string Name,uint Mark,ImmutableA
     [JsonIgnore] public LocalGuildHallView? Hall {get;init;}
     public long ServicesRevision {get;init;}
     public string Notice {get;init;}="";
+    public uint Created {get;init;}
     public ImmutableDictionary<ushort,string> MemberMemos {get;init;}=ImmutableDictionary<ushort,string>.Empty;
 }
 public interface IPreparedLocalGuildWrite:IPreparedLocalAssetsWrite {LocalGuildSnapshot Guild {get;}}

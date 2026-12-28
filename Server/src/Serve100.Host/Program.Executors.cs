@@ -202,7 +202,9 @@ public static partial class Program
             skills:services.GetRequiredService<ILocalSkillCatalog>(),guildStore:guildStore,guildCatalog:services.GetRequiredService<ILocalGuildDungeonCatalog>(),
             guildGrowth:services.GetRequiredService<ILocalGuildGrowthCatalog>(),guildItems:services.GetRequiredService<ILocalItemTemplates>(),
             operationHopeRewards:services.GetRequiredService<ILocalOperationHopeRewardCatalog>(),
-            advancedClearCards:services.GetService<IClient110AdvancedClearCardPlanner>());
+            advancedClearCards:services.GetService<IClient110AdvancedClearCardPlanner>(),
+            guildClearExpBonus:(ch,now)=>ch.Gameplay.Guild is {Id:>0} g&&Client110GuildRuntimeBridge.GuildExtStore is {} ext
+                &&ext.GetActiveDungeonExpBonusPercent(g.Id,ch.Id,now) is >0 and var pct?(byte?)pct:null);
         if(delegatedCombat)executor=new LocalTournamentExitExecutor(assets,new LocalTournamentExecutor(assets,services.GetRequiredService<ILocalItemTemplates>(),executor));
         if(delegatedCombat)executor=new LocalDungeonSpecialRewardCountExecutor(assets,services.GetRequiredService<ILocalDungeonSpecialRewardCatalog>(),executor,
             oculusRewards:services.GetRequiredService<ILocalOculusRewardCatalog>(),

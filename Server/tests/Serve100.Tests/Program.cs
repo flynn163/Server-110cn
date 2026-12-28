@@ -148,6 +148,7 @@ internal static class Program
                 .Concat(suite=="full"?Group(nameof(LocalAuctionHostTests),LocalAuctionHostTests.MySqlCases()):[])
                 .Concat(Group(nameof(LocalAuctionHostTests),LocalAuctionHostTests.Cases()))
                 .Concat(Group(nameof(LocalGuildTests),LocalGuildTests.Cases()))
+                .Concat(Group(nameof(Client110GuildCelebrationTests),Client110GuildCelebrationTests.Cases()))
                 .Concat(Group(nameof(LocalGuildCreationPacketTests),LocalGuildCreationPacketTests.Cases()))
                 .Concat(Group(nameof(LocalGuildCreationHostTests),LocalGuildCreationHostTests.Cases()))
                 .Concat(Group(nameof(LocalGuildFoundingTests),LocalGuildFoundingTests.Cases()))

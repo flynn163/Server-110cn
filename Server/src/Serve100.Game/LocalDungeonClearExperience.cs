@@ -16,11 +16,14 @@ public sealed record LocalDungeonClearExperienceProof(string Policy,LocalDungeon
     public byte? GrowthBonusPercent {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public byte? BlackDiamondBonusPercent {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public byte? GuildBonusPercent {get;init;}
 }
 public sealed record LocalDungeonRankExperienceRate(string ResourceHash,ImmutableArray<byte> Grades,ImmutableArray<decimal> Rates);
 
 public static class LocalDungeonClearExperienceRules
 {
+    public const byte GuildClearExpBonusPercent=10;
     // Explicit local policy: committed kill EXP is the base. Its level, dungeon
     // and event multipliers have already been applied; never apply them twice.
     public const string Policy="CommittedMonsterTotalClear/v1";
@@ -73,11 +76,27 @@ public static class LocalDungeonClearExperienceRules
         ulong remaining=before>ulong.MaxValue-used?0:ulong.MaxValue-before-used;
         return (uint)Math.Min(bonus,Math.Min(remaining,(ulong)uint.MaxValue-used));
     }
+    public static uint GuildAward(ImmutableArray<uint> totals,LocalDungeonClearExperienceRate rate,ulong before,
+        uint basisRankAndBlackDiamondUsed,byte? guildBonusPercent)
+    {
+        if(guildBonusPercent is null)return 0;
+        if(guildBonusPercent!=GuildClearExpBonusPercent)
+            throw new InvalidDataException("Invalid clear experience guild bonus");
+        if(totals.IsDefault||totals.Length!=4||rate is null||rate.ResourceHash is not {Length:64}
+            ||rate.ResourceHash.Any(c=>!Uri.IsHexDigit(c))||rate.Multiplier<0||rate.Multiplier>1000)
+            throw new InvalidDataException("Invalid clear experience source");
+        decimal sum=totals.Aggregate(0m,(n,value)=>n+value);
+        uint baseAmount=(uint)Math.Min(uint.MaxValue,decimal.Truncate(sum*rate.Multiplier));
+        uint bonus=(uint)Math.Min((ulong)uint.MaxValue,(ulong)baseAmount*guildBonusPercent.Value/100UL);
+        ulong used=basisRankAndBlackDiamondUsed;
+        ulong remaining=before>ulong.MaxValue-used?0:ulong.MaxValue-before-used;
+        return (uint)Math.Min(bonus,Math.Min(remaining,(ulong)uint.MaxValue-used));
+    }
     public static void Validate(LocalDungeonSettlementReceiptResult result,LocalDungeonState run)
     {
         if(result.ClearExperience is not {} proof)
         {
-            if(result.ClearExperienceAward!=0||result.RankExperienceAward!=0||result.BlackDiamondClearExperienceAward!=0)
+            if(result.ClearExperienceAward!=0||result.RankExperienceAward!=0||result.BlackDiamondClearExperienceAward!=0||result.GuildClearExperienceAward!=0)
                 throw new InvalidDataException("Clear experience lacks a permanent policy proof");
             return; // Legacy zero-award receipts stay zero, including on replay.
         }
@@ -85,7 +104,8 @@ public static class LocalDungeonClearExperienceRules
             ||proof.Policy!=Policy||proof.After<proof.Before
             ||proof.GrowthBonusPercent is not (null or LocalDungeonCombatRules.GrowthContractBonusPercent)
             ||proof.BlackDiamondBonusPercent is not (null or LocalPremiumRules.BlackDiamondClearExpBonusPercent)
-            ||proof.After-proof.Before!=(ulong)result.ClearExperienceAward+result.RankExperienceAward+result.BlackDiamondClearExperienceAward
+            ||proof.GuildBonusPercent is not (null or GuildClearExpBonusPercent)
+            ||proof.After-proof.Before!=(ulong)result.ClearExperienceAward+result.RankExperienceAward+result.BlackDiamondClearExperienceAward+result.GuildClearExperienceAward
             ||Award(result.MonsterExperienceTotals,proof.Rate,proof.Before,proof.GrowthBonusPercent)!=result.ClearExperienceAward)
             throw new InvalidDataException("Frozen clear experience conflicts with its source or restrictions");
         uint rank=proof.Rank is {} rate?RankAward(result.ClearExperienceAward,result.RankPoint,rate,proof.Before):0;
@@ -94,5 +114,9 @@ public static class LocalDungeonClearExperienceRules
             checked(result.ClearExperienceAward+result.RankExperienceAward),proof.BlackDiamondBonusPercent);
         if(blackDiamond!=result.BlackDiamondClearExperienceAward)
             throw new InvalidDataException("Black diamond clear experience differs from its frozen resources");
+        uint guildExp=GuildAward(result.MonsterExperienceTotals,proof.Rate,proof.Before,
+            checked(result.ClearExperienceAward+result.RankExperienceAward+result.BlackDiamondClearExperienceAward),proof.GuildBonusPercent);
+        if(guildExp!=result.GuildClearExperienceAward)
+            throw new InvalidDataException("Guild clear experience differs from its frozen resources");
     }
 }

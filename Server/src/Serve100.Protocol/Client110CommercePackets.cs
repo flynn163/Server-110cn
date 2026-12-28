@@ -277,13 +277,24 @@ public static class Client110CommercePackets
         return new Client110ExperienceBookRequest(slot, countOrFlag);
     }
 
-    // ACK30 kind 1 applies normal EXP (0x3f887fa). For mastery the server uses
-    // kind 25's display-only EXP branch (0x3f88f75), then projects the saved state with N37.
+    // Native ACK30 consumer (0x3f881d0):
+    // kind 0 (0x3f88570): SP_GET + string 0x303 + adds award to both skill pages' SP.
+    // kind 1 (0x3f887fa): string 0x304 + normal EXP update.
+    // kind 17 / 0x11 (0x3f886d2): SP_GET + string 0x331c + adds award to TP and refreshes TP UI.
+    // kind 25 / 0x19 (0x3f88f75): display-only EXP text (used for mastery capsules with N37 sync).
+    public const byte ExperienceBookKindSkillPoint = 0;
+    public const byte ExperienceBookKindExperience = 1;
+    public const byte ExperienceBookKindTraitPoint = 17;
+    public const byte ExperienceBookKindMasteryDisplay = 25;
+
     public static byte[] ExperienceBookAccepted(ushort slot, uint award, bool mastery = false)
+        => ExperienceBookAccepted(slot, award, mastery ? ExperienceBookKindMasteryDisplay : ExperienceBookKindExperience);
+
+    public static byte[] ExperienceBookAccepted(ushort slot, uint award, byte kind)
         => new PacketWriter(12)
             .U8(1)
             .U16(slot)
-            .U8(mastery ? (byte)25 : (byte)1)
+            .U8(kind)
             .U32(award)
             .U16(0)
             .U16(0)

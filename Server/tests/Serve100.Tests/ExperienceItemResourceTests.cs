@@ -19,6 +19,7 @@ internal static class ExperienceItemResourceTests
         yield return("Direct EXP resource fixed percent inclusive table and complete acquisition identity",Definitions);
         yield return("Direct EXP resource purchase metadata event professions and frozen lifetimes",Qualifications);
         yield return("110 mastery capsule exact PVF contract registers independently of template identity",MasteryCapsule);
+        yield return("110 SP and TP skill books register with native etc 1 and 8 metadata and match GM templates",SkillPointBooks);
         yield return("110 direct EXP registers split known restrictions and empty legacy expiry flag",Client110LegacyQualifications);
         yield return("Direct EXP resource rejects unknown effects malformed blocks and unsupported qualifications",RejectedDefinitions);
     }
@@ -115,6 +116,37 @@ internal static class ExperienceItemResourceTests
         Check.Equal(50_000_000u,definition.Value);
         Check.True(definition.NativeBook);
         Check.Equal((byte)110,definition.MaximumLevel);
+        return Task.CompletedTask;
+    }
+
+    private static Task SkillPointBooks()
+    {
+        foreach(var (id,stackableType,minLevel,expectedKind,expectedValue) in new (uint,string,byte,LocalExperienceItemKind,uint)[]
+        {
+            (1031,"`[etc]` 8",1,LocalExperienceItemKind.SkillPoint,5),
+            (1038,"`[etc]` 1",1,LocalExperienceItemKind.SkillPoint,20),
+            (1204,"`[etc]` 8",50,LocalExperienceItemKind.TraitPoint,1),
+            (1205,"`[etc]` 8",50,LocalExperienceItemKind.TraitPoint,5)
+        })
+        {
+            string text="[name]\n`Synthetic skill book`\n[explain]\n`Synthetic`\n[grade]\n1\n[attach type]\n`[trade]`\n[rarity]\n3\n"
+                +$"[weight]\n10\n[usable job]\n`[all]`\n[/usable job]\n[minimum level]\n{minLevel}\n[stack limit]\n1000\n"
+                +$"[icon]\n`Item/IconMaterial2.img` 57\n[field image]\n`Item/FieldImage.img` 31\n[stackable type]\n{stackableType}\n"
+                +"[price]\n10\n[move wav]\n`BOOK_TOUCH`\n[use wav]\n`SP_UP_ITEM`\n";
+            var gmTemplate=LocalPvfItemTemplates.ParseGm(id,false,text,Hash)!;
+            var giftTemplate=LocalPvfGiftItemTemplates.ParseGiftBoxAcquisition(id,false,text,Hash,isClient110:true);
+            Check.True(LocalItemRules.SameBoxSourceTemplate(gmTemplate,giftTemplate));
+            Check.Equal(minLevel,giftTemplate.MinimumLevel);
+            var catalog=new LocalExperienceItemResources();
+            Check.True(!catalog.Prepare(gmTemplate,text,isClient110:false));
+            Check.True(!catalog.Prepare(gmTemplate,text+"[unknown effect]\n1\n",isClient110:true));
+            Check.True(catalog.Prepare(gmTemplate,text,isClient110:true));
+            var definition=catalog.GetExperienceItem(id)!;
+            Check.Equal(expectedKind,definition.Kind);
+            Check.Equal(expectedValue,definition.Value);
+            Check.True(definition.NativeBook);
+            Check.Equal((byte)110,definition.MaximumLevel);
+        }
         return Task.CompletedTask;
     }
 

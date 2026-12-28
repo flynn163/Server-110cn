@@ -18,7 +18,8 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
     ILocalDungeonClearExperienceCatalog? clearExperience=null,ILocalProgressionCatalog? progression=null,
     ILocalSkillCatalog? skills=null,ILocalGuildDungeonStore? guildStore=null,ILocalGuildDungeonCatalog? guildCatalog=null,
     ILocalGuildGrowthCatalog? guildGrowth=null,ILocalItemTemplates? guildItems=null,ILocalOperationHopeRewardCatalog? operationHopeRewards=null,
-    ILocalWeaponRentalCatalog? rental=null,IClient110AdvancedClearCardPlanner? advancedClearCards=null) : ICommandExecutor
+    ILocalWeaponRentalCatalog? rental=null,IClient110AdvancedClearCardPlanner? advancedClearCards=null,
+    Func<LocalCharacter,DateTimeOffset,byte?>? guildClearExpBonus=null) : ICommandExecutor
 {
     private readonly TimeProvider _time=timeProvider??TimeProvider.System;
     // One plan under this executor's existing serial session owner, no assets
@@ -360,7 +361,7 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                     if(play.CompleteBody.IsDefaultOrEmpty || play.CompleteBody.Length>4096)throw new InvalidDataException("Missing complete play result body");
                     input=entry with {Body=Convert.ToBase64String(play.CompleteBody.AsSpan())};
                     replay=assets.Receipts.ContainsKey(key);
-                    if(!replay&&LocalGuildDungeonRules.Supported(run.Definition!.Id))
+                    if(!replay&&LocalGuildDungeonRules.Supported(run.Definition!.Id)&&guildCatalog is not {SupportsConquest:false,SupportsFreeEntry:true})
                     {
                         if(guildStore is null||guildCatalog is null||guildGrowth is null||guildItems is null)
                             throw new InvalidDataException("Guild dungeon settlement persistent resources are unavailable");
@@ -464,11 +465,16 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                         byte? growthBonus=LocalDungeonCombatRules.HasGrowthContractBonus(account,context.Snapshot.Get<LocalChannelState>(),_time.GetUtcNow())
                             ?(byte?)LocalDungeonCombatRules.GrowthContractBonusPercent:null;
                         byte? blackDiamondBonus=blackDiamondActive?(byte?)LocalPremiumRules.BlackDiamondClearExpBonusPercent:null;
+                        byte? guildExpBonus=guildClearExpBonus is not null&&!LocalSkillBuilds.IsDuel(context.Snapshot.Get<LocalChannelState>())
+                            ?guildClearExpBonus(nextCharacter,_time.GetUtcNow()):null;
+                        if(guildExpBonus is not (null or LocalDungeonClearExperienceRules.GuildClearExpBonusPercent))
+                            guildExpBonus=null;
                         uint basis=LocalDungeonClearExperienceRules.Award(entry.MonsterExperienceTotals,rate,before,growthBonus);
                         var rankRate=clearExperience.RankExperience;
                         uint rank=rankRate is null?0:LocalDungeonClearExperienceRules.RankAward(basis,play.RankPoint,rankRate,before);
                         uint blackDiamondExp=LocalDungeonClearExperienceRules.BlackDiamondAward(entry.MonsterExperienceTotals,rate,before,checked(basis+rank),blackDiamondBonus);
-                        uint award=checked(basis+rank+blackDiamondExp);
+                        uint guildExp=LocalDungeonClearExperienceRules.GuildAward(entry.MonsterExperienceTotals,rate,before,checked(basis+rank+blackDiamondExp),guildExpBonus);
+                        uint award=checked(basis+rank+blackDiamondExp+guildExp);
                         if(award>0)
                         {
                             var change=LocalProgressionRules.AddExperience(nextCharacter.Job,nextCharacter.Level,nextCharacter.Stats,
@@ -482,8 +488,9 @@ public sealed class LocalDungeonSettlementExecutor(ILocalEntryStore entryStore,I
                         }
                         result=result with {AdventureCredit=LocalAdventureExperienceCredit.For(account,account.Selected!.Level,award),
                             ClearExperienceAward=basis,RankExperienceAward=rank,BlackDiamondClearExperienceAward=blackDiamondExp,
+                            GuildClearExperienceAward=guildExp,
                             ClearExperience=new(LocalDungeonClearExperienceRules.Policy,rate,
-                            before,nextCharacter.Gameplay.Progression.Experience){Rank=rankRate,GrowthBonusPercent=growthBonus,BlackDiamondBonusPercent=blackDiamondBonus}};
+                            before,nextCharacter.Gameplay.Progression.Experience){Rank=rankRate,GrowthBonusPercent=growthBonus,BlackDiamondBonusPercent=blackDiamondBonus,GuildBonusPercent=guildExpBonus}};
                     }
                     LocalDungeonClearExperienceRules.Validate(result,run);
                     // A fresh client has lost its local score. Recovery reuses

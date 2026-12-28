@@ -14,11 +14,14 @@ public sealed class LocalGuildDungeonCatalog(PvfResourceProvider resources):ILoc
     private readonly object _gate=new();
     private sealed record Snapshot(LocalGuildDungeonResources Rules,ImmutableArray<LocalDungeonDefinition> Dungeons);
     private Snapshot? _snapshot;
+    private ImmutableArray<LocalDungeonDefinition> _freeEntryDefinitions=[];
     private int _client110Availability;
+    private int _client110FreeEntry;
     public bool SupportsConquest=>!resources.BudgetPolicy.IsClient110||Volatile.Read(ref _client110Availability)>0;
+    public bool SupportsFreeEntry=>SupportsConquest||Volatile.Read(ref _client110FreeEntry)>0;
     public LocalGuildDungeonResources Resources=>SupportsConquest?Current().Rules:
         throw new InvalidDataException(LocalGuildDungeonRules.UnavailableConquest);
-    public ImmutableArray<LocalDungeonDefinition> Definitions=>SupportsConquest?Current().Dungeons:[];
+    public ImmutableArray<LocalDungeonDefinition> Definitions=>SupportsConquest?Current().Dungeons:_freeEntryDefinitions;
 
     public bool PrepareConquestAvailability()
     {
@@ -31,6 +34,10 @@ public sealed class LocalGuildDungeonCatalog(PvfResourceProvider resources):ILoc
             string style=resources.ReadText(path,Budget);
             if(IsKnownClient110StyleWithoutConquestRewards(list,style))
             {
+                string styleHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n",list,style))));
+                var ids=Blocks(style,"dungeon").Select(block=>Scalar(block,"dungeon index")).ToImmutableArray();
+                _freeEntryDefinitions=LoadDungeonDefinitions(ids,styleHash);
+                Volatile.Write(ref _client110FreeEntry,1);
                 Volatile.Write(ref _client110Availability,-1);
                 return false;
             }
@@ -46,7 +53,7 @@ public sealed class LocalGuildDungeonCatalog(PvfResourceProvider resources):ILoc
         Definitions.FirstOrDefault(d=>d.Id==id)?.MinimumLevel;
     public LocalDungeonDefinition? Get(uint id,LocalCharacter character,byte difficulty,uint seed)
     {
-        if(!character.Gameplay.Initialized||character.Gameplay.Guild is null||difficulty!=2)return null;
+        if(!character.Gameplay.Initialized||character.Gameplay.Guild is null||(difficulty!=2&&(!SupportsFreeEntry||SupportsConquest||difficulty!=0)))return null;
         var variants=Definitions.Where(d=>d.Id==id&&character.Level>=d.MinimumLevel).OrderBy(d=>d.MazeIndex).ToArray();
         if(variants.Length==0)return null;
         var source=variants[seed%(uint)variants.Length];
@@ -65,32 +72,37 @@ public sealed class LocalGuildDungeonCatalog(PvfResourceProvider resources):ILoc
             var worlds=resources.ReadIndex("worldmap",Budget);
             if(!worlds.Entries.TryGetValue(LocalGuildDungeonRules.Gate,out string? worldPath))throw new InvalidDataException("Guild worldmap37 is absent");
             string world=resources.ReadText(worldPath,Budget);var rules=Parse(list,style,world);
-            var dungeons=resources.ReadIndex("dungeon",Budget);var maps=resources.ReadIndex("map",Budget);var monsters=resources.ReadIndex("monster",Budget);
-            var types=new LocalMonsterObjectTypes(resources,monsters.Entries);
-            var definitions=ImmutableArray.CreateBuilder<LocalDungeonDefinition>();
-            foreach(var rule in rules.Dungeons)
-            {
-                if(!dungeons.Entries.TryGetValue(rule.Id,out string? dungeonPath))throw new InvalidDataException("Guild dungeon index entry is absent");
-                string text=resources.ReadText(dungeonPath,Budget);
-                if(Scalar(text,"guild dungeon")!=1||Scalar(text,"enter without fatigue")!=1||Scalar(text,"mob level charac level replace flag")!=1
-                    ||Scalar(text,"designate dungeon difficulty")!=2||!Regex.IsMatch(text,@"(?im)^\s*\[no fatigue\]\s*$"))
-                    throw new InvalidDataException("Guild dungeon lacks its native qualification, fixed difficulty or fatigue policy");
-                int count=Regex.Matches(text,@"(?im)^\s*\[maze info\]\s*$").Count;
-                if(count is <1 or >byte.MaxValue)throw new InvalidDataException("Guild dungeon maze count is invalid");
-                for(int maze=0;maze<count;maze++)
-                {
-                    var parsed=LocalDungeonCatalog.ParseDefinition(rule.Id,text,map=>maps.Entries.TryGetValue(map,out string? mapPath)
-                        ?resources.ReadText(mapPath,Budget):throw new InvalidDataException("Guild dungeon room is absent"),
-                        code=>monsters.Entries.ContainsKey(code),maze,mainline:true,objectTypes:types.Lookup)
-                        ??throw new InvalidDataException("Guild dungeon ordinary maze is absent");
-                    if(!parsed.QuestConnections.IsEmpty||parsed.MinimumLevel!=50||parsed.Difficulty!=2)
-                        throw new InvalidDataException("Guild dungeon minimum level or ordinary maze qualification differs");
-                    definitions.Add(parsed with {SelectableDifficulties=[2],EntryFatigueCost=0,RoomFatigueCost=0,
-                        ResourceHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rules.Hash+parsed.ResourceHash)))});
-                }
-            }
-            _snapshot=new(rules,definitions.ToImmutable());return _snapshot;
+            var definitions=LoadDungeonDefinitions(rules.Dungeons.Select(r=>r.Id),rules.Hash);
+            _snapshot=new(rules,definitions);return _snapshot;
         }
+    }
+    private ImmutableArray<LocalDungeonDefinition> LoadDungeonDefinitions(IEnumerable<uint> dungeonIds,string styleHash)
+    {
+        var dungeons=resources.ReadIndex("dungeon",Budget);var maps=resources.ReadIndex("map",Budget);var monsters=resources.ReadIndex("monster",Budget);
+        var types=new LocalMonsterObjectTypes(resources,monsters.Entries);
+        var definitions=ImmutableArray.CreateBuilder<LocalDungeonDefinition>();
+        foreach(uint id in dungeonIds)
+        {
+            if(!dungeons.Entries.TryGetValue(id,out string? dungeonPath))throw new InvalidDataException("Guild dungeon index entry is absent");
+            string text=resources.ReadText(dungeonPath,Budget);
+            if(Scalar(text,"guild dungeon")!=1||Scalar(text,"enter without fatigue")!=1||Scalar(text,"mob level charac level replace flag")!=1
+                ||Scalar(text,"designate dungeon difficulty")!=2||!Regex.IsMatch(text,@"(?im)^\s*\[no fatigue\]\s*$"))
+                throw new InvalidDataException("Guild dungeon lacks its native qualification, fixed difficulty or fatigue policy");
+            int count=Regex.Matches(text,@"(?im)^\s*\[maze info\]\s*$").Count;
+            if(count is <1 or >byte.MaxValue)throw new InvalidDataException("Guild dungeon maze count is invalid");
+            for(int maze=0;maze<count;maze++)
+            {
+                var parsed=LocalDungeonCatalog.ParseDefinition(id,text,map=>maps.Entries.TryGetValue(map,out string? mapPath)
+                    ?resources.ReadText(mapPath,Budget):throw new InvalidDataException("Guild dungeon room is absent"),
+                    code=>monsters.Entries.ContainsKey(code),maze,mainline:true,objectTypes:types.Lookup)
+                    ??throw new InvalidDataException("Guild dungeon ordinary maze is absent");
+                if(!parsed.QuestConnections.IsEmpty||parsed.MinimumLevel!=50||parsed.Difficulty!=2)
+                    throw new InvalidDataException("Guild dungeon minimum level or ordinary maze qualification differs");
+                definitions.Add(parsed with {SelectableDifficulties=[2],EntryFatigueCost=0,RoomFatigueCost=0,
+                    ResourceHash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(styleHash+parsed.ResourceHash)))});
+            }
+        }
+        return definitions.ToImmutable();
     }
     internal static bool IsKnownClient110StyleWithoutConquestRewards(string list,string style)
     {

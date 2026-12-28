@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
 using Serve100.Game;
+using Serve100.Host;
 using Serve100.Infrastructure.Resources;
 using Serve100.Infrastructure.Storage;
 using Serve100.Protocol;
@@ -15,6 +16,7 @@ internal static class Client110AchievementTests
     public static IEnumerable<(string, Func<Task>)> Cases(bool mySql)
     {
         yield return ("110CN C1982 and N2176 encode category and achievement progress consumed by the native panel", Wire);
+        yield return ("110CN achievements project N2176 in real time on dungeon level-up, settlement clear, and safe fallback", RealtimeProjection);
         if (mySql)
             yield return ("MySQL native achievement stages advance to 1155 and authorize C1758 mission 221", MySqlFlow);
     }
@@ -298,5 +300,108 @@ internal static class Client110AchievementTests
         {
             _ = await cold.ReadClient110AchievementsAsync(account with { OwnerGuid = Guid.NewGuid() }, token);
         });
+    }
+
+    private sealed record SetAccountCommand(LocalAccountSnapshot Account) : SessionCommand;
+
+    private sealed record SetAccountOutcome(LocalAccountSnapshot Account) : IModuleOutcome
+    {
+        public string Status => "Applied";
+        public ImmutableArray<IModuleState> StateChanges => [Account];
+    }
+
+    private sealed class AchievementProjectionTestExecutor(bool supportAchievements) : ICommandExecutor
+    {
+        public ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
+        {
+            if (command is SetAccountCommand set)
+                return ValueTask.FromResult(new CommandEffect("SetAccount", new SetAccountOutcome(set.Account)));
+            if (command is Client110AchievementProjectCommand)
+            {
+                if (!supportAchievements)
+                    throw new NotSupportedException("Achievements not mounted");
+                var selected = context.Snapshot.Get<LocalAccountSnapshot>()!.Selected!;
+                var projection = new Client110AchievementProjection(
+                    0,
+                    [new(1, 1, 0), new(101, 1, 0)],
+                    [new(101003, 1, selected.Level)]);
+                return ValueTask.FromResult(new CommandEffect("Client110Achievement", new Client110AchievementOutcome(projection)));
+            }
+            throw new NotSupportedException(command.GetType().Name);
+        }
+    }
+
+    private sealed class DelegateFrameHandler(Func<WirePacket, RouteContext, CancellationToken, ValueTask<RouteResult>> handle) : IFrameHandler
+    {
+        public ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+            => handle(packet, context, token);
+    }
+
+    private static async Task RealtimeProjection()
+    {
+        var owner = Guid.NewGuid();
+        var stats = new LocalCharacterStats(ImmutableDictionary<string, long>.Empty.Add("Hp", 250));
+        var character = new LocalCharacter(1, 0, "剑魂", 0, 89, 1, 1, stats, 1, 0, 100, 100, 0, 0, new('A', 64));
+        var account = new LocalAccountSnapshot("tester", owner, 1, LocalEntryPhase.TownReady, [character], character);
+
+        await using var session = new GameSession(8, new AchievementProjectionTestExecutor(supportAchievements: true));
+        await session.SubmitAsync(new SetAccountCommand(account), default);
+
+        var frames = new List<WirePacket>();
+        var context = new RouteContext(
+            session,
+            (raw, _) =>
+            {
+                frames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            },
+            (_, _) => ValueTask.CompletedTask);
+
+        WirePacket Packet(ushort opcode, ushort seq)
+            => PacketCodec.Decode(PacketCodec.EncodeGame(PacketDirection.ClientToServer, 1, opcode, seq, []),
+                TransportKind.Game, PacketDirection.ClientToServer);
+
+        // 1. C39 普通击杀（等级/任务无变化）不应触发 N2176
+        var noChange = Client110AchievementModule.AfterTownProgress(
+            new DelegateFrameHandler((_, _, _) => ValueTask.FromResult(new RouteResult("LocalDungeonCombatAccepted"))));
+        await noChange.HandleAsync(Packet(39, 1), context, default);
+        Check.Equal(0, frames.Count(f => f.Opcode == Client110AchievementPackets.NoticeOpcode));
+
+        // 2. C39 副本内升级应实时推送 N2176
+        var leveled = character with { Level = 90, Revision = 2 };
+        var levelUpHandler = Client110AchievementModule.AfterTownProgress(
+            new DelegateFrameHandler(async (_, ctx, ct) =>
+            {
+                await ctx.Session.SubmitAsync(new SetAccountCommand(account with { Characters = [leveled], Selected = leveled }), ct);
+                return new RouteResult("LocalDungeonCombatAccepted");
+            }));
+        await levelUpHandler.HandleAsync(Packet(39, 2), context, default);
+        Check.Equal(1, frames.Count(f => f.Opcode == Client110AchievementPackets.NoticeOpcode));
+
+        // 3. C46 副本通关结算（即使等级未变，Revision 推进）应实时推送 N2176
+        var cleared = leveled with { Revision = 3 };
+        var clearHandler = Client110AchievementModule.AfterTownProgress(
+            new DelegateFrameHandler(async (_, ctx, ct) =>
+            {
+                await ctx.Session.SubmitAsync(new SetAccountCommand(account with { Characters = [cleared], Selected = cleared }), ct);
+                return new RouteResult("LocalDungeonSettlementCompleted");
+            }));
+        await clearHandler.HandleAsync(Packet(46, 3), context, default);
+        Check.Equal(2, frames.Count(f => f.Opcode == Client110AchievementPackets.NoticeOpcode));
+
+        // 4. TryProjectAsync 在未挂载成就执行器时应安全忽略
+        await using var bareSession = new GameSession(8, new AchievementProjectionTestExecutor(supportAchievements: false));
+        await bareSession.SubmitAsync(new SetAccountCommand(account), default);
+        var bareFrames = new List<WirePacket>();
+        var bareContext = new RouteContext(
+            bareSession,
+            (raw, _) =>
+            {
+                bareFrames.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            },
+            (_, _) => ValueTask.CompletedTask);
+        await Client110AchievementModule.TryProjectAsync(bareContext, 4, default);
+        Check.Equal(0, bareFrames.Count);
     }
 }

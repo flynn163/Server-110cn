@@ -5,8 +5,24 @@ using Serve100.Game;
 
 namespace Serve100.Infrastructure.Storage;
 
-internal sealed partial class MySqlStateStore:ILocalGuildPanelStore
+internal sealed partial class MySqlStateStore:ILocalGuildPanelStore,ILocalGuildIdIndex
 {
+    public async ValueTask<IReadOnlySet<uint>> ReadExistingGuildIdsAsync(LocalAccountSnapshot expected,CancellationToken token)
+    {
+        try
+        {
+            await using var db=await _factory.OpenAsync(token);
+            await using var tx=await db.BeginTransactionAsync(IsolationLevel.RepeatableRead,isReadOnly:true,cancellationToken:token);
+            await RequireGuildAccountAsync(db,tx,expected,token);
+            using var query=new MySqlCommand("SELECT id FROM local_guilds",db,tx);
+            await using var rows=await query.ExecuteReaderAsync(token);
+            var ids=new HashSet<uint>();
+            while(await rows.ReadAsync(token))ids.Add(checked((uint)rows.GetInt64(0)));
+            return ids;
+        }
+        catch(MySqlException error){token.ThrowIfCancellationRequested();throw new LocalEntryPersistenceException("GuildIdRead",error);}
+    }
+
     private const string GuildTagsSql="COALESCE(JSON_VALUE(CONVERT(p.state_json USING utf8mb4),'$.Recruitment.Tags' RETURNING UNSIGNED),0)";
     private const string GuildDirectoryFields="""
         g.id,g.name,master.name,g.mark,

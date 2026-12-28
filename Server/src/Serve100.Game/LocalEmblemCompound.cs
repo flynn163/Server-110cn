@@ -12,7 +12,7 @@ public interface ILocalEmblemCompoundCatalog
     LocalEmblemCompoundSource? Source(uint id);
     LocalEmblemCompoundDefinition? Recipe(int grade,int count);
 }
-public sealed record LocalEmblemCompoundCommand(ushort Sequence,ImmutableArray<LocalEmblemCompoundInput> Rows):SessionCommand;
+public sealed record LocalEmblemCompoundCommand(ushort Sequence,ImmutableArray<LocalEmblemCompoundInput> Rows,int GuildEmblemBonusBasisPoints=0):SessionCommand;
 public sealed record LocalEmblemCompoundPlan(LocalEmblemCompoundCommand Request,long Time,int Seed,LocalCharacter Character,
     LocalAssetsSnapshot Assets,ILocalEmblemCompoundCatalog Catalog,ImmutableArray<LocalEmblemCompoundReward> Rewards,
     LocalChannelTownScene? TownScene=null);
@@ -25,7 +25,7 @@ public sealed record LocalEmblemCompoundOutcome(LocalAvatarCompoundStatus Result
 }
 public static class LocalEmblemCompoundRules
 {
-    public static bool SameRequest(LocalEmblemCompoundCommand a,LocalEmblemCompoundCommand b)=>a.Sequence==b.Sequence&&a.Rows.SequenceEqual(b.Rows);
+    public static bool SameRequest(LocalEmblemCompoundCommand a,LocalEmblemCompoundCommand b)=>a.Sequence==b.Sequence&&a.GuildEmblemBonusBasisPoints==b.GuildEmblemBonusBasisPoints&&a.Rows.SequenceEqual(b.Rows);
     public static LocalEmblemCompoundPlan Plan(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalEmblemCompoundCommand request,
         ILocalEmblemCompoundCatalog catalog,long time,int seed,LocalChannelTownScene? townScene=null)
     {
@@ -60,12 +60,104 @@ public static class LocalEmblemCompoundRules
             var pools=node.Pools.Where(p=>p.PermitsJob(c.Job)&&c.Level>=p.MinimumLevel&&c.Level<=p.MaximumLevel
                 &&(p.GrowType is null||p.GrowType==(c.Gameplay.Progression.GrowType&15))).ToArray();
             if(pools.Length==0)throw new InvalidDataException("Emblem reward pool does not match this character");
-            foreach(var pool in pools)for(int i=0;i<pool.DrawCount;i++)
+            int bonusBps=Math.Clamp(request.GuildEmblemBonusBasisPoints,0,1000);
+            foreach(var pool in pools)
             {
-                long roll=random.NextInt64(checked((long)pool.Entries.Sum(e=>(decimal)e.Weight)));
-                var chosen=pool.Entries.First(e=>{if((ulong)roll<e.Weight)return true;roll-=checked((long)e.Weight);return false;}).Reward;
-                for(uint n=0;n<chosen.Count;n++)Draw(chosen.TemplateId,depth+1);
+                ulong[]? boostedWeights=bonusBps>0&&pool.Entries.Length>1?ComputeEmblemBoostedWeights(pool.Entries,catalog,grade!.Value,bonusBps):null;
+                long totalWeight=boostedWeights is not null
+                    ?checked((long)boostedWeights.Sum(w=>(decimal)w))
+                    :checked((long)pool.Entries.Sum(e=>(decimal)e.Weight));
+                for(int i=0;i<pool.DrawCount;i++)
+                {
+                    long roll=random.NextInt64(totalWeight);
+                    LocalGiftBoxReward chosen;
+                    if(boostedWeights is not null)
+                    {
+                        int chosenIdx=pool.Entries.Length-1;
+                        for(int j=0;j<boostedWeights.Length;j++)
+                        {
+                            if((ulong)roll<boostedWeights[j]){chosenIdx=j;break;}
+                            roll-=checked((long)boostedWeights[j]);
+                        }
+                        chosen=pool.Entries[chosenIdx].Reward;
+                    }
+                    else
+                    {
+                        chosen=pool.Entries.First(e=>{if((ulong)roll<e.Weight)return true;roll-=checked((long)e.Weight);return false;}).Reward;
+                    }
+                    for(uint n=0;n<chosen.Count;n++)Draw(chosen.TemplateId,depth+1);
+                }
             }
+        }
+        static ulong[]? ComputeEmblemBoostedWeights(ImmutableArray<LocalGiftBoxRandomEntry> entries,ILocalEmblemCompoundCatalog catalog,int inputGrade,int bonusBps)
+        {
+            var isRare=new bool[entries.Length];
+            int rareCount=0;
+            for(int i=0;i<entries.Length;i++)
+            {
+                if(catalog.Source(entries[i].Reward.TemplateId) is {Grade:int g}&&g>inputGrade)
+                {
+                    isRare[i]=true;
+                    rareCount++;
+                }
+            }
+            if(rareCount==0)
+            {
+                ulong maxW=0;
+                for(int i=0;i<entries.Length;i++)if(entries[i].Weight>maxW)maxW=entries[i].Weight;
+                for(int i=0;i<entries.Length;i++)
+                {
+                    if(entries[i].Weight<maxW)
+                    {
+                        isRare[i]=true;
+                        rareCount++;
+                    }
+                }
+            }
+            if(rareCount==0||rareCount==entries.Length)return null;
+            var weights=new ulong[entries.Length];
+            ulong rareSum=0,commonSum=0;
+            int commonCount=entries.Length-rareCount;
+            for(int i=0;i<entries.Length;i++)
+            {
+                weights[i]=entries[i].Weight;
+                if(isRare[i])rareSum+=weights[i];
+                else commonSum+=weights[i];
+            }
+            if(rareSum==0||commonSum<=(ulong)commonCount)return null;
+            ulong total=rareSum+commonSum;
+            ulong maxDeduct=commonSum-(ulong)commonCount;
+            ulong desiredShift=(ulong)Math.Max(1m,Math.Round((decimal)total*bonusBps/10000m));
+            ulong shift=Math.Min(maxDeduct,desiredShift);
+            if(shift==0)return null;
+            ulong remainingAdd=shift;
+            int lastRare=-1;
+            for(int i=0;i<entries.Length;i++)
+            {
+                if(!isRare[i])continue;
+                lastRare=i;
+                ulong share=(ulong)((decimal)shift*weights[i]/rareSum);
+                weights[i]+=share;
+                remainingAdd-=share;
+            }
+            if(remainingAdd>0&&lastRare>=0)weights[lastRare]+=remainingAdd;
+            ulong remainingSub=shift;
+            for(int i=0;i<entries.Length&&remainingSub>0;i++)
+            {
+                if(isRare[i]||weights[i]<=1)continue;
+                ulong share=(ulong)((decimal)shift*weights[i]/commonSum);
+                ulong deduct=Math.Min(remainingSub,Math.Min(weights[i]-1,Math.Max(1UL,share)));
+                weights[i]-=deduct;
+                remainingSub-=deduct;
+            }
+            for(int i=0;i<entries.Length&&remainingSub>0;i++)
+            {
+                if(isRare[i]||weights[i]<=1)continue;
+                ulong deduct=Math.Min(remainingSub,weights[i]-1);
+                weights[i]-=deduct;
+                remainingSub-=deduct;
+            }
+            return weights;
         }
         Draw(recipe.Root,0);if(rewards.Count is <1 or >32)throw new InvalidDataException("Invalid emblem reward count");
         var acquired=DateTimeOffset.FromUnixTimeSeconds(time);

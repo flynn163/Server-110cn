@@ -33,7 +33,7 @@ public static class Client110GuildSocialExtModule
     private sealed record GuildRankRow(
         uint GuildId,
         uint Rank,
-        float Score,
+        double Score,
         uint MarkPacked,
         string GuildName,
         string MasterName,
@@ -78,11 +78,13 @@ public static class Client110GuildSocialExtModule
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(extStore);
 
+        var original = context.Session.Snapshot;
         if (!TryCaptureCharacter(context, out _, out var character))
             return;
 
-        uint guildId = coreGuild?.Id ?? character.Gameplay.Guild?.Id ?? 0u;
-        if (guildId == 0)
+        uint guildId = character.Gameplay.Guild?.Id ?? 0u;
+        if (guildId == 0 || coreGuild is not null
+            && (coreGuild.Id != guildId || !coreGuild.Members.Any(m => m.Id == character.Id)))
             return;
 
         DateTimeOffset resolvedNow = now ?? DateTimeOffset.UtcNow;
@@ -104,7 +106,7 @@ public static class Client110GuildSocialExtModule
             },
             coreGuild);
 
-        var ranking = ComputeGlobalGuildRanking(extStore, resolvedNow, rankCategory: 0);
+        var ranking = ComputeGlobalGuildRanking(extStore, resolvedNow, rankCategory: 0, coreGuild);
         uint myRank = FindGuildRank(ranking, guildId);
 
         var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(4)
@@ -124,7 +126,7 @@ public static class Client110GuildSocialExtModule
         frames.Add((0, Client110GuildSocialExtPackets.NewbyMemberEventNoticeOpcode,
             Client110GuildSocialExtPackets.NewbyMemberEventNotice(true, newbyItems)));
 
-        await SendAllAsync(context, sequence, frames, token);
+        await SendAllAsync(context, original, sequence, frames, token);
     }
 
     /// <summary>
@@ -137,12 +139,14 @@ public static class Client110GuildSocialExtModule
         ushort sequence,
         CancellationToken token,
         DateTimeOffset? now = null,
-        uint? targetHongbaoId = null)
+        uint? targetHongbaoId = null,
+        ILocalGuildStore? guilds = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(extStore);
 
-        if (!TryCaptureCharacter(context, out _, out var character)
+        var original = context.Session.Snapshot;
+        if (!TryCaptureCharacter(context, out var account, out var character)
             || character.Gameplay.Guild is not { Id: > 0 } membership)
         {
             const string noGuildMsg = "请先加入公会后再抢公会红包。";
@@ -150,10 +154,21 @@ public static class Client110GuildSocialExtModule
             return new(false, 0, "", 0, 0, 0, 0, noGuildMsg);
         }
 
+        var roster = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
+        if (!Client110GuildRuntimeBridge.SameMember(original, context.Session)
+            || guilds is not null && (roster is null || !roster.Members.Any(m => m.Id == character.Id)))
+        {
+            const string stale = "公会成员身份发生变化，请重新打开公会面板。";
+            if (Client110GuildRuntimeBridge.SameMember(original, context.Session))
+                await SendAnnouncementAsync(context, stale, token);
+            return new(false, 0, "", 0, 0, 0, 0, stale);
+        }
+
         DateTimeOffset resolvedNow = now ?? DateTimeOffset.UtcNow;
         long unixNow = resolvedNow.ToUnixTimeSeconds();
         uint guildId = membership.Id;
 
+        bool exhausted = false;
         var outcome = extStore.Mutate(
             guildId,
             resolvedNow,
@@ -178,15 +193,9 @@ public static class Client110GuildSocialExtModule
 
                 Client110GuildHongbaoEntry? target = targetHongbaoId is { } wantedId
                     ? rec.Hongbaos.FirstOrDefault(h =>
-                        h.HongbaoId == wantedId
-                        && h.ExpiresAt > unixNow
-                        && h.RemainingShares > 0
-                        && !h.Takers.Any(t => t.CharacterId == character.Id))
+                        h.HongbaoId == wantedId && CanTake(h, character.Id, unixNow))
                     : rec.Hongbaos
-                        .Where(h =>
-                            h.ExpiresAt > unixNow
-                            && h.RemainingShares > 0
-                            && !h.Takers.Any(t => t.CharacterId == character.Id))
+                        .Where(h => CanTake(h, character.Id, unixNow))
                         .OrderByDescending(h => h.CreatedAt)
                         .ThenByDescending(h => h.HongbaoId)
                         .FirstOrDefault();
@@ -204,8 +213,16 @@ public static class Client110GuildSocialExtModule
                         "当前没有可领取的公会红包。");
                 }
 
+                uint coinCap = Client110GuildRules.GetGuildCoinCap(Client110GuildStateStore.GuardianLevel(rec));
                 uint reward = ComputeHongbaoShareReward(target);
+                if (reward == 0)
+                    return new Client110HongbaoTakeResult(false, 0, "", 0, member.GuildCoin,
+                        currentTakable, member.HongbaoTodayTakenCount, "公会红包剩余金额不足，暂时无法领取。");
+                if (member.GuildCoin >= coinCap || reward > coinCap - member.GuildCoin)
+                    return new Client110HongbaoTakeResult(false, 0, "", 0, member.GuildCoin,
+                        currentTakable, member.HongbaoTodayTakenCount, "公会硬币余额空间不足，暂时无法领取红包。");
                 target.RemainingShares = (byte)Math.Max(0, target.RemainingShares - 1);
+                exhausted = target.RemainingShares == 0;
                 target.Takers.Add(new Client110GuildHongbaoTakeRow
                 {
                     CharacterId = character.Id,
@@ -215,8 +232,7 @@ public static class Client110GuildSocialExtModule
                 });
 
                 member.HongbaoTodayTakenCount++;
-                uint coinCap = Client110GuildRules.GetGuildCoinCap(Client110GuildStateStore.GuardianLevel(rec));
-                member.GuildCoin = Math.Min(coinCap, member.GuildCoin + reward);
+                member.GuildCoin += reward;
 
                 int nextTakable = CountTakableHongbaos(rec, character.Id, unixNow);
                 string successMsg = $"成功领取 [{target.SenderName}] 的公会红包，获得 {reward} 枚公会硬币（余额 {member.GuildCoin}）。";
@@ -234,16 +250,25 @@ public static class Client110GuildSocialExtModule
         if (outcome.Success)
         {
             // N1714 (0x4a62540) 会直接弹出“一周内累积的公会贡献度已换算为公会硬币发放”居中窗口，领红包时不可误发。
-            await SendAllAsync(context, sequence,
+            await SendAllAsync(context, original, sequence,
             [
                 (1, Client110GuildSocialExtPackets.TakeHongbaoOpcode,
                     Client110GuildSocialExtPackets.TakeHongbaoAck(0, outcome.RewardCoins)),
                 (0, Client110GuildSocialExtPackets.TakableHongbaoCountNoticeOpcode,
                     Client110GuildSocialExtPackets.TakableHongbaoCountNotice(outcome.RemainingTakableCount, outcome.TodayTakenCount))
             ], token);
+            if (outcome.RewardCoins > 0)
+            {
+                string hbKey = FormattableString.Invariant($"guild-hongbao-coin:{guildId}:{character.Id}:{outcome.HongbaoId}");
+                await Client110GuildHallModule.TryGrantGuildCoinsToBagAsync(context, outcome.RewardCoins, hbKey, sequence, token, resolvedNow);
+            }
+            if (exhausted)
+                await BroadcastTakableHongbaoCountAsync(context, extStore, guildId, resolvedNow, sequence, token,
+                    roster, includeOrigin: false);
         }
 
-        await SendAnnouncementAsync(context, outcome.Message, token);
+        if (Client110GuildRuntimeBridge.SameMember(original, context.Session))
+            await SendAnnouncementAsync(context, outcome.Message, token);
         await context.RecordResultAsync(
             outcome.Success ? "Client110GuildHongbaoTaken" : "Client110GuildHongbaoTakeRejected",
             JsonSerializer.Serialize(new
@@ -294,6 +319,7 @@ public static class Client110GuildSocialExtModule
                 return new("Client110GuildJoinedRankingRejected", ex.Message);
             }
 
+            var original = context.Session.Snapshot;
             if (!TryCaptureCharacter(context, out var account, out var character)
                 || character.Gameplay.Guild is not { Id: > 0 } membership)
             {
@@ -304,9 +330,23 @@ public static class Client110GuildSocialExtModule
 
             DateTimeOffset now = clock();
             var coreGuild = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
-            EnsureCurrentGuildSynced(extStore, membership, coreGuild, now);
+            if (coreGuild is null) EnsureCurrentGuildSynced(extStore, membership, null, now);
 
-            var ranking = ComputeGlobalGuildRanking(extStore, now, rankCategory: 0);
+            var ranking = ComputeGlobalGuildRanking(extStore, now, rankCategory: 0, coreGuild);
+            if (guilds is ILocalGuildPanelStore panelStore)
+            {
+                if (await ReadLiveGuildDirectorySafeAsync(panelStore, account, token) is { } liveEntries)
+                    ranking = MergeAndFilterRanking(ranking, liveEntries);
+                else if (await ReadExistingGuildIdsSafeAsync(panelStore, account, token) is { } live)
+                    ranking = FilterRanking(ranking, live);
+            }
+            if (!Client110GuildRuntimeBridge.SameMember(original, context.Session)
+                || guilds is not null && (coreGuild is null || !coreGuild.Members.Any(m => m.Id == character.Id)))
+            {
+                await SendAckAsync(context, packet.Opcode, packet.Sequence,
+                    Client110GuildSocialExtPackets.JoinedGuildRankingFailed(0), token);
+                return new("Client110GuildJoinedRankingNoGuild");
+            }
             uint myRank = FindGuildRank(ranking, membership.Id);
 
             await SendAckAsync(context, Client110GuildSocialExtPackets.JoinedGuildRankingOpcode, packet.Sequence,
@@ -340,26 +380,31 @@ public static class Client110GuildSocialExtModule
 
             DateTimeOffset now = clock();
             LocalAccountSnapshot? capturedAccount = null;
+            LocalGuildSnapshot? current = null;
             if (TryCaptureCharacter(context, out var account, out var character))
             {
                 capturedAccount = account;
                 if (character.Gameplay.Guild is { Id: > 0 } membership)
                 {
-                    var coreGuild = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
-                    EnsureCurrentGuildSynced(extStore, membership, coreGuild, now);
+                    current = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
+                    if (current is null) EnsureCurrentGuildSynced(extStore, membership, null, now);
                 }
             }
 
-            var ranking = ComputeGlobalGuildRanking(extStore, now, req.RankCategory);
-            if (ranking.Count > 0 && capturedAccount is not null && guilds is ILocalGuildPanelStore panelStore)
+            var ranking = ComputeGlobalGuildRanking(extStore, now, req.RankCategory, current);
+            if (capturedAccount is not null && guilds is ILocalGuildPanelStore panelStore)
             {
-                var existingIds = await ReadExistingGuildIdsSafeAsync(panelStore, capturedAccount, token);
-                if (existingIds is not null)
+                if (await ReadLiveGuildDirectorySafeAsync(panelStore, capturedAccount, token) is { } liveEntries)
                 {
-                    ranking = ranking
-                        .Where(r => existingIds.Contains(r.GuildId))
-                        .Select((r, idx) => r with { Rank = (uint)(idx + 1) })
-                        .ToList();
+                    ranking = MergeAndFilterRanking(ranking, liveEntries);
+                }
+                else if (ranking.Count > 0)
+                {
+                    var existingIds = await ReadExistingGuildIdsSafeAsync(panelStore, capturedAccount, token);
+                    if (existingIds is not null)
+                    {
+                        ranking = FilterRanking(ranking, existingIds);
+                    }
                 }
             }
             ushort totalPages;
@@ -416,6 +461,7 @@ public static class Client110GuildSocialExtModule
             }
 
             DateTimeOffset now = clock();
+            var original = context.Session.Snapshot;
             uint guildId = req.GuildKey;
             LocalGuildSnapshot? coreGuild = null;
 
@@ -427,6 +473,13 @@ public static class Client110GuildSocialExtModule
                 if (guildId == membership.Id)
                 {
                     coreGuild = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
+                    if (!Client110GuildRuntimeBridge.SameMember(original, context.Session)
+                        || guilds is not null && (coreGuild is null || !coreGuild.Members.Any(m => m.Id == character.Id)))
+                    {
+                        await SendAckAsync(context, packet.Opcode, packet.Sequence,
+                            Client110GuildSocialExtPackets.MemberRankingScoreFailed(0x64), token);
+                        return new("Client110GuildMemberScoreNotFound");
+                    }
                     EnsureCurrentGuildSynced(extStore, membership, coreGuild, now);
                 }
             }
@@ -443,7 +496,13 @@ public static class Client110GuildSocialExtModule
                 now,
                 rec =>
                 {
-                    var ordered = rec.Members.Values
+                    var roster = coreGuild?.Members.ToDictionary(m => m.Id);
+                    // A member need not have used any extension action to occupy a rank.
+                    IEnumerable<Client110GuildMemberExtState> candidates = roster is null
+                        ? rec.Members.Values
+                        : roster.Values.Select(m => rec.Members.GetValueOrDefault(m.Id)
+                            ?? new Client110GuildMemberExtState { CharacterId = m.Id, CharacterName = m.Name });
+                    var ordered = candidates
                         .OrderByDescending(m => m.WeeklyContribution)
                         .ThenByDescending(m => m.TotalContribution)
                         .ThenByDescending(m => m.GuildCoin)
@@ -454,20 +513,13 @@ public static class Client110GuildSocialExtModule
                     Client110GuildMemberExtState? target = null;
                     for (int i = 0; i < ordered.Count; i++)
                     {
-                        if (string.Equals(ordered[i].CharacterName, req.MemberCharName, StringComparison.Ordinal))
+                        var name = roster is null ? ordered[i].CharacterName : roster[ordered[i].CharacterId].Name;
+                        if (LocalEntryRules.NameKey(name) == LocalEntryRules.NameKey(req.MemberCharName))
                         {
                             rank = (uint)(i + 1);
                             target = ordered[i];
                             break;
                         }
-                    }
-
-                    if (target is null && coreGuild is not null)
-                    {
-                        var coreMember = coreGuild.Members.FirstOrDefault(m =>
-                            string.Equals(m.Name, req.MemberCharName, StringComparison.Ordinal));
-                        if (coreMember is not null)
-                            rank = (uint)(ordered.Count + 1);
                     }
 
                     int weekly = target is null ? 0 : (int)Math.Min(int.MaxValue, target.WeeklyContribution);
@@ -508,6 +560,7 @@ public static class Client110GuildSocialExtModule
                 return new("Client110GuildHongbaoListRejected", ex.Message);
             }
 
+            var original = context.Session.Snapshot;
             if (!TryCaptureCharacter(context, out var account, out var character)
                 || character.Gameplay.Guild is not { Id: > 0 } membership)
             {
@@ -521,6 +574,14 @@ public static class Client110GuildSocialExtModule
             long unixNow = now.ToUnixTimeSeconds();
             uint todayKey = Client110GuildRules.CurrentDayKey(now);
             var coreGuild = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
+
+            if (!Client110GuildRuntimeBridge.SameMember(original, context.Session)
+                || guilds is not null && (coreGuild is null || !coreGuild.Members.Any(m => m.Id == character.Id)))
+            {
+                await SendAckAsync(context, Client110GuildSocialExtPackets.HongbaoListOpcode, packet.Sequence,
+                    Client110GuildSocialExtPackets.HongbaoListFailed(0), token);
+                return new("Client110GuildHongbaoListNoGuild");
+            }
 
             var (rows, remainTake, todayTaken, todayGiven) = extStore.Read(
                 membership.Id,
@@ -540,7 +601,7 @@ public static class Client110GuildSocialExtModule
                         .ThenByDescending(h => h.HongbaoId)
                         .Take(Client110GuildSocialExtPackets.MaxHongbaoListEntries))
                     {
-                        bool takenOrEmpty = hb.RemainingShares == 0 || hb.Takers.Any(t => t.CharacterId == character.Id);
+                        bool takenOrEmpty = !CanTake(hb, character.Id, unixNow);
                         byte stateFlag = takenOrEmpty ? (byte)1 : (byte)0;
                         uint amount = hb.TotalRewardAmount > 0 ? hb.TotalRewardAmount : (uint)hb.RemainingShares;
                         list.Add(new Client110GuildHongbaoRowView(
@@ -586,12 +647,20 @@ public static class Client110GuildSocialExtModule
                 return new("Client110GuildGiveHongbaoRejected", ex.Message);
             }
 
+            var original = context.Session.Snapshot;
             if (!TryCaptureCharacter(context, out var account, out var character)
                 || character.Gameplay.Guild is not { Id: > 0 } membership)
             {
                 await SendAckAsync(context, Client110GuildSocialExtPackets.GiveHongbaoOpcode, packet.Sequence,
                     Client110GuildSocialExtPackets.GiveHongbaoFailed(0x22), token);
                 return new("Client110GuildGiveHongbaoNoGuild");
+            }
+
+            if (context.NativeRequestIsNew == false)
+            {
+                await SendAckAsync(context, Client110GuildSocialExtPackets.GiveHongbaoOpcode, packet.Sequence,
+                    Client110GuildSocialExtPackets.GiveHongbaoFailed(0), token);
+                return new("Client110GuildGiveHongbaoStale");
             }
 
             if (shareCount is < MinHongbaoShareCount or > MaxHongbaoShareCount)
@@ -607,6 +676,14 @@ public static class Client110GuildSocialExtModule
             long unixNow = now.ToUnixTimeSeconds();
             var coreGuild = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
 
+            if (!Client110GuildRuntimeBridge.SameMember(original, context.Session)
+                || guilds is not null && (coreGuild is null || !coreGuild.Members.Any(m => m.Id == character.Id)))
+            {
+                await SendAckAsync(context, Client110GuildSocialExtPackets.GiveHongbaoOpcode, packet.Sequence,
+                    Client110GuildSocialExtPackets.GiveHongbaoFailed(0x22), token);
+                return new("Client110GuildGiveHongbaoNoGuild");
+            }
+
             var (innerResult, hongbaoId, remainGiveCount) = extStore.Mutate(
                 membership.Id,
                 now,
@@ -618,7 +695,11 @@ public static class Client110GuildSocialExtModule
                         return (0x168u, 0u, 0u);
 
                     uint newId = rec.NextHongbaoId == 0 ? 1u : rec.NextHongbaoId;
-                    rec.NextHongbaoId = newId + 1;
+                    // Older snapshots may have a counter that trails their active gifts.
+                    var activeIds = rec.Hongbaos.Select(h => h.HongbaoId).ToHashSet();
+                    while (activeIds.Contains(newId))
+                        newId = newId == uint.MaxValue ? 1u : newId + 1;
+                    rec.NextHongbaoId = newId == uint.MaxValue ? 1u : newId + 1;
 
                     var entry = new Client110GuildHongbaoEntry
                     {
@@ -645,7 +726,7 @@ public static class Client110GuildSocialExtModule
 
             if (innerResult == 0)
             {
-                await BroadcastTakableHongbaoCountAsync(context, extStore, membership.Id, now, packet.Sequence, token);
+                await BroadcastTakableHongbaoCountAsync(context, extStore, membership.Id, now, packet.Sequence, token, coreGuild);
             }
 
             await context.RecordResultAsync(
@@ -677,10 +758,11 @@ public static class Client110GuildSocialExtModule
                 return new("Client110GuildSpecInfoMalformed", ex.Message);
             }
 
+            var original = context.Session.Snapshot;
             if (!TryCaptureCharacter(context, out var account, out var character)
                 || character.Gameplay.Guild is not { Id: > 0 } membership)
             {
-                await SendAllAsync(context, packet.Sequence,
+                await SendAllAsync(context, original, packet.Sequence,
                 [
                     (1, Client110GuildSocialExtPackets.SpecInfoOpcode, Client110GuildSocialExtPackets.SpecInfoAck()),
                     (0, Client110GuildSocialExtPackets.GuildSpecInfoNoticeOpcode, Client110GuildSocialExtPackets.GuildSpecInfoNotice([])),
@@ -691,6 +773,13 @@ public static class Client110GuildSocialExtModule
 
             DateTimeOffset now = clock();
             var coreGuild = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
+
+            if (!Client110GuildRuntimeBridge.SameMember(original, context.Session)
+                || guilds is not null && (coreGuild is null || !coreGuild.Members.Any(m => m.Id == character.Id)))
+            {
+                await SendAckAsync(context, packet.Opcode, packet.Sequence, Client110GuildSocialExtPackets.SpecInfoAck(), token);
+                return new("Client110GuildSpecInfoStale");
+            }
 
             var (specItems, newbyItems) = extStore.Read(
                 membership.Id,
@@ -705,7 +794,7 @@ public static class Client110GuildSocialExtModule
                 },
                 coreGuild);
 
-            await SendAllAsync(context, packet.Sequence,
+            await SendAllAsync(context, original, packet.Sequence,
             [
                 (1, Client110GuildSocialExtPackets.SpecInfoOpcode, Client110GuildSocialExtPackets.SpecInfoAck()),
                 (0, Client110GuildSocialExtPackets.GuildSpecInfoNoticeOpcode, Client110GuildSocialExtPackets.GuildSpecInfoNotice(specItems)),
@@ -739,12 +828,20 @@ public static class Client110GuildSocialExtModule
                 return new("Client110GuildSpecRewardRejected", ex.Message);
             }
 
+            var original = context.Session.Snapshot;
             if (!TryCaptureCharacter(context, out var account, out var character)
                 || character.Gameplay.Guild is not { Id: > 0 } membership)
             {
                 await SendAckAsync(context, Client110GuildSocialExtPackets.SpecRewardOpcode, packet.Sequence,
                     Client110GuildSocialExtPackets.SpecRewardFailed(0x12), token);
                 return new("Client110GuildSpecRewardNoGuild");
+            }
+
+            if (context.NativeRequestIsNew == false)
+            {
+                await SendAckAsync(context, Client110GuildSocialExtPackets.SpecRewardOpcode, packet.Sequence,
+                    Client110GuildSocialExtPackets.SpecRewardFailed(7), token);
+                return new("Client110GuildSpecRewardStale");
             }
 
             if (rewardIndex >= GuildSpecTierCount)
@@ -756,6 +853,14 @@ public static class Client110GuildSocialExtModule
 
             DateTimeOffset now = clock();
             var coreGuild = await ReadCoreGuildSafeAsync(guilds, account, membership.Id, token);
+
+            if (!Client110GuildRuntimeBridge.SameMember(original, context.Session)
+                || guilds is not null && (coreGuild is null || !coreGuild.Members.Any(m => m.Id == character.Id)))
+            {
+                await SendAckAsync(context, Client110GuildSocialExtPackets.SpecRewardOpcode, packet.Sequence,
+                    Client110GuildSocialExtPackets.SpecRewardFailed(0x12), token);
+                return new("Client110GuildSpecRewardNoGuild");
+            }
 
             var (claimed, coinReward, newCoinBalance, specItems, newbyItems) = extStore.Mutate(
                 membership.Id,
@@ -771,12 +876,22 @@ public static class Client110GuildSocialExtModule
 
                     uint reward = (uint)(100 * (rewardIndex + 1));
                     uint coinCap = Client110GuildRules.GetGuildCoinCap(Client110GuildStateStore.GuardianLevel(rec));
-                    member.GuildCoin = Math.Min(coinCap, member.GuildCoin + reward);
+                    if (member.GuildCoin >= coinCap || reward > coinCap - member.GuildCoin)
+                        return (false, reward, member.GuildCoin, BuildGuildSpecProgress(rec, coreGuild), BuildNewbyEventItems(member));
+                    member.GuildCoin += reward;
                     member.ClaimedSpecRewards.Add(rewardIndex);
 
                     return (true, reward, member.GuildCoin, BuildGuildSpecProgress(rec, coreGuild), BuildNewbyEventItems(member));
                 },
                 coreGuild);
+
+            if (!claimed && coinReward > 0)
+            {
+                await SendAckAsync(context, Client110GuildSocialExtPackets.SpecRewardOpcode, packet.Sequence,
+                    Client110GuildSocialExtPackets.SpecRewardFailed(7), token);
+                await SendAnnouncementAsync(context, "公会硬币余额空间不足，请腾出空间后再领取规格活动奖励。", token);
+                return new("Client110GuildSpecRewardCoinLimit");
+            }
 
             if (!claimed)
             {
@@ -788,12 +903,17 @@ public static class Client110GuildSocialExtModule
             }
 
             // N1714 (0x4a62540) 会直接弹出周贡献换算居中窗口，领取规格活动奖励时不可误发。
-            await SendAllAsync(context, packet.Sequence,
+            await SendAllAsync(context, original, packet.Sequence,
             [
                 (1, Client110GuildSocialExtPackets.SpecRewardOpcode, Client110GuildSocialExtPackets.SpecRewardAck()),
                 (0, Client110GuildSocialExtPackets.NewbyMemberEventNoticeOpcode, Client110GuildSocialExtPackets.NewbyMemberEventNotice(true, newbyItems)),
                 (0, Client110GuildSocialExtPackets.GuildSpecInfoNoticeOpcode, Client110GuildSocialExtPackets.GuildSpecInfoNotice(specItems))
             ], token);
+            if (coinReward > 0)
+            {
+                string specKey = FormattableString.Invariant($"guild-spec-coin:{membership.Id}:{character.Id}:{rewardIndex}");
+                await Client110GuildHallModule.TryGrantGuildCoinsToBagAsync(context, coinReward, specKey, packet.Sequence, token, now);
+            }
 
             await context.RecordResultAsync("Client110GuildSpecRewardClaimed",
                 $"guild={membership.Id}; rewardIndex={rewardIndex}; coinReward={coinReward}; balance={newCoinBalance}");
@@ -806,7 +926,7 @@ public static class Client110GuildSocialExtModule
     private static List<GuildRankRow> ComputeGlobalGuildRanking(
         Client110GuildStateStore extStore,
         DateTimeOffset now,
-        byte rankCategory)
+        byte rankCategory, LocalGuildSnapshot? current)
     {
         return extStore.ReadAll(now, records =>
         {
@@ -816,15 +936,18 @@ public static class Client110GuildSocialExtModule
                 if (rec.GuildId == 0)
                     continue;
 
-                float score = ComputeGuildRankingScore(rec, rankCategory);
+                double score = ComputeGuildRankingScore(rec, rankCategory);
                 string guildName = !string.IsNullOrEmpty(rec.NameOverride)
                     ? rec.NameOverride
                     : (!string.IsNullOrEmpty(rec.CachedName) ? rec.CachedName : $"Guild#{rec.GuildId}");
                 string masterName = !string.IsNullOrEmpty(rec.CachedMasterName)
                     ? rec.CachedMasterName
                     : (rec.Members.Values.FirstOrDefault()?.CharacterName ?? "");
-                uint markPacked = rec.Mark32 != 0 ? rec.Mark32 : 1u;
-                ushort memberCount = Math.Max((ushort)1, Math.Max(rec.CachedMemberCount, (ushort)Math.Min(ushort.MaxValue, rec.Members.Count)));
+                uint markPacked = rec.Mark32 != 0 ? rec.Mark32
+                    : current?.Id == rec.GuildId && current.Mark != 0 ? current.Mark : 1u;
+                // Extension rows survive departure. A known roster size takes priority over historical participants.
+                ushort memberCount = rec.CachedMemberCount > 0 ? rec.CachedMemberCount
+                    : (ushort)Math.Clamp(rec.Members.Count, 1, ushort.MaxValue);
 
                 raw.Add(new GuildRankRow(
                     rec.GuildId,
@@ -855,10 +978,10 @@ public static class Client110GuildSocialExtModule
             for (int i = 0; i < raw.Count; i++)
                 ranked.Add(raw[i] with { Rank = (uint)(i + 1) });
             return ranked;
-        });
+        }, current);
     }
 
-    private static float ComputeGuildRankingScore(Client110GuildRecord rec, byte rankCategory)
+    private static double ComputeGuildRankingScore(Client110GuildRecord rec, byte rankCategory)
     {
         double rawScore = rankCategory switch
         {
@@ -866,7 +989,64 @@ public static class Client110GuildSocialExtModule
             2 => rec.WeeklyContribution + rec.TodayAttendedMembers.Count * 100.0,
             _ => rec.WeeklyContribution + rec.Experience / 1000.0 + rec.GuildPoints
         };
-        return (float)Math.Clamp(rawScore, 0.0, 1_000_000_000.0);
+        return Math.Clamp(rawScore, 0.0, 1_000_000_000.0);
+    }
+
+    private static List<GuildRankRow> FilterRanking(IEnumerable<GuildRankRow> ranking, IReadOnlySet<uint> live)
+        => ranking.Where(row => live.Contains(row.GuildId))
+            .Select((row, index) => row with { Rank = (uint)(index + 1) }).ToList();
+
+    private static List<GuildRankRow> MergeAndFilterRanking(
+        IReadOnlyList<GuildRankRow> ranking,
+        IReadOnlyDictionary<uint, LocalGuildDirectoryEntry> liveEntries)
+    {
+        var merged = new List<(GuildRankRow Row, bool HasExtState)>(liveEntries.Count);
+        var seen = new HashSet<uint>();
+        foreach (var row in ranking)
+        {
+            if (!liveEntries.TryGetValue(row.GuildId, out var live))
+                continue;
+            seen.Add(row.GuildId);
+            merged.Add((row with
+            {
+                MasterName = string.IsNullOrEmpty(row.MasterName) ? live.Master : row.MasterName,
+                MemberCount = row.MemberCount > 0 ? row.MemberCount : (live.MemberCount > 0 ? live.MemberCount : (ushort)1),
+                MarkPacked = row.MarkPacked != 0 ? row.MarkPacked : (live.Mark != 0 ? live.Mark : 1u)
+            }, true));
+        }
+        foreach (var live in liveEntries.Values)
+        {
+            if (live.Id == 0 || !seen.Add(live.Id))
+                continue;
+            merged.Add((new GuildRankRow(
+                live.Id,
+                0,
+                0.0,
+                live.Mark != 0 ? live.Mark : 1u,
+                string.IsNullOrEmpty(live.Name) ? $"Guild#{live.Id}" : live.Name,
+                live.Master,
+                live.MemberCount > 0 ? live.MemberCount : (ushort)1,
+                0,
+                0), false));
+        }
+        merged.Sort(static (a, b) =>
+        {
+            int cmp = b.Row.Score.CompareTo(a.Row.Score);
+            if (cmp != 0) return cmp;
+            cmp = b.Row.Experience.CompareTo(a.Row.Experience);
+            if (cmp != 0) return cmp;
+            cmp = b.Row.WeeklyContribution.CompareTo(a.Row.WeeklyContribution);
+            if (cmp != 0) return cmp;
+            cmp = b.HasExtState.CompareTo(a.HasExtState);
+            if (cmp != 0) return cmp;
+            cmp = b.Row.MemberCount.CompareTo(a.Row.MemberCount);
+            if (cmp != 0) return cmp;
+            return a.Row.GuildId.CompareTo(b.Row.GuildId);
+        });
+        var result = new List<GuildRankRow>(merged.Count);
+        for (int i = 0; i < merged.Count; i++)
+            result.Add(merged[i].Row with { Rank = (uint)(i + 1) });
+        return result;
     }
 
     private static uint FindGuildRank(IReadOnlyList<GuildRankRow> ranking, uint guildId)
@@ -883,7 +1063,7 @@ public static class Client110GuildSocialExtModule
         => new(
             row.GuildId,
             row.Rank,
-            row.Score,
+            (float)row.Score,
             row.MarkPacked,
             row.GuildName,
             row.MasterName,
@@ -909,9 +1089,7 @@ public static class Client110GuildSocialExtModule
         Client110GuildRecord rec,
         LocalGuildSnapshot? coreGuild)
     {
-        int memberCount = Math.Max(
-            Math.Max((int)rec.CachedMemberCount, rec.Members.Count),
-            coreGuild?.Members.Length ?? 0);
+        int memberCount = coreGuild?.Members.Length ?? Math.Max((int)rec.CachedMemberCount, rec.Members.Count);
         byte guardianLevel = Client110GuildStateStore.GuardianLevel(rec);
         var (guildClass, guildLevel) = Client110GuildRules.ComputeGuildClassAndLevel(guardianLevel, rec.Experience);
         int combinedLevel = guildClass * 10 + guildLevel;
@@ -938,15 +1116,20 @@ public static class Client110GuildSocialExtModule
         return items;
     }
 
+    private static bool CanTake(Client110GuildHongbaoEntry gift, ushort id, long unixNow)
+        => Available(gift, unixNow) && !gift.Takers.Any(t => t.CharacterId == id);
+
+    private static bool Available(Client110GuildHongbaoEntry gift, long unixNow)
+        => (gift.ExpiresAt == 0 || gift.ExpiresAt > unixNow)
+            && gift.RemainingShares > 0 && GiftPool(gift) >= gift.RemainingShares * 10L;
+
     private static int CountTakableHongbaos(Client110GuildRecord rec, ushort characterId, long unixNow)
     {
         int count = 0;
         for (int i = 0; i < rec.Hongbaos.Count; i++)
         {
             var hb = rec.Hongbaos[i];
-            if ((hb.ExpiresAt == 0 || hb.ExpiresAt > unixNow)
-                && hb.RemainingShares > 0
-                && !hb.Takers.Any(t => t.CharacterId == characterId))
+            if (CanTake(hb, characterId, unixNow))
             {
                 count++;
             }
@@ -955,25 +1138,30 @@ public static class Client110GuildSocialExtModule
     }
 
     private static int GetMemberTodayTakenCount(Client110GuildRecord rec, ushort characterId, uint todayKey)
-        => rec.Members.TryGetValue(characterId, out var member) && member.HongbaoTodayDay == todayKey
+        => rec.Members.TryGetValue(characterId, out var member) && member.HongbaoTodayDay >= todayKey
             ? member.HongbaoTodayTakenCount
             : 0;
 
     private static int GetMemberTodayGiveCount(Client110GuildRecord rec, ushort characterId, uint todayKey)
-        => rec.Members.TryGetValue(characterId, out var member) && member.HongbaoTodayDay == todayKey
+        => rec.Members.TryGetValue(characterId, out var member) && member.HongbaoTodayDay >= todayKey
             ? member.HongbaoTodayGiveCount
             : 0;
 
-    private static uint ComputeHongbaoShareReward(Client110GuildHongbaoEntry entry)
+    private static long GiftPool(Client110GuildHongbaoEntry entry)
     {
         long alreadyDistributed = 0;
         for (int i = 0; i < entry.Takers.Count; i++)
             alreadyDistributed += entry.Takers[i].Amount;
 
-        long remainingPool = Math.Max(0L, (long)entry.TotalRewardAmount - alreadyDistributed);
+        return (long)entry.TotalRewardAmount - alreadyDistributed;
+    }
+
+    private static uint ComputeHongbaoShareReward(Client110GuildHongbaoEntry entry)
+    {
+        long remainingPool = GiftPool(entry);
         int sharesLeft = Math.Max(1, (int)entry.RemainingShares);
         if (remainingPool < sharesLeft * 10L)
-            remainingPool = sharesLeft * 20L;
+            return 0; // A depleted pool cannot fund the minimum share.
 
         if (sharesLeft == 1)
             return (uint)Math.Clamp(remainingPool, 10L, int.MaxValue);
@@ -994,37 +1182,57 @@ public static class Client110GuildSocialExtModule
         uint guildId,
         DateTimeOffset now,
         ushort sequence,
-        CancellationToken token)
+        CancellationToken token,
+        LocalGuildSnapshot? roster,
+        bool includeOrigin = true)
     {
         long unixNow = now.ToUnixTimeSeconds();
         uint todayKey = Client110GuildRules.CurrentDayKey(now);
 
+        var members = roster?.Members.Select(m => m.Id).ToHashSet();
         var peers = (origin.OnlinePeers?.Invoke() ?? [])
             .Append(origin)
+            .Where(peer => includeOrigin || peer.Session != origin.Session)
             .DistinctBy(p => p.Session)
             .ToArray();
 
+        var targets = new List<(RouteContext Peer, SessionSnapshot Snapshot, ushort CharacterId)>();
         foreach (var peer in peers)
         {
             var snapshot = peer.Session.Snapshot;
-            if (!snapshot.Active)
-                continue;
-
-            var account = snapshot.Get<LocalAccountSnapshot>();
-            if (account is not { Selected: { Gameplay.Initialized: true } member }
+            if (!snapshot.Active
+                || snapshot.Get<LocalAccountSnapshot>() is not { Selected: { Gameplay.Initialized: true } member } account
                 || member.Gameplay.Guild?.Id != guildId
+                || members is not null && !members.Contains(member.Id)
                 || !LocalEntryRules.Owns(account, peer.Session.Id))
-            {
                 continue;
+            targets.Add((peer, snapshot, member.Id));
+        }
+
+        if (targets.Count == 0) return;
+        // A persistent Read loads the entire snapshot. Use one committed view for every recipient.
+        var counts = extStore.Read(guildId, now, rec =>
+        {
+            var taken = new Dictionary<ushort, int>();
+            var seen = new HashSet<ushort>();
+            int available = 0;
+            foreach (var gift in rec.Hongbaos)
+            {
+                if (!Available(gift, unixNow)) continue;
+                available++;
+                seen.Clear();
+                foreach (var taker in gift.Takers)
+                    if (seen.Add(taker.CharacterId))
+                        taken[taker.CharacterId] = taken.GetValueOrDefault(taker.CharacterId) + 1;
             }
+            return targets.Select(t => t.CharacterId).Distinct().ToDictionary(id => id,
+                id => (available - taken.GetValueOrDefault(id), GetMemberTodayTakenCount(rec, id, todayKey)));
+        });
 
-            var (takableCount, todayTakenCount) = extStore.Read(
-                guildId,
-                now,
-                rec => (
-                    CountTakableHongbaos(rec, member.Id, unixNow),
-                    GetMemberTodayTakenCount(rec, member.Id, todayKey)));
-
+        foreach (var (peer, snapshot, id) in targets)
+        {
+            if (!Client110GuildRuntimeBridge.SameMember(snapshot, peer.Session)) continue;
+            var (takableCount, todayTakenCount) = counts[id];
             byte[] frame = PacketCodec.EncodeGame(
                 PacketDirection.ServerToClient,
                 0,
@@ -1038,20 +1246,7 @@ public static class Client110GuildSocialExtModule
                 continue;
             }
 
-            Guid ownerGuid = account.OwnerGuid;
-            long epoch = account.Epoch;
-            ushort charId = member.Id;
-            bool StillValid()
-            {
-                var currentSnap = peer.Session.Snapshot;
-                var currentAcc = currentSnap.Get<LocalAccountSnapshot>();
-                return currentSnap.Active
-                    && currentAcc is { Selected: { } curChar }
-                    && currentAcc.OwnerGuid == ownerGuid
-                    && currentAcc.Epoch == epoch
-                    && curChar.Id == charId
-                    && curChar.Gameplay.Guild?.Id == guildId;
-            }
+            bool StillValid() => Client110GuildRuntimeBridge.SameMember(snapshot, peer.Session);
 
             if (peer.TrySendBatch is { } enqueueBatch)
             {
@@ -1111,31 +1306,62 @@ public static class Client110GuildSocialExtModule
             var snapshot = await guilds.ReadGuildAsync(account, token);
             return snapshot is not null && snapshot.Id == expectedGuildId ? snapshot : null;
         }
-        catch
+        catch (Exception) when (!token.IsCancellationRequested)
         {
             return null;
         }
     }
 
-    private static async ValueTask<HashSet<uint>?> ReadExistingGuildIdsSafeAsync(
+    internal static async ValueTask<Dictionary<uint, LocalGuildDirectoryEntry>?> ReadLiveGuildDirectorySafeAsync(
         ILocalGuildPanelStore panelStore,
         LocalAccountSnapshot account,
         CancellationToken token)
     {
         try
         {
-            var ids = new HashSet<uint>();
-            for (byte page = 0; page < 10; page++)
+            var entries = new Dictionary<uint, LocalGuildDirectoryEntry>();
+            for (int page = 0; page <= byte.MaxValue; page++)
             {
-                var dir = await panelStore.ReadGuildDirectoryAsync(account, new LocalGuildSearch(2, "", 0, page), token);
+                var dir = await panelStore.ReadGuildDirectoryAsync(account, new LocalGuildSearch(2, "", 0, (byte)page), token);
+                foreach (var entry in dir.Guilds)
+                    entries[entry.Id] = entry;
+                if (entries.Count == dir.Total)
+                    return entries;
+                if (dir.Guilds.Length < LocalGuildSearch.PageSize || entries.Count > dir.Total)
+                    return null;
+            }
+            return null;
+        }
+        catch (Exception) when (!token.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    internal static async ValueTask<IReadOnlySet<uint>?> ReadExistingGuildIdsSafeAsync(
+        ILocalGuildPanelStore panelStore,
+        LocalAccountSnapshot account,
+        CancellationToken token)
+    {
+        try
+        {
+            if (panelStore is ILocalGuildIdIndex index)
+                return await index.ReadExistingGuildIdsAsync(account, token);
+            var ids = new HashSet<uint>();
+            for (int page = 0; page <= byte.MaxValue; page++)
+            {
+                var dir = await panelStore.ReadGuildDirectoryAsync(account, new LocalGuildSearch(2, "", 0, (byte)page), token);
                 foreach (var entry in dir.Guilds)
                     ids.Add(entry.Id);
-                if (dir.Guilds.Length < LocalGuildSearch.PageSize || ids.Count >= dir.Total)
-                    break;
+                if (ids.Count == dir.Total)
+                    return ids;
+                if (dir.Guilds.Length < LocalGuildSearch.PageSize || ids.Count > dir.Total)
+                    return null; // A concurrent directory change can leave a gap between pages.
             }
-            return ids;
+            // A partial directory is not proof of disbandment.
+            return null;
         }
-        catch
+        catch (Exception) when (!token.IsCancellationRequested)
         {
             return null;
         }
@@ -1179,6 +1405,7 @@ public static class Client110GuildSocialExtModule
 
     private static async ValueTask SendAllAsync(
         RouteContext context,
+        SessionSnapshot original,
         ushort sequence,
         IReadOnlyList<(byte Class, ushort Opcode, byte[] Body)> packets,
         CancellationToken token)
@@ -1188,6 +1415,11 @@ public static class Client110GuildSocialExtModule
         {
             var p = packets[i];
             frames[i] = PacketCodec.EncodeGame(PacketDirection.ServerToClient, p.Class, p.Opcode, sequence, p.Body);
+        }
+        if (original.Get<LocalAccountSnapshot>()?.Selected?.Gameplay.Guild is { Id: > 0 } guild)
+        {
+            await Client110GuildManageModule.SendMemberFramesAsync(context, guild.Id, frames, token, original);
+            return;
         }
         for (int i = 0; i < frames.Length; i++)
             await context.SendAsync(frames[i], token);

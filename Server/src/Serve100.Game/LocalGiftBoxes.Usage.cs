@@ -19,6 +19,13 @@ public sealed partial record LocalGameplayProfile
 
 public static partial class LocalGiftBoxRules
 {
+    internal static DateTimeOffset UsageDayStart(DateTimeOffset now)
+    {
+        var local = now.ToOffset(TimeSpan.FromHours(8));
+        var day = new DateTimeOffset(local.Year, local.Month, local.Day, 6, 0, 0, local.Offset);
+        return local < day ? day.AddDays(-1) : day;
+    }
+
     private static (LocalGameplayProfile Profile,ImmutableArray<LocalGiftBoxReward> Bonus) PlanUsage(
         LocalGameplayProfile profile,LocalGiftBoxDefinition definition,DateTimeOffset now)
     {
@@ -30,10 +37,7 @@ public static partial class LocalGiftBoxRules
         bool track=policy.CooldownMilliseconds>0 || policy.DailyLimit>0 || policy.WeeklyLimit>0
             || policy.AccumulatedLimit>0 || !policy.AccumulatedRewards.IsEmpty;
         if(!track)return(profile,[]);
-        // Local server calendar policy, shared with commerce: 06:00 China Standard Time.
-        var local=now.ToOffset(TimeSpan.FromHours(8));
-        var day=new DateTimeOffset(local.Year,local.Month,local.Day,6,0,0,local.Offset);
-        if(local<day)day=day.AddDays(-1);
+        var day=UsageDayStart(now);
         long dayKey=day.ToUnixTimeSeconds();
         long weekKey=day.AddDays(-((7+(int)day.DayOfWeek-policy.WeeklyResetDay)%7)).ToUnixTimeSeconds();
         uint id=definition.Template.TemplateId;

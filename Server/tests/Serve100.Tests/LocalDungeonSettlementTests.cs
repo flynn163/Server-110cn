@@ -28,6 +28,7 @@ internal static partial class LocalDungeonSettlementTests
         yield return ("Storm card gold multiplier covers normal hidden scope zero overflow policy source and unchanged items cost",StormCardGoldRules);
         foreach(var test in ClearExperienceRuleCases())yield return test;
         yield return ("Dungeon settlement native packet vectors and empty-card layout",Wire);
+        yield return("110CN jungle 3199 only excludes the scripted Isadora for its four quest adds",JungleCleanupDependencies);
         yield return("Dungeon 92 haze city ending movie boss counts as boss-room cleanup",HazeCityEndingMovieBossCleanup);
         yield return("Dungeon self-inflicted death of a known bomb template cleans its own room",SelfInflictedDeathCleanup);
         yield return("Dungeon empty boss room after earlier deaths still synthesizes its actor0 confirmation",DungeonClearEmptyBossAfterEarlierDeaths);
@@ -78,6 +79,10 @@ internal static partial class LocalDungeonSettlementTests
         yield return("Aganzo spice terminal real TCP commits quest projection before pending boss confirmation and settlement",()=>AganzoSpiceTcp(false));
         yield return("Aganzo player-owned spice report commits task progress and releases pending settlement",()=>AganzoSpiceTcp(true));
         yield return("Ruel3232 visible movie deaths preserve zero rewards rollback replay and real TCP room transition",()=>RuelEscortOpening(false));
+        yield return("110CN jungle 3199 removes all four adds after the combat boss",()=>JungleBossCleanup(4));
+        yield return("110CN jungle 3199 drains early cleanup after the combat boss",()=>JungleBossCleanup(4,early:true));
+        yield return("110CN jungle 3199 removes the last add after the combat boss",()=>JungleBossCleanup(1));
+        yield return("110CN jungle 3199 retains normal boss last settlement",()=>JungleBossCleanup(0));
         yield return("Dungeon treant breeding boss room native reason7 add cleanup reaches settlement",TreantBreedingBossCleanup);
         yield return("Dungeon equipment movement allows living loaded combat while preserving loading recovery and cargo restrictions",ClearedEquipmentGates);
         yield return("Dungeon combat and cleared equipment TCP wear unequip occupied swap replay SQL rollback and cold reload preserve receipts",ClearedEquipmentTcp);

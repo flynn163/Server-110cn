@@ -114,6 +114,7 @@ public sealed partial class LocalCommerceCatalog
             if(Regex.IsMatch(field.Name,@"(?i)purchase|buy|currency|cash|cera|exchange|need material|trade price|coin price|price type|price unit|limit count|sell limit|one a day|usable period|expiration date")
                 &&!acquisition.Contains(field.Name,StringComparer.Ordinal)
                 &&!(allowRefund&&field.Name=="refund purchase item")
+                &&!(_resources.BudgetPolicy.IsClient110&&field.Name=="purchase usable condition")
                 // "set disjoint/epic exchange instance type" are empty native instance
                 // markers rendered by the client, not acquisition pricing rules; the
                 // shop still grants the intact source and later use keeps its own owner.
@@ -166,11 +167,26 @@ public sealed partial class LocalCommerceCatalog
         string minimum=script.Section("purchase minimum level");
         uint minimumLevel=minimum.Length==0?0:Number(minimum,"purchase minimum level");
         if(minimumLevel>byte.MaxValue)throw new InvalidDataException("NPC purchase minimum level is outside native range");
+        byte? requiredGuildMaxGrade=null;
+        if(_resources.BudgetPolicy.IsClient110)
+        {
+            string purchaseCond=script.Section("purchase usable condition");
+            string actionCond=script.Section("action usable condition");
+            if(purchaseCond.Contains("[guildmaster]",StringComparison.OrdinalIgnoreCase))requiredGuildMaxGrade=1;
+            else if(purchaseCond.Contains("[subguildmaster and over]",StringComparison.OrdinalIgnoreCase))requiredGuildMaxGrade=2;
+            else if(purchaseCond.Contains("[guildmember]",StringComparison.OrdinalIgnoreCase)
+                || actionCond.Contains("[guildmember]",StringComparison.OrdinalIgnoreCase))requiredGuildMaxGrade=byte.MaxValue;
+        }
         var product=ReadTemplate(item,shopProduct:true);
         return new(item,price,equipment)
         {
             Materials=payments.Select(payment=>new LocalNpcMaterialCost(payment.Template.TemplateId,payment.Count)).ToImmutableArray(),
-            Purchase=new(product,payments.ToImmutable(),limits.FirstOrDefault(),(byte)minimumLevel){AdditionalLimits=limits.Skip(1).ToImmutableArray(),RefundProduct=refundProduct}
+            Purchase=new(product,payments.ToImmutable(),limits.FirstOrDefault(),(byte)minimumLevel)
+            {
+                AdditionalLimits=limits.Skip(1).ToImmutableArray(),
+                RefundProduct=refundProduct,
+                RequiredGuildMaxGrade=requiredGuildMaxGrade
+            }
         };
 
         LocalItemTemplate ReadTemplate(uint id,bool shopProduct=false)

@@ -85,10 +85,10 @@ public static class LocalAutomaticAwakeningRules
         // an existing duel page does not receive its +5 learning allowance.
         var profile=LocalSkillMasterRules.Expire(account,original,catalog,now);
         bool master=LocalPremiumRules.Remaining(account.Premium,LocalPremiumRules.SkillMaster,now)>0;
-        // 旧版全任务券可能先完成三觉，漏掉卷轴任务及其级联折扣。只修复有用券记录且整条三觉链已完成的存档。
+        // 旧版任意全任务券（含 10319239、490031532、490033795 等）可能先完成三觉 6423，漏掉卷轴 12313 及其级联折扣 6413。
+        // 正常流程中 6420 严格前置 6413 或 12313，故仅修复已三觉且 12301 与 6420~6423 全清但 12313/6413 均缺失的存档。
         var quests=profile.Quests;
-        if(character.Level>=110&&profile.Progression.GrowType>>4==3
-            &&profile.QuestTicketCooldowns.ContainsKey(10319239)
+        if(character.Level>=100&&profile.Progression.GrowType>>4==3
             &&quests.Cleared.GetValueOrDefault((ushort)6413)==0
             &&quests.Cleared.GetValueOrDefault((ushort)12313)==0
             &&!quests.Active.ContainsKey(6413)&&!quests.Active.ContainsKey(12313)

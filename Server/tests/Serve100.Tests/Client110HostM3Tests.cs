@@ -32,6 +32,8 @@ public static class Client110HostM3Tests
             ExperienceBookC30Flow);
         yield return ("110CN Host M3 C30 mastery capsule sends display ACK then N37 with unchanged SP and TP",
             MasteryCapsuleC30Flow);
+        yield return ("110CN Host M3 C30 SP and TP skill books emit native kind 0 and kind 17 ACK30 plus N19 and 188B N13",
+            SkillPointBookC30Flow);
         yield return ("110CN Host M3 gift box C160 emits 19B U16 displayMode header + 11B*n rewards + 188B N13",
             GiftBoxOpenAck160Flow);
         yield return ("110CN Host M3 class change C494(3B/4B)/C777/C1880 and level ticket C410(16B U64)",
@@ -381,6 +383,36 @@ public static class Client110HostM3Tests
         Check.Equal(5 + 2 * Client110AssetsPackets.ItemRowBytes, harness.Sent[bagIndex].Body.Length);
         Check.Equal(before.Sp, harness.Account.Selected!.Gameplay.Progression.Sp);
         Check.Equal(before.Tp, harness.Account.Selected.Gameplay.Progression.Tp);
+    }
+
+    private static async Task SkillPointBookC30Flow()
+    {
+        var spBook = Harness.MakeStackable(slot: 68, templateId: 1038u, count: 2u);
+        var tpBook = Harness.MakeStackable(slot: 69, templateId: 1205u, count: 1u);
+        await using var harness = await Harness.CreateAsync(
+            LocalEntryPhase.TownReady, initialItems: [spBook, tpBook]);
+
+        // SP +20 book (1038): ACK30 kind=0 (0x00), award=20 (0x14), followed by N19 + 188B N13
+        var spRes = await harness.DispatchAsync(Client110CommercePackets.ExperienceBookOpcode, [68, 0, 1], seq: 60);
+        Check.Equal("Client110ExperienceBookUsed", spRes.Outcome);
+        var spAck = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 30);
+        Check.Bytes(Convert.FromHexString("014400001400000000000000"), spAck.Body);
+        Check.True(harness.Sent.Any(p => p.Class == 0 && p.Opcode == 19));
+        Check.True(harness.Sent.Any(p => p.Class == 0 && p.Opcode == 13));
+
+        // TP +5 book (1205): ACK30 kind=17 (0x11), award=5 (0x05), followed by N19 + 188B N13
+        harness.ClearSent();
+        var tpRes = await harness.DispatchAsync(Client110CommercePackets.ExperienceBookOpcode, [69, 0, 1], seq: 61);
+        Check.Equal("Client110ExperienceBookUsed", tpRes.Outcome);
+        var tpAck = harness.Sent.Single(p => p.Class == 1 && p.Opcode == 30);
+        Check.Bytes(Convert.FromHexString("014500110500000000000000"), tpAck.Body);
+        Check.True(harness.Sent.Any(p => p.Class == 0 && p.Opcode == 19));
+        Check.True(harness.Sent.Any(p => p.Class == 0 && p.Opcode == 13));
+
+        Check.Equal("角色等级不足，无法使用该技能书。",
+            LocalExperienceItemModule.BookFailure(LocalExperienceItemStatus.Rejected, "Skill point book requires a character meeting its minimum level"));
+        Check.Equal("技能点或经验值已达到上限，无法继续使用。",
+            LocalExperienceItemModule.BookFailure(LocalExperienceItemStatus.Rejected, "Experience item values exceed supported bounds"));
     }
 
     private static async Task GiftBoxOpenAck160Flow()
@@ -961,18 +993,26 @@ public static class Client110HostM3Tests
                         updatedItems[idx] = source with { Count = source.Count - 1 };
 
                     bool mastery = source.Template.TemplateId == 10327268u;
-                    uint award = mastery ? 50_000_000u : 100u;
+                    uint spAward = LocalExperienceBookRules.SkillPointAmount(source.Template.TemplateId);
+                    uint tpAward = LocalExperienceBookRules.TraitPointAmount(source.Template.TemplateId);
+                    bool pointBook = spAward > 0 || tpAward > 0;
+                    uint award = pointBook ? 0u : mastery ? 50_000_000u : 100u;
                     var nextProg = character.Gameplay.Progression with
                     {
                         Experience = character.Gameplay.Progression.Experience + award,
-                        Sp = mastery ? character.Gameplay.Progression.Sp : (ushort)(character.Gameplay.Progression.Sp + 10)
+                        Sp = spAward > 0
+                            ? (ushort)(character.Gameplay.Progression.Sp + spAward)
+                            : pointBook || mastery ? character.Gameplay.Progression.Sp : (ushort)(character.Gameplay.Progression.Sp + 10),
+                        Tp = tpAward > 0
+                            ? (ushort)(character.Gameplay.Progression.Tp + tpAward)
+                            : character.Gameplay.Progression.Tp
                     };
                     var (nextAcc, nextAssets) = AdvanceCharacter(account, assets with
                     {
                         Items = updatedItems.ToImmutableArray()
                     }, character with
                     {
-                        Level = mastery ? character.Level : (byte)(character.Level + 1),
+                        Level = pointBook || mastery ? character.Level : (byte)(character.Level + 1),
                         Gameplay = character.Gameplay with { Progression = nextProg }
                     });
                     var replay = new LocalExperienceItemReplay(
@@ -982,7 +1022,8 @@ public static class Client110HostM3Tests
                         nextAssets.AccountRevision);
                     return ValueTask.FromResult(new CommandEffect("ExperienceBook",
                         new LocalExperienceItemOutcome(LocalExperienceItemStatus.Used, nextAcc, nextAssets,
-                            Apply: true, Replay: replay, ExperienceAward: award, MasteryAward: mastery)));
+                            Apply: true, Replay: replay, ExperienceAward: award, MasteryAward: mastery,
+                            SkillPointAward: spAward, TraitPointAward: tpAward)));
                 }
                 case LocalCashPackageOpenCommand box:
                 {

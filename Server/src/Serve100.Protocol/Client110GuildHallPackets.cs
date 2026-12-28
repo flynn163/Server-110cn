@@ -25,7 +25,8 @@ public sealed record Client110GuildInfoOverrides(
     uint? LegacyFundOverride = null,
     uint CreateTime = 0,
     uint RecommendedChannelServerGroup = 0,
-    uint RecommendedChannelId = 0);
+    uint RecommendedChannelId = 0,
+    string? MasterName = null);
 
 /// <summary>
 /// 110CN 公会大厅 8 NPC、福利、训练官 Buff、待机贡献与个人公会硬币全套协议编解码器。
@@ -246,8 +247,13 @@ public static class Client110GuildHallPackets
         // 段 3: mark + legacyFund
         w.U32(mark).U32(legacyFund);
 
-        // 段 4: webpage/memo + unk100 + unk80 + promotion
-        WriteDynamicText(w, "", 1024);
+        // 段 4: masterName([g_Guild+0x50] -> 主面板皇冠会长名 [r15+0x728]) + customTitle + unk80 + promotion
+        string masterName = !string.IsNullOrWhiteSpace(ext?.MasterName)
+            ? ext.MasterName
+            : !string.IsNullOrWhiteSpace(baseView.MasterName)
+                ? baseView.MasterName
+                : baseView.Members.FirstOrDefault(m => m.Grade == 1)?.Name ?? "";
+        WriteDynamicText(w, masterName, 1024);
         WriteDynamicText(w, "", 17)
             .U16(0)
             .Raw(LocalGuildServicesPackets.Notice(baseView.Promotion));
@@ -282,7 +288,8 @@ public static class Client110GuildHallPackets
         w.U32(0).U8(0).U32(recServerGroup).U32(recChannelId).U32(0).U32(0).U16(0);
 
         // 段 8: Tags/Recruitment 区（精确 11B = U8 + U8 + U32 + U8 + U32）
-        w.U8(0).U8(0).U32(baseView.Tags).U8(baseView.RecruitmentMode).U32(ext?.CreateTime ?? 0);
+        uint createTime = ext?.CreateTime is > 0 ? ext.CreateTime : baseView.Created;
+        w.U8(0).U8(0).U32(baseView.Tags).U8(baseView.RecruitmentMode).U32(createTime);
 
         // 段 9: Reform 区（精确 29B = U32 class + U32 level + U64 exp + U32 todayExp + U32 publicFunds + U32 guildCrystal + U8 state）
         uint reformClass = ext is not null ? Math.Min(ext.ReformClass, 4u) : (baseView.Reform?.Class ?? 0u);

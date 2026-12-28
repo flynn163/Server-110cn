@@ -126,6 +126,9 @@ public sealed record LocalEquipmentCraftCommand(ushort Sequence,LocalEquipmentCr
     public int PortableTemplateId {get;init;}=-1;
     public byte SelectionOperation {get;init;}
     public LocalEquipmentSelectionRolls? SelectionRolls {get;init;}
+    // 110CN 公会大厅强化机/锻造炉/工程师激活 Buff 提供的相对成功率加成（基点，100 = +1%）。
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int GuildRateBonusBasisPoints {get;init;}
     public LocalEquipmentSelectionPending? SelectionPending {get;init;}
     public ImmutableArray<int> MythologyRolls {get;init;}=[];
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -361,6 +364,14 @@ public static partial class LocalEquipmentCraftRules
                     : catalog.QuoteUpgrade(definition,old,command.Method);
             if(command.Method==LocalEquipmentCraftMethod.Amplify && !safeUpgrade)
                 quote=ApplyPetAmplification(account.Selected!,quote,catalog);
+            if(command.GuildRateBonusBasisPoints>0 && portable is null
+                && command.Method is LocalEquipmentCraftMethod.Reinforce or LocalEquipmentCraftMethod.Amplify or LocalEquipmentCraftMethod.Forge
+                && quote.FailureWeight is >=0 and <=100000)
+            {
+                // 直接百分点加成（100 bps = +1% 成功率 = 1000/100000 权重），普通打造与安全强化/安全增幅均生效，上限 100%
+                long boostedSuccess=(100000L-quote.FailureWeight)+command.GuildRateBonusBasisPoints*10L;
+                quote=quote with {FailureWeight=(int)(100000L-Math.Min(boostedSuccess,100000L))};
+            }
             if(portable is not null)
             {
                 int failureWeight=quote.FailureWeight;

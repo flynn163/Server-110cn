@@ -205,7 +205,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                         }
                         catch(Exception error) when(error is InvalidDataException or JsonException){return Rejected(roster,error.Message);}
                     }
-                    if(previous.Run.GuildParty is {} guildSource&&guildStore is not null&&guildCatalog is not null)
+                    if(previous.Run.GuildParty is {} guildSource&&guildStore is not null&&guildCatalog is {SupportsConquest:true})
                     {
                         try
                         {
@@ -369,7 +369,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                     return Rejected(roster,"Members selected different resource scenes or a restricted solo/special dungeon");
                 canonical=canonical with {SharedPartyGeneration=roster.Generation,PartyMemberCount=checked((byte)participants.Length)};
                 if(wisdom||canonical.Gate is LocalOperationHopeAdmission.Gate or LocalStormLaneRules.Gate
-                    ||guildEventPlannerFactory is not null&&canonical.Gate!=LocalGuildDungeonRules.Gate
+                    ||guildEventPlannerFactory is not null&&(canonical.Gate!=LocalGuildDungeonRules.Gate||guildCatalog is {SupportsConquest:false,SupportsFreeEntry:true})
                         &&LocalOperationHopeAdmission.OrdinaryPartyDefinition(canonical.Definition!,participants.Length))
                     canonical=canonical with {PartyCombatMembers=participants.Select(p=>p.Member.Identity.Character).ToImmutableArray(),
                         PartyCombatSlots=participants.Select(p=>p.Member.Slot).ToImmutableArray()};

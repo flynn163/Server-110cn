@@ -4,7 +4,11 @@ namespace Serve100.Protocol;
 
 public sealed record LocalGuildRequest(ushort Opcode,string? Name=null,uint Argument=0,byte SearchMode=0,byte Page=0);
 public sealed record LocalGuildMemberView(uint Id,string Name,byte Job,byte GrowType,ushort Level,byte Grade,byte Channel=255)
-{public string Memo {get;init;}="";}
+{
+    public string Memo {get;init;}="";
+    public uint WeeklyContribution {get;init;}
+    public uint TotalContribution {get;init;}
+}
 // Native100 reads these three legacy row values into a discarded scratch
 // record. Their old-version time/state semantics are not asserted here.
 public sealed record LocalGuildContentView(byte Id,uint State04,byte State08,uint State0C);
@@ -16,6 +20,8 @@ public sealed record LocalGuildView(uint Id,string Name,uint Mark,IReadOnlyList<
     public uint Tags {get;init;}
     public byte RecruitmentMode {get;init;}
     public string Notice {get;init;}="";
+    public string MasterName {get;init;}="";
+    public uint Created {get;init;}
     // The retained old-fund slot is read and discarded by native100. Its
     // legacy fund meaning comes from the explicitly supported86 rules.
     public uint LegacyFund {get;init;}
@@ -92,7 +98,7 @@ public static partial class LocalGuildPackets
             w.U32(0).U8(0).U32(0).U32(0).U32(0).U32(0).U16(0);
         else
             w.U32(0).U8(0).U32(0).U8(0).U32(0).U32(0).U32(0).U32(0).U16(0);
-        w.U8(0).U8(0).U32(guild.Tags).U8(guild.RecruitmentMode).U32(0);
+        w.U8(0).U8(0).U32(guild.Tags).U8(guild.RecruitmentMode).U32(guild.Created);
         // Native100342AFF3..342B039 always consumes this 29-byte block.
         // E07450 looks up reform experience by class and class-local level.
         // Debug format07E53280 independently names today's experience,
@@ -125,7 +131,7 @@ public static partial class LocalGuildPackets
         {
             w.U32(m.Id);Text(w,m.Name,31);Text(w,m.Memo,21).U16(m.Level).U8(m.Job).U8(m.GrowType)
                 .U8(1).U8(0).U8(m.Channel).U8(1).U8(0).U8(m.Grade).U32(0).U32(m.Id).U8(1);
-            Text(w,"",31).U8(1).U8(1).U8(0).U8(0).U32(0).U32(0).U32(0).U8(0).U8(0);
+            Text(w,"",31).U8(1).U8(1).U8(0).U8(0).U32(m.WeeklyContribution).U32(0).U32(m.TotalContribution).U8(0).U8(0);
         }
         if(all)w.U32(0);return w.Bytes();
     }

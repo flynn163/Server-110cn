@@ -152,6 +152,13 @@ internal static class Client110TransportTests
         byte[] decBody = crypto.Decrypt(4, wireBody);
         Check.Bytes(s2cPlain, decBody.AsSpan(0, s2cPlain.Length).ToArray());
 
+        byte[] usage = [1, 0x11, 0xd6, 0x34, 0x1d, 3, 0, 0];
+        var usageFrame = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 528, 22, usage);
+        var usageWire = Client110PacketCodec.TranscodeS2CFrom100(usageFrame, crypto);
+        Check.Equal((byte)0, usageWire[0]);
+        Check.Equal((ushort)528, BinaryPrimitives.ReadUInt16LittleEndian(usageWire.AsSpan(1)));
+        Check.Bytes(usage, crypto.Decrypt(528, usageWire[16..])[..usage.Length]);
+
         byte[] compBody = Compression.Compress(s2cPlain);
         byte[] frame100Comp = PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0, 2, 0, compBody, compressed: true);
         byte[] wire110Comp = Client110PacketCodec.TranscodeS2CFrom100(frame100Comp, crypto);
@@ -1240,6 +1247,7 @@ internal static class Client110TransportTests
         {
             Gameplay = baseAcc.Selected!.Gameplay with
             {
+                FatigueItemUses = baseAcc.Selected!.Gameplay.FatigueItemUses.Add(7005, new(20261205, 1)),
                 Progression = baseAcc.Selected!.Gameplay.Progression with { Fatigue = 42, FatigueLimit = 156, FatigueDay = 20261205 }
             }
         };
@@ -1273,12 +1281,19 @@ internal static class Client110TransportTests
         await session.SubmitAsync(new SeedDailyState(tiredAcc, baseAssets, townChannel, LocalDungeonState.Empty), CancellationToken.None);
         bool inTownResult = await LocalFatigueItemModule.TryAutoRefreshOnlineDailyFatigueAsync(ctx, after6, CancellationToken.None);
         Check.True(inTownResult, "Online daily reset must complete in ready town");
-        Check.Equal(1, sent.Count);
+        Check.Equal(2, sent.Count);
+        Check.Equal((ushort)528, sent[1].Opcode);
+        Check.Bytes([0, 0, 0], sent[1].Body);
         Check.Equal((byte)0, sent[0].Class);
         Check.Equal((ushort)36, sent[0].Opcode);
         Check.Equal(11, sent[0].Body.Length);
         Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(sent[0].Body.AsSpan(0, 2)));
         Check.Equal((ushort)156, BinaryPrimitives.ReadUInt16LittleEndian(sent[0].Body.AsSpan(2, 2)));
+        sent.Clear();
+        Check.True(await LocalFatigueItemModule.TryAutoRefreshOnlineDailyFatigueAsync(ctx, after6, default, 20261206));
+        Check.Equal(0, sent.Count);
+        Check.True(await LocalFatigueItemModule.TryAutoRefreshOnlineDailyFatigueAsync(ctx, after6, default, 20261205));
+        Check.Equal((ushort)528, sent.Single().Opcode);
     }
 
     private sealed record SeedDailyState(LocalAccountSnapshot Account, LocalAssetsSnapshot Assets, LocalChannelState Channel, LocalDungeonState? Dungeon) : SessionCommand;

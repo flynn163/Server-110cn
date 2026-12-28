@@ -161,7 +161,7 @@ public static class LocalQuestTicketRules
                 =>q.AdvancementChain==stage+1||q.AwakeningAward?.Stage==stage,
             LocalQuestTicketKind.Quest or LocalQuestTicketKind.LevelUp=>q.Grade=="side",
             LocalQuestTicketKind.Achievement or LocalQuestTicketKind.Side=>q.Grade is "side" or "achievement",
-            LocalQuestTicketKind.All=>q.Grade is "" or "normal" or "epic" or "side" or "achievement" or "common unique",
+            LocalQuestTicketKind.All=>q.Grade is "" or "normal" or "epic" or "side" or "achievement" or "common unique" or "realization",
             LocalQuestTicketKind.Epic=>q.Grade=="epic"&&q.MinimumLevel<=epicCap,
             LocalQuestTicketKind.Gm=>q.Grade=="epic"&&q.MinimumLevel<=90,
             _=>false
@@ -169,9 +169,10 @@ public static class LocalQuestTicketRules
         int scopeLevelCap=ticket.Kind==LocalQuestTicketKind.Epic?epicCap:ticket.Kind==LocalQuestTicketKind.Gm?Math.Min(90,(int)character.Level):character.Level;
         var scoped=ticket.Kind==LocalQuestTicketKind.AnyQuest
             ?explicitIds.Select(id=>catalog.GetValueOrDefault(id)).OfType<LocalQuestTicketQuestDefinition>():definitions.Where(Scope);
-        // 同级先处理二觉身份才能领取的卷轴任务，再结算三觉奖励。否则 6423 会抢在 12313 前改变觉醒阶段。
+        // 同级先处理非觉醒阶段推进任务（如二觉 2/6~5/6、三觉卷轴 12313），再结算觉醒奖励。
+        // 否则低 ID 觉醒终点（如 4929、5138、6423）会抢先改变觉醒阶段，导致同级前置和 12313/6413 折扣漏清。
         var candidates=scoped.OrderBy(q=>q.MinimumLevel)
-            .ThenBy(q=>ticket.VerifiedPerfectAll110&&q.AwakeningAward?.Stage==3)
+            .ThenBy(q=>ticket.Kind==LocalQuestTicketKind.All&&q.AwakeningAward is not null)
             .ThenBy(q=>q.Id).ToArray();
         var selectedIds=candidates.Select(q=>q.Id).ToHashSet();
         var children=new Queue<ushort>(candidates.SelectMany(q=>q.Children));

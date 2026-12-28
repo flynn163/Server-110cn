@@ -448,13 +448,18 @@ public static partial class LocalAssetsRules
         =>PlanContainerMove(account,before,move);
 }
 
+/// <summary>110CN 公会大厅个人福利/训练官解锁/制作扣费命令：原子校验并扣除背包公会硬币(490011648)与金币。</summary>
+public sealed record LocalGuildHallPaymentCommand(uint GuildCoinCost,uint GoldCost) : SessionCommand;
+/// <summary>110CN 公会庆典活动使用券原子扣除命令（跳舞券 490015900 / 石头剪刀布券 490015909 / 地下城券 490015901）。</summary>
+public sealed record LocalGuildCelebrationTicketConsumeCommand(ushort Slot,uint ExpectedTemplateId,byte List=0) : SessionCommand;
+
 /// <summary>Assets use the existing session queue and account lease. No independent owner or writer.</summary>
 public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor inner,ILocalItemTemplates? templates=null,ILocalInventorySortCatalog? sortCatalog=null,
     ILocalWeaponRentalCatalog? rentalCatalog=null,Func<uint,LocalGiftSpecialProduct?>? legacyRuneResolver=null) : ICommandExecutor
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
-        if(command is not (LocalAssetsReadCommand or LocalAssetsMoveCommand or LocalInventorySortCommand or LocalClient110PermutationSortCommand or LocalClient110BagSortLockCommand or LocalClient110ItemLockCommand or LocalClient110ItemLockExpireCommand or LocalSharedMaterialImportCommand or LocalLegacyRuneImportCommand or LocalInventoryExpiryCommand))return await inner.ExecuteAsync(command,context,token);
+        if(command is not (LocalAssetsReadCommand or LocalAssetsMoveCommand or LocalInventorySortCommand or LocalClient110PermutationSortCommand or LocalClient110BagSortLockCommand or LocalClient110ItemLockCommand or LocalClient110ItemLockExpireCommand or LocalSharedMaterialImportCommand or LocalLegacyRuneImportCommand or LocalInventoryExpiryCommand or LocalGuildHallPaymentCommand or LocalGuildCelebrationTicketConsumeCommand))return await inner.ExecuteAsync(command,context,token);
         var account=context.Snapshot.Get<LocalAccountSnapshot>() ?? LocalAccountSnapshot.Empty(context.SessionId);
         var previous=context.Snapshot.Get<LocalAssetsSnapshot>();
         CommandEffect Result(LocalAssetsStatus status,string? reason=null)=>new("LocalAssets",new LocalAssetsOutcome(status,account,previous,Reason:reason));
@@ -529,6 +534,53 @@ public sealed class LocalAssetsExecutor(ILocalAssetsStore store,ICommandExecutor
                 before=before with {LastMove=previous.LastMove};
             if(command is LocalAssetsReadCommand)
                 return new("LocalAssets",new LocalAssetsOutcome(LocalAssetsStatus.Projected,account,before,Apply:true));
+            if(command is LocalGuildHallPaymentCommand guildPay)
+            {
+                if(guildPay.GuildCoinCost==0&&guildPay.GoldCost==0)
+                    return new("LocalAssets",new LocalAssetsOutcome(LocalAssetsStatus.Projected,account,before,Apply:true));
+                if(before.Gold<guildPay.GoldCost)
+                    return Result(LocalAssetsStatus.Rejected,"insufficient_gold");
+                var debits=new List<LocalAssetDebit>();
+                if(guildPay.GuildCoinCost>0)
+                {
+                    ulong remaining=guildPay.GuildCoinCost;
+                    foreach(var stack in before.Items
+                        .Where(i=>i.Location==0&&!i.Attributes.Locked&&i.Template.TemplateId==Client110GuildRules.GuildCoinItemId&&i.Count>0)
+                        .OrderBy(i=>i.Slot))
+                    {
+                        uint take=(uint)Math.Min(remaining,stack.Count);
+                        if(take>0)
+                        {
+                            debits.Add(new(stack.InstanceId,take,stack));
+                            remaining-=take;
+                            if(remaining==0)break;
+                        }
+                    }
+                    if(remaining>0)
+                        return Result(LocalAssetsStatus.Rejected,"insufficient_guild_coin");
+                }
+                var next=LocalAssetMutations.PlanChange(account,before,[.. debits],[],new(Gold:-checked((long)guildPay.GoldCost)));
+                var payWrite=townScene is null
+                    ?await store.PrepareGameplayChangeAsync(account,before,account.Selected!,next,token)
+                    :await store.PrepareTownSceneGameplayChangeAsync(account,before,account.Selected!,next,townScene,token);
+                try{return new("LocalAssets",Prepared:new Prepared(payWrite,account,before,next,null,LocalAssetsStatus.Projected));}
+                catch{payWrite.Dispose();throw;}
+            }
+            if(command is LocalGuildCelebrationTicketConsumeCommand ticketConsume)
+            {
+                var stack=before.Items.SingleOrDefault(i=>i.Location==ticketConsume.List&&i.Slot==ticketConsume.Slot&&i.Template.TemplateId==ticketConsume.ExpectedTemplateId&&i.Count>0)
+                    ??before.Items.Where(i=>i.Location==ticketConsume.List&&!i.Attributes.Locked&&i.Template.TemplateId==ticketConsume.ExpectedTemplateId&&i.Count>0).OrderBy(i=>i.Slot).FirstOrDefault();
+                if(stack is null)
+                    return Result(LocalAssetsStatus.Rejected,"ticket_not_found");
+                if(stack.Attributes.Locked)
+                    return Result(LocalAssetsStatus.Rejected,"ticket_locked");
+                var next=LocalAssetMutations.PlanChange(account,before,[new LocalAssetDebit(stack.InstanceId,1u,stack)],[],new(Gold:0));
+                var ticketWrite=townScene is null
+                    ?await store.PrepareGameplayChangeAsync(account,before,account.Selected!,next,token)
+                    :await store.PrepareTownSceneGameplayChangeAsync(account,before,account.Selected!,next,townScene,token);
+                try{return new("LocalAssets",Prepared:new Prepared(ticketWrite,account,before,next,null,LocalAssetsStatus.Projected));}
+                catch{ticketWrite.Dispose();throw;}
+            }
             if(command is LocalClient110BagSortLockCommand sortLock)
             {
                 if(LocalInventorySortRules.IsSpecialBagSortLockContainer(sortLock.List,sortLock.Slot))

@@ -113,6 +113,8 @@ public sealed record LocalDungeonSettlementReceiptResult(uint ElapsedMillisecond
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public uint BlackDiamondClearExperienceAward {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public uint GuildClearExperienceAward {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
     public uint RentalPointsAward {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public ImmutableArray<LocalDungeonNamedExperience>? NamedExperience {get;init;}

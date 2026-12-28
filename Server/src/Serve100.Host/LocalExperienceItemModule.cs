@@ -10,11 +10,13 @@ public sealed class LocalExperienceItemModule(ILocalExperienceItemCatalog catalo
         {
             "Experience book source slot is empty" or "Experience item source slot is empty"=>"该栏位中没有经验书。",
             "Experience book requires a character below the level cap"=>"角色已满级，无法使用经验书。",
+            "Skill point book requires a character meeting its minimum level"=>"角色等级不足，无法使用该技能书。",
             "Experience item cooldown has not elapsed"=>"经验书仍在冷却中，请稍后再使用。",
             "Experience item cannot be used in this scene"=>"当前场景无法使用该经验书。",
             "Experience item resource is unavailable or requires another action owner"=>"该经验书的效果暂不可用。",
             "Experience item source, resource identity, lifetime, lock or core is not qualified"=>"该栏位中的经验书当前无法使用，请检查道具状态。",
             "Experience item requires a living character in a ready town or loaded dungeon"=>"请在角色存活且场景加载完成后使用经验书。",
+            "Experience item values exceed supported bounds"=>"技能点或经验值已达到上限，无法继续使用。",
             _=>"当前无法使用该经验书。"
         };
 

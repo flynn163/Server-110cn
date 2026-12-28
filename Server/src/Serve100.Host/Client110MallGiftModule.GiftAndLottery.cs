@@ -79,6 +79,7 @@ public static partial class Client110MallGiftModule
                     Client110CommercePackets.BoxOpenRejected(error), token);
                 await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
                     LocalServerNoticePackets.Announcement(notice), token);
+                await Client110ItemUsage.AfterGiftAsync(context, packet.Sequence, outcome, clock(), token);
                 return new("Client110GiftBox" + outcome.Result, outcome.Reason);
             }
 
@@ -99,6 +100,7 @@ public static partial class Client110MallGiftModule
 
             await SendAckAsync(context, Client110MallGiftPackets.GiftBoxUseOpcode, packet.Sequence, ackBody, token);
             await ProjectGiftContainers188Async(context, packet.Sequence, outcome, assets, clock(), token, beforeAssets);
+            await Client110ItemUsage.AfterGiftAsync(context, packet.Sequence, outcome, clock(), token);
             return new("Client110GiftBox" + outcome.Result, outcome.Reason);
         }
 
@@ -208,6 +210,7 @@ public static partial class Client110MallGiftModule
                     LocalCommercePackets.Rejected(error), token);
                 await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
                     LocalServerNoticePackets.Announcement(notice), token);
+                await Client110ItemUsage.AfterGiftAsync(context, packet.Sequence, outcome, clock(), token);
                 return new("Client110CashPackage" + outcome.Result, outcome.Reason);
             }
 
@@ -215,6 +218,7 @@ public static partial class Client110MallGiftModule
             await SendAckAsync(context, Client110MallGiftPackets.CashPackageOpenOpcode, packet.Sequence,
                 LocalCommercePackets.CashPackageOpened(box.Slot), token);
             await ProjectGiftContainers188Async(context, packet.Sequence, outcome, assets, clock(), token, beforeAssets);
+            await Client110ItemUsage.AfterGiftAsync(context, packet.Sequence, outcome, clock(), token);
             return new("Client110CashPackage" + outcome.Result, outcome.Reason);
         }
     }

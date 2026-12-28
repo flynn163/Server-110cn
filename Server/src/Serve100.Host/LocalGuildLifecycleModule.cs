@@ -217,8 +217,9 @@ public sealed class LocalGuildLifecycleModule(ILocalGuildLifecycleStore guilds,I
                     var core=await ReadGuild(live,token);
                     if(core?.Id!=plan.Guild.Id)continue;
                     var now=_clock.GetUtcNow();
-                    await Client110GuildManageModule.ProjectTownEntryAsync(peer,core,guildState110,packet.Sequence,token,now);
+                    await Client110GuildManageModule.ProjectTownEntryAsync(peer,core,guildState110,packet.Sequence,token,now,sendPrevGuildChat:false);
                     await Client110GuildHallModule.ProjectTownHallAsync(peer,core,guildState110,packet.Sequence,token,now);
+                    await Client110GuildManageModule.ProjectPrevGuildChatAsync(peer,core,guildState110,packet.Sequence,token,now);
                     await Client110GuildSocialExtModule.ProjectTownEntryAsync(peer,core,guildState110,packet.Sequence,token,now);
                 }
             return new("LocalGuildMembershipCommitted");

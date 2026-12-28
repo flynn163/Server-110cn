@@ -248,6 +248,15 @@ public static partial class Client110FestivalItemsModule
 
     // ======================== C430 装备锻造 ========================
 
+    private static int ResolveGuildCraftRateBonusBasisPoints(RouteContext context, LocalEquipmentCraftMethod method)
+    {
+        if (!context.Client110Bridge || Client110GuildRuntimeBridge.GuildExtStore is not { } extStore)
+            return 0;
+        if (context.Session.Snapshot.Get<LocalAccountSnapshot>() is not { Selected: { Gameplay.Guild: { Id: > 0 } guild } actor })
+            return 0;
+        return extStore.GetActiveCraftSuccessBonusBasisPoints(guild.Id, actor.Id, method, DateTimeOffset.UtcNow);
+    }
+
     private sealed class Forge430Handler(
         Action<IEnumerable<uint>>? prepareCraft = null,
         ILocalQuestCatalog? quests = null,
@@ -282,7 +291,8 @@ public static partial class Client110FestivalItemsModule
                 packet.Sequence, LocalEquipmentCraftMethod.Forge, req.List, req.Slot, req.TemplateId,
                 req.MaterialSlot, DisplayName: req.DisplayName, Mode: req.Mode)
             {
-                AllowClient110ForgeModes = true
+                AllowClient110ForgeModes = true,
+                GuildRateBonusBasisPoints = ResolveGuildCraftRateBonusBasisPoints(context, LocalEquipmentCraftMethod.Forge)
             };
             var effect = await context.Session.SubmitAsync(command, token);
             var outcome = effect.Outcome as LocalEquipmentCraftOutcome
@@ -377,7 +387,8 @@ public static partial class Client110FestivalItemsModule
             {
                 RawMethod = b.Method,
                 SafeUpgrade = safeUpgrade,
-                UseReplaceMaterial = useReplaceMaterial
+                UseReplaceMaterial = useReplaceMaterial,
+                GuildRateBonusBasisPoints = ResolveGuildCraftRateBonusBasisPoints(context, method)
             };
 
             var effect = await context.Session.SubmitAsync(command, token);
