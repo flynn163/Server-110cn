@@ -66,8 +66,11 @@ public static class LocalInventorySortRules
                newRow.Raw119)
            && LocalItemRules.Bytes(oldRow.Detail, newRow.Detail);
 
+    public static bool HasBagSortLock(LocalItemAsset row)
+        => row.Raw119.Length == 119 && row.Raw119[Client110BagSortLockOffset] == 1;
+
     internal static LocalItemAsset WithoutBagSortLock(LocalItemAsset row)
-        => row.Raw119.Length == 119 && row.Raw119[Client110BagSortLockOffset] == 1
+        => HasBagSortLock(row)
             ? row with { Raw119 = row.Raw119.SetItem(Client110BagSortLockOffset, 0) }
             : row;
 

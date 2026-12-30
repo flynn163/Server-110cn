@@ -597,7 +597,46 @@ public sealed partial class Client110GrowthCatalog : ILocalClient110GrowthCatalo
         return new Client110EquipmentSpecificityTable(
             RequiredOptionLevels: thresholds,
             TierNodesByCategory: catBuilder.Count > 0 ? catBuilder.ToImmutable() : fallback.TierNodesByCategory,
-            InviolabilityBonusByLevel: invBuilder.Count > 0 ? invBuilder.ToImmutable() : fallback.InviolabilityBonusByLevel);
+            InviolabilityBonusByLevel: invBuilder.Count > 0 ? invBuilder.ToImmutable() : fallback.InviolabilityBonusByLevel)
+        {
+            TierCosts = ParseSpecificityCosts(text, thresholds.Length)
+        };
+    }
+
+    private static ImmutableArray<Client110EquipmentSpecificityCost> ParseSpecificityCosts(string text, int tiers)
+    {
+        const string tag = "required materials level";
+        if (!text.Contains("[required materials level]", StringComparison.OrdinalIgnoreCase))
+            return Client110EquipmentSpecificityTable.Default.TierCosts;
+        var tokens = ExtractBlock(text, tag).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        int cursor = 0;
+        uint Next()
+        {
+            if (cursor >= tokens.Length || !uint.TryParse(tokens[cursor++], NumberStyles.None, CultureInfo.InvariantCulture, out uint value))
+                throw new InvalidDataException("Malformed equipment specificity fee");
+            return value;
+        }
+
+        var costs = ImmutableArray.CreateBuilder<Client110EquipmentSpecificityCost>(tiers);
+        for (int tier = 1; tier <= tiers; tier++)
+        {
+            if (Next() != tier) throw new InvalidDataException("Missing equipment specificity fee tier");
+            uint pairs = Next();
+            long gold = 0;
+            var materials = ImmutableArray.CreateBuilder<Client110MaterialRequirement>();
+            var seen = new HashSet<uint>();
+            for (uint i = 0; i < pairs; i++)
+            {
+                uint id = Next(), count = Next();
+                if (!seen.Add(id) || count == 0) throw new InvalidDataException("Invalid equipment specificity material");
+                if (id == 0) gold = count;
+                else materials.Add(new(id, count));
+            }
+            if (gold == 0 || materials.Count == 0) throw new InvalidDataException("Incomplete equipment specificity fee");
+            costs.Add(new(gold, materials.ToImmutable()));
+        }
+        if (cursor != tokens.Length) throw new InvalidDataException("Unexpected equipment specificity fee tail");
+        return costs.MoveToImmutable();
     }
 
     private Client110GrowthItemMeta LoadStackableMeta(uint templateId)

@@ -34,6 +34,8 @@ public sealed class TcpServer : IAsyncDisposable
     private readonly LocalPartyUdpRelay? _udpRelay;
     private readonly LocalPartyPeerRoutes? _peerRoutes;
     private readonly LocalPartyTcpRelayServer? _tcpRelay;
+    internal long PartyTcpDroppedWrites => _tcpRelay?.DroppedWrites ?? 0;
+    internal long PartyUdpSendErrors => _udpRelay?.SendErrors ?? 0;
     private readonly LocalPartyWorld? _partyWorld;
     private readonly Client110BakalRaidModule.Client110BakalRaidCoordinator? _bakalRaid;
     private readonly TimeProvider _clock;
@@ -41,6 +43,13 @@ public sealed class TcpServer : IAsyncDisposable
     private readonly string _runId;
     private readonly CancellationTokenSource _stop = new();
     private readonly ConcurrentDictionary<string,Connection> _connections = new();
+    internal bool HasActiveDungeon()
+    {
+        // Enumerate without copying the connection list or constructing route contexts.
+        foreach (var pair in _connections)
+            if (pair.Value.ProtectsDungeon) return true;
+        return false;
+    }
     internal IReadOnlyList<RouteContext> OnlineGameContexts()=>_connections.Values
         .Where(connection=>connection.IsOnlineGame).Select(connection=>connection.Context()).ToArray();
     internal RouteContext? FindOnlineGameContext(Guid sessionId)
@@ -143,6 +152,7 @@ public sealed class TcpServer : IAsyncDisposable
     private LocalAdventureDirectory? AdventureDirectory {get;}
     public ILocalPetNameCatalog? PetNames { get; }
     private readonly ILocalUniqueAvatarActionCatalog? _client110AvatarActions;
+    private readonly ILocalFateCatalog? _client110Fate;
     public TcpServer(ServerOptions options, RouteRegistry routes, IDiagnosticSink diagnostics, ILogger log,
         Func<GameSession>? sessionFactory = null, IConnectionLifecycle? lifecycle = null, string? runId = null,bool nativePartyNotices=false,bool nativeChannelInformation=false,
         ILocalPetNameCatalog? petNames=null,bool nativeTownProfile140=false,CloudTunnelAdmission? cloudAdmission=null,
@@ -152,7 +162,7 @@ public sealed class TcpServer : IAsyncDisposable
         LocalExpertJobShopModule? expertShops=null,LocalAdventureDirectory? adventureDirectory=null,LocalAradConquestService? aradConquest=null,
         Client110DirectAdmission? client110DirectAdmission=null,
         Client110BakalRaidModule.Client110BakalRaidCoordinator? bakalRaid=null,
-        TimeProvider? clock=null,ILocalUniqueAvatarActionCatalog? client110AvatarActions=null)
+        TimeProvider? clock=null,ILocalUniqueAvatarActionCatalog? client110AvatarActions=null,ILocalFateCatalog? client110Fate=null)
     {
         options.Validate(); _options=options; _routes=routes;_diagnostics=diagnostics;_log=log;_clock=clock??TimeProvider.System;
         if(nativeChannelInformation && options.AdditionalGameChannels.Keys.Any(id=>!LocalChannelCatalog.IsTownChannel(id)
@@ -190,6 +200,7 @@ public sealed class TcpServer : IAsyncDisposable
         _partyWorld=partyWorld;
         _bakalRaid=bakalRaid;
         _client110AvatarActions=client110AvatarActions;
+        _client110Fate=client110Fate;
         var relayAddress=IPAddress.Parse(options.NativeP2pAdvertisedAddress);
         if((partyWorld is not null||nativePeers)&&_udpIdentify is not null&&options.NativePartyRelayEnabled)
         {
@@ -493,6 +504,8 @@ public sealed class TcpServer : IAsyncDisposable
         private int _dispatchQueuedPackets;
         public bool IsClosing=>Volatile.Read(ref _canceled)!=0 || _closed.IsCancellationRequested;
         public bool IsOnlineGame=>_kind==TransportKind.Game&&!IsClosing&&_session.Snapshot.Active;
+        public bool ProtectsDungeon => _kind == TransportKind.Game && !IsClosing
+            && ReceiptMaintenanceWindow.Protects(_session.Snapshot);
         private sealed record AradPresence(string Account,long Epoch,ushort Character,LocalAradPresenceClock Clock,DateTimeOffset? Checkpoint);
         private volatile AradPresence? _aradPresence;
         private DateTimeOffset? AradOnlineSince=>AradOnlineFrom(DateTimeOffset.UtcNow,System.Diagnostics.Stopwatch.GetTimestamp());
@@ -518,7 +531,7 @@ public sealed class TcpServer : IAsyncDisposable
         public RouteContext Context()=>new(_session,QueueSendAsync,(outcome,detail)=>Trace([],outcome,detail))
         {AradOnlineSince=AradOnlineSince,ChannelId=_channelId,AuthenticatedAccount=_authenticatedAccount,AdvertisedAddress=_server._options.AdvertisedAddress,NativePartyNotices=_server.NativePartyNotices,
             Players=_server.Players,SendCompletedAsync=QueueSendCompletedAsync,
-            NativeChannelInformation=_server.NativeChannelInformation,Client110Bridge=_server._options.Client110BridgeEnabled,Client110AvatarActions=_server._client110AvatarActions,PetNames=_server.PetNames,SkillCatalog=_server.SkillCatalog,
+            NativeChannelInformation=_server.NativeChannelInformation,Client110Bridge=_server._options.Client110BridgeEnabled,Client110AvatarActions=_server._client110AvatarActions,Client110Fate=_server._client110Fate,PetNames=_server.PetNames,SkillCatalog=_server.SkillCatalog,
             NativeTownProfile140=_server.NativeTownProfile140,NativePeerKey=_nativePeerKey,RelaySources=_server._relaySources,PeerRoutes=_server._peerRoutes,GamePeerAddress=PeerAddress,UdpIdentify=_server._udpIdentify,TcpRttMs=()=>TcpRttProbe.TryGetMinRttMs(_socket),NativeTcpRelayEndpoint=PeerAddress is null?null:_server._advertisedRelay,IsNativePartyTcpRegistered=()=>_server.IsNativePartyTcpRegistered(_nativePeerKey,_session.Id),NativePeerIdentify=_server._udpIdentify?.Endpoint,OnlinePeers=_server.OnlineGameContexts,FindOnlinePeer=_server.FindOnlineGameContext,TrySendBatch=TryQueueBatch,TrySendProjection=TryQueueProjection,RecentOutboundFrames=SnapshotRecentOutbound};
         public string Id {get;}
         public Guid SessionId=>_session.Id;
@@ -881,7 +894,7 @@ public sealed class TcpServer : IAsyncDisposable
             if (_server._lifecycle != null)
             {
                 await _server._lifecycle.OpenedAsync(_kind,new(_session,QueueSendAsync,
-                    (outcome,detail)=>Trace([],outcome,detail)){AradOnlineSince=AradOnlineSince,ChannelId=_channelId,AuthenticatedAccount=_authenticatedAccount,AdvertisedAddress=_server._options.AdvertisedAddress,NativePartyNotices=_server.NativePartyNotices,NativeChannelInformation=_server.NativeChannelInformation,NativeChannelInformationPreSent=_n1PreSent,Client110Bridge=_server._options.Client110BridgeEnabled,Client110AvatarActions=_server._client110AvatarActions,PetNames=_server.PetNames,SkillCatalog=_server.SkillCatalog,NativeTownProfile140=_server.NativeTownProfile140,NativePeerKey=_nativePeerKey,RelaySources=_server._relaySources,PeerRoutes=_server._peerRoutes,GamePeerAddress=PeerAddress,UdpIdentify=_server._udpIdentify,TcpRttMs=()=>TcpRttProbe.TryGetMinRttMs(_socket),NativeTcpRelayEndpoint=PeerAddress is null?null:_server._advertisedRelay,IsNativePartyTcpRegistered=()=>_server.IsNativePartyTcpRegistered(_nativePeerKey,_session.Id),NativePeerIdentify=_server._udpIdentify?.Endpoint,OnlinePeers=_server.OnlineGameContexts,FindOnlinePeer=_server.FindOnlineGameContext,TrySendBatch=TryQueueBatch,TrySendProjection=TryQueueProjection,
+                    (outcome,detail)=>Trace([],outcome,detail)){AradOnlineSince=AradOnlineSince,ChannelId=_channelId,AuthenticatedAccount=_authenticatedAccount,AdvertisedAddress=_server._options.AdvertisedAddress,NativePartyNotices=_server.NativePartyNotices,NativeChannelInformation=_server.NativeChannelInformation,NativeChannelInformationPreSent=_n1PreSent,Client110Bridge=_server._options.Client110BridgeEnabled,Client110AvatarActions=_server._client110AvatarActions,Client110Fate=_server._client110Fate,PetNames=_server.PetNames,SkillCatalog=_server.SkillCatalog,NativeTownProfile140=_server.NativeTownProfile140,NativePeerKey=_nativePeerKey,RelaySources=_server._relaySources,PeerRoutes=_server._peerRoutes,GamePeerAddress=PeerAddress,UdpIdentify=_server._udpIdentify,TcpRttMs=()=>TcpRttProbe.TryGetMinRttMs(_socket),NativeTcpRelayEndpoint=PeerAddress is null?null:_server._advertisedRelay,IsNativePartyTcpRegistered=()=>_server.IsNativePartyTcpRegistered(_nativePeerKey,_session.Id),NativePeerIdentify=_server._udpIdentify?.Endpoint,OnlinePeers=_server.OnlineGameContexts,FindOnlinePeer=_server.FindOnlineGameContext,TrySendBatch=TryQueueBatch,TrySendProjection=TryQueueProjection,
                         Players=_server.Players,SendCompletedAsync=QueueSendCompletedAsync},_closed.Token);
                 _closed.Token.ThrowIfCancellationRequested();
                 if(!_server.Players.TryAdmitOpened(_playerBinding!))return;
@@ -979,7 +992,7 @@ public sealed class TcpServer : IAsyncDisposable
                             {AradOnlineSince=AradOnlineSince,ChannelId=_channelId,AuthenticatedAccount=_authenticatedAccount,AdvertisedAddress=_server._options.AdvertisedAddress,NativePartyNotices=_server.NativePartyNotices,NativeRequestPosition=requestPosition,
                                 NativeRequestIsNew=_kind==TransportKind.Game?_nativeRequestSequence.IsNew:null,
                                 Players=_server.Players,SendCompletedAsync=QueueSendCompletedAsync,
-                                NativeChannelInformation=_server.NativeChannelInformation,Client110Bridge=_server._options.Client110BridgeEnabled,Client110AvatarActions=_server._client110AvatarActions,PetNames=_server.PetNames,SkillCatalog=_server.SkillCatalog,NativeTownProfile140=_server.NativeTownProfile140,NativePeerKey=_nativePeerKey,RelaySources=_server._relaySources,PeerRoutes=_server._peerRoutes,GamePeerAddress=PeerAddress,UdpIdentify=_server._udpIdentify,TcpRttMs=()=>TcpRttProbe.TryGetMinRttMs(_socket),NativeTcpRelayEndpoint=PeerAddress is null?null:_server._advertisedRelay,IsNativePartyTcpRegistered=()=>_server.IsNativePartyTcpRegistered(_nativePeerKey,_session.Id),NativePeerIdentify=_server._udpIdentify?.Endpoint,
+                                NativeChannelInformation=_server.NativeChannelInformation,Client110Bridge=_server._options.Client110BridgeEnabled,Client110AvatarActions=_server._client110AvatarActions,Client110Fate=_server._client110Fate,PetNames=_server.PetNames,SkillCatalog=_server.SkillCatalog,NativeTownProfile140=_server.NativeTownProfile140,NativePeerKey=_nativePeerKey,RelaySources=_server._relaySources,PeerRoutes=_server._peerRoutes,GamePeerAddress=PeerAddress,UdpIdentify=_server._udpIdentify,TcpRttMs=()=>TcpRttProbe.TryGetMinRttMs(_socket),NativeTcpRelayEndpoint=PeerAddress is null?null:_server._advertisedRelay,IsNativePartyTcpRegistered=()=>_server.IsNativePartyTcpRegistered(_nativePeerKey,_session.Id),NativePeerIdentify=_server._udpIdentify?.Endpoint,
                                 OnlinePeers=_server.OnlineGameContexts,FindOnlinePeer=_server.FindOnlineGameContext,TrySendBatch=TryQueueBatch,TrySendProjection=TryQueueProjection,
                                 MoveAppearance=_appearance.ChangedAsync,RecentOutboundFrames=SnapshotRecentOutbound};
                         if(IsClient110Game&&packet is {Transport:TransportKind.Game,Class:1,Opcode:39}&&!partyCommand&&!warCommand&&!challengeCommand)

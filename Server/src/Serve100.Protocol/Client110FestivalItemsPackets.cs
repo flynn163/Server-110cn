@@ -141,6 +141,7 @@ public static class Client110FestivalItemsPackets
     public const ushort ForgeOpcode = 430;
     public const ushort AvatarAbilityChangeOpcode = 451;
     public const ushort AuraTeleportOpcode = LocalAuraTeleportPackets.Opcode;
+    public const ushort PrivilegeTeleportOpcode = 1633;
     public const ushort AvatarDyeOpcode = 490;
     public const ushort ItemActionOpcode = 507;
     public const ushort CashPackageOpenOpcode = 510;
@@ -195,6 +196,7 @@ public static class Client110FestivalItemsPackets
         181, 281, 282, 2505, 2506, 2631, 2519,
         2626, 2705,
         2691, 2692,
+        2484, // Permanent platinum personal teleport HUD, including older festival catalogs.
         826, // Unknown Forest NPCs declare [default npc visible]0 / [open visible event]826.
         2514 // Weekly dungeon SeriaRoom cat NPC 400001083 declares [open visible event]2514 (Quest 8709).
     ];
@@ -625,6 +627,26 @@ public static class Client110FestivalItemsPackets
             .U32(templateId)
             .U8(modeOrList)
             .Bytes();
+
+    // C1633 0x44e9656..0x44e96ab: uninitialized WriteStruct header + world map destination.
+    public static (uint Town, byte Area, ushort X, ushort Y) ReadPrivilegeTeleport(ReadOnlySpan<byte> body)
+    {
+        if (body.Length is not (22 or 32) || body[22..].IndexOfAnyExcept((byte)0) >= 0)
+            throw new ProtocolException("110CN C1633 privilege teleport requires 22 bytes plus optional block padding");
+        var r = new PacketReader(body[13..22]);
+        uint town = r.U32();
+        byte area = r.U8();
+        ushort x = r.U16(), y = r.U16();
+        r.End();
+        if (town > byte.MaxValue || x > short.MaxValue || y > short.MaxValue)
+            throw new ProtocolException("110CN C1633 destination exceeds town bounds");
+        return (town, area, x, y);
+    }
+
+    // ACK 0x231f660 reads 8 bytes on both branches but never uses their values.
+    public static byte[] PrivilegeTeleportAck(bool success) => success
+        ? new PacketWriter(9).U8(1).U64(0).Bytes()
+        : new PacketWriter(11).U8(0).U16(1).U64(0).Bytes();
 
     // 110CN C462 光环瞬移 (DNF.exe 0x32bdd00 / 0x44e942f / 0x44643e6 / 0x446445d):
     // U32(User) + U32(Npc) + U32(Town) + U8(Area) + U16(X) + U16(Y) + U8(Direction) = 18B (+可选零填充)。

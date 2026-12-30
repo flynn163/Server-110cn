@@ -42,6 +42,7 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
             LocalFateStatus status;LocalFateGroundDrop? ground=null;ushort? collectionSlot=null;
             LocalDungeonActorSpace? actorSpace=null;LocalFateSceneSpace? sceneSpace=null;LocalTownRecovery? recovery=null;
             bool removeBuff=false;var progression=character.Gameplay.Progression;
+            byte tier=Client110FateDifficulty.Tier(character.Level,profile,definition);
             bool camp=LocalTownRules.SameArea(LocalTownRules.Point(character),definition.Town.Camp) && character.Level>=definition.MinimumLevel;
             bool loaded=activity && fate.Current(account,dungeon) && fate.ResourceHash==definition.ResourceHash
                 && profile.Run?.RunId==dungeon.RunId && profile.Run.ResourceHash==definition.ResourceHash
@@ -65,23 +66,23 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
                         progression=progression with {Hp=checked((uint)character.Stats.Get("hp_max")),Mp=checked((uint)character.Stats.Get("mp_max"))};
                     }
                     else if(progression.Hp==0)return Failure(LocalFateStatus.Rejected,"A living character is required");
-                    if(authorized && fate.AuthorizationTown==LocalTownRules.Point(character))
+                    if(authorized && fate.Client110Tier==tier && fate.AuthorizationTown==LocalTownRules.Point(character))
                     {status=LocalFateStatus.AuthorizationReplay;nextFate=fate;}
                     else
                     {
-                        nextFate=new(context.SessionId,account.Epoch,character.Id,Guid.Empty,LocalFateRules.ChoosePresets(definition,random))
-                            {Authorized=true,AuthorizationTown=LocalTownRules.Point(character),ResourceHash=definition.ResourceHash};
+                        nextFate=new(context.SessionId,account.Epoch,character.Id,Guid.Empty,Client110FateDifficulty.ChoosePresets(definition,tier,random))
+                            {Authorized=true,Client110Tier=tier,AuthorizationTown=LocalTownRules.Point(character),ResourceHash=definition.ResourceHash};
                         status=LocalFateStatus.Authorized;
                     }
                     nextDungeon=new(context.SessionId,account.Epoch,character.Id,LocalDungeonPhase.Selecting,definition.Town.Gate,[definition.DungeonId]);
                     break;
                 case LocalDungeonSelectCommand select:
-                    if(!camp || !authorized || activity || select.Target!=0 && select.Target!=definition.DungeonId)
+                    if(!camp || !authorized || tier!=fate.Client110Tier || activity || select.Target!=0 && select.Target!=definition.DungeonId)
                         return Failure(LocalFateStatus.Rejected,"Selector has no native activity authorization");
                     status=dungeon.Current(account)&&dungeon.Phase==LocalDungeonPhase.Selecting?LocalFateStatus.SelectorReplay:LocalFateStatus.Selector;
                     nextDungeon=new(context.SessionId,account.Epoch,character.Id,LocalDungeonPhase.Selecting,definition.Town.Gate,[definition.DungeonId]);break;
                 case LocalDungeonEnterCommand enter:
-                    if(!camp || !authorized || fate.AuthorizationTown!=LocalTownRules.Point(character) || !enter.NormalOptions || enter.Dungeon!=definition.DungeonId)
+                    if(!camp || !authorized || tier!=fate.Client110Tier || fate.AuthorizationTown!=LocalTownRules.Point(character) || !enter.NormalOptions || enter.Dungeon!=definition.DungeonId)
                         return Failure(LocalFateStatus.Rejected,"Activity entry changes authorized source, target or options");
                     if(activity)
                     {
@@ -90,12 +91,12 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
                     }
                     if(profile.Run is {Settled:false})return Failure(LocalFateStatus.Rejected,"The previous activity reward plan must be settled before entry");
                     if(!character.Gameplay.Initialized || progression.Hp==0)return Failure(LocalFateStatus.Rejected,"Activity entry requires a living player");
-                    LocalFateRules.ValidatePresets(fate.Presets,definition);
+                    Client110FateDifficulty.ValidatePresets(definition,fate.Client110Tier,fate.Presets);
                     var allocation=(context.Snapshot.Get<LocalDungeonActorSpace>()??new(context.SessionId)).Reserve(context.SessionId,definition.LoadingDungeon);
                     actorSpace=allocation.Next;Guid runId=Guid.NewGuid();
                     nextProfile=profile with {Run=new(runId,definition.ResourceHash,fate.Presets)
                     {
-                        EventId=definition.EventId,DungeonId=definition.DungeonId,PhaseRewards=definition.Rewards,Collection=definition.Collection,
+                        Client110Tier=fate.Client110Tier,EventId=definition.EventId,DungeonId=definition.DungeonId,PhaseRewards=definition.Rewards,Collection=definition.Collection,
                         ShopProducts=definition.ShopProducts,
                         ShopNodes=Enumerable.Range(0,5).SelectMany(phase=>definition.Layouts[(fate.Presets[phase*2],fate.Presets[phase*2+1])].Nodes.Values
                             .Where(node=>definition.ShopNodeTypes.Contains(node.Type)).Select(node=>$"{phase}:{node.Id}")).ToImmutableHashSet()
@@ -178,7 +179,8 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
                     if(profile.Run.Settled && profile.Run.ResultBody!=resultBody && profile.Run.ResultBody!="reconnect-forfeit")
                         return Failure(LocalFateStatus.Rejected,"Activity result retry changes its original body");
                     (nextProfile,gameplay,nextAssets)=Settle(character,profile,definition,assets,now,false,resultBody);
-                    nextFate=fate with {ResultSent=true};break;
+                    // A mid-run query cannot close the 110CN retreat path before a result is committed.
+                    nextFate=fate with {ResultSent=nextProfile.Run!.Settled};break;
                 case LocalFateStoryCloseCommand story:
                     if(story.CompleteBody.IsDefault || story.CompleteBody.Length!=8
                         || Read(story.CompleteBody,0)!=definition.EventId || Read(story.CompleteBody,4)!=7)
@@ -193,9 +195,11 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
                     if(fate.Owner==account.OwnerGuid && fate.Epoch==account.Epoch && fate.CharacterId==character.Id
                         && fate.ResourceHash==definition.ResourceHash && fate.LastMutation==rank.RequestIdentity && fate.MutationRevision==character.Revision)
                     {status=LocalFateStatus.RankReplay;break;}
+                    if(rank.Action>=4 && profile.Run is {Settled:false,Client110Tier:>0})
+                        return Failure(LocalFateStatus.Rejected,"Previous activity must settle before changing sins");
                     nextProfile=LocalFateRules.Rank(profile,definition,rank.Action,rank.Rank);status=LocalFateStatus.Rank;
                     nextFate=new(context.SessionId,account.Epoch,character.Id,Guid.Empty,fate.Current(account)?fate.Presets:[])
-                        {Authorized=fate.Current(account),AuthorizationTown=fate.AuthorizationTown,ResourceHash=definition.ResourceHash,
+                        {Authorized=fate.Current(account),Client110Tier=fate.Client110Tier,AuthorizationTown=fate.AuthorizationTown,ResourceHash=definition.ResourceHash,
                             LastMutation=rank.RequestIdentity,MutationRevision=checked(character.Revision+1)};break;
                 case LocalFateEquipCommand equip:
                     if(!camp || activity || !BodyEquip(equip))return Failure(LocalFateStatus.Rejected,"Equipment selection requires camp and exact operands");
@@ -252,10 +256,11 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
                     }
                     collectionSlot=definition.Collection.Single(item=>item.EffectId==ground.EffectId).Slot;break;
                 case LocalFateDeathCommand death:
-                    if(!loaded || death.CompleteBody.Length!=6 || death.Related!=0 && death.Related!=character.Id
+                    bool shortDeath=death.Client110 && death.CompleteBody.Length==4 && death.Related==0;
+                    if(!loaded || !shortDeath && death.CompleteBody.Length!=6 || death.Related!=0 && death.Related!=character.Id
                         || System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(death.CompleteBody.AsSpan())!=death.X
                         || System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(death.CompleteBody.AsSpan().Slice(2))!=death.Y
-                        || System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(death.CompleteBody.AsSpan().Slice(4))!=death.Related)
+                        || !shortDeath && System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(death.CompleteBody.AsSpan().Slice(4))!=death.Related)
                         return Failure(LocalFateStatus.Rejected,"Activity death report has no living loaded player");
                     string deathBody=Convert.ToBase64String(death.CompleteBody.AsSpan());
                     if(profile.Run!.Settled)return Failure(LocalFateStatus.Rejected,"Settled activity cannot die again");
@@ -270,7 +275,8 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
                     status=LocalFateStatus.Dead;break;
                 case LocalFateResultExitCommand exit:
                     if(exit.CompleteBody.IsDefault || exit.CompleteBody.Length!=3 || exit.Action is not (1 or 2)
-                        || exit.Option>3 || exit.CompleteBody[0]!=exit.Action || exit.CompleteBody[1]!=exit.Option || exit.CompleteBody[2]!=1)
+                        || exit.Option!=2 || exit.CompleteBody[0]!=exit.Action || exit.CompleteBody[1]!=exit.Option
+                        || exit.CompleteBody[2]!=1 && !(definition.Client110Rewards is not null && exit.Action==2 && exit.CompleteBody[2]==0))
                         return Failure(LocalFateStatus.Rejected,"Activity result exit requires the proved native town-return selector");
                     if(fate.HasResultExit(account))
                     {
@@ -333,17 +339,17 @@ public sealed class LocalFateExecutor(ILocalAssetsStore store,ILocalFateCatalog 
     {
         var result=LocalFateRules.Settle(profile,definition,now,forfeit,body);var gameplay=character.Gameplay;
         if(result.Profile==profile)return(profile,gameplay,assets);
-        string day=LocalFateRules.DayKey(now);var mailbox=gameplay.Mailbox;
-        foreach(int phase in profile.Run!.CompletedPhases.Order())
-        {
-            if(profile.DailyClaims.Contains(day+":"+phase))continue;
-            var reward=definition.Rewards[phase];
-            var delivery=LocalMailboxRules.Deliver(character.Id,mailbox,$"fate:{definition.EventId}:{day}:{phase}",
-                new("活动系统","命运的抉择Ⅱ阶段奖励",$"第{phase+1}阶段奖励",0,[new(reward.Template,reward.Count,new(0,0))]),checked((uint)now.ToUnixTimeSeconds()));
-            mailbox=delivery.Next;
-        }
-        var next=Receipt(assets,$"fate-result:{profile.Run.RunId:N}",JsonSerializer.Serialize(new{definition.ResourceHash,Day=day,Body=body,forfeit,Stages=profile.Run.CompletedPhases.Order()}),
-            JsonSerializer.Serialize(new{result.Profile.FullClears,result.Profile.DailyClaims,Delivered=result.Rewards.Select(reward=>new{reward.Template.TemplateId,reward.Count})}));
+        string day=LocalFateRules.DayKey(now);
+        var run=profile.Run!;
+        var mailbox=Client110FateRewards.Deliver(character.Id,gameplay.Mailbox,profile,definition,now);
+        var input=JsonSerializer.Serialize(new{definition.ResourceHash,Day=day,Body=body,forfeit,Stages=run.CompletedPhases.Order()});
+        var delivered=result.Rewards.Select(reward=>new{reward.Template.TemplateId,reward.Count});
+        var summary=run.Client110Tier==0
+            ?JsonSerializer.Serialize(new{result.Profile.FullClears,result.Profile.DailyClaims,Delivered=delivered})
+            :JsonSerializer.Serialize(new{result.Profile.FullClears,result.Profile.DailyClaims,Delivered=delivered,run.Client110Tier,
+                NewMail=mailbox.Mails.Where(mail=>!gameplay.Mailbox.DeliveryReceipts.ContainsKey(mail.DeliveryKey))
+                    .Select(mail=>new{mail.DeliveryKey,Attachments=mail.Attachments.Select(a=>new{a.Asset.Template.TemplateId,a.Asset.Count})})});
+        var next=Receipt(assets,$"fate-result:{run.RunId:N}",input,summary);
         return(result.Profile,gameplay with {Mailbox=mailbox},next);
     }
     private static LocalAssetsSnapshot Receipt(LocalAssetsSnapshot assets,string key,string input,string result)

@@ -6,9 +6,9 @@ using Serve100.Infrastructure.Storage;
 
 namespace Serve100.Tests;
 
-// Synthetic immutable resource facts exercise the actual Game rules, serial
-// owner and prepared SQLite transaction. No player database or client is used.
-internal static class FateRulesTests
+// Isolated MySQL fixtures use synthetic definitions unless the restored 110CN
+// archive is explicitly supplied for the integration cases.
+internal static partial class FateRulesTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
@@ -19,6 +19,13 @@ internal static class FateRulesTests
     }
     public static IEnumerable<(string,Func<Task>)> MySqlCases()
     {
+        if(!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DNF110_FATE_PVF_PATH")))
+        {
+            yield return ("110CN Fate MySQL follows both introductions, five stages, reward replay, card choice and 4B death exit",Client110RewardReplay);
+            yield return ("110CN Fate MySQL normal to challenge to extreme pays each daily bonus once across rollback and reconnect",Client110TierRewardReplay);
+            yield return ("110CN Fate MySQL verifies both NPCs, seals, quotas, legacy sources and opening on the restored PVF",Client110ExchangeReplay);
+            yield return ("110CN Fate Host MySQL verifies authorization, layered loading, node selection and return",Client110HostReplay);
+        }
         yield return("Fate actual owner entry collection pickup retries shared UID and scene high-water survive return",CollectionTransaction);
         yield return("Fate completed phase and system mail share rollback and known COMMIT failure",SettlementRollback);
         yield return("Fate unknown MySQL COMMIT retires owner and reconnect forfeits only durable completed phases",UnknownCommitRecovery);
@@ -849,6 +856,7 @@ internal static class FateRulesTests
         await fixture.Enter();account=JsonSerializer.Serialize(fixture.Account);assets=JsonSerializer.Serialize(fixture.Assets);
         await fixture.Expect(command,LocalFateStatus.Result);
         Check.True(!fixture.Character.Gameplay.Fate.Run!.Settled);
+        Check.False(fixture.Session.Snapshot.Get<LocalFateState>()!.ResultSent);
         Check.True(fixture.Character.Gameplay.Mailbox.Mails.IsEmpty && fixture.Character.Gameplay.Fate.DailyClaims.IsEmpty);
         Check.Equal(account,JsonSerializer.Serialize(fixture.Account));Check.Equal(assets,JsonSerializer.Serialize(fixture.Assets));
         await fixture.Clear(1);await fixture.Expect(Death(fixture.Character.Id),LocalFateStatus.Dead);
@@ -1008,23 +1016,25 @@ internal static class FateRulesTests
     private sealed record BootCommand(int CharacterIndex) : SessionCommand;
     private sealed record BootOutcome(ImmutableArray<IModuleState> StateChanges) : IModuleOutcome
     {public string Status=>"FateTestBoot";}
-    private sealed class BootExecutor(MySqlStateStore store,TestDatabase database) : ICommandExecutor
+    private sealed class BootExecutor(MySqlStateStore store,TestDatabase database,ICommandExecutor? introductions=null) : ICommandExecutor
     {
         public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
         {
-            if(command is not BootCommand boot)return await new FoundationExecutor().ExecuteAsync(command,context,token);
+            if(command is not BootCommand boot)return await (introductions??new FoundationExecutor()).ExecuteAsync(command,context,token);
             // Test-only initial data preparation precedes the gameplay owner exercise.
             LocalAccountSnapshot account;
             using(var login=await store.PrepareLoginAsync(context.SessionId,token)){login.Commit();account=login.Proposed;}
             using(var list=await store.PrepareSaveAsync(account,account with {Phase=LocalEntryPhase.CharacterList},false,token)){list.Commit();account=list.Proposed;}
             if(account.Characters.IsEmpty)
             {
-                var stats=new LocalCharacterStats(ImmutableDictionary<string,long>.Empty.Add("hp_max",100).Add("mp_max",80));
+                var stats=new LocalEntryTests.SyntheticTemplates().Get(0)!.Stats;
                 var template=new LocalCharacterTemplate(0,stats,Hash)
                     {Gameplay=new([],new(0,13,0,0,0,156,20261013,100,80),LocalQuestState.Empty,true)};
                 foreach(string name in new[]{"FateOne","FateTwo"})
                     using(var create=await store.PrepareCreateAsync(account,name,template,1,token)){create.Commit();account=create.Proposed;}
-                await SqlAsync(database,"UPDATE local_entry_characters SET level=100,town=135,area=0,x=454,y=207,direction=5,state=0,coin=0",token);
+                await SqlAsync(database,introductions is null
+                    ?"UPDATE local_entry_characters SET level=100,town=135,area=0,x=454,y=207,direction=5,state=0,coin=0"
+                    :"UPDATE local_entry_characters SET level=110,town=38,area=1,x=561,y=234,direction=5,state=0,coin=0",token);
                 account=await store.ReadLocalEntryAsync(context.SessionId,account.Epoch,token);
             }
             var selected=account.Characters[boot.CharacterIndex];
@@ -1088,12 +1098,14 @@ internal static class FateRulesTests
         public LocalCharacter Character=>Account.Selected!;
         public LocalAssetsSnapshot Assets=>Session.Snapshot.Get<LocalAssetsSnapshot>()!;
         public LocalDungeonState Run=>Session.Snapshot.Get<LocalDungeonState>()??LocalDungeonState.Empty;
-        public static async Task<Fixture> Create(LocalFateDefinition definition,TestDatabase? database=null,int characterIndex=0)
+        public static async Task<Fixture> Create(LocalFateDefinition definition,TestDatabase? database=null,int characterIndex=0,
+            ILocalQuestCatalog? introductions=null)
         {
             bool ownsDatabase=database is null;
             database??=await TestDatabase.CreateAsync();
             var store=database.OpenStore();var faults=new FaultStore(store);
-            ICommandExecutor inner=new LocalRevivalExecutor(store,new BootExecutor(store,database));
+            var questOwner=introductions is null?null:Client110IntroductionOwner(store,definition,introductions);
+            ICommandExecutor inner=new LocalRevivalExecutor(store,new BootExecutor(store,database,questOwner));
             var session=new GameSession(8,new LocalFateExecutor(faults,new Catalog(definition),inner,()=>FirstDay,_=>0));
             var fixture=new Fixture{Store=store,Database=database,OwnsDatabase=ownsDatabase,Session=session,Faults=faults,Definition=definition};
             try{await session.SubmitAsync(new BootCommand(characterIndex));return fixture;}catch{await fixture.DisposeAsync();throw;}

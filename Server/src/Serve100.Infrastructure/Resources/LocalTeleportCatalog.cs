@@ -10,6 +10,8 @@ public sealed partial class LocalTeleportCatalog : ILocalTeleportCatalog
     private readonly ImmutableArray<LocalTownPoint> _destinations=[];
     private readonly string _destinationHash="";
     public string? UnavailableReason {get;}
+    public LocalPrivilegeTeleportDefinition? Privilege {get;}
+    public string? PrivilegeUnavailableReason {get;}
     public LocalTeleportCatalog(PvfResourceProvider provider)
     {
         try
@@ -22,6 +24,20 @@ public sealed partial class LocalTeleportCatalog : ILocalTeleportCatalog
         catch(Exception e) when(e is InvalidDataException or IOException or KeyNotFoundException or OverflowException or FormatException)
         {UnavailableReason=e.Message;}
         if(!_destinations.IsDefaultOrEmpty)PrepareAuraResources(provider);
+        if(provider.BudgetPolicy.IsClient110&&!_destinations.IsDefaultOrEmpty)
+        {
+            try
+            {
+                var script=new GiftResourceScript(provider.ReadText("etc/chn_privilegeservice.etc",65536));
+                if(script.Fields.Count(f=>f.Name=="teleport cooltime")!=1
+                    ||!uint.TryParse(script.Section("teleport cooltime"),NumberStyles.None,CultureInfo.InvariantCulture,out uint seconds)
+                    ||seconds is 0 or >int.MaxValue/1000)
+                    throw new InvalidDataException("Invalid privilege teleport cooldown");
+                Privilege=new(seconds*1000,_destinations);
+            }
+            catch(Exception e) when(e is InvalidDataException or IOException or KeyNotFoundException or OverflowException or FormatException)
+            {PrivilegeUnavailableReason=e.Message;}
+        }
     }
     public LocalTeleportCatalog(string destinations,string hash)
     {_destinations=ParseDestinations(destinations);_destinationHash=hash;}

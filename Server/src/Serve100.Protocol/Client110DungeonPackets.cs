@@ -38,6 +38,7 @@ public static class Client110DungeonPackets
     public const int RoomCreateBaseBytes = 41;              // Native N29 (0x3fbf740) CreateRoom == 1 with 0 spawns
     public const int RoomSpawnEntryBytes = 22;              // Native N29 spawn row (+16 special object index, -1 if absent)
     public const ushort VillageElevatorNoticeOpcode = 254;
+    public const int RoomPassiveItemBytes = 21;             // Native N29 0x3fc023a..0x3fc0292
     public const int GroundPickupRequestBytes = 20;         // Native C43 (0x4695c57)
     public const int ReviveRequestBytes = 2;                // Native C41 (U16 targetActor)
     public const int BossConfirmationRequestBytes = 39;     // Native C117 (.tvm0 0x0d429a34..0x0d429d02)
@@ -407,7 +408,10 @@ public static class Client110DungeonPackets
         if (extras.Count > byte.MaxValue)
             throw new ProtocolException("Dungeon extra object count exceeds the native byte width");
 
-        var writer = new PacketWriter(RoomCreateBaseBytes + count * RoomSpawnEntryBytes + extras.Count * 21)
+        var passiveItems = run.PassiveItems;
+        if (passiveItems.Count > byte.MaxValue - extras.Count)
+            throw new ProtocolException("Too many room passive items");
+        var writer = new PacketWriter(RoomCreateBaseBytes + count * RoomSpawnEntryBytes + (extras.Count + passiveItems.Count) * RoomPassiveItemBytes)
             .U8(run.X).U8(run.Y).U8(run.TransitionMode).U32(run.Seed)
             .U8(2).U8(0).U32(1)
             .Raw(ext)
@@ -469,7 +473,21 @@ public static class Client110DungeonPackets
                 .U8(0);                                                       // +21
         }
 
-        writer.U8((byte)extras.Count);
+        writer.U8((byte)(passiveItems.Count + extras.Count));
+        if (passiveItems.Count > 0)
+        {
+            var slots = new HashSet<ushort>();
+            var parents = new HashSet<byte>();
+            foreach (var item in passiveItems)
+            {
+                if (item.SceneSlot is 0 or ushort.MaxValue || item.Item == 0 ||
+                    !slots.Add(item.SceneSlot) || !parents.Add(item.Association))
+                    throw new ProtocolException("Invalid or duplicate room passive item");
+                // A single ordinary material per parent. Keep the optional fields zero.
+                writer.U8(item.Association).U32(item.SceneSlot).U32(item.Item).U32(1)
+                    .U16(0).U8(0).U16(0).U16(0).U8(0);
+            }
+        }
         foreach (var extra in extras)
             writer.U8(extra.ObjectIndex).U32(extra.ObjectKey).U32(extra.ItemId).U32(extra.StackCount)
                 .U16(0).U8(0).U16(0).U16(0).U8(0);

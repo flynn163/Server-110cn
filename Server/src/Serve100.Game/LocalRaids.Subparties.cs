@@ -4,7 +4,11 @@ using System.Text;
 
 namespace Serve100.Game;
 
-public sealed record LocalRaidManageCommand(uint ActionRaw,uint MemberUidRaw,uint ValueRaw,bool NativePartyNotices) : SessionCommand;
+public sealed record LocalRaidManageCommand(uint ActionRaw,uint MemberUidRaw,uint ValueRaw,bool NativePartyNotices) : SessionCommand
+{
+    // Only the native invite/answer handler supplies this server-side proof.
+    public LocalRaidCampInvitation? Invitation {get;init;}
+}
 public sealed record LocalRaidPartyCreateCommand(byte KindRaw,byte TitleStyle,ImmutableArray<byte> TitleBytes,
     byte Capacity,uint Dungeon,byte Difficulty,ushort DetailRaw6,byte DetailRaw8,byte SemiRaidType,
     ushort SemiRaidMode,byte OptionsRaw,bool NativePartyNotices) : SessionCommand

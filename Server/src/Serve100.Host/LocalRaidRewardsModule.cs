@@ -10,7 +10,7 @@ public sealed class LocalRaidRewardsModule
 {
     private readonly LocalRaidRecruitDelivery delivery;
     public LocalRaidRewardsModule(LocalRaidRecruitDelivery delivery)=>this.delivery=delivery;
-    private sealed class Probe {public ushort Uid;public long Epoch,Next;public bool BlockedNotified;}
+    private sealed class Probe {public ushort Uid;public long Epoch,Next;public bool BlockedNotified;public DateTimeOffset NextCounts;}
     private readonly ConditionalWeakTable<GameSession,Probe> _probes=new();
     private static bool CanShowClaimNotice(SessionSnapshot snapshot,LocalAccountSnapshot recipient)
     {
@@ -27,6 +27,30 @@ public sealed class LocalRaidRewardsModule
         foreach(var route in inner)yield return route.Key is {Transport:TransportKind.Game,Direction:PacketDirection.ClientToServer}
             ?new(route.Key,new Handler(this,route.Value)):route;
     }
+    internal static string? SirocoReceipt(IEnumerable<(uint Item,uint Count)> items)
+    {
+        var rows=new List<string>();
+        foreach(var group in items.GroupBy(i=>i.Item))
+        {
+            string name=group.Key switch
+            {
+                10344903u=>"星辰百变部件",
+                10334653u=>"融合的四方龙息",
+                10338508u=>"耀眼的记忆碎片",
+                10336285u=>"燃烧的爆龙王印章",
+                3341u=>"魔刹石",
+                10316031u=>"紫英花瓣",
+                10316032u=>"精巧的紫英花瓣",
+                490018223u=>"绚烂水晶花瓣",
+                _=>$"物品{group.Key}"
+            };
+            rows.Add($"{name}×{group.Sum(i=>(long)i.Count)}");
+        }
+        if(rows.Count==0)return null;
+        string text="二阶段已领取 "+string.Join("、",rows);
+        return text.Length<128?text:null;
+    }
+
     private sealed class Handler(LocalRaidRewardsModule owner,IFrameHandler inner):IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet,RouteContext context,CancellationToken token)
@@ -37,15 +61,31 @@ public sealed class LocalRaidRewardsModule
                 ||context.Session.Snapshot.Get<LocalChannelState>() is not {Ready:true})return result;
             var probe=owner._probes.GetValue(context.Session,static _=>new());long now=Environment.TickCount64;
             if(owner.delivery.HasPendingSettlement(context.Session)){probe.Next=now;return result;}
-            if(probe.Uid==character.Id&&probe.Epoch==account.Epoch&&now<probe.Next)return result;
+            bool sameCharacter=probe.Uid==character.Id&&probe.Epoch==account.Epoch;
+            bool refreshCounts=context.Client110Bridge&&(!sameCharacter||DateTimeOffset.UtcNow>=probe.NextCounts
+                ||result.Outcome is "LocalEntryTownReady" or "LocalEntryTownEntered" or "LocalEntryRaidReady" or "LocalEntryRaidEntered");
+            if(sameCharacter&&!refreshCounts&&now<probe.Next)return result;
             var gate=LocalRevivalModule.ProjectionGate(context.Session);await gate.WaitAsync(token);
             try
             {
                 if(probe.Uid!=character.Id||probe.Epoch!=account.Epoch)probe.BlockedNotified=false;
                 probe.Uid=character.Id;probe.Epoch=account.Epoch;
                 if(owner.delivery.HasPendingSettlement(context.Session)){probe.Next=now;return result;}
+                if(refreshCounts)
+                {
+                    var counts=await owner.delivery.ReadCountsAsync(context,account,token);
+                    probe.NextCounts=counts?.NextReset??DateTimeOffset.UtcNow.AddMinutes(1);
+                    if(counts is not null&&context.Session.Snapshot.Get<LocalAccountSnapshot>() is {} current
+                        &&current.OwnerGuid==account.OwnerGuid&&current.Epoch==account.Epoch&&current.Selected?.Id==character.Id)
+                    {
+                        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,
+                            0,Client110LegionPreBakalPackets.RaidClearCountNoticeOpcode,packet.Sequence,
+                            Client110RaidCountProjection.Shared(context,current,counts)),token);
+                    }
+                }
                 LocalRaidRewardClaimOutcome? lastClaimed=null;
                 bool claimedStageReward=false,returnedTicket=false;
+                List<string>? receipts=null;
                 var terminal=LocalRaidRewardClaimStatus.Claimed;
                 for(int step=0;step<8;step++)
                 {
@@ -54,6 +94,8 @@ public sealed class LocalRaidRewardsModule
                     if(claim.Result==LocalRaidRewardClaimStatus.Claimed)
                     {
                         lastClaimed=claim;
+                        if(context.Client110Bridge&&!claim.SirocoItems.IsDefaultOrEmpty&&SirocoReceipt(claim.SirocoItems) is {} text)
+                            (receipts??=[]).Add(text);
                         if(claim.Phase==byte.MaxValue)returnedTicket=true;
                         else claimedStageReward=true;
                         probe.BlockedNotified=false;
@@ -79,6 +121,10 @@ public sealed class LocalRaidRewardsModule
                     }
                     if(CanShowClaimNotice(context.Session.Snapshot,lastClaimed.Account))
                     {
+                        if(receipts is not null)
+                            foreach(string text in receipts)
+                                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalChatPackets.PrivateOpcode,
+                                    packet.Sequence,LocalChatPackets.Private(1,0,"[系统 希洛克]",text)),token);
                         string notice=(claimedStageReward,returnedTicket) switch
                         {
                             (true,true)=>"已发放攻坚战通关奖励，并返还重试入场券。",

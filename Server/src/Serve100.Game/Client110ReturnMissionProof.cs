@@ -23,7 +23,7 @@ public static class Client110ReturnMissionProof
             "create account cargo" => assets.AccountCargoCapacity > 0,
             "equipment wear" => LocalItemRules.All(assets).Any(row => row.Location == 3 &&
                 row.Template.Kind is LocalItemKind.Weapon or LocalItemKind.Equipment && !LocalFixedExpirationPolicy.IsExpired(row, now)),
-            "buff switching equipment" => LocalBuffRegistrationRules.Slots(character, assets, now).Length > 0,
+            "buff switching equipment" => LocalBuffRegistrationRules.Slots(character, assets, now, client110: true).Length > 0,
             "talisman wear" => Talismans(character, now).Any(),
             "rune wear" => Talismans(character, now).Any(talisman => CompleteSockets(character, talisman, now)),
             "buy auction item" => character.Gameplay.Mailbox.Mails.Any(mail =>

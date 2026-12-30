@@ -69,7 +69,8 @@ public sealed partial class LocalRaidSharedSourceServices:ILocalRaidSharedSiroco
             ||!context.Stage.Symbols.TryGetValue(226,out int hp)
             ||(context.Program.Mode switch
             {
-                LocalRaidMode.Normal=>allowAboveLowerBound?hp<1:hp!=1,
+                LocalRaidMode.Normal=>hp is <1 or >10000
+                    ||!allowAboveLowerBound&&!LocalRaidRecruiting.NormalDamageCoversRemaining(context.Stage,context.Mechanics),
                 LocalRaidMode.Guide=>hp is <1 or >10000,
                 LocalRaidMode.Hard=>hp>10000||(allowAboveLowerBound&&hp<1&&context.Mechanics.SirocoSharedHp is not {Version:>1}),
                 _=>true
@@ -116,13 +117,13 @@ public sealed partial class LocalRaidSharedSourceServices:ILocalRaidSharedSiroco
                 ||offset<hp))
                 throw Bad("Guide Siroco controller requires the current form's full remaining shared HP offset in this room");
         }
-        else if(context.Program.Mode==LocalRaidMode.Hard)
+        else if(context.Program.Mode==LocalRaidMode.Hard||context.Program.Mode==LocalRaidMode.Normal&&hp>1&&!allowAboveLowerBound)
         {
             var damage=context.Program.Special.SharedHp.Single(value=>value.Dungeon==slot.Dungeon).DamageSymbol;
             var progress=context.Mechanics.SirocoSharedHp;
             if(progress is null||progress.Scope!=context.Stage.Scope||progress.Values.GetValueOrDefault(226)!=hp
                 ||!progress.Streams.TryGetValue(damage.Key,out var stream))
-                throw Bad("Missing current Hard Siroco damage window");
+                throw Bad("Missing current Siroco damage window");
             if(!allowAboveLowerBound)
             {
                 if(stream.Run is {Active:true,NativeController:{} origin} observed
@@ -131,8 +132,14 @@ public sealed partial class LocalRaidSharedSourceServices:ILocalRaidSharedSiroco
                         ||origin.ActorKey!=controller.Actor||origin.ControllerCode!=controller.Monster.Code
                         ||origin.DungeonSourceHash!=run.Prepared.SourceHash||origin.LayoutHash!=run.Prepared.Layout.ResourceHash
                         ||origin.ProcSource!=binding.ProcSource))
-                    throw Bad("Hard Siroco controller damage stream does not match this actual room");
-                if(!LocalRaidRecruiting.HardDamageCoversRemaining(context.Stage,context.Mechanics))
+                    throw Bad("Siroco controller damage stream does not match this actual room");
+                if(context.Program.Mode==LocalRaidMode.Normal)
+                {
+                    if(stream.Run is not {Active:true,NativeController:not null} currentRun||currentRun.FormType!=current
+                        ||stream.LastOffset<=0||stream.LastSequence<=0)
+                        throw Bad("Siroco terminal lacks damage from this coffin and form");
+                }
+                else if(!LocalRaidRecruiting.HardDamageCoversRemaining(context.Stage,context.Mechanics))
                     throw Bad("Hard Siroco controller requires remaining shared HP to be depleted or covered by reported damage");
             }
         }
@@ -171,7 +178,7 @@ public sealed partial class LocalRaidRecruiting
         var context=new LocalRaidSharedPlanningContext(LocalRaidSharedRuntimeEventKind.SirocoTerminal,runtime.Reservation.Program,runtime.Stage,
             runtime.Mechanics,runtime,run,run,actor,null,Guid.NewGuid(),_runtimeServices.Time.GetTimestamp(),_runtimeServices.Time.GetUtcNow(),runtime.Origin.TimestampFrequency);
         var mode=runtime.Reservation.Program.Mode;
-        if(mode==LocalRaidMode.Normal&&runtime.Stage.Symbols.TryGetValue(226,out int currentHp)&&currentHp>1
+        if(mode==LocalRaidMode.Normal&&!NormalDamageCoversRemaining(runtime.Stage,runtime.Mechanics)
             ||mode==LocalRaidMode.Guide&&!GuideDamageCoversRemaining(runtime)
             ||mode==LocalRaidMode.Hard&&!HardDamageCoversRemaining(runtime.Stage,runtime.Mechanics))
         {
@@ -201,10 +208,17 @@ public sealed partial class LocalRaidRecruiting
     }
     private static bool GuideDamageCoversRemaining(LocalRaidSharedRuntime runtime)=>runtime.Stage.Symbols.TryGetValue(226,out int hp)
         &&hp is >0 and <=10000&&runtime.Stage.Symbols.TryGetValue(227,out int damage)&&damage>=hp;
+    // Normal only subtracts all three offsets on the Groggy timer. A native
+    // terminal can precede that timer. Respect the PVF floor of one without
+    // writing the offsets to the aggregate again or manufacturing a death.
+    internal static bool NormalDamageCoversRemaining(StageExecutionState stage,LocalRaidMechanicsSnapshot mechanics)
+        =>stage.Symbols.TryGetValue(226,out int hp)&&(hp==1||hp>1&&DamageCoversRemaining(stage,mechanics,1));
     internal static bool HardDamageCoversRemaining(StageExecutionState stage,LocalRaidMechanicsSnapshot mechanics)
+        =>DamageCoversRemaining(stage,mechanics,0);
+    private static bool DamageCoversRemaining(StageExecutionState stage,LocalRaidMechanicsSnapshot mechanics,int floor)
     {
         if(!stage.Symbols.TryGetValue(226,out int hp)||hp>10000)return false;
-        if(mechanics.SirocoSharedHp is not {} progress||progress.Values.GetValueOrDefault(226)!=hp)return false;
+        if(mechanics.SirocoSharedHp is not {} progress||progress.Scope!=stage.Scope||progress.Values.GetValueOrDefault(226)!=hp)return false;
         if(hp<=0)return progress.Version>1;
         long totalDamage=0;
         foreach(var (key,stream) in progress.Streams)
@@ -213,9 +227,11 @@ public sealed partial class LocalRaidRecruiting
             int vmDamage=stage.Symbols.GetValueOrDefault(key);
             if(vmDamage<0||vmDamage!=progress.Values.GetValueOrDefault(key))return false;
             if(vmDamage>0&&(stream.Run is not {Active:true}||stream.LastSequence<=0||stream.LastOffset!=vmDamage))return false;
+            if(floor==1&&vmDamage>0&&(stream.Run?.NativeController is null||vmDamage>10000
+                ||stream.Run.Dungeon.Value!=100000269+key-227))return false;
             totalDamage+=vmDamage;
         }
-        return totalDamage>=hp;
+        return totalDamage>=hp-floor;
     }
     private bool HasCompletablePendingSirocoTerminal(LocalRaidSharedRuntime? runtime)
         =>FindPendingSirocoCompletion(runtime) is not null;
@@ -226,7 +242,7 @@ public sealed partial class LocalRaidRecruiting
             ||LocalRaidSharedSettlementGate.Pending(runtime)||PendingRevival(runtime)||_runtimeServices is not ILocalRaidSharedSirocoTerminalServices source)
             return null;
         bool damageReady=runtime.Reservation.Program.Mode switch {
-            LocalRaidMode.Normal=>runtime.Stage.Symbols.GetValueOrDefault(226)==1,
+            LocalRaidMode.Normal=>NormalDamageCoversRemaining(runtime.Stage,runtime.Mechanics),
             LocalRaidMode.Guide=>GuideDamageCoversRemaining(runtime),
             LocalRaidMode.Hard=>HardDamageCoversRemaining(runtime.Stage,runtime.Mechanics),
             _=>false};

@@ -19,6 +19,8 @@ public static partial class LocalDungeonCombatRules
         var frozen=LocalDungeonNavigation.OrderedRooms(definition).SingleOrDefault(r=>r.X==room.X&&r.Y==room.Y);
         if(frozen is null||frozen.MapId!=room.MapId||frozen.Gates!=room.Gates||!frozen.Monsters.SequenceEqual(room.Monsters)
             ||!frozen.Companions.SequenceEqual(room.Companions)||!frozen.MapAliases.SetEquals(room.MapAliases)
+            ||frozen.GrandineStonePer10000!=room.GrandineStonePer10000
+            ||!frozen.GrandineStones.AsSpan().SequenceEqual(room.GrandineStones.AsSpan())
             ||!frozen.PassiveObjectCodes.SequenceEqual(room.PassiveObjectCodes))return false;
         ushort first=LocalDungeonNavigation.ActorBase(run with {Room=room});
         return code<first||(ulong)code>=(ulong)first+(uint)(room.Monsters.Length+room.Companions.Length);

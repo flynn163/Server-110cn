@@ -17,6 +17,41 @@ internal static class LifecycleTests
         yield return ("Late effects cannot commit after session exit",Late);
         yield return ("PVF actual pinned reader, bounded read and dispose",Pvf);
         yield return ("Complete frame diagnostic JSON persisted and drained",Diagnostics);
+        yield return ("Service watch isolates pauses from relay errors and resets quiet windows",ServiceWatch);
+        yield return ("Archive waits through combat, settlement and quick retries",ReceiptMaintenanceTests.BattleWindow);
+        yield return ("Archive rechecks both queues before each candidate without losing progress",ReceiptMaintenanceTests.BothQueues);
+        yield return ("Archive shutdown cancels battle wait without opening storage",ReceiptMaintenanceTests.Shutdown);
+    }
+    private static Task ServiceWatch()
+    {
+        var window = new ServiceWatchWindow(100, 10, 3, 5);
+        for (int i = 1; i <= 50; i++)
+            Check.True(window.Sample(100 + i * 100, 10, 3, 5) is null);
+        Check.True(window.Sample(5450, 12, 3, 5) is null);
+        Check.True(window.Sample(6650, 1012, 3, 5) is null);
+        for (int i = 1; i <= 34; i++)
+            Check.True(window.Sample(6650 + i * 100, 1012, 3, 5) is null);
+        var delay = window.Sample(10100, 1012, 3, 5)!.Value;
+        Check.Equal(1200L, delay.MaxGapMs);
+        Check.Equal(3450L, delay.SinceGapMs);
+        Check.Equal(1012L - 10, delay.GcPauseMs);
+        Check.Equal(2, delay.LongGaps);
+        Check.Equal(0L, delay.TcpDrops);
+        Check.Equal(0L, delay.UdpErrors);
+        for (int i = 1; i < 50; i++)
+            Check.True(window.Sample(10100 + i * 100, 1012, 4, 7) is null);
+        var relay = window.Sample(15100, 1012, 4, 7)!.Value;
+        Check.Equal(0, relay.LongGaps);
+        Check.Equal(0L, relay.GcPauseMs);
+        Check.Equal(1L, relay.TcpDrops);
+        Check.Equal(2L, relay.UdpErrors);
+        for (int i = 1; i <= 50; i++)
+            Check.True(window.Sample(15100 + i * 100, 1012, 4, 7) is null);
+        var stalled = window.Sample(26100, 7012, 4, 7)!.Value;
+        Check.Equal(6000L, stalled.WindowMs);
+        Check.Equal(1, stalled.LongGaps);
+        Check.Equal(6000L, stalled.GcPauseMs);
+        return Task.CompletedTask;
     }
     private static Task Routes()
     {

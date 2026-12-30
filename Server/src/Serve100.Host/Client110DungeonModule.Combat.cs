@@ -140,6 +140,18 @@ public static partial class Client110DungeonModule
                 outcome.Reason
             }));
 
+            if (LocalDungeonCombatRules.IsGrandineStoneCode(command.ActorKey)
+                && outcome.Run.Room is { } room
+                && outcome.Run.Definition is { Id: 104 or 7136 or 7137 } dungeon)
+            {
+                await context.RecordResultAsync("Client110GrandineBuildingReport", JsonSerializer.Serialize(new
+                {
+                    outcome.Run.RunId, Dungeon = dungeon.Id, room.MapId, room.X, room.Y,
+                    command.ActorKey, AfterClear = outcome.Run.ClearedRooms.Contains((room.X, room.Y)),
+                    Result = outcome.Result.ToString(), outcome.Reason
+                }));
+            }
+
             if (outcome.Result == LocalDungeonCombatStatus.Rejected)
             {
                 ushort actorKey = command.ActorKey <= ushort.MaxValue ? (ushort)command.ActorKey : ushort.MaxValue;
@@ -236,11 +248,14 @@ public static partial class Client110DungeonModule
         if (outcome.Result is not (LocalDungeonCombatStatus.Accepted or LocalDungeonCombatStatus.Replay))
             return;
 
-        bool widePassive = outcome.Actor == 0 || LocalDungeonCombatRules.IsWidePassiveWire(outcome);
+        // Grandine's N29 attachment is released by the client when its parent
+        // breaks. The C39 template code is not a scene actor for N38.
+        bool grandine = outcome.ProvenanceVersion == LocalDungeonCombatRules.GrandineGroundVersion;
+        bool skipActorNotice = outcome.Actor == 0 || LocalDungeonCombatRules.IsWidePassiveWire(outcome) || grandine;
         var notices = new List<(ushort Opcode, byte[] Body)>();
         bool clearNoticeSent = false;
 
-        if (!widePassive)
+        if (!skipActorNotice)
         {
             var drops = outcome.Result == LocalDungeonCombatStatus.Accepted
                 ? outcome.Drops.Select(WireDrop110).ToArray()
@@ -349,15 +364,17 @@ public static partial class Client110DungeonModule
                 elevator.MapId, outcome.Actor, outcome.Result, outcome.Run.VillageElevator
             }));
 
+        // The last break may unlock earlier reservations without adding any new drop.
         if (outcome.Result == LocalDungeonCombatStatus.Accepted
-            && !widePassive
-            && !outcome.Drops.IsDefaultOrEmpty)
+            && (grandine || !skipActorNotice && !outcome.Drops.IsDefaultOrEmpty))
         {
             Client110AvatarAutoPickup.ScheduleAfterDrops(autoPickupLiveContext ?? context, outcome.Run, outcome.Account.Selected);
         }
+        if (grandine)
+            return; // Never re-enter settlement or monster cleanup for an attachment.
 
         if (outcome.Result == LocalDungeonCombatStatus.Accepted
-            && !widePassive
+            && !skipActorNotice
             && monsterCollection is not null
             && outcome.Run.Definition is { } mcDef
             && outcome.Run.Room is { } mcRoom)

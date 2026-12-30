@@ -46,7 +46,8 @@ public sealed partial class LocalAuctionCatalog : ILocalAuctionCatalog
                 if(next.ContainsKey(id)||_mail.Attachment(id) is not {} existing)continue;
                 string? path=_resources.TryResolve("equipment",id)??_resources.TryResolve("stackable",id);
                 if(path is null)continue;
-                var permission=LocalAuctionItemCatalog.ParsePermission(id,_resources.Text(path),_resources.Hash(path));
+                var permission=LocalAuctionItemCatalog.ParsePermission(id,_resources.Text(path),_resources.Hash(path),
+                    existing.TradeOnlyAuction?_mail.WearLimitedEquipment(id):null);
                 if(permission.ResourceHash!=existing.ResourceHash)throw new InvalidDataException("Auction permission and frozen template resource differ");
                 next.Add(id,permission);
             }

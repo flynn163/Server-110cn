@@ -1,5 +1,3 @@
-using System.Collections.Immutable;
-
 namespace Serve100.Game;
 
 // Calls the ordinary dungeon rules while capturing their proposed write. No
@@ -41,6 +39,8 @@ internal sealed class LocalPartyDungeonPlanningStore(ILocalAssetsStore source,IL
     {PetGrowth=plan;return PrepareGameplayChangeAsync(account,before,plan.Character,plan.Assets,token);}
     public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected,CancellationToken token)
         =>source.ReadAssetsAsync(expected,token);
+    public Task<LocalAssetsSnapshot> ReadAssetsAsync(LocalAccountSnapshot expected,LocalAssetsSnapshot? previous,CancellationToken token)
+        =>source.ReadAssetsAsync(expected,previous,token);
     public ValueTask<IPreparedLocalAssetsWrite> PrepareAssetsAsync(LocalAccountSnapshot expected,
         LocalAssetsSnapshot before,LocalAssetsSnapshot next,CancellationToken token)
         =>throw new NotSupportedException("Shared dungeon planning admits only complete gameplay plans");
@@ -66,8 +66,10 @@ internal sealed class LocalPartyDungeonPlanningStore(ILocalAssetsStore source,IL
         {
             Expected=expected;Before=before;Character=character;Planned=next;PetGrowth=petGrowth;
             long revision=checked(before.Revision+1);
-            ProposedAssets=next with {Revision=revision,Receipts=next.Receipts.ToImmutableDictionary(pair=>pair.Key,
-                pair=>pair.Value.Revision==0?pair.Value with {Revision=revision}:pair.Value)};
+            // Keep the immutable history and its delta proof across speculative party
+            // writes. A room can submit dozens of deaths before the next door.
+            ProposedAssets=LocalReceiptChanges.MapNewReceipts(before,next,
+                receipt=>receipt with {Revision=revision}) with {Revision=revision};
             ProposedAccount=LocalAssetsRules.ProposedGameplayAccount(expected,before,character,ProposedAssets);
         }
         public void Commit()=>throw new InvalidOperationException("A shared plan cannot commit an individual account");

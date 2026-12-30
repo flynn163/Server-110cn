@@ -13,7 +13,7 @@ internal sealed partial class MySqlStateStore
             bool validateGlobalAssets, CancellationToken token, ReceiptJson? expectedReceipts = null,
             bool fenceBeforeAssets = false, bool selectedCharacterOnly = false,
             ScopedAssetRead pickupScope = default, LocalAssetsSnapshot? pickupAssets = null,
-            DeathReadScope deathScope = DeathReadScope.Full, bool pickupCheckpointChanged = false)
+            DeathReadScope deathScope = DeathReadScope.Full, bool pickupCheckpointChanged = false, bool loginRead = false)
     {
         if (selectedCharacterOnly && validateGlobalAssets)
             throw new InvalidOperationException("Global validation requires the complete account roster.");
@@ -24,7 +24,11 @@ internal sealed partial class MySqlStateStore
         long characterId = expected.Selected?.Id ?? throw new LocalEntryLeaseException();
         var ownerReceipts=pickupAssets?.ReceiptStoreSnapshot is ReceiptJson ownerMemo
             &&ReferenceEquals(ownerMemo.Values,pickupAssets.Receipts)?ownerMemo:null;
-        var receiptCandidate = expectedReceipts ?? ownerReceipts ?? _receiptJson.Get(characterId);
+        // A cold inspection may have replaced the weak slot of an oversized history.
+        // The committed owner still holds the original immutable root across roster switches.
+        // This is only a candidate: the same database generation / suffix proof is mandatory.
+        var receiptCandidate = expectedReceipts ?? ownerReceipts ?? _receiptJson.Get(characterId)
+            ?? (_fastRuntimePath ? GetCommittedSnapshot(expected.Account, (ushort)characterId)?.Receipts : null);
         if (receiptCandidate is not null && receiptCandidate.CharacterId != characterId)
             throw new InvalidDataException("Receipt append expectation belongs to a different character.");
         bool batchReceipts = receiptCandidate is not null;
@@ -104,7 +108,7 @@ internal sealed partial class MySqlStateStore
         // only the suffix; explicit maintenance cold audits remain separate.
         var receipts = verifiedReceipts is { } memo
             ? (Values: memo.Values, Memo: (ReceiptJson?)memo)
-            : await ReadReceiptJsonAsync(db, transaction, characterId, token, expectedReceipts, candidate: receiptCandidate);
+            : await ReadReceiptJsonAsync(db, transaction, characterId, token, expectedReceipts, candidate: receiptCandidate, loginRead: loginRead);
         assets=assets with {Receipts=receipts.Values,ReceiptStoreSnapshot=receipts.Memo};
         return (account, deathScope!=DeathReadScope.Full?assets:BindPickupCarrySnapshot(account,assets,pickupScope),receipts.Memo);
     }

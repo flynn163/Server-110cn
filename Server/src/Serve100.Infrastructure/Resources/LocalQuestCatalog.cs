@@ -15,6 +15,8 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
     private readonly Lazy<Client110FameCatalog> _standaloneFameCatalog=new(()=>new(resources));
     private readonly Lazy<Client110GrowthCatalog> _standaloneGrowthCatalog=new(()=>new(resources));
     public Client110FameCatalog? GuideFameCatalog {get;init;}
+    public ILocalFateCatalog? Client110Fate {get;init;}
+    bool ILocalQuestCatalog.Client110FateReady=>Client110Fate?.Definition is {EventId:4171,ArchivedEventReactivated:true};
     public ILocalClient110GrowthCatalog? GuideGrowthCatalog {get;init;}
     int ILocalQuestCatalog.ReadEquipmentEnchantmentFame(LocalItemAsset item)
         =>(GuideFameCatalog??_standaloneFameCatalog.Value).ReadEquipmentEnchantmentFame(item);
@@ -87,7 +89,7 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
         _goldTable=LocalQuestGoldTable.Parse(parameters);
         // The full directory depends only on this provider's immutable resources.
         // Explicit subsets still read just their own rows and title rewards.
-        string cacheKey=resources.BudgetPolicy.IsClient110?"character-eligibility-siroco-phase-110v17":"character-eligibility-siroco-phase";
+        string cacheKey=resources.BudgetPolicy.IsClient110?"character-eligibility-siroco-phase-110v18":"character-eligibility-siroco-phase";
         var prepared=selected is null
             ?resources.Cached("quest-catalog",cacheKey,()=>new CachedRows(PrepareRows(index,null))).Value
             :PrepareRows(index,selected);
@@ -278,6 +280,9 @@ public sealed partial class LocalQuestCatalog(PvfResourceProvider resources,int 
                 ||Scalar("synchronization account quest",0)!=0&&!WeiyangCharacterIntroduction(id,text))
             ||Scalar("creature kind",-1)>=0||Scalar("expert job type",-1)>=0||Scalar("is event",0)!=0||Scalar("is account",0)!=0);
         unsupportedEligibility|=isClient110&&LocalAccountStoryRules.Client110HiddenQuests.ContainsKey(id)&&!hiddenStory;
+        // The archived event also contains an unimplemented dungeon-reward objective.
+        // Only its two reviewed NPC introductions can be offered or accepted.
+        unsupportedEligibility|=isClient110&&!fateIntroduction&&Scalar("show quest on event",0)==4171;
         if(unsupportedEligibility&&!retainUnsupportedEligibility)
             throw new InvalidDataException(LocalQuestsRules.UnsupportedEligibilityReason);
         // Episode is a narrative grade, not the event/account ownership flag.

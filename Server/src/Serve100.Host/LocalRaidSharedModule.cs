@@ -66,6 +66,9 @@ public sealed class LocalRaidSharedModule
             // 110CN 巴卡尔频道（83）由内层 Client110BakalRaidModule 独占处理 C660/C652，绝不被 100 级外层团本模块劫持。
             if(context.Client110Bridge&&context.ChannelId==Client110BakalRaidPackets.ChannelId&&inner is not null)
                 return await inner.HandleAsync(packet,context,token);
+            if(context.Client110Bridge&&packet.Class==1&&packet.Opcode==Client110BakalRaidPackets.EndingMovieOpcode
+                &&context.ChannelId is LocalChannelCatalog.SirocoId or LocalChannelCatalog.SirocoGuideId)
+                return await owner.delivery.SirocoMovieAsync(packet,context,token);
             if(packet.Class==1&&packet.Opcode==LocalRaidPackets.RejoinOpcode)
                 return await LocalRaidModule.HandleRejoinAsync(packet,context,owner.recruiting,owner.delivery,token);
             if(packet.Class==1&&packet.Opcode==LocalRaidPackets.SelectRewardCardOpcode)
@@ -247,18 +250,24 @@ public sealed class LocalRaidSharedModule
                         switch(packet.Opcode)
                         {
                             case 13:
-                                LocalPartyPackets.ReadLeave(packet.Body);
-                                await Reply(LocalPartyPackets.LeaveReply(false));
-                                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalServerNoticePackets.Opcode,
-                                    packet.Sequence,LocalServerNoticePackets.Announcement("攻坚进行中无法退出分队，如需离开攻坚队请使用退出攻坚队按钮。")),token);
-                                await RecordRaw("SharedRaidPartyLeaveRejected","Shared runtime owns this roster and phase; use its runtime commands",runtime,projection.Run);
-                                result=new("SharedRaidPartyLeaveRejected","Shared runtime owns this roster and phase; use its runtime commands");
+                                var leaveForm=LocalPartyPackets.ReadLeave(packet.Body);
+                                var left=await owner.recruiting.LeavePartyAsync(identity,new(leaveForm),token);
+                                bool leaveOk=left.Status is LocalRaidRecruitStatus.PartyLeft or LocalRaidRecruitStatus.PartyLeaveReplay;
+                                await Reply(LocalPartyPackets.LeaveReply(leaveOk));
+                                if(leaveOk)
+                                    owner.delivery.Publish();
+                                else
+                                    await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalServerNoticePackets.Opcode,
+                                        packet.Sequence,LocalServerNoticePackets.Announcement("当前无法退出分队，请先返回营地并等待队伍结算完成。")),token);
+                                string leaveStatus=leaveOk?"SharedRaidPartyLeft":"SharedRaidPartyLeaveRejected";
+                                await RecordRaw(leaveStatus,left.Reason,runtime,projection.Run);
+                                result=new(leaveStatus,left.Reason);
                                 break;
                             case 14:
                                 LocalPartyPeerPackets.ReadKick(packet.Body);
                                 await Reply(LocalPartyPeerPackets.KickReply(false));
                                 await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalServerNoticePackets.Opcode,
-                                    packet.Sequence,LocalServerNoticePackets.Announcement("攻坚开始后无法调整或踢出分队成员。")),token);
+                                    packet.Sequence,LocalServerNoticePackets.Announcement("攻坚开始后无法踢出分队成员。")),token);
                                 await RecordRaw("SharedRaidPartyKickRejected","Party kick is unavailable during an active shared raid",runtime,projection.Run);
                                 result=new("SharedRaidPartyKickRejected","Party kick is unavailable during an active shared raid");
                                 break;
@@ -285,7 +294,7 @@ public sealed class LocalRaidSharedModule
                                 {
                                     var move110=Client110DungeonPackets.ReadMoveRoom(packet.Body);
                                     if(move110.Layer)refusal="This shared room has no declared alternate layer";
-                                    else if(fence is not null)input=new LocalRaidSharedMoveInput(fence,move110.X,move110.Y,packet.Sequence);
+                                    else if(fence is not null)input=new LocalRaidSharedMoveInput(fence,move110.X,move110.Y,packet.Sequence){RoomExtension=move110.RoomExtension};
                                 }
                                 else
                                 {
@@ -378,7 +387,29 @@ public sealed class LocalRaidSharedModule
                                     ?Client110DungeonPackets.ReadExit110(packet.Body)
                                     :LocalDungeonSettlementPackets.ReadExit(packet.Body);
                                 exitOption=exit.Option;
-                                if(exit is {Action:1 or 2,Option:2}&&LocalRaidSharedTownRecovery.RestoredOzmaPhaseOne(context.Session.Id,context.Session.Snapshot))
+                                // A repeated retreat can arrive after the owner has already
+                                // restored camp. Only replay the current viewer's town frames.
+                                if(context.Client110Bridge&&exit is {Action:1 or 2,Option:1 or 2}
+                                    &&projection.Run is {AreaTransition:false,Prepared:{RaidType:7,Mode:LocalRaidMode.Normal,StageIndex:1}} previous
+                                    &&previous.Members.Any(m=>m.Identity==identity&&m.Life==LocalRaidSharedMemberLife.Exited)
+                                    &&context.Players is {} connections&&connections.TryGet(identity.Session,out var viewer)&&viewer.Identity==identity
+                                    &&viewer.Snapshot.Get<LocalDungeonState>() is {Phase:LocalDungeonPhase.Idle}
+                                    &&LocalRaidLobbyRules.SameArea(viewer.Channel.Position,runtime.Reservation.Lobby.WaitingPoint))
+                                {
+                                    await Reply(LocalDungeonSettlementPackets.Exit(exit.Action,exitOption));
+                                    if(exit.Action==1&&context.Session.Snapshot.Get<LocalRaidSharedPlayerProjection>() is {} current
+                                        &&current.Identity==identity&&current.Runtime?.RaidId==runtime.RaidId&&current.Run?.RunId==previous.RunId)
+                                    {
+                                        var actor=LocalRaidSharedProjection.Actor(viewer);
+                                        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,23,packet.Sequence,Client110EntryPackets.Area(actor)),token);
+                                        await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,24,packet.Sequence,Client110EntryPackets.Town(actor)),token);
+                                    }
+                                    result=new(exit.Action==2?"SharedRaidExitPreview":"SharedRaidReturnReplay");
+                                    await RecordRaw(result.Outcome,null,runtime,previous);
+                                    break;
+                                }
+                                if(exit is {Action:1 or 2,Option:2}&&projection.Run is not {Occupies:true}
+                                    &&LocalRaidSharedTownRecovery.RestoredPhaseOne(context.Session.Id,context.Session.Snapshot))
                                 {
                                     await Reply(LocalDungeonSettlementPackets.Exit(exit.Action,exitOption));
                                     return new(exit.Action==2?"SharedRaidExitPreview":"SharedRaidRestoredPhaseReturn");
@@ -398,7 +429,11 @@ public sealed class LocalRaidSharedModule
                                     result=new("SharedRaidReturnReplay");
                                     break;
                                 }
-                                bool ozmaRetreat=exit.Option==2&&projection.Run is
+                                // Ozma phase 2 has no area board awaiting a follow-up C2061.
+                                // A real exit must restore the camp even for option 1.
+                                bool phaseTwoExit=exit.Option==1&&projection.Run?.Prepared is
+                                    {RaidType:7,Mode:LocalRaidMode.Normal,StageIndex:1};
+                                bool ozmaRetreat=(exit.Option==2||phaseTwoExit)&&projection.Run is
                                     {Entered:true,Cleared:false,Prepared:{RaidType:7,Mode:LocalRaidMode.Normal or LocalRaidMode.Guide}} ozmaRetreatRun
                                     &&ozmaRetreatRun.Members.Any(m=>m.Identity==identity
                                         &&m.Life is not (LocalRaidSharedMemberLife.Waiting or LocalRaidSharedMemberLife.Exited));
@@ -407,7 +442,7 @@ public sealed class LocalRaidSharedModule
                                     &&sirocoRetreatRun.Members.Any(m=>m.Identity==identity
                                         &&m.Life is not (LocalRaidSharedMemberLife.Waiting or LocalRaidSharedMemberLife.Exited));
                                 bool confirmedRetreat=ozmaRetreat||sirocoRetreat;
-                                bool boardDungeonTransition=exit.Option==1&&projection.Run is {Entered:true} boardRun
+                                bool boardDungeonTransition=exit.Option==1&&!phaseTwoExit&&projection.Run is {Entered:true} boardRun
                                     &&LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(runtime.Reservation.Program,boardRun);
                                 bool validExitTarget=fence is not null&&(projection.Run is {Cleared:true}||confirmedRetreat||boardDungeonTransition);
                                 if(context.Client110Bridge&&exit.Action==2&&validExitTarget)
@@ -435,82 +470,24 @@ public sealed class LocalRaidSharedModule
                                         result=new("SharedRaidDirectMoveRejected",dmReason);
                                         break;
                                     }
-                                    bool publishDirectMove=false;
-                                    LocalRaidSharedRuntimeOutcome entOutcome;
-                                    LocalRaidSharedRun selectedDirectRun;
                                     bool clearedCombatBoardMove=directBoardRun.Cleared
                                         &&!LocalRaidOzmaModeRules.IsNormalAreaDungeon(runtime.Reservation.Program,directBoardRun);
-                                    if(clearedCombatBoardMove)
+                                    var spawn=Client110DungeonPackets.BuildRoomExtensionForSpawn(directReq.SpawnPixelX,
+                                        directReq.SpawnPixelY,directReq.SpawnParamA,directReq.SpawnParamB);
+                                    var warp=new LocalRaidBoardWarp((uint)directReq.DungeonId,directReq.StartRoomX,directReq.StartRoomY,
+                                        spawn.ToImmutableArray(),!clearedCombatBoardMove);
+                                    var effect=await context.Session.SubmitAsync(new LocalRaidSharedForwardCommand(
+                                        new LocalRaidSharedReturnInput(fence,packet.Sequence){AreaTransition=true,BoardWarp=warp}),token);
+                                    var entOutcome=(effect.Outcome as LocalRaidSharedForwardOutcome)?.Shared
+                                        ??throw new ProtocolException("The shared raid owner omitted its board move result");
+                                    if(entOutcome.Result!=LocalRaidSharedRuntimeStatus.Entered||entOutcome.Run is not {} selectedDirectRun)
                                     {
-                                        var effect=await context.Session.SubmitAsync(new LocalRaidSharedForwardCommand(
-                                            new LocalRaidSharedReturnInput(fence,packet.Sequence)
-                                            {AreaTransition=true,ClearedBoardDestination=requestedDungeon}),token);
-                                        entOutcome=(effect.Outcome as LocalRaidSharedForwardOutcome)?.Shared
-                                            ??throw new ProtocolException("The shared raid owner omitted its cleared board move result");
-                                        if(entOutcome.Result!=LocalRaidSharedRuntimeStatus.Entered||entOutcome.Run is not {} enteredBoardRun)
-                                        {
-                                            await Reply(Client110BakalRaidPackets.Ack2061DirectMoveRejected(4));
-                                            await RecordRaw("SharedRaidDirectMoveRejected",entOutcome.Reason,runtime,directBoardRun);
-                                            result=new("SharedRaidDirectMoveRejected",entOutcome.Reason);
-                                            break;
-                                        }
-                                        selectedDirectRun=enteredBoardRun;
+                                        await Reply(Client110BakalRaidPackets.Ack2061DirectMoveRejected(4));
+                                        await ExplainCooldown(entOutcome.Reason);
+                                        await RecordRaw("SharedRaidDirectMoveRejected",entOutcome.Reason,runtime,directBoardRun);
+                                        result=new("SharedRaidDirectMoveRejected",entOutcome.Reason);
+                                        break;
                                     }
-                                    else
-                                    {
-                                        var retEffect=await context.Session.SubmitAsync(new LocalRaidSharedForwardCommand(
-                                            new LocalRaidSharedReturnInput(fence,packet.Sequence){AreaTransition=true}),token);
-                                        var retOutcome=(retEffect.Outcome as LocalRaidSharedForwardOutcome)?.Shared
-                                            ??throw new ProtocolException("The shared raid owner omitted its direct-move return result");
-                                        if(retOutcome.Result==LocalRaidSharedRuntimeStatus.Rejected)
-                                        {
-                                            await Reply(Client110BakalRaidPackets.Ack2061DirectMoveRejected(4));
-                                            await RecordRaw("SharedRaidDirectMoveRejected",retOutcome.Reason,runtime,projection.Run);
-                                            result=new("SharedRaidDirectMoveRejected",retOutcome.Reason);
-                                            break;
-                                        }
-                                        publishDirectMove|=retOutcome.Changed;
-                                        await SynchronizeAsync(context.Session,token);
-
-                                        var selEffect=await context.Session.SubmitAsync(new LocalRaidSharedForwardCommand(
-                                            new LocalRaidSharedSelectInput(runtime.RaidId,runtime.Generation,(uint)directReq.DungeonId,packet.Sequence)),token);
-                                        var selOutcome=(selEffect.Outcome as LocalRaidSharedForwardOutcome)?.Shared
-                                            ??throw new ProtocolException("The shared raid owner omitted its direct-move select result");
-                                        if(selOutcome.Result==LocalRaidSharedRuntimeStatus.Rejected||selOutcome.Run is not {} pendingDirectRun)
-                                        {
-                                            if(publishDirectMove)owner.delivery.Publish();
-                                            await Reply(Client110BakalRaidPackets.Ack2061DirectMoveRejected(4));
-                                            await RecordRaw("SharedRaidDirectMoveRejected",selOutcome.Reason,runtime,selOutcome.Run);
-                                            result=new("SharedRaidDirectMoveRejected",selOutcome.Reason);
-                                            break;
-                                        }
-                                        selectedDirectRun=pendingDirectRun;
-                                        publishDirectMove|=selOutcome.Changed;
-                                        await SynchronizeAsync(context.Session,token);
-
-                                        var enterProjection=context.Session.Snapshot.Get<LocalRaidSharedPlayerProjection>();
-                                        if(enterProjection?.Fence is not {} directEnterFence)
-                                        {
-                                            if(publishDirectMove)owner.delivery.Publish();
-                                            await Reply(Client110BakalRaidPackets.Ack2061DirectMoveRejected(4));
-                                            await RecordRaw("SharedRaidDirectMoveRejected","Missing direct-move enter fence",runtime,selectedDirectRun);
-                                            result=new("SharedRaidDirectMoveRejected","Missing direct-move enter fence");
-                                            break;
-                                        }
-                                        var entEffect=await context.Session.SubmitAsync(new LocalRaidSharedForwardCommand(
-                                            new LocalRaidSharedEnterInput(directEnterFence,packet.Sequence)),token);
-                                        entOutcome=(entEffect.Outcome as LocalRaidSharedForwardOutcome)?.Shared
-                                            ??throw new ProtocolException("The shared raid owner omitted its direct-move enter result");
-                                        if(entOutcome.Result==LocalRaidSharedRuntimeStatus.Rejected)
-                                        {
-                                            if(publishDirectMove)owner.delivery.Publish();
-                                            await Reply(Client110BakalRaidPackets.Ack2061DirectMoveRejected(4));
-                                            await RecordRaw("SharedRaidDirectMoveRejected",entOutcome.Reason,runtime,selectedDirectRun);
-                                            result=new("SharedRaidDirectMoveRejected",entOutcome.Reason);
-                                            break;
-                                        }
-                                    }
-                                    publishDirectMove|=entOutcome.Changed;
                                     await SynchronizeAsync(context.Session,token);
 
                                     await Reply(Client110BakalRaidPackets.Ack2061DirectMoveAccepted());
@@ -551,7 +528,7 @@ public sealed class LocalRaidSharedModule
                                         Client110DungeonPackets.DirectMoveN27(clearedCombatBoardMove
                                             ?Client110DungeonPackets.DirectMoveEnableMask
                                             :Client110DungeonPackets.DirectMoveKeepAllStateMask)),token);
-                                    if(publishDirectMove)owner.delivery.Publish();
+                                    if(entOutcome.Changed)owner.delivery.Publish();
                                     result=await Record(entOutcome);
                                 }
                                 break;
@@ -598,7 +575,8 @@ public sealed class LocalRaidSharedModule
                                     :packet.Opcode==45?[0,4,0]
                                     :LocalEntryPackets.Failure(4));
                             else if(packet.Opcode==72)
-                                await Reply(accepted?LocalDungeonSettlementPackets.Exit(1,exitOption):[0,4,0,0]);
+                                await Reply(accepted?LocalDungeonSettlementPackets.Exit(1,exitOption)
+                                    :context.Client110Bridge?Client110DungeonPackets.ExitRejected110(exitOption):[0,4,0,0]);
                             if(packet.Opcode==15&&accepted&&outcome.Run is {} selectedRun)
                             {
                                 if(outcome.Result==LocalRaidSharedRuntimeStatus.Selected&&selectedRun.Members.Length>=2)
@@ -681,18 +659,20 @@ public sealed class LocalRaidSharedModule
                                         PatternHp=outcome.Runtime?.Stage.Symbols.GetValueOrDefault(302)
                                     };
                             }
-                            else if(projection.Run is {Prepared:{RaidType:6,Mode:LocalRaidMode.Guide,Dungeon:100000411},
-                                Room.MapId:100001690} coffin
-                                &&(input is LocalRaidSharedSirocoTerminalInput or LocalRaidSharedSourceSymbolInput {Key:227}))
+                            else if(projection.Run is {Prepared:{RaidType:6,StageIndex:1}} coffin
+                                &&LocalRaidSirocoModeSource.IsFinal(coffin.Prepared.Mode,coffin.Prepared.Dungeon)
+                                &&coffin.Room.MapId==LocalRaidSirocoModeSource.BossMap(coffin.Prepared.Mode,coffin.Prepared.Dungeon)
+                                &&(input is LocalRaidSharedSirocoTerminalInput or LocalRaidSharedSourceSymbolInput {Key:>=227 and <=229,Value:>=9999}
+                                    ||coffin.Prepared.Mode==LocalRaidMode.Guide&&input is LocalRaidSharedSourceSymbolInput {Key:227}))
                                 throneDetail=new
                                 {
                                     outcome.Reason,runtime.RaidId,runtime.Generation,coffin.RunId,Dungeon=(uint?)coffin.Prepared.Dungeon,
                                     Room=FormatRoom(coffin.Room),Party=(byte?)coffin.GroupNumber,UI="NOT_OBSERVED",
-                                    coffin.Room.MapId,coffin.RoomGeneration,Form=runtime.Stage.Symbols.GetValueOrDefault(221),
+                                    coffin.Room.MapId,coffin.RoomGeneration,coffin.Prepared.Mode,
                                     RemainingAtEntry=runtime.Stage.Symbols.GetValueOrDefault(226),
                                     ReportedIdentity=(input as LocalRaidSharedSirocoTerminalInput)?.NativeIdentity,
                                     ReportedDamage=(input as LocalRaidSharedSourceSymbolInput)?.Value,
-                                    PreviousDamage=runtime.Stage.Symbols.GetValueOrDefault(227),
+                                    Offsets=new[]{227,228,229}.Select(key=>runtime.Stage.Symbols.GetValueOrDefault(key)).ToArray(),
                                     ControllerPending=outcome.Run?.PendingSirocoTerminal is not null,
                                     PhaseCleared=outcome.Runtime?.Stage.Cleared
                                 };
@@ -738,6 +718,12 @@ public sealed class LocalRaidSharedModule
                 await HandleFiendwarAreaEnteredAsync(owner,context,packet.Sequence,fiendwarRaidId,fiendwarGeneration,targetArea,token);
             return innerResult;
             ValueTask Reply(byte[] body)=>context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,packet.Opcode,packet.Sequence,body),token);
+            async ValueTask ExplainCooldown(string? reason)
+            {
+                if(reason=="A party member is still under source dungeon retry cooldown")
+                    await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalServerNoticePackets.Opcode,
+                        packet.Sequence,LocalServerNoticePackets.Announcement("队伍中有成员仍在该地下城的撤退冷却中，请稍后再进。")),token);
+            }
             static string? FormatRoom(LocalDungeonRoom? room)=>room is null?null:$"{room.MapId}({room.X},{room.Y})";
             object BuildDetail(string? reason,LocalRaidSharedRuntime? detailRuntime,LocalRaidSharedRun? detailRun,LocalSharedRaidParty? detailParty)
             {

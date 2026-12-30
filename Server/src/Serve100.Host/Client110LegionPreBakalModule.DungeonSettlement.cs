@@ -31,6 +31,7 @@ public static partial class Client110LegionPreBakalModule
                 Client110IspinsOperationTier tier;
                 int clearedPhase;
                 bool allFourCleared;
+                bool authAlreadyClaimedPhase;
                 uint runSeq;
                 long weekKey;
 
@@ -47,6 +48,7 @@ public static partial class Client110LegionPreBakalModule
                     tier = runtime.Catalog.Ispins.TryGetOperationTier(state.IspinsSelectedOper, out var found)
                         ? found
                         : runtime.Catalog.Ispins.OperationTiers[0];
+                    authAlreadyClaimedPhase = state.IspinsPhaseRewardUsed[clearedPhase] != 0;
                     state.IspinsDragonStates[clearedPhase] = 2;
                     state.IspinsPhaseRewardUsed[clearedPhase] = 1;
                     allFourCleared = state.IspinsDragonStates.All(s => s >= 2);
@@ -81,7 +83,6 @@ public static partial class Client110LegionPreBakalModule
                 uint splitBreathCount = tier.TierIndex switch { >= 2 => 48u, 1 => 54u, _ => 60u };
                 uint fusedBreathCount = tier.TierIndex switch { >= 2 => 12u, 1 => 6u, _ => 0u };
                 uint berylCount = tier.TierIndex switch { >= 2 => 50u, 1 => 37u, _ => 25u };
-                int bonusCustomChance = tier.TierIndex >= 2 ? 6_000 : 0;
                 string ispinsRunToken = settleKey != Guid.Empty ? settleKey.ToString("N") : runSeq.ToString();
 
                 var basicLists = new List<Client110LegionRewardItem>?[4];
@@ -92,6 +93,14 @@ public static partial class Client110LegionPreBakalModule
                 foreach (var member in scope.OnlineMembers)
                 {
                     int slot = Math.Clamp((int)member.Slot, 0, 3);
+                    bool alreadyClaimedPhase;
+                    if (ReferenceEquals(member.OwnState, state))
+                        alreadyClaimedPhase = authAlreadyClaimedPhase;
+                    else
+                        lock (member.OwnState.SyncRoot)
+                            alreadyClaimedPhase = member.OwnState.IspinsPhaseRewardUsed[clearedPhase] != 0;
+                    if (runtime.EnforceWeeklyQuotas && alreadyClaimedPhase)
+                        continue;
                     noRewardFlags[slot] = 0;
 
                     string memberSeed = $"ispins:{weekKey}:{clearedPhase}:{runSeq}:{ispinsRunToken}:{member.Account.Account}:{member.Character.Id}";
@@ -102,20 +111,15 @@ public static partial class Client110LegionPreBakalModule
                         int step = 0;
                         var cards = catalog.Draw(Client110ClearContent.Ispins, tier.TierIndex, member.Character.Job,
                             member.Character.Gameplay.Progression.GrowType, bound => DeterministicDraw(memberSeed, step++, bound));
-                        grantItems.AddRange(cards.Select(c => (c.Id, (uint)c.Count)));
-                        rules = cards.Select(c => c.Rule).ToImmutableArray();
-                        (basicLists[slot], additionalLists[slot], goldCardFlags[slot]) = BuildCardDisplay(cards, runtime.ItemTemplates);
+                        (basicLists[slot], additionalLists[slot], goldCardFlags[slot]) = PrepareLegionCards(
+                            cards, runtime.Catalog.Ispins.TotalRewardItemId, runtime.ItemTemplates, grantItems, out rules);
                     }
                     else
                     {
+                        var bonus = Client110LegionRewards.Draw(Client110WeeklyContent.Ispins, tier.TierIndex,
+                            DeterministicDraw($"{memberSeed}:bonus", 0, 10_000u));
                         var (basicEquips, additionalEquips) = RollLegionStageEquipments(
-                            runtime.Catalog.EquipmentRewards,
-                            runtime.Catalog.EquipmentRewards.IspinsFusions,
-                            memberSeed,
-                            guaranteedEpics: 0,
-                            bonusCustomChancePer10000: bonusCustomChance,
-                            fusionChancePer10000: 375,
-                            includeGuaranteedFusion: false);
+                            runtime.Catalog.EquipmentRewards, Client110WeeklyContent.Ispins, tier.TierIndex, bonus, memberSeed);
 
                         var memberBasic = new List<Client110LegionRewardItem>();
                         var memberAdditional = new List<Client110LegionRewardItem>();
@@ -198,7 +202,15 @@ public static partial class Client110LegionPreBakalModule
                 ], token);
                 await BroadcastLegionPanelsAsync(scope, context, sequence, runtime.Catalog.Ispins.ChannelType, runtime, token);
                 if (allFourCleared)
+                {
+                    if (runtime.EnforceWeeklyQuotas)
+                    {
+                        foreach (var member in scope.OnlineMembers)
+                            await runtime.PersistWeeklyUsageAsync(member.Account.Account, member.Character.Id,
+                                Client110AdvancedDungeonWeeklyRules.IspinsBucketDungeonId, isRewardClear: true, token);
+                    }
                     await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.Ispins.RewardDungeonId, settleKey, 40, token);
+                }
                 await context.RecordResultAsync("Client110IspinsCleared", $"dungeon={dungeonId}; phase={clearedPhase}; allCleared={allFourCleared}; members={scope.OnlineMembers.Count}");
                 return;
             }
@@ -208,6 +220,7 @@ public static partial class Client110LegionPreBakalModule
                 Client110CloisterOperationTier tier;
                 int clearedPhase;
                 bool allThreeCleared;
+                bool authAlreadyClaimedPhase;
                 uint runSeq;
                 long weekKey;
 
@@ -241,6 +254,7 @@ public static partial class Client110LegionPreBakalModule
                     tier = runtime.Catalog.DimensionCloister.TryGetOperationTier(state.CloisterSelectedOper, out var found)
                         ? found
                         : runtime.Catalog.DimensionCloister.OperationTiers[0];
+                    authAlreadyClaimedPhase = state.CloisterPhaseRewardUsed[clearedPhase] != 0;
                     state.CloisterPhaseRewardUsed[clearedPhase] = 1;
                     allThreeCleared = state.AreAllCloisterBossesCleared();
                     if (allThreeCleared)
@@ -274,7 +288,6 @@ public static partial class Client110LegionPreBakalModule
                 uint hazyCount = tier.TierIndex switch { >= 2 => 48u, 1 => 54u, _ => 60u };
                 uint radiantCount = tier.TierIndex switch { >= 2 => 12u, 1 => 6u, _ => 0u };
                 uint berylCount = tier.TierIndex switch { >= 3 => 116u, 2 => 67u, 1 => 50u, _ => 33u };
-                int bonusCustomChance = tier.TierIndex >= 2 ? 6_000 : 0;
                 string cloisterRunToken = settleKey != Guid.Empty ? settleKey.ToString("N") : runSeq.ToString();
 
                 var basicLists = new List<Client110LegionRewardItem>?[4];
@@ -285,6 +298,14 @@ public static partial class Client110LegionPreBakalModule
                 foreach (var member in scope.OnlineMembers)
                 {
                     int slot = Math.Clamp((int)member.Slot, 0, 3);
+                    bool alreadyClaimedPhase;
+                    if (ReferenceEquals(member.OwnState, state))
+                        alreadyClaimedPhase = authAlreadyClaimedPhase;
+                    else
+                        lock (member.OwnState.SyncRoot)
+                            alreadyClaimedPhase = member.OwnState.CloisterPhaseRewardUsed[clearedPhase] != 0;
+                    if (runtime.EnforceWeeklyQuotas && alreadyClaimedPhase)
+                        continue;
                     noRewardFlags[slot] = 0;
 
                     string memberSeed = $"cloister:{weekKey}:{clearedPhase}:{runSeq}:{cloisterRunToken}:{member.Account.Account}:{member.Character.Id}";
@@ -295,20 +316,15 @@ public static partial class Client110LegionPreBakalModule
                         int step = 0;
                         var cards = catalog.Draw(Client110ClearContent.Cloister, tier.TierIndex, member.Character.Job,
                             member.Character.Gameplay.Progression.GrowType, bound => DeterministicDraw(memberSeed, step++, bound));
-                        grantItems.AddRange(cards.Select(c => (c.Id, (uint)c.Count)));
-                        rules = cards.Select(c => c.Rule).ToImmutableArray();
-                        (basicLists[slot], operLists[slot], goldCardFlags[slot]) = BuildCardDisplay(cards, runtime.ItemTemplates);
+                        (basicLists[slot], operLists[slot], goldCardFlags[slot]) = PrepareLegionCards(
+                            cards, ItemCloisterValorTrace, runtime.ItemTemplates, grantItems, out rules);
                     }
                     else
                     {
+                        var bonus = Client110LegionRewards.Draw(Client110WeeklyContent.DimensionCloister, tier.TierIndex,
+                            DeterministicDraw($"{memberSeed}:bonus", 0, 10_000u));
                         var (basicEquips, additionalEquips) = RollLegionStageEquipments(
-                            runtime.Catalog.EquipmentRewards,
-                            runtime.Catalog.EquipmentRewards.CloisterFusions,
-                            memberSeed,
-                            guaranteedEpics: 0,
-                            bonusCustomChancePer10000: bonusCustomChance,
-                            fusionChancePer10000: 500,
-                            includeGuaranteedFusion: false);
+                            runtime.Catalog.EquipmentRewards, Client110WeeklyContent.DimensionCloister, tier.TierIndex, bonus, memberSeed);
 
                         var memberBasic = new List<Client110LegionRewardItem>();
                         var memberOper = new List<Client110LegionRewardItem>();
@@ -336,9 +352,9 @@ public static partial class Client110LegionPreBakalModule
 
                         AddOper(ItemCloisterValorTrace, 1u);
                         bool gotGoldItem = false;
-                        if (tier.IsTranscendence && DeterministicDraw($"{memberSeed}:cube", 0, 10_000u) < 7_500u)
+                        if (bonus.Cubes != 0)
                         {
-                            AddOper(ItemWarpedCube, 1u, goldFlag: 1);
+                            AddOper(ItemWarpedCube, bonus.Cubes, goldFlag: 1);
                             gotGoldItem = true;
                         }
                         foreach (uint equipId in basicEquips)
@@ -416,7 +432,15 @@ public static partial class Client110LegionPreBakalModule
                 ], token);
                 await BroadcastLegionPanelsAsync(scope, context, sequence, runtime.Catalog.DimensionCloister.ChannelType, runtime, token);
                 if (allThreeCleared)
+                {
+                    if (runtime.EnforceWeeklyQuotas)
+                    {
+                        foreach (var member in scope.OnlineMembers)
+                            await runtime.PersistWeeklyUsageAsync(member.Account.Account, member.Character.Id,
+                                Client110AdvancedDungeonWeeklyRules.CloisterBucketDungeonId, isRewardClear: true, token);
+                    }
                     await NotifyContentClearedToPartyAsync(scope, sequence, runtime.Catalog.DimensionCloister.RewardDungeonId, settleKey, 40, token);
+                }
                 await context.RecordResultAsync("Client110CloisterCleared", $"dungeon={dungeonId}; phase={clearedPhase}; tier={tier.Code}; members={scope.OnlineMembers.Count}");
                 return;
             }
@@ -426,6 +450,7 @@ public static partial class Client110LegionPreBakalModule
                 Client110DuskyOperationTier tier;
                 int clearedPhase;
                 bool allThreeCleared;
+                bool authAlreadyClaimedPhase;
                 uint runSeq;
                 long weekKey;
 
@@ -442,6 +467,7 @@ public static partial class Client110LegionPreBakalModule
                     tier = runtime.Catalog.DuskyIsland.TryGetOperationTier(state.DuskySelectedOper, out var found)
                         ? found
                         : runtime.Catalog.DuskyIsland.OperationTiers[0];
+                    authAlreadyClaimedPhase = state.DuskyPhaseRewardUsed[clearedPhase] != 0;
                     state.DuskyBossStates[clearedPhase] = 2;
                     state.DuskyPhaseRewardUsed[clearedPhase] = 1;
                     allThreeCleared = state.DuskyBossStates.All(s => s >= 2);
@@ -471,13 +497,12 @@ public static partial class Client110LegionPreBakalModule
                     weekKey = state.WeekKey;
                 }
 
-                uint settledAura = tier.TierIndex switch { >= 3 => 29u, 2 => 35u, 1 => 37u, _ => 39u };
-                uint floatingAura = tier.TierIndex switch { >= 3 => 10u, 2 => 4u, 1 => 2u, _ => 0u };
-                uint berylCount = tier.TierIndex switch { >= 3 => 266u, 2 => 167u, 1 => 150u, _ => 134u };
-                uint coreCount = tier.TierIndex switch { >= 3 => 366u, 2 => 267u, 1 => 250u, _ => 234u };
-                int guaranteedEpics = tier.IsLiberation ? 2 : 1;
-                int bonusCustomChance = tier.TierIndex switch { >= 3 => 0, 2 => 10_000, 1 => 6_000, _ => 0 };
-                int fusionChance = tier.TierIndex switch { >= 3 => 0, 2 => 1_500, 1 => 300, _ => 0 };
+                int rewardTier = Client110LegionRewards.DuskyRewardTier(tier.TierIndex, clearedPhase);
+                bool finalLiberation = rewardTier == 3;
+                uint settledAura = rewardTier switch { >= 3 => 29u, 2 => 35u, 1 => 37u, _ => 39u };
+                uint floatingAura = rewardTier switch { >= 3 => 10u, 2 => 4u, 1 => 2u, _ => 0u };
+                uint berylCount = rewardTier switch { >= 3 => 266u, 2 => 167u, 1 => 150u, _ => 134u };
+                uint coreCount = rewardTier switch { >= 3 => 366u, 2 => 267u, 1 => 250u, _ => 234u };
                 string duskyRunToken = settleKey != Guid.Empty ? settleKey.ToString("N") : runSeq.ToString();
 
                 var basicLists = new List<Client110LegionRewardItem>?[4];
@@ -488,6 +513,14 @@ public static partial class Client110LegionPreBakalModule
                 foreach (var member in scope.OnlineMembers)
                 {
                     int slot = Math.Clamp((int)member.Slot, 0, 3);
+                    bool alreadyClaimedPhase;
+                    if (ReferenceEquals(member.OwnState, state))
+                        alreadyClaimedPhase = authAlreadyClaimedPhase;
+                    else
+                        lock (member.OwnState.SyncRoot)
+                            alreadyClaimedPhase = member.OwnState.DuskyPhaseRewardUsed[clearedPhase] != 0;
+                    if (runtime.EnforceWeeklyQuotas && alreadyClaimedPhase)
+                        continue;
                     noRewardFlags[slot] = 0;
 
                     string memberSeed = $"dusky:{weekKey}:{clearedPhase}:{runSeq}:{duskyRunToken}:{member.Account.Account}:{member.Character.Id}";
@@ -496,24 +529,17 @@ public static partial class Client110LegionPreBakalModule
                     if (runtime.ClearRewards is { } catalog)
                     {
                         int step = 0;
-                        var cards = catalog.Draw(Client110ClearContent.Dusky, tier.TierIndex, member.Character.Job,
+                        var cards = catalog.Draw(Client110ClearContent.Dusky, rewardTier, member.Character.Job,
                             member.Character.Gameplay.Progression.GrowType, bound => DeterministicDraw(memberSeed, step++, bound));
-                        grantItems.AddRange(cards.Select(c => (c.Id, (uint)c.Count)));
-                        rules = cards.Select(c => c.Rule).ToImmutableArray();
-                        (basicLists[slot], additionalLists[slot], goldCardFlags[slot]) = BuildCardDisplay(cards, runtime.ItemTemplates);
+                        (basicLists[slot], additionalLists[slot], goldCardFlags[slot]) = PrepareLegionCards(
+                            cards, runtime.Catalog.DuskyIsland.TotalRewardItemId, runtime.ItemTemplates, grantItems, out rules);
                     }
                     else
                     {
+                        var bonus = Client110LegionRewards.Draw(Client110WeeklyContent.DuskyIsland, rewardTier,
+                            DeterministicDraw($"{memberSeed}:bonus", 0, 10_000u));
                         var (basicEquips, additionalEquips) = RollLegionStageEquipments(
-                            runtime.Catalog.EquipmentRewards,
-                            runtime.Catalog.EquipmentRewards.DuskyFusions,
-                            memberSeed,
-                            guaranteedEpics: guaranteedEpics,
-                            bonusCustomChancePer10000: bonusCustomChance,
-                            fusionChancePer10000: fusionChance,
-                            customSharePer10000: tier.IsLiberation ? 6_000 : 3_000,
-                            forceFirstCustomEpic: tier.IsLiberation,
-                            includeGuaranteedFusion: tier.IsLiberation);
+                            runtime.Catalog.EquipmentRewards, Client110WeeklyContent.DuskyIsland, rewardTier, bonus, memberSeed);
 
                         var memberBasic = new List<Client110LegionRewardItem>();
                         var memberAdditional = new List<Client110LegionRewardItem>();
@@ -542,7 +568,12 @@ public static partial class Client110LegionPreBakalModule
                         // 勇者光迹一关一个（全通 3 关共 3 个）+ 装备/定制/贴膜/制胜者奖章放入 N2261 独立槽位
                         AddAdditional(runtime.Catalog.DuskyIsland.TotalRewardItemId, 1u);
                         bool gotGoldItem = false;
-                        if (allThreeCleared && tier.IsLiberation)
+                        if (bonus.Cubes != 0)
+                        {
+                            AddAdditional(ItemWarpedCube, bonus.Cubes, goldFlag: 1);
+                            gotGoldItem = true;
+                        }
+                        if (allThreeCleared && finalLiberation)
                         {
                             AddAdditional(ItemDuskyVictorMedal, 1u, goldFlag: 1);
                             gotGoldItem = true;
@@ -550,8 +581,7 @@ public static partial class Client110LegionPreBakalModule
                         foreach (uint equipId in basicEquips)
                         {
                             bool isHighValue = runtime.Catalog.EquipmentRewards.CustomEpics.Contains(equipId)
-                                || runtime.Catalog.EquipmentRewards.DuskyFusions.Contains(equipId)
-                                || tier.IsLiberation;
+                                || finalLiberation;
                             AddAdditional(equipId, 1u, goldFlag: isHighValue ? (ushort)1 : (ushort)0);
                             if (isHighValue)
                                 gotGoldItem = true;
@@ -614,7 +644,15 @@ public static partial class Client110LegionPreBakalModule
                 ], token);
                 await BroadcastLegionPanelsAsync(scope, context, sequence, runtime.Catalog.DuskyIsland.ChannelType, runtime, token);
                 if (allThreeCleared)
+                {
+                    if (runtime.EnforceWeeklyQuotas)
+                    {
+                        foreach (var member in scope.OnlineMembers)
+                            await runtime.PersistWeeklyUsageAsync(member.Account.Account, member.Character.Id,
+                                Client110AdvancedDungeonWeeklyRules.DuskyIslandBucketDungeonId, isRewardClear: true, token);
+                    }
                     await CreditDumplingPartyAsync(scope, settleKey, 40, token);
+                }
                 if (allThreeCleared && runtime.OpenEventIds.Contains(Client110DuskyEvent.Id))
                 {
                     foreach (var member in scope.OnlineMembers)
@@ -689,11 +727,11 @@ public static partial class Client110LegionPreBakalModule
                             alreadyClaimedWeekly = member.OwnState.PreBakalWeeklyRewardClaimed;
                         }
 
-                        // 国服严格门禁：本周奖励已领（[max weekly reward count] 1）或个人未参与击杀 >= 2 条龙（[kill boss count for reward] 2）-> NoRewardFlag = 1 不发奖
-                        bool ineligible = runtime.StrictGates
-                            && (alreadyClaimedWeekly
-                                || (state.PreBakalMemberDragonKills.Count > 0
-                                    && memberDragonKills < runtime.Catalog.PreBakal.MinimumDragonKillsForReward));
+                        // 独立周次数限制（EnforceWeeklyQuotas）拦截重复领奖；国服严格门禁（StrictGates）额外校验个人击杀 >= 2 条龙
+                        bool ineligible = (runtime.EnforceWeeklyQuotas && alreadyClaimedWeekly)
+                            || (runtime.StrictGates
+                                && state.PreBakalMemberDragonKills.Count > 0
+                                && memberDragonKills < runtime.Catalog.PreBakal.MinimumDragonKillsForReward);
 
                         if (ineligible)
                         {
@@ -738,6 +776,9 @@ public static partial class Client110LegionPreBakalModule
                                 MailBody: "已成功讨伐三龙并完成机械崛起：开战，请查收通关奖励。",
                                 Items: grantItems.ToImmutable()) { FlipRules = rules });
                         }
+                        if (runtime.EnforceWeeklyQuotas)
+                            await runtime.PersistWeeklyUsageAsync(member.Account.Account, member.Character.Id,
+                                Client110AdvancedDungeonWeeklyRules.PreBakalBucketDungeonId, isRewardClear: true, token);
 
                         var display = grantItems.Select(i => new Client110PreBakalRewardItem(i.Item1, i.Item2)).ToArray();
                         memberRewards.Add(new Client110PreBakalMemberReward(
@@ -810,17 +851,23 @@ public static partial class Client110LegionPreBakalModule
             }
         }
 
-        private static (List<Client110LegionRewardItem>, List<Client110LegionRewardItem>, bool) BuildCardDisplay(
-            Client110FlipItem[] cards, ILocalItemTemplates? templates)
+        private static (List<Client110LegionRewardItem>, List<Client110LegionRewardItem>, bool) PrepareLegionCards(
+            Client110FlipItem[] cards, uint traceId, ILocalItemTemplates? templates,
+            ImmutableArray<(uint, uint)>.Builder grantItems, out ImmutableArray<LocalClient110OptionLevelRule?> rules)
         {
-            // 展示时合并重复材料，装备仍逐件保留，发奖始终使用完整抽取结果。
-            var visible = cards.GroupBy(c => c.Id).SelectMany(group =>
+            cards = EnsureLegionValorTrace(cards, traceId);
+            grantItems.AddRange(cards.Select(c => (c.Id, (uint)c.Count)));
+            rules = cards.Select(c => c.Rule).ToImmutableArray();
+
+            // 仅展示时合并材料。光迹固定在额外区首槽，避免普通关卡被分到基础区或奖励较多时被截掉。
+            uint traces = checked((uint)cards.Where(c => c.Id == traceId).Sum(c => (long)c.Count));
+            var visible = cards.Where(c => c.Id != traceId).GroupBy(c => c.Id).SelectMany(group =>
                 templates?.Get(group.Key) is { Kind: LocalItemKind.Stackable }
                     ? new[] { new Client110LegionRewardItem(group.Key, checked((uint)group.Sum(c => (long)c.Count))) }
                     : group.Select(c => new Client110LegionRewardItem(c.Id, c.Count, Field0C: c.Gold))).ToList();
             bool gold = cards.Any(c => c.Gold != 0);
-            int split = Math.Min(4, visible.Count - (gold ? 1 : 0));
-            return (visible.Take(split).ToList(), visible.Skip(split).ToList(), gold);
+            int split = Math.Clamp(visible.Count - (gold ? 1 : 0), 0, 4);
+            return (visible.Take(split).ToList(), [new(traceId, traces), .. visible.Skip(split)], gold);
         }
 
         private static void FinalizeLegionPopupMatrices(

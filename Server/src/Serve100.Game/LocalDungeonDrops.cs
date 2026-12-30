@@ -269,7 +269,8 @@ public static class LocalDungeonDropRules
                 throw new InvalidDataException("Committed timed ground item lacks its frozen deadline");
         }
     }
-    internal sealed record GroundOrigin(ImmutableArray<LocalDungeonGroundDrop> Drops,string DropRuleHash,LocalRewardReceipt Receipt);
+    internal sealed record GroundOrigin(ImmutableArray<LocalDungeonGroundDrop> Drops,string DropRuleHash,LocalRewardReceipt Receipt,
+        int? GrandineBreaks=null);
     internal static bool ContainsGroundActor(LocalDungeonState run,LocalDungeonRoom room,ushort actor)
     {
         if(!room.PassiveObjectCodes.IsDefault&&room.PassiveObjectCodes.Contains((uint)actor))return true;
@@ -292,6 +293,24 @@ public static class LocalDungeonDropRules
     {
         if(!room.PassiveObjectCodes.IsDefault&&room.PassiveObjectCodes.Contains((uint)actor))
         {
+            if(LocalGrandineStone.Applies(run,room,actor)&&LocalDungeonCombatRules.RepeatedQuestPassive(run,room,actor))
+            {
+                string key=LocalDungeonCombatRules.PassiveKey(run,room,actor);
+                var reports=LocalDungeonReceiptHistory.ForPassive(assets.Receipts,key);
+                if(reports.Count==0||reports.Count>room.PassiveObjectCodes.Count(code=>code==actor))
+                    throw new InvalidDataException("No matching Grandine break history");
+                GroundOrigin? origin=null;
+                long previous=0;
+                foreach(var receipt in reports.Values.OrderBy(r=>r.Revision))
+                {
+                    var fact=LocalDungeonCombatRules.ReadCommittedPassiveDeath(account,assets,run,room,actor,receipt.Key);
+                    if(fact?.ProvenanceVersion!=LocalDungeonCombatRules.GrandineGroundVersion||receipt.Revision<=previous)
+                        throw new InvalidDataException("Invalid Grandine break history");
+                    previous=receipt.Revision;
+                    origin??=new(fact.Drops,fact.DropRuleHash,receipt,reports.Count);
+                }
+                return origin!;
+            }
             // The passive reader independently validates the complete source,
             // unique frozen room identity, version and any quest grants. Old
             // v1 drop keys were aliases; the actual authority is this receipt.

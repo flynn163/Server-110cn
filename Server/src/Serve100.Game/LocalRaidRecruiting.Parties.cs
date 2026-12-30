@@ -14,6 +14,12 @@ public sealed record LocalSharedRaidParty(Guid PartyId,ushort Index,Guid RaidId,
     public byte PreyBoardingSide {get;init;}
 }
 
+public sealed record LocalRaidCampInvitation(Guid RaidId,long Generation,long PhaseGeneration,
+    LocalPlayerIdentity Inviter,LocalPlayerIdentity Target,LocalSharedRaidParty Destination,LocalSharedRaidParty? Previous,long Expires)
+{
+    internal LocalSharedRaid? UnassignedRoster {get;init;}
+}
+
 public sealed partial class LocalRaidRecruiting
 {
     public Task<LocalRaidRecruitingOutcome> ManageAsync(LocalPlayerIdentity player,LocalRaidManageCommand request,CancellationToken token=default)
@@ -40,7 +46,7 @@ public sealed partial class LocalRaidRecruiting
             ||!LocalRaidModeRules.Supported(raid.RaidType,raid.Mode)
             ||_catalog.Get(raid.RaidType)?.SourceHash!=raid.SourceHash)return null;
         var member=raid.Members.SingleOrDefault(row=>row.Identity==player);
-        var frozen=runtime.Reservation.Parties.FirstOrDefault(party=>party.GroupNumber==member?.GroupNumber);
+        var frozen=runtime.CombatParties.FirstOrDefault(party=>party.GroupNumber==member?.GroupNumber);
         if(frozen is null||!state.Parties.TryGetValue(frozen.PartyId,out var party))return null;
 
         // The frozen party ID survives disconnects. Only a successful rejoin binds
@@ -128,10 +134,54 @@ public sealed partial class LocalRaidRecruiting
                 ?(byte)rules.HardMaximumParties
             :rules.MaximumParties;
 
-    private CommandEffect ManageParty(LocalRaidRecruitingState state,LocalPlayerIdentity actor,LocalRaidManageCommand request,LocalRaidLobbyDefinition rules)
+    private static bool SupportsCampParties(LocalSharedRaid raid)=>raid is
+        {Phase:LocalRaidPhase.Running,RaidType:6,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard}
+        or {Phase:LocalRaidPhase.Running,RaidType:7,Mode:LocalRaidMode.Normal};
+
+    private bool InCamp(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalPlayerIdentity player)
+        =>RuntimeQualified(state,player,runtime)
+            &&player.Session.Snapshot.Get<LocalDungeonState>() is not {Phase:not LocalDungeonPhase.Idle}
+            &&player.Session.Snapshot.Get<LocalAccountSnapshot>() is {} account
+            &&player.Session.Snapshot.Get<LocalTownRecovery>()?.Current(account)!=true
+            &&!LocalRaidSharedSettlementGate.Pending(runtime)&&!PendingRevival(runtime)
+            &&LocalRaidLobbyRules.SameArea(player.Session.Snapshot.Get<LocalChannelState>()?.Position,runtime.Reservation.Lobby.WaitingPoint)
+            &&!runtime.Runs.Values.Any(run=>run.Members.Any(row=>row.Identity==player&&row.Life!=LocalRaidSharedMemberLife.Exited));
+
+    public LocalRaidCampInvitation? CampInvite(LocalPlayerIdentity inviter,ushort targetUid)
     {
-        var raid=FindManagedRaid(state,actor,rules);
-        if(!request.NativePartyNotices||raid is null||raid.Leader!=actor||request.MemberUidRaw is 0 or >ushort.MaxValue)
+        var state=Snapshot;
+        if(!state.Memberships.TryGetValue(inviter.Account,out var binding)||binding.Identity!=inviter
+            ||!state.Raids.TryGetValue(binding.RaidId,out var raid)||!SupportsCampParties(raid)
+            ||!state.Runtimes.TryGetValue(raid.RaidId,out var runtime)||runtime.Phase!=LocalRaidSharedRuntimePhase.Running
+            ||raid.Members.SingleOrDefault(m=>m.Identity.Uid==targetUid) is not {} target
+            ||!InCamp(state,runtime,inviter)||!InCamp(state,runtime,target.Identity))return null;
+        var destination=ConfirmedCombatParty(state,inviter,runtime);
+        // A C13 can leave the entire raid unassigned. Propose a team for N7,
+        // but publish neither a slot nor a channel index until C11 consent.
+        bool creating=destination is null;
+        if(destination is null)
+        {
+            if(inviter==target.Identity||!raid.Members.Any(m=>m.Identity==inviter&&m.GroupNumber==0))return null;
+            ushort high=state.ChannelPartyIndices.GetValueOrDefault(inviter.ChannelId);
+            byte group=Enumerable.Range(1,EffectiveMaximumParties(runtime.Reservation.Lobby,raid.Mode))
+                .Select(n=>(byte)n).FirstOrDefault(n=>!raid.Members.Any(m=>m.GroupNumber==n));
+            if(group==0||high==ushort.MaxValue)return null;
+            destination=NewParty(raid,(ushort)(high+1),group,[new(inviter,0)]);
+        }
+        else if(destination.Leader!=inviter||destination.Members.Length>=4
+            ||destination.Members.Any(row=>row.Identity==target.Identity)
+            ||!ReferenceEquals(state.Parties[destination.PartyId],destination))return null;
+        var previous=state.Parties.Values.SingleOrDefault(p=>p.RaidId==raid.RaidId&&p.Members.Any(m=>m.Identity==target.Identity));
+        return new(raid.RaidId,runtime.Generation,runtime.Stage.Scope.PhaseGeneration,
+            inviter,target.Identity,destination,previous,Environment.TickCount64+30000)
+            {UnassignedRoster=creating?raid:null};
+    }
+
+    private CommandEffect ManageParty(LocalRaidRecruitingState state,LocalPlayerIdentity actor,LocalRaidManageCommand request,
+        LocalRaidLobbyDefinition rules,LocalSharedRaid? camp=null,LocalRaidSharedRuntime? runtime=null,bool leaving=false)
+    {
+        var raid=camp??FindManagedRaid(state,actor,rules);
+        if(!request.NativePartyNotices||raid is null||!leaving&&request.Invitation is null&&raid.Leader!=actor||request.MemberUidRaw is 0 or >ushort.MaxValue)
             return Reject(state,actor,"Party management requires the exact current raid leader and a real U16 member UID");
         byte maxParties=EffectiveMaximumParties(rules,raid.Mode);
         var matches=raid.Members.Where(member=>member.Identity.Uid==request.MemberUidRaw).Take(2).ToArray();
@@ -167,6 +217,27 @@ public sealed partial class LocalRaidRecruiting
         var destination=group==0?null:state.Parties.Values.SingleOrDefault(party=>party.RaidId==raid.RaidId&&party.GroupNumber==group);
         if(old is not null&&!ValidPartyStructure(raid,old)||destination is not null&&!ValidPartyStructure(raid,destination))
             return Reject(state,actor,"Party binding or source changed");
+        bool forming=false;
+        if(request.Invitation is {UnassignedRoster:{} original} proposal)
+        {
+            if(runtime is null||!ReferenceEquals(original,raid)||destination is not null||group==0
+                ||proposal.Destination.GroupNumber!=group||proposal.Destination.Index!=state.ChannelPartyIndices.GetValueOrDefault(actor.ChannelId)+1
+                ||!raid.Members.Any(m=>m.Identity==proposal.Inviter&&m.GroupNumber==0))
+                return Reject(state,actor,"Proposed combat party is no longer available");
+            destination=proposal.Destination;
+            forming=true;
+        }
+        if(runtime is not null)
+        {
+            bool Ready(LocalSharedRaidParty? party)=>party is null||party.Members.All(m=>InCamp(state,runtime,m.Identity));
+            if(!InCamp(state,runtime,actor)||!InCamp(state,runtime,target.Identity)||!Ready(old)||!Ready(destination))
+                return Reject(state,actor,"The affected teams must finish their attempts and return to camp");
+            if(request.Invitation is {} invite&&(invite.RaidId!=raid.RaidId||invite.Generation!=runtime.Generation
+                ||invite.PhaseGeneration!=runtime.Stage.Scope.PhaseGeneration||invite.Expires<=Environment.TickCount64
+                ||invite.Target!=actor||target.Identity!=actor||destination?.Leader!=invite.Inviter
+                ||!ReferenceEquals(destination,invite.Destination)||!ReferenceEquals(old,invite.Previous)))
+                return Reject(state,actor,"The combat party invitation is stale");
+        }
         var existing=destination?.Members.SingleOrDefault(member=>member.Identity==target.Identity);
         if(destination is not null&&existing is null&&destination.Members.Length>=4)
             return Reject(state,actor,"A real party cannot contain a fifth member");
@@ -184,6 +255,7 @@ public sealed partial class LocalRaidRecruiting
         if(group!=0&&destination is null&&high==ushort.MaxValue)return Reject(state,actor,"Shared party channel indices are exhausted");
         long version=state.Version+1;
         var nextRaid=raid with {Version=version,Members=raid.Members.Select(member=>member.Identity==target.Identity
+            ||forming&&member.Identity==destination!.Leader
             ?member with {GroupNumber=group,PreySlotCode=preyCode}:member).ToImmutableArray()};
         var parties=state.Parties;
         if(old is not null&&old.PartyId!=destination?.PartyId)
@@ -197,12 +269,21 @@ public sealed partial class LocalRaidRecruiting
                 ?NewParty(nextRaid,(ushort)(high+1),group,members)
                 :destination with {Members=members,Leader=PartyLeader(nextRaid,members),Version=version};
             parties=parties.SetItem(nextParty.PartyId,nextParty);
-            if(destination is null)indices=indices.SetItem(actor.ChannelId,nextParty.Index);
+            if(destination is null||forming)indices=indices.SetItem(actor.ChannelId,nextParty.Index);
         }
         var next=state with {Version=version,Raids=state.Raids.SetItem(raid.RaidId,nextRaid),Parties=parties,ChannelPartyIndices=indices};
         var identities=nextRaid.Members.Select(member=>member.Identity).ToImmutableArray();
-        return Effect(state,next,LocalRaidRecruitStatus.GroupChanged,actor,nextRaid,recipients:identities,previous:raid,
-            validate:[actor],sourceHash:raid.SourceHash);
+        var validate=ImmutableArray.Create(actor);
+        if(runtime is not null)
+        {
+            var formation=parties.Values.Where(p=>p.RaidId==raid.RaidId).OrderBy(p=>p.Index).ToImmutableArray();
+            var updated=runtime with {Version=checked(runtime.Version+1),CampParties=formation};
+            next=next with {Runtimes=next.Runtimes.SetItem(runtime.RaidId,updated)};
+            validate=[..(old?.Members??[]).Concat(destination?.Members??[]).Select(m=>m.Identity)
+                .Append(actor).Append(target.Identity).Distinct()];
+        }
+        return Effect(state,next,leaving?LocalRaidRecruitStatus.PartyLeft:LocalRaidRecruitStatus.GroupChanged,actor,nextRaid,recipients:identities,previous:raid,
+            validate:validate,sourceHash:raid.SourceHash,camp:runtime);
     }
     private static LocalSharedRaidParty NewParty(LocalSharedRaid raid,ushort index,byte group,ImmutableArray<LocalSharedRaidPartyMember> members)
         =>new(Guid.NewGuid(),index,raid.RaidId,raid.ChannelId,group,PartyLeader(raid,members),members,

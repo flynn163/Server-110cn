@@ -222,7 +222,7 @@ public sealed partial class LocalRaidRecruiting:IAsyncDisposable
         LocalPlayerIdentity actor,LocalSharedRaid? raid=null,LocalRaidRecruitPending? pending=null,
         ImmutableArray<LocalPlayerIdentity> recipients=default,string? reason=null,LocalSharedRaid? previous=null,
         ImmutableArray<LocalPlayerIdentity> validate=default,string? sourceHash=null,
-        ImmutableArray<LocalSharedRaidMember> validateDisplay=default)
+        ImmutableArray<LocalSharedRaidMember> validateDisplay=default,LocalRaidSharedRuntime? camp=null)
     {
         if(next is not null)next=PruneEndedRuntimes(next);
         var state=next??before;
@@ -236,7 +236,8 @@ public sealed partial class LocalRaidRecruiting:IAsyncDisposable
         var failure=new CommandEffect("LocalRaidRecruiting",new Publication(new(LocalRaidRecruitStatus.Rejected,false,before.Version,
             null,null,[],[],"Shared raid binding source or publication invariant changed before publication"),null));
         return new("LocalRaidRecruiting",Prepared:new Prepared(success,failure,()=>(validate.IsDefaultOrEmpty
-            ||validate.All(identity=>Qualify(identity,out _,out _,out var rules)&&(sourceHash is null||rules.SourceHash==sourceHash)))
+            ||validate.All(identity=>camp is not null?InCamp(before,camp,identity)
+                :Qualify(identity,out _,out _,out var rules)&&(sourceHash is null||rules.SourceHash==sourceHash)))
             &&(validateDisplay.IsDefaultOrEmpty||validateDisplay.All(DisplayCurrent))&&ValidPartyPublication(before,next)&&ValidRuntimePublication(before,next)));
     }
     private CommandEffect Reject(LocalRaidRecruitingState state,LocalPlayerIdentity actor,string reason)
@@ -250,6 +251,14 @@ public sealed partial class LocalRaidRecruiting:IAsyncDisposable
         if(state.Memberships.TryGetValue(actor.Account,out var bound)&&bound.Identity==actor
             &&state.Runtimes.TryGetValue(bound.RaidId,out var active))
         {
+            if(active is {Phase:LocalRaidSharedRuntimePhase.Running,Admission:not null}
+                &&state.Raids.TryGetValue(active.RaidId,out var camp)&&SupportsCampParties(camp))
+            {
+                if(command.Operation==Operation.Manage)
+                    return ManageParty(state,actor,command.Manage!,active.Reservation.Lobby,camp,active);
+                if(command.Operation==Operation.LeaveParty&&command.PartyLeave is {Raw:0})
+                    return ManageParty(state,actor,new(0,actor.Uid,0,true),active.Reservation.Lobby,camp,active,leaving:true);
+            }
             if(command.Operation is Operation.AutoConfirm or Operation.CreateParty
                 &&ConfirmedCombatParty(state,actor,active) is {} confirmed
                 &&actor.Session.Snapshot.Get<LocalChannelState>() is {Ready:true} scene)
@@ -294,7 +303,8 @@ public sealed partial class LocalRaidRecruiting:IAsyncDisposable
             case Operation.Apply:return Apply(state,actor,command.TargetUid,command.SummaryRaw,command.AuxiliaryRaw);
             case Operation.Approve:return Approve(state,actor,command.TargetUid,rules);
             case Operation.Leave:return command.TargetUid==actor.Uid?Depart(state,actor,false):Kick(state,actor,command.TargetUid,rules);
-            case Operation.Manage:return ManageParty(state,actor,command.Manage!,rules);
+            case Operation.Manage:return command.Manage!.Invitation is null?ManageParty(state,actor,command.Manage,rules)
+                :Reject(state,actor,"The combat party invitation has expired");
             case Operation.CreateParty:return ConfirmPartyCreate(state,actor,command.PartyCreate!,channel,rules,FindRaid(state,actor),FindParty(state,actor));
             case Operation.AutoConfirm:return ConfirmParty(state,actor,command.TargetUid,channel,rules,FindRaid(state,actor),FindParty(state,actor));
             case Operation.LeaveParty:return LeaveParty(state,actor,command.PartyLeave!,rules);

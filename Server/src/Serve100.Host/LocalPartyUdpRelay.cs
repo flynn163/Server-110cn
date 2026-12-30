@@ -30,6 +30,8 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
     private readonly LocalPartyRelaySourceDirectory? _sources;
     private readonly ILogger? _logger;
     private readonly TimeSpan _portRoamingIdle;
+    private long _sendErrors;
+    internal long SendErrors => Interlocked.Read(ref _sendErrors);
     private readonly Dictionary<(Guid Party, Guid Low, Guid High), Pair> _pairs = [];
     private readonly HashSet<Task> _workers = [];
     private readonly HashSet<int> _ports = [];
@@ -408,7 +410,7 @@ public sealed class LocalPartyUdpRelay : IAsyncDisposable
                 if (targetDestination == null || !ValidPort(peerMember, ownerMember, targetDestination.Port)) continue;
                 // Nonblocking UDP send runs outside both _gate and pair.Sync to avoid cross-party head-of-line lock contention.
                 try { peer.Socket.SendTo(buffer, 0, count, SocketFlags.None, targetDestination); }
-                catch (SocketException) { /* Datagram delivery is best effort. */ }
+                catch (SocketException) { Interlocked.Increment(ref _sendErrors); }
                 catch (ObjectDisposedException) { return; }
                 long finishedAt = Environment.TickCount64;
                 if (finishedAt - receivedAt >= 100 && (lastDelayLog == 0 || finishedAt - lastDelayLog >= 5000))

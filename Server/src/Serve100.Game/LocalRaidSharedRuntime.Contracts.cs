@@ -26,7 +26,11 @@ public sealed record LocalRaidSharedPreyTargetInput(Guid RaidId,long RuntimeGene
 public sealed record LocalRaidSharedFiendwarMoveAreaInput(Guid RaidId,long RuntimeGeneration,int ToArea,ushort Sequence):LocalRaidSharedRuntimeInput;
 public sealed record LocalRaidSharedEnterInput(LocalRaidSharedRunFence Fence,ushort Sequence):LocalRaidSharedRuntimeInput;
 public sealed record LocalRaidSharedLoadedInput(LocalRaidSharedRunFence Fence,ushort Sequence):LocalRaidSharedRuntimeInput;
-public sealed record LocalRaidSharedMoveInput(LocalRaidSharedRunFence Fence,byte X,byte Y,ushort Sequence):LocalRaidSharedRuntimeInput;
+public sealed record LocalRaidSharedMoveInput(LocalRaidSharedRunFence Fence,byte X,byte Y,ushort Sequence):LocalRaidSharedRuntimeInput
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<byte> RoomExtension {get;init;}
+}
 public sealed record LocalRaidSharedDeathReport(ushort Owner,ImmutableArray<byte> CompleteBody);
 public sealed record LocalRaidSharedMonsterDeathInput(LocalRaidSharedRunFence Fence,ushort Actor,ushort Sequence):LocalRaidSharedRuntimeInput
 {
@@ -36,6 +40,7 @@ public sealed record LocalRaidSharedMonsterDeathInput(LocalRaidSharedRunFence Fe
 }
 public sealed record LocalRaidSharedSourceSymbolInput(LocalRaidSharedRunFence Fence,uint Key,uint Value,byte Mode,ushort Sequence):LocalRaidSharedRuntimeInput;
 public sealed record LocalRaidSharedPlayerDeathInput(LocalRaidSharedRunFence Fence,ushort Sequence):LocalRaidSharedRuntimeInput;
+public sealed record LocalRaidBoardWarp(uint Dungeon,int X,int Y,ImmutableArray<byte> Spawn,bool KeepState);
 public sealed record LocalRaidSharedReturnInput(LocalRaidSharedRunFence Fence,ushort Sequence):LocalRaidSharedRuntimeInput
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -43,7 +48,7 @@ public sealed record LocalRaidSharedReturnInput(LocalRaidSharedRunFence Fence,us
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool AreaTransition {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public uint? ClearedBoardDestination {get;init;}
+    public LocalRaidBoardWarp? BoardWarp {get;init;}
 }
 public sealed record LocalRaidSharedRunMember(LocalPlayerIdentity Identity,byte Slot,LocalRaidSharedMemberLife Life)
 {
@@ -58,6 +63,10 @@ public sealed record LocalRaidSharedRun(Guid PartyId,ushort PartyIndex,byte Grou
     ImmutableArray<LocalRaidSharedRunMember> Members,ImmutableHashSet<ushort> DeadActors,
     ImmutableHashSet<(byte X,byte Y)> Visited)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<byte> DoorSpawn {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    public LocalRaidBoardWarp? BoardWarp {get;init;}
     public bool Occupies=>Entered&&Members.Any(member=>member.Life!=LocalRaidSharedMemberLife.Exited);
     public long StartedAtTick {get;init;}
     public long RoomEnteredAtTick {get;init;}
@@ -101,6 +110,10 @@ public sealed record LocalRaidSharedRuntime(Guid RaidId,long Generation,long Ver
     public LocalRaidSharedParticipation Participation {get;init;}=LocalRaidSharedParticipation.Empty;
     [System.Text.Json.Serialization.JsonIgnore]
     internal ImmutableArray<(LocalPlayerIdentity Identity,byte Side)> PreyBoarders {get;init;}=[];
+    // The admission proof stays immutable. Camp changes only replace the
+    // formation for future attempts and team-count-dependent mechanics.
+    internal ImmutableArray<LocalSharedRaidParty> CampParties {get;init;}
+    internal ImmutableArray<LocalSharedRaidParty> CombatParties=>CampParties.IsDefault?Reservation.Parties:CampParties;
     internal LocalRaidSharedRun? RunFor(LocalPlayerIdentity player)
     {
         // A member can board a different party after returning from an earlier attempt.

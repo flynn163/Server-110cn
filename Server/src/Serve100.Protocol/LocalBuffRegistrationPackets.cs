@@ -12,12 +12,14 @@ public static class LocalBuffRegistrationPackets
         return new(BinaryPrimitives.ReadUInt16LittleEndian(body),body[2],body[3],BinaryPrimitives.ReadUInt16LittleEndian(body[4..]));
     }
     public const byte DefaultNoList=49,Client110NoList=50;
+    private const byte Client110ExtendedPersonalCargo=0x31;
     public static byte[] Accepted()=>[1];
     public static byte[] Rejected()=>[0,0,0];
     // N1360 is an absolute part update; flag0 explicitly clears a missing source.
     public static byte[] Equipment(IReadOnlyList<LocalBuffRegistrationWireSlot> slots,byte noList=DefaultNoList)
     {
-        if(slots.Count>38||slots.Any(s=>s.Part>=38||s.List is not (0 or 1 or 2 or 3 or 7)||s.Slot==ushort.MaxValue)
+        if(slots.Count>38||slots.Any(s=>s.Part>=38||s.Slot==ushort.MaxValue
+                ||s.List is not (0 or 1 or 2 or 3 or 7) && !(noList==Client110NoList && s.List==Client110ExtendedPersonalCargo))
             ||slots.Select(s=>s.Part).Distinct().Count()!=slots.Count)throw new ProtocolException("Invalid buff equipment projection");
         var w=new PacketWriter(191).U8(38);
         for(byte part=0;part<38;part++)

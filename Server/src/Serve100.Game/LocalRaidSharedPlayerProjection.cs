@@ -180,7 +180,7 @@ public sealed class LocalRaidSharedPlayerExecutor(ILocalEntryStore entries,ILoca
         if(channel is not {Ready:true}||channel.SelectionGeneration!=identity.SelectionGeneration)
             return Result(LocalRaidSharedSyncStatus.Stale);
         Guid? loaderPreparedRunId=shared.Run is {} syncRun
-            ?(!syncRun.Entered&&syncRun.Leader==identity
+            ?((!syncRun.Entered||syncRun.BoardWarp is not null&&syncRun.RoomGeneration==1&&previous?.Run?.RunId!=syncRun.RunId)&&syncRun.Leader==identity
                 ?syncRun.RunId
                 :previous?.LoaderPreparedRunId==syncRun.RunId?syncRun.RunId:null)
             :null;

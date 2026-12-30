@@ -26,10 +26,47 @@ internal static class AvatarAbilityChangeTests
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
         yield return("Avatar ability indexed roots scale beyond32768 with atomic publication and missing IDs",PreparationScale);
+        yield return("Avatar ability shared cases reuse immutable selections across batches and isolate invalid skills",SharedCases);
         yield return("Avatar ability451 independent wire vectors and strict resource source choice boundaries",ResourcesAndWire);
         yield return("Avatar ability change preserves complete detail and rejects stale identity locked same skill choices",Rules);
         yield return("Avatar ability advanced rare artifact learned skill options preserve job and source grade eligibility",SkillChoices);
         yield return("Avatar ability all four grades and pants permit eligible unlearned skills without granting ranks",UnlearnedChoices);
+    }
+    private static Task SharedCases()
+    {
+        const string head="[equipment type]\n`[hat avatar]`\n[grade]\n4\n";
+        const string shared=head+"[ability case index]\n50\n";
+        const string valid="[ability case]\n50 2 `[CAST_SPEED]` `+` 12 4 `[SKILL_LEVEL]` `[swordman]` 41 1\n[/ability case]\n";
+        const string invalid="[ability case]\n51 4 `[SKILL_LEVEL]` `[common]` 512 1\n[/ability case]\n";
+        var index=Enumerable.Range(1,130).ToDictionary(i=>(long)i,_=>"same");
+        index[131]="bad";index[132]="conflict";index[133]="inline";index[134]="mixed";
+        var texts=new Dictionary<string,string>
+        {
+            ["skill/abilitydatas.dat"]=invalid+valid,["same"]=shared+"[ability case index]\n050\n",
+            ["bad"]=head+"[ability case index]\n51\n",["conflict"]=shared+"[ability case index]\n51\n",
+            ["inline"]=Target+"[avatar select ability]\n6 `[SKILL_LEVEL]` `[common]` 511 1\n[/avatar select ability]\n",
+            ["mixed"]=Target+"[ability case index]\n50\n"
+        };
+        var indices=new Dictionary<string,IReadOnlyDictionary<long,string>>{{"equipment",index}};
+        var catalog=LocalPvfAvatarAbilityChangeCatalog.Parse(texts,indices);
+        Check.Equal(1,catalog.Prepare([1]));
+        Check.Equal(131,catalog.Prepare(Enumerable.Range(2,133).Select(i=>(uint)i)));
+        var first=catalog.GetTarget(1)!;
+        Check.Equal((ushort)41,first.Skills[4]);Check.Equal((ushort)1,first.Jobs[4]);
+        Check.True(first.Abilities.SetEquals(new byte[]{2,4}));
+        Check.True(ReferenceEquals(first.Skills,catalog.GetTarget(130)!.Skills));
+        Check.True(ReferenceEquals(first.Abilities,catalog.GetTarget(65)!.Abilities));
+        Check.Equal(3,catalog.UnavailableReasons.Count);
+        foreach(uint id in new uint[]{131,132,134})
+            Check.True(catalog.GetTarget(id) is null&&catalog.UnavailableReasons.ContainsKey(id));
+        var inline=catalog.GetTarget(133)!;
+        Check.True(inline.Abilities.SetEquals(new byte[]{6}));Check.Equal((ushort)511,inline.Skills[6]);
+        Check.Equal(1,inline.Skills.Count);
+        texts["skill/abilitydatas.dat"]=valid+valid;
+        var duplicate=LocalPvfAvatarAbilityChangeCatalog.Parse(texts,indices);
+        for(int i=0;i<2;i++)Check.Throws<InvalidDataException>(()=>duplicate.Prepare([1]));
+        Check.True(duplicate.GetTarget(1) is null);
+        return Task.CompletedTask;
     }
     private static Task PreparationScale()
     {

@@ -34,6 +34,7 @@ public static class LocalFateRules
             || definition.BossPositions.Length!=5 || definition.Layouts.Count==0 || definition.Points.Count==0
             || definition.Points.Values.Any(points=>points.Length!=5 || points.Any(point=>point<0 || point>definition.PointLimit)))
             throw new InvalidDataException("Invalid prepared activity definition");
+        definition.Client110Rewards?.Validate();
         if(LocalDungeonNavigation.OrderedRooms(definition.LoadingDungeon).Length!=1)
             throw new InvalidDataException("Activity must use one native layered loading slice");
         for(int grid=0;grid<5;grid++)if(!definition.Layouts.Keys.Any(key=>key.Grid==grid))
@@ -65,7 +66,9 @@ public static class LocalFateRules
             throw new InvalidDataException("Saved activity progression or spending is invalid");
         if(profile.Run is {} run)
         {
-            ValidatePresets(run.Presets,definition);
+            Client110FateDifficulty.ValidatePresets(definition,run.Client110Tier,run.Presets);
+            if(run.Client110Tier!=0 && !run.Settled && run.Client110Tier!=Client110FateDifficulty.Tier(110,profile,definition))
+                throw new InvalidDataException("An unfinished activity changed difficulty");
             if(run.RunId==Guid.Empty || run.ResourceHash!=definition.ResourceHash || run.Phase is <0 or >4
                 || run.EventId!=definition.EventId || run.DungeonId!=definition.DungeonId
                 || !run.PhaseRewards.SequenceEqual(definition.Rewards) || !run.Collection.SequenceEqual(definition.Collection)
@@ -197,7 +200,7 @@ public static class LocalFateRules
             var run=character.Gameplay.Fate.Run;
             if(oldRun is null || run is null || run.RunId!=oldRun.RunId || run.ResourceHash!=oldRun.ResourceHash
                 || oldRun.EventId!=4171 || oldRun.DungeonId==0 || oldRun.Dead || oldRun.Settled
-                || !run.Collection.SequenceEqual(oldRun.Collection) || !run.PhaseRewards.SequenceEqual(oldRun.PhaseRewards)
+                || run.Client110Tier!=oldRun.Client110Tier || !run.Collection.SequenceEqual(oldRun.Collection) || !run.PhaseRewards.SequenceEqual(oldRun.PhaseRewards)
                 || !run.ShopNodes.SetEquals(oldRun.ShopNodes) || !run.ShopProducts.SetEquals(oldRun.ShopProducts)
                 || row.InstanceId!=Guid.Empty || row.Count!=1 || !row.Template.FateCollection
                 || !oldRun.Collection.Any(item=>item.Slot==row.Slot && item.Template==row.Template))

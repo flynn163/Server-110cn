@@ -99,6 +99,7 @@ public interface ILocalQuestCatalog
     int ReadEquipmentOptionLevel(LocalItemAsset item)=>0;
     LocalGiftSpecialProduct? FindPetReward(ushort questId,uint templateId)=>null;
     bool TolerateCrossVersionActive=>false;
+    bool Client110FateReady=>false;
 }
 public sealed record LocalQuestAcceptCommand(ushort Id) : SessionCommand
 {
@@ -154,6 +155,9 @@ public static partial class LocalQuestsRules
         if(!c.Gameplay.Initialized)return "Gameplay is not initialized";
         if(q.UnsupportedReason is {} unsupported)return unsupported;
         if(q.HasUnsupportedEligibility)return UnsupportedEligibilityReason;
+        if(q is {Client110Verified:true,FateIntroduction:true}
+            &&(!catalog.Client110FateReady||q.Id==8885&&!IsCleared(8884)))
+            return "Activity introduction requires an open event and its preceding quest";
         if(LocalQuestCreatureRules.Eligibility(c,q) is {} creatureIssue)return creatureIssue;
         if(q.Id==6170&&(q.NpcRangeTarget is not {NpcId:611}||q.HopeZasura is not {NpcId:100000175}))
             return "Operation Hope dialogue has no prepared Black Market NPCs";
@@ -544,6 +548,9 @@ public static partial class LocalQuestsRules
         }
         else if(q.Kind==LocalQuestKind.MeetNpc&&(trigger==0||q.Client110Verified&&trigger is 0x10 or 0x20))
         {
+            if(q is {Client110Verified:true,FateIntroduction:true} && (run is not null||!catalog.Client110FateReady
+                ||c.Level<q.MinimumLevel||q.Id==8885&&c.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)8884)==0))
+                throw new InvalidDataException("Activity dialogue requires the qualified town character");
             if(q.FateIntroduction && (q.Id==8884?(c.Town!=38 || c.Area!=1):(c.Town!=135 || c.Area!=0)))
                 throw new InvalidDataException("Activity introduction callback is outside its source NPC town");
             if(active.NpcMet&&active.Remaining[0]==0)return c;
@@ -1785,6 +1792,11 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
             return Result(LocalGameplayStatus.Rejected,"Quest interaction belongs to an expired dungeon owner");
         bool inDungeon=run is {Phase:LocalDungeonPhase.Loading or LocalDungeonPhase.Ready};
         var channel=context.Snapshot.Get<LocalChannelState>();var definition=quests.Get(id);
+        if(definition is {Client110Verified:true,FateIntroduction:true} && command is not LocalQuestAbandonCommand
+            &&(!quests.Client110FateReady||inDungeon||channel is {Kind:not LocalChannelKind.Town}
+                ||account.Phase!=LocalEntryPhase.TownReady||account.Selected is not {} visitor
+                ||visitor.Level<definition.MinimumLevel||id==8885&&visitor.Gameplay.Quests.Cleared.GetValueOrDefault((ushort)8884)==0))
+            return Result(LocalGameplayStatus.Rejected,"Activity introductions require a qualified character in a ready town");
         var arcade=context.Snapshot.Get<LocalArcadeState>();
         bool duelTraining=delegatedCombat&&LocalQuestDuelTraining.Supported(definition)
             &&(command is LocalQuestAcceptCommand

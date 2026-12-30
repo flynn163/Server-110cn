@@ -29,9 +29,22 @@ public sealed partial class LocalRaidSharedSourceServices
                 if(run is null||!run.Occupies)throw Bad("Map entry needs its current real run");CheckMap(context,run,entering:false);
                 return [new StageOwnerMapEntered(new(checked((int)run.Room.MapId)))];
             case LocalRaidSharedRuntimeEventKind.MonsterDeath:
-                CheckTerminalReport(context);return BossKilledFacts(context);
+                CheckTerminalReport(context);
+                var kills=BossKilledFacts(context);
+                if(context.Stage.Scope is {RaidType:7,StageIndex:0}&&run is {Prepared.Dungeon:100000601,Cleared:true}
+                    &&context.Stage.Symbols.GetValueOrDefault(209)!=1)
+                {
+                    // Some 110 clients send the actual boss C39 without a final
+                    // C654(208,0). Feed HP first. The source still owns 209.
+                    if(!CanReportKhazanZero(context))throw Bad("No authorized Khazan death in the active altar window");
+                    return [new StageOwnerSymbolValue(Symbol(context.Program,208),0),..kills];
+                }
+                return kills;
             case LocalRaidSharedRuntimeEventKind.Clear:
                 if(run is null||!run.Cleared)throw Bad("Clear needs the accepted actual generated actor terminal");
+                if(context.Stage.Scope is {RaidType:7,StageIndex:0}&&run.Prepared.Dungeon==100000601
+                    &&(context.Stage.Symbols.GetValueOrDefault(207,1)!=0||context.Stage.Symbols.GetValueOrDefault(209)!=1))
+                    throw Bad("Khazan clear needs source death authorization");
                 if(context.Stage.Scope.RaidType==2&&!context.Stage.Dungeons.ContainsKey(new(checked((int)run.Prepared.Dungeon))))
                 {
                     var fwClearArea=context.Mechanics.FiendwarDomain is {} fwDomClear
@@ -202,9 +215,9 @@ public sealed partial class LocalRaidSharedSourceServices
             // ClientDelegated gate threshold is not HP validation, actor death, spawn, revival or a terminal.
             var gateFacts=ImmutableArray.CreateBuilder<StageOwnerFact>(4);
             gateFacts.Add(new StageOwnerSymbolValue(binding.Kill,1));
-            if(context.Runtime is {} runtime&&!runtime.Reservation.Parties.IsDefaultOrEmpty)
+            if(context.Runtime is {} runtime&&!runtime.CombatParties.IsDefaultOrEmpty)
             {
-                int activeParties=runtime.Reservation.Parties.Count(p=>p.Members.Any(m=>!runtime.RetiredBindings.Contains(m.Identity)));
+                int activeParties=runtime.CombatParties.Count(p=>p.Members.Any(m=>!runtime.RetiredBindings.Contains(m.Identity)));
                 int required=activeParties>=4?4:Math.Max(1,activeParties);
                 if(required<4)
                 {
@@ -270,6 +283,23 @@ public sealed partial class LocalRaidSharedSourceServices
         }
         throw Bad("No source-bound consumer accepts this client symbol report");
     }
+    internal static bool KhazanWindow(StageExecutionState stage,long tick)
+        =>stage.Scope is {RaidType:7,StageIndex:0}&&stage.Symbols.GetValueOrDefault(207,1)==0
+            &&stage.Dungeons.GetValueOrDefault(new(100000598))==StageDungeonState.Closed
+            &&stage.Timers.TryGetValue(new(StageTimerFamily.Ordinary,3,100000598),out var timer)
+            &&tick>=stage.ClockTick&&tick<timer.DueTick;
+    internal static bool CanReportKhazanZero(LocalRaidSharedPlanningContext context)
+    {
+        if(context.Program.Mode!=LocalRaidMode.Normal||!KhazanWindow(context.Stage,context.Tick)
+            ||context.BeforeRun is not {Prepared.Dungeon:100000601,Room.MapId:100002157} before
+            ||context.ProposedRun is not {Cleared:true} after||before.RunId!=after.RunId||before.RoomGeneration!=after.RoomGeneration
+            ||context.Monster is not {} actor||before.DeadActors.Contains(actor)||!after.DeadActors.Contains(actor)
+            ||context.NativeDeathReport is not {} report||Boss(before).Actor!=actor)return false;
+        var body=report.CompleteBody;
+        return !body.IsDefault&&body.Length>=74&&body.Length==74+14*body[30]
+            &&System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan())==actor
+            &&System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan().Slice(4))==report.Owner;
+    }
     private void CheckTerminalReport(LocalRaidSharedPlanningContext context)
     {
         var run=context.BeforeRun??throw Bad("Terminal report needs the exact still-alive before run");Reporter(context,run);
@@ -301,7 +331,8 @@ public sealed partial class LocalRaidSharedSourceServices
         if(context.Stage.Scope is {RaidType:3,StageIndex:1}&&run.Prepared.Dungeon==LocalRaidModeRules.PreyBoss(context.Program.Mode)&&context.Stage.Symbols.GetValueOrDefault(212,10000)!=0)
             throw Bad("Final Isys terminal cannot bypass its current source HP-in-dungeon progress");
         if(context.Stage.Scope is {RaidType:7,StageIndex:0}&&run.Prepared.Dungeon==100000601
-            &&(context.Stage.Symbols.GetValueOrDefault(207)!=0||context.Stage.Symbols.GetValueOrDefault(209)!=1))
+            &&(context.Stage.Symbols.GetValueOrDefault(207,1)!=0
+                ||context.Stage.Symbols.GetValueOrDefault(209)!=1&&!CanReportKhazanZero(context)))
             throw Bad("Khazan terminal is still prohibited by the actual source deathless/death authorization");
         if(context.Stage.Scope is {RaidType:6,StageIndex:1}&&context.Program.Special.SharedHp.Any(binding=>(uint)binding.Dungeon.Value==run.Prepared.Dungeon)
             &&context.Stage.Symbols.GetValueOrDefault(226,10000)>0)throw Bad("Siroco final DESTROY cannot bypass current source aggregate progress");

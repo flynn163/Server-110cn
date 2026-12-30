@@ -78,6 +78,8 @@ public sealed record Client110BakalRaidOptions(
     uint EndingCardsSeconds = 20,
     Client110BakalAuctionCatalog? AuctionCatalog = null,
     Client110BakalMonsterBuffCatalog? MonsterBuffCatalog = null,
+    bool EnforceWeeklyQuotas = false,
+    IClient110AdvancedDungeonStore? WeeklyStore = null,
     uint Phase2PublishTimeoutMs = 3000,
     bool EnableRetreatPenaltyCooldown = true,
     ImmutableArray<uint> RetreatPenaltySeconds = default,

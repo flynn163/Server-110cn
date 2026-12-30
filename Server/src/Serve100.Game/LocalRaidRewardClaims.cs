@@ -12,6 +12,9 @@ public sealed record LocalRaidRewardClaimOutcome(LocalRaidRewardClaimStatus Resu
 {
     public string Status=>Result.ToString();
     public LocalRaidRewardScanCursor? Scan {get;init;}
+    // Published only by the committed effect. Never reconstruct receipts from bag deltas.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<(uint Item, uint Count)> SirocoItems {get;init;}=[];
     public ImmutableArray<IModuleState> StateChanges=>Result==LocalRaidRewardClaimStatus.Claimed
         ?Scan is {} claimed?[Account,Assets!,claimed]:[Account,Assets!]
         :Scan is {} observed?[observed]:[];
@@ -61,7 +64,7 @@ public sealed class LocalRaidRewardClaimExecutor(ILocalEntryStore entries,ILocal
                     {
                         LocalPreparedGameplayProof.Validate(write,account,stock,account.Selected!,claim.Assets);
                         var success=new CommandEffect("LocalRaidRewardClaim",new LocalRaidRewardClaimOutcome(LocalRaidRewardClaimStatus.Claimed,
-                            write.ProposedAccount,write.ProposedAssets,entitlement.RaidId,phase){Scan=Scan(entitlement.RaidId)});
+                            write.ProposedAccount,write.ProposedAssets,entitlement.RaidId,phase){Scan=Scan(entitlement.RaidId),SirocoItems=FinalSirocoItems(entitlement,phase)});
                         return new("LocalRaidRewardClaim",Prepared:new Prepared(success,Result(LocalRaidRewardClaimStatus.RolledBack),write));
                     }
                     catch{write.Dispose();throw;}
@@ -71,6 +74,16 @@ public sealed class LocalRaidRewardClaimExecutor(ILocalEntryStore entries,ILocal
         }
         catch(LocalEntryLeaseException){return Result(LocalRaidRewardClaimStatus.Stale);}
     }
+    internal static ImmutableArray<(uint Item,uint Count)> FinalSirocoItems(LocalRaidRewardEntitlement entitlement,byte phase)
+    {
+        if(phase!=1)return [];
+        var completion=entitlement.Completions.FirstOrDefault(c=>c.StageIndex==1&&c.RaidType==6
+            &&c.Mode is LocalRaidMode.Normal or LocalRaidMode.Hard);
+        var result=completion?.Members.FirstOrDefault(m=>m.Member.Uid==entitlement.Uid&&m.Member.Account==entitlement.Account);
+        return result is {Eligible:true,DailyRewardAlreadyEarned:false}
+            ?result.Reward.Grants.Select(g=>(g.Template.TemplateId,g.Count)).ToImmutableArray():[];
+    }
+
     private sealed class Prepared(CommandEffect success,CommandEffect rollback,IPreparedLocalAssetsWrite write):IPreparedCommandEffect
     {
         public CommandEffect Success=>success;

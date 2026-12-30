@@ -94,6 +94,7 @@ public static partial class Program
                 typeof(ILocalGuildGrowthStore),
                 typeof(ILocalGuildDungeonStore),
                 typeof(ILocalGuildPartyDungeonStore),
+                typeof(IClient110WeeklyReceiptStore),
             })
                 builder.Services.AddSingleton(storeContract,sp=>sp.GetRequiredService<MySqlStateStore>());
         }
@@ -203,6 +204,8 @@ public static partial class Program
                 ? resources : null;
             return new Client110BakalRaidOptions(
                 StrictGates:options.Client110StrictEndgameGates,
+                EnforceWeeklyQuotas:options.Client110StrictEndgameGates||options.Client110EnforceEndgameQuotas,
+                WeeklyStore:sp.GetService<IClient110AdvancedDungeonStore>(),
                 CustomRewardPool:bakal.BasicFlipRewardPool.Concat(bakal.SpecialFlipRewardPool).Append(bakal.HardModeBonusRewardItemId).ToArray(),
                 ItemTemplates:sp.GetService<ILocalItemTemplates>(),
                 PrepareItems:pvf is null ? null : ids => _ = pvf.Prepare(ids),
@@ -271,6 +274,7 @@ public static partial class Program
                 gameplay.ExperienceMultiplier,sp.GetRequiredService<ILocalExpertJobCatalog>())
                 {
                     GuideFameCatalog=bridge110?sp.GetRequiredService<Client110FameCatalog>():null,
+                    Client110Fate=bridge110?sp.GetRequiredService<ILocalFateCatalog>():null,
                     GuideGrowthCatalog=bridge110?sp.GetRequiredService<ILocalClient110GrowthCatalog>():null
                 });
             builder.Services.AddSingleton<ILocalQuestCatalog>(sp=>sp.GetRequiredService<LocalQuestCatalog>());
@@ -675,6 +679,7 @@ public static partial class Program
             aradConquest:gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalAradConquestService>():null,
             client110DirectAdmission:sp.GetService<Client110DirectAdmission>(),
             client110AvatarActions:bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<LocalUniqueAvatarActionCatalog>():null,
+            client110Fate:bridge110&&gameplay.LocalAccountEnabled?sp.GetRequiredService<ILocalFateCatalog>():null,
             bakalRaid:bridge110?sp.GetService<Client110BakalRaidModule.Client110BakalRaidCoordinator>():null));
         builder.Services.AddSingleton<IHostedService>(sp=>new FoundationService(sp.GetRequiredService<TcpServer>(),sp.GetRequiredService<IStateStore>(),
             sp.GetRequiredService<IResourceProvider>(),sp.GetRequiredService<IHostApplicationLifetime>(),sp.GetRequiredService<ILogger<FoundationService>>(),probe,stop,
@@ -747,7 +752,11 @@ public static partial class Program
              client110Supplemental:BindClient110BridgeGlobals(sp,bridge110,options.Client110StrictEndgameGates)));
         if(gameplay.LocalAccountEnabled)builder.Services.AddSingleton<IHostedService>(sp=>sp.GetRequiredService<LocalGmOperatorService>());
         if(gameplay.LocalAccountEnabled)builder.Services.AddSingleton<IHostedService,LocalAuctionExpiryService>();
-        if(gameplay.LocalAccountEnabled)builder.Services.AddHostedService<OfflineReceiptArchiveService>();
+        if(gameplay.LocalAccountEnabled)
+        {
+            builder.Services.AddHostedService<OfflineReceiptArchiveService>();
+            builder.Services.AddHostedService<IdleStorageCacheService>();
+        }
     }
 
     private static bool CanCompleteHardSiroco(IServiceProvider sp)

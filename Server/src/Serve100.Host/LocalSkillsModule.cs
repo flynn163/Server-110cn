@@ -42,16 +42,22 @@ public static class LocalSkillsModule
         }
     }
     /// <summary>
-    /// Publishes the combination chains in two passes. The first carries the raw
-    /// PVF [preset combo skill] with commit set: it makes the client rebuild every
-    /// root from its own PVF copy and refresh UI window 0x373, which is what makes
-    /// the bar appear at all. The second repeats the same single page with commit
-    /// clear and every chain trimmed to the skills the character actually owns,
-    /// because the client sweeps each chain and auto-learns the next reachable
-    /// step it finds missing, spending real SP (observed: 118->77 then 107,
-    /// 120->64 then 65, 121->20 then 50, 119->112, 123->58). Without the trim the
-    /// untouched PVF chain advertises 35 skills the character never learned.
-    /// Null preset (every other job) publishes nothing.
+    /// Publishes the combination chains. On a character that has never uploaded
+    /// a C500 arrangement, the initial town projection also carries the raw PVF
+    /// [preset combo skill] with commit set to create the bar: it makes the client
+    /// rebuild every root from its own PVF copy and refresh UI window 0x373. The
+    /// following pass repeats the same single page with commit clear and every
+    /// chain trimmed to the skills the character actually owns, because the client
+    /// sweeps each chain and auto-learns the next reachable step it finds missing,
+    /// spending real SP (observed: 118->77 then 107, 120->64 then 65, 121->20 then
+    /// 50, 119->112, 123->58). Without the trim the untouched PVF chain advertises
+    /// 35 skills the character never learned.
+    ///
+    /// Once the character has saved chains, the commit frame is never emitted on
+    /// character/channel entry (C120/C143): the captured town entry showed commit=1
+    /// followed by the client re-uploading its PVF-rebuilt chains in C500, which
+    /// permanently overwrote the player's arrangement. Re-projection publishes only
+    /// the saved, trimmed chains with commit clear. Null preset publishes nothing.
     /// </summary>
     public static async ValueTask PublishCombinationsAsync(RouteContext context,ushort sequence,LocalCharacter character,ILocalSkillCatalog? skills,CancellationToken token,bool rebuild=false)
     {
@@ -79,14 +85,13 @@ public static class LocalSkillsModule
         var authoritative=character.Gameplay.ComboChains is {} saved
             ?Trimmed(saved.Select(group=>new LocalComboWireGroup(group.RootSkillId,group.ChildSkillIds.ToArray())).ToArray(),learned)
             :Trimmed(groups,learned);
-        // The rebuilding pass (commit set) also re-copies the raw PVF [combo set]
-        // onto every root, which is what the client sweeps when it decides to
-        // auto-learn the next reachable step, so it stays on the one publish that
-        // creates the bar: the town load, where the loading screen swallows the
-        // raw body and only the second frame is ever drawn. Publishing it against
-        // a live bar leaves every chain the player edited reset to the PVF tail.
+        // The rebuilding pass (commit set) re-copies the raw PVF [combo set] onto
+        // every root and makes the client rebuild each chain from PVF, wiping the
+        // player's arrangement. It is only allowed when the character has never
+        // uploaded a chain yet, so town/channel entry creates the bar once without
+        // ever resetting a saved one.
         var trimmed=(LocalComboPackets.Opcode,LocalComboPackets.Combinations(authoritative,LocalComboPackets.TrimMarker));
-        return rebuild
+        return rebuild&&character.Gameplay.ComboChains is null
             ?[(LocalComboPackets.Opcode,LocalComboPackets.Combinations(groups,LocalComboPackets.CommitMarker)),trimmed]
             :[trimmed];
     }

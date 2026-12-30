@@ -24,6 +24,7 @@ public sealed partial class LocalRaidRecruiting
         =>SubmitRuntime(new(RuntimeOperation.Finalize,Id:reservationId,Committed:committed),token);
     public Task<LocalRaidSharedRuntimeOutcome> AbortRuntimeAsync(Guid reservationId,LocalRaidSharedAdmissionRollback rollback,CancellationToken token=default)
         =>SubmitRuntime(new(RuntimeOperation.Abort,Id:reservationId,Rollback:rollback),token);
+    private const string RevivalPending="A pending coin commit must resolve before another shared room/source transition";
     private const string EntryClockPending="Shared clock due work must drain before entry";
     public static TimeSpan LoadingTimeout {get;}=TimeSpan.FromSeconds(45);
 
@@ -31,6 +32,35 @@ public sealed partial class LocalRaidRecruiting
     {
         var command=new RuntimeCommand(RuntimeOperation.Input,actor,Input:input);
         var outcome=await SubmitRuntime(command,token);
+        // A C39 is a one-shot report. A coin debit in another room must not eat
+        // it. Wait outside the shared owner so confirm/rollback can run. Reuse
+        // the same dispatcher ordinal, room fence and actor, never a fresh run.
+        var fence=input switch
+        {
+            LocalRaidSharedMonsterDeathInput death=>death.Fence,
+            LocalRaidSharedSirocoTerminalInput terminal=>terminal.Fence,
+            LocalRaidSharedSourceSymbolInput symbol=>symbol.Fence,
+            _=>null
+        };
+        if(fence is not null&&outcome is {Result:LocalRaidSharedRuntimeStatus.Rejected,Reason:RevivalPending,Runtime:{} blocked}
+            &&blocked.RaidId==fence.RaidId&&blocked.Runs.GetValueOrDefault(fence.PartyId) is {} own
+            &&own.RunId==fence.RunId&&own.RoomGeneration==fence.RoomGeneration
+            &&own.Members.Any(row=>row.Identity==actor&&row.Life==LocalRaidSharedMemberLife.Ready))
+        {
+            long deadline=Environment.TickCount64+3000;
+            int delay=5;
+            while(outcome is {Result:LocalRaidSharedRuntimeStatus.Rejected,Reason:RevivalPending})
+            {
+                if(Environment.TickCount64>=deadline)return outcome;
+                if(Snapshot.Runtimes.TryGetValue(fence.RaidId,out var current)&&PendingRevival(current))
+                {
+                    await Task.Delay(delay,token);
+                    delay=Math.Min(40,delay*2);
+                    continue;
+                }
+                outcome=await SubmitRuntime(command,token);
+            }
+        }
         if(input is not LocalRaidSharedEnterInput enter
             ||outcome is not {Result:LocalRaidSharedRuntimeStatus.Rejected,Reason:EntryClockPending})
             return outcome;
@@ -413,6 +443,13 @@ public sealed partial class LocalRaidRecruiting
         foreach(var request in plan.OrderedRequests)
             if(!_runtimeServices!.Consumes(request))throw RuntimeBad("Missing shared runtime effect consumer: "+request.GetType().Name);
     }
+    // A source rule may finish Khazan from a verified death when C654 is absent.
+    // Accept only that derived zero, never arbitrary symbols from a kill packet.
+    internal static bool AllowsRuntimeSymbol(LocalRaidSharedPlanningContext context,StageOwnerSymbolValue value)
+        =>context.Kind is LocalRaidSharedRuntimeEventKind.Clear or LocalRaidSharedRuntimeEventKind.SourceSymbol or LocalRaidSharedRuntimeEventKind.Revival
+            ||context.Kind==LocalRaidSharedRuntimeEventKind.MonsterDeath&&value is {Symbol.Key:208,Value:0}
+                &&context.Stage.Symbols.GetValueOrDefault(209)!=1&&LocalRaidSharedSourceServices.CanReportKhazanZero(context);
+
     private LocalRaidSharedRuntime PlanRuntime(LocalRaidSharedRuntime runtime,LocalRaidSharedRuntimeEventKind kind,
         LocalRaidSharedRun? beforeRun,LocalRaidSharedRun? afterRun,LocalPlayerIdentity? actor=null,ushort? monster=null,
         LocalRaidSharedSourceSymbolInput? symbol=null,LocalRaidSharedDeathReport? nativeDeathReport=null,LocalRaidSharedSirocoTerminalWitness? sirocoTerminal=null,
@@ -433,7 +470,7 @@ public sealed partial class LocalRaidRecruiting
         var effects=ImmutableArray.CreateBuilder<LocalRaidSharedSourceEffect>();
         foreach(var fact in facts)
         {
-            if(fact is StageOwnerSymbolValue&&kind is not (LocalRaidSharedRuntimeEventKind.Clear or LocalRaidSharedRuntimeEventKind.SourceSymbol or LocalRaidSharedRuntimeEventKind.Revival))
+            if(fact is StageOwnerSymbolValue value&&!AllowsRuntimeSymbol(seedContext,value))
                 throw RuntimeBad("Arbitrary shared symbol inputs are not enabled");
             var context=seedContext with {Stage=stage,Mechanics=mechanics,Runtime=working,
                 ProposedRun=afterRun is null?null:working.Runs.GetValueOrDefault(afterRun.PartyId),EvidenceId=Guid.NewGuid()};
@@ -525,7 +562,8 @@ public sealed partial class LocalRaidRecruiting
     private CommandEffect PublishRuntime(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalRaidSharedRuntimeStatus status,
         LocalRaidSharedRun? run=null,LocalPlayerIdentity? validate=null,ImmutableDictionary<int,int>? actors=null,LocalRaidSharedRevivalClaim? revival=null,
         LocalSharedRaid? updatedRaid=null,ImmutableDictionary<Guid,LocalSharedRaidParty>? updatedParties=null,
-        Func<LocalRaidRecruitingState,bool>? extraValidate=null,ImmutableArray<PreyDeckEntryDecision> deckDecisions=default)
+        Func<LocalRaidRecruitingState,bool>? extraValidate=null,ImmutableArray<PreyDeckEntryDecision> deckDecisions=default,
+        LocalSharedRaidParty? restoredSoloParty=null)
     {
         if(runtime.Phase==LocalRaidSharedRuntimePhase.Ended&&!runtime.DisconnectedMembers.IsEmpty)
             runtime=runtime with {DisconnectedMembers=ImmutableDictionary<string,LocalRaidDisconnectedMember>.Empty};
@@ -538,6 +576,9 @@ public sealed partial class LocalRaidRecruiting
             Raids=workingRaid is null?state.Raids:state.Raids.SetItem(runtime.RaidId,workingRaid),
             Parties=updatedParties??state.Parties
         };
+        if(restoredSoloParty is {} solo)
+            workingState=workingState with {Parties=workingState.Parties.Add(solo.PartyId,solo),
+                ChannelPartyIndices=workingState.ChannelPartyIndices.SetItem(solo.ChannelId,solo.Index)};
         runtime=ReconcilePersonalScenes(state,runtime,actors??state.ChannelRuntimeActorIndices,out var personalActors,workingState);actors=personalActors;
         runtime=runtime with {Version=runtime.Version+1};
         var next=workingState with {Version=state.Version+1,Runtimes=state.Runtimes.SetItem(runtime.RaidId,runtime),
@@ -557,7 +598,7 @@ public sealed partial class LocalRaidRecruiting
         if(runtime.Phase!=LocalRaidSharedRuntimePhase.Running||!RuntimeQualified(state,actor,runtime,true))throw RuntimeBad("Input requires its current admitted runtime binding");
         if(PendingRevival(runtime)&&input is not (LocalRaidSharedLoadedInput or LocalRaidSharedPlayerDeathInput
             or LocalRaidSharedPersonalSceneInput {Action:LocalRaidSharedPersonalSceneAction.Loaded or LocalRaidSharedPersonalSceneAction.PlayerDeath}))
-            throw RuntimeBad("A pending coin commit must resolve before another shared room/source transition");
+            throw RuntimeBad(RevivalPending);
         ushort sequence=input switch {LocalRaidSharedSelectInput v=>v.Sequence,LocalRaidSharedPreyTargetInput v=>v.Sequence,LocalRaidSharedFiendwarMoveAreaInput v=>v.Sequence,LocalRaidSharedEnterInput v=>v.Sequence,
             LocalRaidSharedLoadedInput v=>v.Sequence,LocalRaidSharedMoveInput v=>v.Sequence,LocalRaidSharedMonsterDeathInput v=>v.Sequence,
             LocalRaidSharedPlayerDeathInput v=>v.Sequence,LocalRaidSharedReturnInput v=>v.Sequence,LocalRaidSharedSourceSymbolInput v=>v.Sequence,
@@ -600,6 +641,15 @@ public sealed partial class LocalRaidRecruiting
         var source=_runtimeServices!.GetDungeon(runtime.Stage.Scope.RaidType,runtime.Reservation.Raid.Mode,runtime.Stage.Scope.StageIndex,run.Prepared.Dungeon,run.Seed);
         if(source.SourceHash!=run.Prepared.SourceHash||source.Layout.ResourceHash!=run.Prepared.Layout.ResourceHash
             ||source.Layout!=run.Prepared.Layout)throw RuntimeBad("Prepared shared dungeon source/layout changed");
+        // C72 may arrive first at an Ozma crossroads. Resume only the
+        // same party's fully vacated attempt, never an old member's run.
+        if(input is LocalRaidSharedReturnInput {AreaTransition:true,BoardWarp:{} warp}
+            &&!run.Occupies&&run.Members.All(m=>m.Life==LocalRaidSharedMemberLife.Exited)
+            &&run.Leader==actor&&!runtime.Stage.Cleared&&warp.Dungeon!=run.Prepared.Dungeon
+            &&state.Parties.TryGetValue(run.PartyId,out var sameParty)&&sameParty.Members.Any(m=>m.Identity==actor)
+            &&(run.AreaTransition||LocalRaidOzmaModeRules.IsNormalAreaDungeon(runtime.Reservation.Program,run))
+            &&LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(runtime.Reservation.Program,run,warp.Dungeon))
+            return RuntimeSelect(state,runtime,actor,new(runtime.RaidId,runtime.Generation,warp.Dungeon,0),warp);
         if(member.Life==LocalRaidSharedMemberLife.Exited)return input is LocalRaidSharedReturnInput
             ?RuntimeEffect(state,null,LocalRaidSharedRuntimeStatus.ReturnReplay,runtime,run,actor:actor):RuntimeReject(state,"Run member has exited",runtime,actor);
         bool counterSuccess=member.PersonalScene is {Active:true,Kind:LocalRaidSharedPersonalSceneKind.Counter}
@@ -618,11 +668,11 @@ public sealed partial class LocalRaidRecruiting
             LocalRaidSharedMonsterDeathInput death=>RuntimeMonsterDeath(state,runtime,run,actor,death,member),
             LocalRaidSharedSourceSymbolInput symbolInput=>RuntimeSourceSymbol(state,runtime,run,actor,symbolInput,member),
             LocalRaidSharedPlayerDeathInput=>RuntimePlayerDeath(state,runtime,run,actor,member),
-            LocalRaidSharedReturnInput requested=>RuntimeReturn(state,runtime,run,actor,requested.ConfirmedRetreat,requested.AreaTransition,requested.ClearedBoardDestination),
+            LocalRaidSharedReturnInput requested=>RuntimeReturn(state,runtime,run,actor,requested.ConfirmedRetreat,requested.AreaTransition,requested.BoardWarp),
             _=>throw RuntimeBad("Unsupported runtime input")
         };
     }
-    private CommandEffect RuntimeSelect(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalPlayerIdentity actor,LocalRaidSharedSelectInput select,bool enterImmediately=false)
+    private CommandEffect RuntimeSelect(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalPlayerIdentity actor,LocalRaidSharedSelectInput select,LocalRaidBoardWarp? warp=null)
     {
         if(select.RaidId!=runtime.RaidId||select.RuntimeGeneration!=runtime.Generation)throw RuntimeBad("Selection runtime fence changed");
         if(runtime.Mechanics.SharedSource is {PreparationStarted:false,StartAtTick:not null})
@@ -631,6 +681,21 @@ public sealed partial class LocalRaidRecruiting
         bool boarding=currentRaid is {RaidType:3,Mode:LocalRaidMode.Normal};
         var party=boarding?PreyLandingParties(state,runtime).SingleOrDefault(p=>p.Members.Any(row=>row.Identity==actor))
             :state.Parties.Values.SingleOrDefault(p=>p.RaidId==runtime.RaidId&&p.Members.Any(row=>row.Identity==actor));
+        // A lone raid leader can leave the combat party in camp, but the native
+        // formation editor is disabled after start. Rebuild only on a valid map
+        // selection, in the same publication as the run. Admission stays frozen.
+        LocalSharedRaidParty? restored=null;
+        if(party is null&&warp is null&&SupportsCampParties(currentRaid)&&currentRaid.Leader==actor
+            &&currentRaid.Members is [{GroupNumber:0} lone]&&lone.Identity==actor
+            &&runtime.Admission is not null&&runtime.CombatParties.IsEmpty
+            &&!state.Parties.Values.Any(p=>p.RaidId==runtime.RaidId)&&InCamp(state,runtime,actor))
+        {
+            ushort high=state.ChannelPartyIndices.GetValueOrDefault(currentRaid.ChannelId);
+            if(high==ushort.MaxValue)throw RuntimeBad("Shared party channel indices are exhausted");
+            currentRaid=currentRaid with {Version=state.Version+1,Members=[lone with {GroupNumber=1}]};
+            party=restored=NewParty(currentRaid,(ushort)(high+1),1,[new(actor,0)]);
+            runtime=runtime with {CampParties=[party]};
+        }
         if(boarding&&runtime.RunFor(actor) is {} live&&live.Members.Any(row=>row.Identity==actor&&row.Life!=LocalRaidSharedMemberLife.Exited))
             return live.Leader==actor&&!live.Entered&&live.Prepared.Dungeon==select.Dungeon
                 ?RuntimeEffect(state,null,LocalRaidSharedRuntimeStatus.SelectionReplay,runtime,live,actor:actor)
@@ -687,10 +752,14 @@ public sealed partial class LocalRaidRecruiting
         if(members.All(member=>member.Life==LocalRaidSharedMemberLife.Exited))throw RuntimeBad("Party has no remaining real member");
         var run=new LocalRaidSharedRun(party.PartyId,party.Index,party.GroupNumber,actor,Guid.NewGuid(),prepared,
             seed,0,0,LocalDungeonPhase.Selecting,prepared.Layout.Start,1,false,false,
-            members,ImmutableHashSet<ushort>.Empty,ImmutableHashSet<(byte,byte)>.Empty){PreyBoardingSide=boardingSide};
+            members,ImmutableHashSet<ushort>.Empty,ImmutableHashSet<(byte,byte)>.Empty){PreyBoardingSide=boardingSide,BoardWarp=warp,
+                DoorSpawn=warp is not null&&warp.X==prepared.Layout.Start.X&&warp.Y==prepared.Layout.Start.Y
+                    &&warp.Spawn is {IsDefault:false,Length:18}?warp.Spawn:default};
         var selectedRuntime=runtime with {Runs=runtime.Runs.SetItem(party.PartyId,run)};
-        return enterImmediately?RuntimeEnter(state,selectedRuntime,run,actor)
-            :PublishRuntime(state,selectedRuntime,LocalRaidSharedRuntimeStatus.Selected,run,actor,extraValidate:boarding?_=>SideCurrent():null);
+        return warp is not null?RuntimeEnter(state,selectedRuntime,run,actor)
+            :PublishRuntime(state,selectedRuntime,LocalRaidSharedRuntimeStatus.Selected,run,actor,
+                updatedRaid:restored is null?null:currentRaid,restoredSoloParty:restored,
+                extraValidate:boarding?_=>SideCurrent():restored is null?null:_=>InCamp(state,runtime,actor));
     }
     private CommandEffect RuntimeEnter(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalRaidSharedRun run,LocalPlayerIdentity actor)
     {
@@ -1152,8 +1221,9 @@ public sealed partial class LocalRaidRecruiting
         if(run.Entered&&!run.Cleared&&move.X==run.Room.X&&move.Y==run.Room.Y
             &&run.Members.Any(member=>member.Identity==actor&&member.Life is LocalRaidSharedMemberLife.Loading or LocalRaidSharedMemberLife.Ready))
             return RuntimeEffect(state,null,LocalRaidSharedRuntimeStatus.MoveReplay,runtime,run);
-        if(run.Leader!=actor&&!run.Members.Any(member=>member.Identity==run.Leader&&member.Life==LocalRaidSharedMemberLife.Dead))
-            throw RuntimeBad("Non-leader party move ignored while leader is alive");
+        bool follower=run.Leader!=actor&&!run.Members.Any(member=>member.Identity==run.Leader&&member.Life==LocalRaidSharedMemberLife.Dead);
+        bool shared110=run.Prepared.RaidType is 6 or 7&&run.Members.Length>1&&!move.RoomExtension.IsDefault&&move.RoomExtension.Length==18;
+        if(follower&&!shared110)throw RuntimeBad("Non-leader party move ignored while leader is alive");
         if(!RuntimeQualified(state,actor,runtime)||run.Members.Single(row=>row.Identity==actor).Life!=LocalRaidSharedMemberLife.Ready
             ||!AllLoaded(run)||!CanMoveFromRoom(runtime.Reservation.Program,runtime.Stage.Symbols,run,move.X,move.Y)||run.Cleared)
             throw RuntimeBad("Party move requires its living leader and all-loaded source-qualified room");
@@ -1161,7 +1231,10 @@ public sealed partial class LocalRaidRecruiting
         var mirror=new LocalDungeonState(actor.OwnerGuid,actor.Epoch,actor.Uid,LocalDungeonPhase.Ready,-1,[],run.Prepared.Layout,run.Seed)
             {RunId=run.RunId,Room=run.Room,ActorFirst=run.ActorFirst,DeadActors=run.DeadActors,ClearedRooms=ImmutableHashSet.Create((run.Room.X,run.Room.Y))};
         var destination=LocalDungeonNavigation.Destination(mirror,move.X,move.Y);
-        var moved=run with {Room=destination,RoomGeneration=checked(run.RoomGeneration+1),Phase=LocalDungeonPhase.Loading,RoomEnteredAtTick=_runtimeServices!.Time.GetTimestamp(),PendingSirocoTerminal=null,
+        // Peers often send C45 a few frames before the host. Acknowledge a valid
+        // door without moving the party or taking spawn coordinates from a peer.
+        if(follower)return RuntimeEffect(state,null,LocalRaidSharedRuntimeStatus.MoveReplay,runtime,run);
+        var moved=run with {Room=destination,DoorSpawn=shared110?move.RoomExtension:default,RoomGeneration=checked(run.RoomGeneration+1),Phase=LocalDungeonPhase.Loading,RoomEnteredAtTick=_runtimeServices!.Time.GetTimestamp(),PendingSirocoTerminal=null,
             Visited=run.Visited.Add((destination.X,destination.Y)),Members=run.Members.Select(member=>member.Life==LocalRaidSharedMemberLife.Ready
                 ?member with {Life=LocalRaidSharedMemberLife.Loading}:member).ToImmutableArray()};
         var planned=PlanRuntime(runtime,LocalRaidSharedRuntimeEventKind.MapEntered,run,moved,actor);
@@ -1237,13 +1310,12 @@ public sealed partial class LocalRaidRecruiting
         var planned=PlanRuntime(runtime,LocalRaidSharedRuntimeEventKind.PlayerDeath,run,dead,actor);
         return PublishRuntime(state,planned,LocalRaidSharedRuntimeStatus.PlayerDied,dead,actor);
     }
-    private CommandEffect RuntimeReturn(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalRaidSharedRun run,LocalPlayerIdentity actor,bool confirmedRetreat,bool areaTransition=false,uint? clearedBoardDestination=null)
+    private CommandEffect RuntimeReturn(LocalRaidRecruitingState state,LocalRaidSharedRuntime runtime,LocalRaidSharedRun run,LocalPlayerIdentity actor,bool confirmedRetreat,bool areaTransition=false,LocalRaidBoardWarp? warp=null)
     {
         if(areaTransition)
         {
-            if(!LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(runtime.Reservation.Program,run,clearedBoardDestination)
-                ||runtime.Stage.Cleared||clearedBoardDestination.HasValue&&(!run.Cleared
-                    ||LocalRaidOzmaModeRules.IsNormalAreaDungeon(runtime.Reservation.Program,run)))
+            if(!LocalRaidOzmaModeRules.SupportsBoardDungeonTransition(runtime.Reservation.Program,run,warp?.Dungeon)
+                ||runtime.Stage.Cleared||warp?.Dungeon==run.Prepared.Dungeon)
                 throw RuntimeBad("Board dungeon transition requires an active raid dungeon");
             if(run.Leader!=actor&&run.Members.Any(member=>member.Identity!=actor&&member.Life!=LocalRaidSharedMemberLife.Exited))
                 throw RuntimeBad("Only the current party leader can transition to another raid dungeon");
@@ -1268,9 +1340,9 @@ public sealed partial class LocalRaidRecruiting
             };
             transitioned=SurvivingRunLeader(runtime,transitioned);
             var plannedTransition=PlanRuntime(runtime,LocalRaidSharedRuntimeEventKind.Return,run,transitioned,actor);
-            // A rejected selection or entry leaves the cleared origin and input cursor untouched.
-            if(clearedBoardDestination is {} destination)
-                return RuntimeSelect(state,plannedTransition,actor,new(runtime.RaidId,runtime.Generation,destination,0),enterImmediately:true);
+            // Validate the new map and its cooldown before publishing any exit.
+            if(warp is not null)
+                return RuntimeSelect(state,plannedTransition,actor,new(runtime.RaidId,runtime.Generation,warp.Dungeon,0),warp);
             return PublishRuntime(state,plannedTransition,LocalRaidSharedRuntimeStatus.Returned,transitioned,actor);
         }
         if(!run.Cleared&&!runtime.Stage.Cleared&&run.Members.Any(member=>member.Identity==actor&&member.Life==LocalRaidSharedMemberLife.Dead))
@@ -1280,8 +1352,9 @@ public sealed partial class LocalRaidRecruiting
                 &&run.Members.All(member=>member.Identity==actor||member.Life==LocalRaidSharedMemberLife.Exited);
             if(!soloRetreat)throw RuntimeBad("A fallen member remains with the battle party until its collective return");
         }
-        bool collectiveClearedReturn=run.Cleared&&run.Leader==actor;
-        var members=run.Members.Select(member=>collectiveClearedReturn||member.Identity==actor
+        bool groupRetreat=confirmedRetreat&&run.Leader==actor&&run.Prepared is {RaidType:7,Mode:LocalRaidMode.Normal};
+        bool collectiveReturn=run.Cleared&&run.Leader==actor||groupRetreat;
+        var members=run.Members.Select(member=>collectiveReturn||member.Identity==actor
             ?member with {Life=LocalRaidSharedMemberLife.Exited}:member).ToImmutableArray();
         var nextPhase=ResolveActiveRunPhase(run,members);
         var returned=run with {Members=members,Phase=nextPhase,PendingSirocoTerminal=nextPhase==LocalDungeonPhase.Idle?null:run.PendingSirocoTerminal};
@@ -1289,7 +1362,8 @@ public sealed partial class LocalRaidRecruiting
         if(run.Entered&&!run.Cleared&&!runtime.Stage.Cleared&&runtime.Mechanics.SharedSource is {} returnSource)
         {
             var updatedSource=LocalRaidSharedSourceServices.RecordRetryCooldown(runtime.Reservation.Program,runtime.Stage.Scope.StageIndex,
-                run.Prepared.Dungeon,[actor.Uid],_runtimeServices!.Time.GetTimestamp(),_runtimeServices.Time.TimestampFrequency,returnSource);
+                run.Prepared.Dungeon,groupRetreat?run.Members.Where(m=>m.Life!=LocalRaidSharedMemberLife.Exited)
+                    .Select(m=>m.Identity.Uid):[actor.Uid],_runtimeServices!.Time.GetTimestamp(),_runtimeServices.Time.TimestampFrequency,returnSource);
             if(!ReferenceEquals(updatedSource,returnSource))
                 runtime=runtime with {Mechanics=runtime.Mechanics with {SharedSource=updatedSource}};
         }
@@ -1414,20 +1488,25 @@ public sealed partial class LocalRaidRecruiting
             }
             foreach(var (partyId,run) in runtime.Runs)
             {
-                var reservationParty=runtime.Reservation.Parties.SingleOrDefault(candidate=>candidate.PartyId==partyId);
+                var reservationParty=runtime.CombatParties.SingleOrDefault(candidate=>candidate.PartyId==partyId);
                 var existingBefore=oldRuntime?.Runs.GetValueOrDefault(partyId);
                 bool retainedRun=existingBefore is not null&&existingBefore.RunId==run.RunId;
                 var currentParty=next.Parties.GetValueOrDefault(partyId);
                 bool sideRun=raid is {RaidType:3,Mode:LocalRaidMode.Normal};
                 bool solo=sideRun&&run.PartyIndex==ushort.MaxValue&&run.Members is [var only]&&run.PartyId==only.Identity.OwnerGuid&&only.Slot==0;
+                // Closed attempts keep their original roster for proof/replay
+                // even if the old team has since been dissolved in camp.
+                bool archived=retainedRun&&!runtime.CampParties.IsDefault
+                    &&run.Members.All(row=>row.Life==LocalRaidSharedMemberLife.Exited)
+                    &&existingBefore!.Members.All(row=>row.Life==LocalRaidSharedMemberLife.Exited);
                 bool validRunMembers=retainedRun
                     ?run.Members.Select(member=>(member.Identity,member.Slot)).SequenceEqual(existingBefore!.Members.Select(member=>(member.Identity,member.Slot)))
                     :solo||currentParty is not null&&currentParty.Index==run.PartyIndex&&run.Members.Select(member=>(member.Identity,member.Slot)).SequenceEqual(currentParty.Members.Select(member=>(member.Identity,member.Slot)));
-                if(!sideRun&&reservationParty is null||partyId!=run.PartyId||run.RunId==Guid.Empty||run.RunId==partyId||run.RunId==id||!runIds.Add(run.RunId)||run.Members.IsDefaultOrEmpty
+                if(!sideRun&&!archived&&reservationParty is null||partyId!=run.PartyId||run.RunId==Guid.Empty||run.RunId==partyId||run.RunId==id||!runIds.Add(run.RunId)||run.Members.IsDefaultOrEmpty
                     ||sideRun&&run.PreyBoardingSide is not (4 or 5)
                     ||sideRun&&!solo&&!retainedRun&&currentParty?.PreyBoardingSide!=run.PreyBoardingSide
-                    ||run.Members.Length>(sideRun?4:reservationParty!.Members.Length)||!validRunMembers
-                    ||run.Members.Any(member=>!StructuralIdentity(member.Identity)||(sideRun?!runtime.Reservation.Raid.Members.Any(orig=>orig.Identity.Account==member.Identity.Account&&orig.Identity.Uid==member.Identity.Uid):!reservationParty!.Members.Any(orig=>orig.Identity.Account==member.Identity.Account&&orig.Identity.Uid==member.Identity.Uid&&orig.Slot==member.Slot)))
+                    ||run.Members.Length>(sideRun||archived?4:reservationParty!.Members.Length)||!validRunMembers
+                    ||run.Members.Any(member=>!StructuralIdentity(member.Identity)||(sideRun||archived?!runtime.Reservation.Raid.Members.Any(orig=>orig.Identity.Account==member.Identity.Account&&orig.Identity.Uid==member.Identity.Uid):!reservationParty!.Members.Any(orig=>orig.Identity.Account==member.Identity.Account&&orig.Identity.Uid==member.Identity.Uid&&orig.Slot==member.Slot)))
                     ||!run.Members.Any(member=>member.Identity==run.Leader)
                     ||SurvivingRunLeader(runtime,run).Leader!=run.Leader||run.RoomGeneration<=0
                     ||run.Members.Any(member=>member.Life==LocalRaidSharedMemberLife.Dead&&(member.DeathAtTick is null||member.DeathCycle==0))

@@ -15,7 +15,7 @@ internal sealed class PvfPreparationCache : IDisposable
     private readonly string _path,_identity;
     private readonly int _maxEntries;
     private readonly long _maxBytes;
-    private readonly Dictionary<string,byte[]> _entries=new(StringComparer.Ordinal);
+    private Dictionary<string,byte[]> _entries=new(StringComparer.Ordinal);
     private readonly HashSet<string> _accessedCategories=new(StringComparer.Ordinal);
     private bool _loaded,_dirty,_disposed,_unusedEvictionExhausted;
     private long _bytes,_hits,_misses;
@@ -222,8 +222,9 @@ internal sealed class PvfPreparationCache : IDisposable
             hash.GetHashAndReset(actualDigest);
             stream.ReadExactly(expectedDigest);
             if(!actualDigest.SequenceEqual(expectedDigest))throw new InvalidDataException();
-            _entries.EnsureCapacity(loaded.Count);
-            foreach(var row in loaded)_entries.Add(row.Key,row.Value);
+            // Load runs under _gate before first admission. Publish the verified
+            // index itself instead of allocating and hashing a second full table.
+            _entries=loaded;
             _bytes=loadedBytes;
         }
         catch(Exception error) when(error is IOException or InvalidDataException or UnauthorizedAccessException or FormatException or ArgumentException)

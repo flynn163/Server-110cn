@@ -118,7 +118,8 @@ public static class Client110AvatarAutoPickupRules
     public static ImmutableArray<LocalDungeonGroundDrop> SelectEligibleDrops(
         LocalDungeonState? run,
         ushort characterId,
-        int maxCount = LocalDungeonPickupExecutor.MaximumBatchItems)
+        int maxCount = LocalDungeonPickupExecutor.MaximumBatchItems,
+        LocalAssetsSnapshot? assets = null)
     {
         if (run is null
             || run.Phase != LocalDungeonPhase.Ready
@@ -133,7 +134,9 @@ public static class Client110AvatarAutoPickupRules
         return run.GroundDrops.Values
             .Where(drop => drop.RoomX == room.X
                 && drop.RoomY == room.Y
-                && (drop.OwnerActorKey == 0 || drop.OwnerActorKey == characterId))
+                && (drop.OwnerActorKey == 0 || drop.OwnerActorKey == characterId)
+                && (!LocalGrandineStone.Applies(run, room, drop.MonsterActor)
+                    || LocalGrandineStone.CanSweep(run, room, drop.MonsterActor, assets)))
             .OrderBy(drop => drop.SceneSlot)
             .ThenBy(drop => drop.ObjectKey)
             .Take(maxCount)

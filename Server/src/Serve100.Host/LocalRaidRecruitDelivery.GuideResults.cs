@@ -23,8 +23,8 @@ public sealed partial class LocalRaidRecruitDelivery
         // The new client needs the finished raid's roster to resolve its reward window.
         var frames=ImmutableArray.CreateBuilder<(ushort Opcode,byte[] Body)>();
         var metadata=LocalRaidSharedFrames.Metadata(raid with {Phase=LocalRaidPhase.Running},stage,
-            LocalRaidSharedFrames.RaidState(runtime).State,runtime.Mechanics.Sanity,client110:client110);
-        frames.Add((LocalRaidPackets.ModifyOpcode,LocalRaidPackets.Created(metadata,LocalRaidSharedProjection.Members(raid,runtime.Mechanics.Sanity,client110:client110),client110)));
+            LocalRaidSharedFrames.RaidState(runtime).State,runtime.Mechanics.Sanity,client110:client110,participation:runtime.Participation);
+        frames.Add((LocalRaidPackets.ModifyOpcode,LocalRaidPackets.Created(metadata,LocalRaidSharedProjection.Members(raid,runtime.Mechanics.Sanity,client110:client110,participation:runtime.Participation,stage:stage),client110)));
         frames.AddRange(LocalRaidSharedFrames.SettlementFrames(runtime,raid,stage,completion,client110));
         frames.Add((LocalRaidPackets.ModifyOpcode,LocalRaidPackets.Removed(LocalRaidSharedProjection.Id(raid,client110))));
         var pending=new GuideResult(raid.RaidId,runtime.Generation,identity.OwnerGuid,raid.ChannelId,raid.ChannelType,

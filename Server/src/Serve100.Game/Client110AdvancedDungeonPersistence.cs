@@ -42,6 +42,12 @@ public static class Client110AdvancedDungeonWeeklyRules
     public const uint GaeBolgF4DungeonId = 100003325u;
     public const uint UnknownForestNormalDungeonId = 100003392u;
     public const uint UnknownForestEvilDungeonId = 100003393u;
+    // 110CN 军团本与巴卡尔终局内容每周次数持久化桶（独立于 AllSpecs，不改变 N537/N1734 高级本下发行）。
+    public const uint IspinsBucketDungeonId = 100002801u;
+    public const uint CloisterBucketDungeonId = 100003041u;
+    public const uint DuskyIslandBucketDungeonId = 100003381u;
+    public const uint PreBakalBucketDungeonId = 100002960u;
+    public const uint BakalRaidBucketDungeonId = 100003001u;
 
     public readonly record struct QuotaSpec(
         uint DisplayDungeonId,
@@ -72,6 +78,15 @@ public static class Client110AdvancedDungeonWeeklyRules
         new(UnknownForestEvilDungeonId, UnknownForestNormalDungeonId, 99, 99, 99)
     ];
 
+    public static readonly ImmutableArray<QuotaSpec> EndgameSpecs =
+    [
+        new(IspinsBucketDungeonId, IspinsBucketDungeonId, 3, 3, 1),
+        new(CloisterBucketDungeonId, CloisterBucketDungeonId, 3, 3, 1),
+        new(DuskyIslandBucketDungeonId, DuskyIslandBucketDungeonId, 3, 3, 1),
+        new(PreBakalBucketDungeonId, PreBakalBucketDungeonId, 3, 3, 1),
+        new(BakalRaidBucketDungeonId, BakalRaidBucketDungeonId, 3, 3, 1)
+    ];
+
     public static long CurrentWeek(DateTimeOffset now) => LocalOculusEntryRules.Periods(now).Week;
 
     public static uint ResolveBucket(uint dungeonId) => dungeonId switch
@@ -83,6 +98,11 @@ public static class Client110AdvancedDungeonWeeklyRules
         WhiteCloudValleyDungeonId or SolidarisDungeonId => WhiteCloudValleyDungeonId,
         100003321u or 100003322u or 100003323u or 100003324u or 100003325u or 100003420u => GaeBolgF1DungeonId,
         UnknownForestNormalDungeonId or UnknownForestEvilDungeonId => UnknownForestNormalDungeonId,
+        IspinsBucketDungeonId => IspinsBucketDungeonId,
+        CloisterBucketDungeonId => CloisterBucketDungeonId,
+        DuskyIslandBucketDungeonId => DuskyIslandBucketDungeonId,
+        PreBakalBucketDungeonId => PreBakalBucketDungeonId,
+        BakalRaidBucketDungeonId => BakalRaidBucketDungeonId,
         _ => 0u
     };
 
@@ -92,6 +112,14 @@ public static class Client110AdvancedDungeonWeeklyRules
         if (bucket != 0)
         {
             foreach (var candidate in AllSpecs)
+            {
+                if (candidate.BucketDungeonId == bucket)
+                {
+                    spec = candidate;
+                    return true;
+                }
+            }
+            foreach (var candidate in EndgameSpecs)
             {
                 if (candidate.BucketDungeonId == bucket)
                 {

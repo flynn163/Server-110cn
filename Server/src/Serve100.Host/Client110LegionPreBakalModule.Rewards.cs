@@ -301,83 +301,55 @@ public static partial class Client110LegionPreBakalModule
     private const uint ItemIspinsFusedBreath = 10334653u;     // 融合的四方龙息
     private const uint ItemCloisterHazyFragment = 10338507u;  // 朦胧的记忆碎片
     private const uint ItemCloisterRadiantFragment = 10338508u; // 耀眼的记忆碎片
+    // 三军团每个有奖励资格的阶段保底一枚。超越、因果等箱子可能自带光迹，保留原数量和装备索引。
+    internal static Client110FlipItem[] EnsureLegionValorTrace(Client110FlipItem[] cards, uint traceId)
+        => cards.Any(card => card.Id == traceId) ? cards : [.. cards, new(traceId, 1, 0, null)];
+
     private const uint ItemCloisterValorTrace = 10338517u;    // 勇者光迹 - 大魔法师的次元回廊
     private const uint ItemDuskySettledAura = 10350666u;      // 沉淀的幽紫妖气
     private const uint ItemDuskyFloatingAura = 10350667u;     // 飘浮的幽紫妖气
     private const uint ItemDuskyVictorMedal = 10350728u;      // 制胜者奖章 - 幽暗岛
     private const uint ItemBurningBakalSeal = 10336285u;      // 燃烧的爆龙王印章
 
-    /// <summary>
-    /// 按真实 110CN PVF 军团本翻牌结构（稀有装备/定制/贴膜概率 ×3）抽取单阶段翻牌装备与专属融合贴膜：
-    /// - 伊斯大陆（stolenlandispins.etc）：1/2阶 0 史诗 + 3.75%(1.25%×3)贴膜；3阶 60%(20%×3)定制史诗 + 3.75%贴膜；全通无保底贴膜；
-    /// - 次元回廊（myresdimensioncloister.etc）：1/2阶 0 史诗 + 5%(1.67%×3)贴膜；3/超越阶 60%(20%×3)定制史诗 + 5%贴膜；全通无保底贴膜；
-    /// - 幽暗岛（duskyisland.etc）：1阶 必1史诗/0贴膜；2阶 必1史诗 + 60%定制 + 3%(1%×3)贴膜；3阶 必1史诗 + 100%定制 + 15%(5%×3)贴膜；因果毁灭 必2史诗(含定制) + 必1贴膜。
-    /// </summary>
+    // 幽暗岛二阶发放升级后的旧贴膜 (10351597)，三阶、因果用新贴膜 (10351603/10351610)。
+    private static readonly ImmutableArray<uint> DuskySecondFusions =
+        new uint[] { 100301753, 100313464, 100323348, 100345891, 100354031, 100390943 }
+            .SelectMany(first => Enumerable.Range(0, 5).Select(offset => first + (uint)offset)).ToImmutableArray();
+    private static readonly ImmutableArray<uint> DuskyHigherFusions =
+        new uint[] { 100301750, 100313461, 100323345, 100345888, 100354028, 100390940 }
+            .SelectMany(first => new uint[] { 0, 1, 2, 13, 14, 15 }.Select(offset => first + offset)).ToImmutableArray();
+
     internal static (ImmutableArray<uint> BasicEquips, ImmutableArray<uint> AdditionalEquips) RollLegionStageEquipments(
-        Client110LegionEquipmentRewardPool pool,
-        ImmutableArray<uint> fusionPool,
-        string seedKey,
-        int guaranteedEpics,
-        int bonusCustomChancePer10000,
-        int fusionChancePer10000,
-        int customSharePer10000 = 3_000,
-        bool forceFirstCustomEpic = false,
-        bool includeGuaranteedFusion = false)
+        Client110LegionEquipmentRewardPool pool, Client110WeeklyContent content,
+        int rewardTier, Client110LegionBonus bonus, string seedKey)
     {
-        var basic = ImmutableArray.CreateBuilder<uint>(4);
-        var additional = ImmutableArray.CreateBuilder<uint>(2);
+        var basic = ImmutableArray.CreateBuilder<uint>(3);
         int step = 0;
 
-        uint PickEpic(bool forceCustom)
+        void AddEpic(bool custom)
         {
-            bool useCustom = !pool.CustomEpics.IsDefaultOrEmpty
-                && (forceCustom || pool.FixedEpics.IsDefaultOrEmpty || DeterministicDraw(seedKey, step++, 10_000u) < (uint)customSharePer10000);
-            var source = useCustom ? pool.CustomEpics : pool.FixedEpics;
-            if (source.IsDefaultOrEmpty)
-                return 0u;
-            return source[(int)DeterministicDraw(seedKey, step++, (uint)source.Length)];
+            var source = custom ? pool.CustomEpics : pool.FixedEpics;
+            if (!source.IsDefaultOrEmpty)
+                basic.Add(source[(int)DeterministicDraw(seedKey, step++, (uint)source.Length)]);
         }
 
-        uint PickFusion()
+        if (content == Client110WeeklyContent.DuskyIsland)
         {
-            if (fusionPool.IsDefaultOrEmpty)
-                return 0u;
-            return fusionPool[(int)DeterministicDraw(seedKey, step++, (uint)fusionPool.Length)];
+            if (rewardTier == 3) AddEpic(true);
+            // 基础史诗池为 90% 非武器 (定制和固定各半)，10% 武器。
+            AddEpic(DeterministicDraw(seedKey, step++, 10_000u) < 4_500u);
         }
-
-        for (int i = 0; i < guaranteedEpics; i++)
+        if (bonus.Custom) AddEpic(true);
+        var fusionPool = content switch
         {
-            uint epic = PickEpic(i == 0 && forceFirstCustomEpic);
-            if (epic != 0)
-                basic.Add(epic);
-        }
-
-        if (bonusCustomChancePer10000 >= 10_000
-            || (bonusCustomChancePer10000 > 0 && DeterministicDraw(seedKey, step++, 10_000u) < (uint)bonusCustomChancePer10000))
-        {
-            uint bonusCustom = PickEpic(forceCustom: true);
-            if (bonusCustom != 0)
-                basic.Add(bonusCustom);
-        }
-
-        if (!includeGuaranteedFusion
-            && !fusionPool.IsDefaultOrEmpty
-            && (fusionChancePer10000 >= 10_000
-                || (fusionChancePer10000 > 0 && DeterministicDraw(seedKey, step++, 10_000u) < (uint)fusionChancePer10000)))
-        {
-            uint bonusFusion = PickFusion();
-            if (bonusFusion != 0)
-                basic.Add(bonusFusion);
-        }
-
-        if (includeGuaranteedFusion)
-        {
-            uint guaranteedFusion = PickFusion();
-            if (guaranteedFusion != 0)
-                additional.Add(guaranteedFusion);
-        }
-
-        return (basic.ToImmutable(), additional.ToImmutable());
+            Client110WeeklyContent.Ispins => pool.IspinsFusions,
+            Client110WeeklyContent.DimensionCloister => pool.CloisterFusions,
+            Client110WeeklyContent.DuskyIsland => rewardTier == 1 ? DuskySecondFusions : DuskyHigherFusions,
+            _ => throw new ArgumentOutOfRangeException(nameof(content))
+        };
+        if (bonus.Fusion && !fusionPool.IsDefaultOrEmpty)
+            return (basic.ToImmutable(), [fusionPool[(int)DeterministicDraw(seedKey, step, (uint)fusionPool.Length)]]);
+        return (basic.ToImmutable(), []);
     }
 
     /// <summary>

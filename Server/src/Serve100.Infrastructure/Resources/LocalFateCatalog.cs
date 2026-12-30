@@ -12,6 +12,11 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
 {
     internal const string Root="live/event/chn/2021/0914_decisionsuntodestiny2/";
     private const string EventPath=Root+"decisionsuntodestiny.evt";
+    private const string Ability100="FECF68CFC317F8B55F60F17C45A539516D4A22B8BE1FF44FAC41D19577A39245";
+    private const string Ability110="69B8A3F5C44C8E3419ABBF92E480A744B75241B08B555C674881CE10584823CA";
+    private const string SkillCards110="A89EB469BC2159380ACC071760C57954CA7732CAAD717A3DF91EA95D9F41F815";
+    private const string RestoredCards110="A6199967E9604ADD9CA48A9713103B63D54CAA8E024396E47C28C2950780AF2A";
+    private const string Carrier110="5D6472D20D042B7166EFC5787FC0A83CCA3CD0C0B0B0E770B32670F333F39B32";
     private const int Budget=1024*1024;
     private readonly PvfResourceProvider? _provider;
     private readonly IReadOnlyDictionary<string,string>? _synthetic;
@@ -36,11 +41,18 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
         {
             if(_prepared)return _definition is null?0:1;
             var source=new Source(_provider,_synthetic,_syntheticIndices);
+            // Stock 110CN still ships both event files and the dungeon. Only a
+            // completely unregistered entrance is optional in that archive.
+            if(source.IsClient110)
+            {
+                if(!HasClient110Entrance(source.Index("town"),source.Index("npc"),source.Index("quest"),source.Index("event")))
+                {_prepared=true;return 0;}
+                Require(source.Resolve("event",4171)==EventPath,"110CN Destiny2 event points to an unexpected resource");
+            }
             string first;
             try{first=source.Text(EventPath);}
-            // Only an absent event member disables this optional module. A missing archive,
-            // corrupt archive or any incomplete present event is a startup failure.
-            catch(FileNotFoundException ex) when(string.Equals(ex.FileName?.Replace('\\','/'),EventPath,StringComparison.OrdinalIgnoreCase))
+            // A registered entrance must always have its primary event file.
+            catch(FileNotFoundException ex) when(!source.IsClient110 && string.Equals(ex.FileName?.Replace('\\','/'),EventPath,StringComparison.OrdinalIgnoreCase))
             {
                 string sibling=Root+"decisionsuntodestiny2.evt";
                 try{source.Text(sibling);}
@@ -49,10 +61,54 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
                 throw new InvalidDataException("Present activity root lacks its primary event definition");
             }
             var snapshot=Read(source,first);
-            LocalFateRules.ValidateDefinition(snapshot.Definition);
-            _definition=snapshot.Definition;_maps=snapshot.Maps;_probes=source.Probes;
+            var definition=snapshot.Definition;
+            if(source.IsClient110)
+            {
+                // Read() has already sealed the original run identity. New attachment
+                // resources must not invalidate runs started on the previous release.
+                definition=definition with {Client110Rewards=ReadClient110Rewards(source,_provider!)};
+                Client110FateDifficulty.ValidateLayouts(definition);
+            }
+            LocalFateRules.ValidateDefinition(definition);
+            _definition=definition;_maps=snapshot.Maps;_probes=source.Probes;
             _prepared=true;return 1;
         }
+    }
+
+    private static Client110FateRewards ReadClient110Rewards(Source source,PvfResourceProvider provider)
+    {
+        // This catalog loads in parallel with commerce. Keep its parser local and
+        // reconcile the six templates with the shared inventory after the join.
+        var items=new LocalPvfItemTemplates(provider);
+        LocalFatePhaseReward Reward(uint id,uint count)
+        {
+            string path=source.Resolve("stackable",id);
+            string text=source.Text(path);
+            var template=items.Get(id)??throw new InvalidDataException($"Missing 110CN Fate reward template {id}");
+            Require(template.TemplateId==id && template.ResourceHash==source.Hash(path)
+                && Quoted(Section(text,"attach type"))=="[trade]" && !template.InitialSealed
+                && !template.FatigueTimeMonthlyDeletion,
+                $"110CN Fate reward {id} must be an untradeable, permanent item");
+            return new(template,count);
+        }
+        var core=Reward(LocalClient110EpicDropCatalog.MistCoreTemplateId,36);
+        return new([
+            Reward(LocalClient110EpicDropCatalog.BerylTemplateId,12),
+            Reward(LocalClient110EpicDropCatalog.HarmoniousCrystalTemplateId,12),
+            Reward(LocalClient110EpicDropCatalog.UntradableGoldenBerylTemplateId,10),
+            Reward(LocalClient110EpicDropCatalog.DimMistTemplateId,10),
+            core
+        ],core with {Count=18},Reward(LocalClient110EpicDropCatalog.WarpedDimensionCubeTemplateId,1));
+    }
+
+    internal static bool HasClient110Entrance(IReadOnlyDictionary<long,string> towns,IReadOnlyDictionary<long,string> npcs,
+        IReadOnlyDictionary<long,string> quests,IReadOnlyDictionary<long,string> events)
+    {
+        bool[] entries=[events.ContainsKey(4171),towns.ContainsKey(135),npcs.ContainsKey(400001285),npcs.ContainsKey(400001286),
+            npcs.ContainsKey(400001287),npcs.ContainsKey(400001293),quests.ContainsKey(8884),quests.ContainsKey(8885)];
+        if(!entries.Any(present=>present))return false;
+        Require(entries.All(present=>present),"Incomplete 110CN Destiny2 event, town, NPC or quest registration");
+        return true;
     }
 
     private sealed record Snapshot(LocalFateDefinition Definition,ImmutableDictionary<uint,LocalDungeonRoom> Maps);
@@ -185,35 +241,14 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
         string ability=source.Ability();
         foreach(string tag in new[]{"camp passive equipment","equipment limit table","type probability","equipment subtype probability","type price","equipment subtype price"})
             Require(Matches(ability,@"^\["+Regex.Escape(tag)+@"\][ \t]*$").Length>0,"Activity ability definition lacks a required source table");
-        // The large client-owned random-attribute grammar is deliberately qualified
-        // by the audited target member identity. A changed or truncated table needs
-        // another review; merely finding one header is not sufficient authorization.
-        Require(source.AbilityHash is "FECF68CFC317F8B55F60F17C45A539516D4A22B8BE1FF44FAC41D19577A39245" or "69B8A3F5C44C8E3419ABBF92E480A744B75241B08B555C674881CE10584823CA",
-            "Activity random-attribute table is not the reviewed source definition");
         // The source owns the client-side effect machinery; this snapshot owns its
         // exact identity and the typed equipment references, not an invented buff table.
-        string carrier=source.Text(Root+"monster/itemdropmonster/action/proc.act");
-        // 110CN 官方 PVF 与 100CN 复核版同一活动的 carrier action 结构不同：前者没有
-        // RANDOM GACHA 段但保留 DESTROY 行为；本地私服将基础特殊装备掉落率提高到 70%
-        // (drop:noDrop = 7:3)，原罪点数投入后线性升到 100%。
-        var behaviors=Blocks(carrier,"BEHAVIOR");Require(behaviors.Length>0 && Has(carrier,"DESTROY"),"Carrier drop branch lacks its audited destruction behavior");
-        var gachas=Blocks(carrier,"RANDOM GACHA");
-        int[] weights;
-        if(gachas.Length==1)
-        {
-            weights=Integers(gachas[0]);
-            Require(weights.Length==4 && weights[0]==1 && weights[2]==2 && weights[1]>0 && weights[3]>0,
-                "Unsupported carrier drop policy");
-        }
-        else
-        {
-            Require(gachas.Length==0 && behaviors.Length==5,"Unsupported carrier drop policy");
-            weights=[1,7,2,3];
-        }
-        var reset=Matches(carrier,@"^\[POS\]\s*(\d+)\s+(\d+)\s+0\s+\[USE MAP POS\]").SingleOrDefault();
-        if(reset is null)
-            reset=Matches(carrier,@"^\[POS\]\s*(\d+)\s+(\d+)\s+0\s*$").FirstOrDefault()
-                ??throw new InvalidDataException("Carrier reset position is missing or ambiguous");
+        const string carrierPath=Root+"monster/itemdropmonster/action/proc.act";
+        string carrier=source.Text(carrierPath);
+        var behaviors=Blocks(carrier,"BEHAVIOR");Require(behaviors.Length==5 && Has(behaviors[1],"DESTROY"),"Carrier drop branch lacks its audited destruction behavior");
+        var weights=ReadDropWeights(source.IsClient110,source.Hash(carrierPath),carrier);
+        var reset=Matches(carrier,@"^\[POS\]\s*(\d+)\s+(\d+)\s+0\s*\[USE MAP POS\]").SingleOrDefault()
+            ??throw new InvalidDataException("Carrier reset position is missing or ambiguous");
         ushort resetX=Coordinate(reset.Groups[1].Value),resetY=Coordinate(reset.Groups[2].Value);
         var goldenNodes=layouts.Values.SelectMany(layout=>layout.Nodes.Values).Where(node=>node.Type==7).ToArray();
         Require(goldenNodes.Length>0 && goldenNodes.All(node=>node.Hidden && node.FixedWaves.Length==5
@@ -237,16 +272,47 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
             ShopMapId=shopMap,ShopNpc=shopNpc,ShopNodeTypes=[5],NodeMaps=nodeMaps.ToImmutable(),
             ShopProducts=collection.Select(item=>checked((int)item.Template.TemplateId)).ToImmutableHashSet(),
             ShopPrices=ReadShopPrices(ability),
-            DropWeight=weights[1],NoDropWeight=weights[3],CarrierResetX=resetX,CarrierResetY=resetY,
+            DropWeight=weights.Drop,NoDropWeight=weights.NoDrop,CarrierResetX=resetX,CarrierResetY=resetY,
             GoldenMonsterId=goldenMonster,GoldenWave=goldenWave,GoldenPoints=points[7][0],
             ArchivedEventReactivated=true,OpeningPolicy="ArchivedEventReactivated",SourceExpiration="2021-11-11 06:00:00",
             SourceExpirationDates=expirations.ToImmutable(),
             StageBoxes=boxes.ToImmutable(),
-            // Explicit local reopening policy: source35/65 baseline, with the
-            // reviewed local implementation's linear sin progression to100%.
-            SelectCollectionEffect=CreateSelector(sinLimit,weights[1],weights[3],effects)
+            SelectCollectionEffect=CreateSelector(sinLimit,weights.Drop,weights.NoDrop,effects)
         };
         return new(definition,maps.ToImmutable());
+    }
+
+    internal static string ValidateAbilityHash(bool isClient110,string hash)
+    {
+        Require(isClient110 ? hash is Ability110 or SkillCards110 or RestoredCards110 : hash==Ability100,
+            "Activity random-attribute table is not the reviewed source definition");
+        // Skill cards are native, run-local effects. Neither the chosen skill nor the shop
+        // offer ID is persisted. Both reviewed tables have identical saved run semantics.
+        // Keep the exact probe for diagnostics and parse prices from the loaded table.
+        return isClient110 ? Ability110 : Ability100;
+    }
+
+    internal static void ValidateClient110IconMarks(string text)
+    {
+        string[] mark=Tokens(Block(text,"icon marks"));
+        Require(Matches(text,@"^[ \t]*\[/?icon marks\][ \t]*$").Length==2 && mark.Length==2
+            && PathValue(mark[0])=="item/iconmark.img" && mark[1]=="34","Unexpected 110CN Destiny2 item icon marks");
+    }
+
+    internal static (int Drop,int NoDrop) ReadDropWeights(bool isClient110,string hash,string carrier)
+    {
+        if(isClient110)
+        {
+            // The reviewed 110CN carrier destroys itself without a RANDOM GACHA
+            // section. Retain the existing 110CN 7:3 policy for that member.
+            Require(hash==Carrier110 && !carrier.Contains("[RANDOM GACHA]",StringComparison.OrdinalIgnoreCase),
+                "Activity carrier is not the reviewed 110CN source definition");
+            return (7,3);
+        }
+        int[] weights=Integers(Block(carrier,"RANDOM GACHA"));
+        Require(weights.Length==4 && weights[0]==1 && weights[2]==2 && weights[1]>0 && weights[3]>0,
+            "Unsupported carrier drop policy");
+        return (weights[1],weights[3]);
     }
 
     // A separate closure scope is essential: retaining Read's shared closure would
@@ -283,10 +349,23 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
         // Preserve that source directory; activity entry uses only its prepared evt.
         Require(Integers(Block(world,"dungeon")).Length%2==0,"Invalid activity worldmap directory rows");
         Require(Block(map,"NPC").Contains("400001286",StringComparison.Ordinal) && Block(map,"NPC").Contains("400001287",StringComparison.Ordinal),"Camp NPC placements are missing");
-        source.ResolveText("npc",400001287);
+        string guide=source.ResolveText("npc",400001287);
         int entryQuest=One(Block(areas[0],"need quest"));Require(entryQuest==8884,"Unsupported activity camp entry quest");
-        source.ResolveText("quest",entryQuest);
+        string introduction=source.ResolveText("quest",entryQuest);
         string seria=source.ResolveText("town",38);
+        if(source.IsClient110)
+        {
+            Require(Role(guide,"open link event popup")==0 && Scalar(guide,"open visible event")==4171
+                && guide.Contains("`Decisions unto Destiny Info`",StringComparison.Ordinal)
+                && Integers(Section(guide,"int data")).SequenceEqual(new[]{4171,44}),
+                "110CN Destiny2 camp guide does not open the activity");
+            Require(LocalQuestCatalog.Parse(8884,introduction,retainUnsupportedEligibility:false,isClient110:true).FateIntroduction
+                && LocalQuestCatalog.Parse(8885,source.ResolveText("quest",8885),retainUnsupportedEligibility:false,isClient110:true).FateIntroduction,
+                "110CN Destiny2 introductions do not match the activity");
+            LocalFateExchangeCatalog.RequirePlacement(seria,1,400001285,source.Text,source.TryText);
+            LocalFateExchangeCatalog.RequirePlacement(town,0,400001286,source.Text,source.TryText);
+            LocalFateExchangeCatalog.RequirePlacement(town,0,400001287,source.Text,source.TryText);
+        }
         var room=Blocks(seria,"area").SingleOrDefault(area=>Tokens(area.Split("[permission]",StringSplitOptions.None)[0]).FirstOrDefault()=="1")
             ??throw new InvalidDataException("Seria return area is missing");
         string roomMap=PathValue(Tokens(room.Split("[permission]",StringSplitOptions.None)[0])[1]);
@@ -466,7 +545,7 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
         private readonly Dictionary<string,string> _identity=new(StringComparer.Ordinal);
         private readonly Dictionary<string,ResourceProbe> _probes=new(StringComparer.OrdinalIgnoreCase);
         private int _characters;
-        public string AbilityHash { get; private set; }="";
+        public bool IsClient110=>provider?.BudgetPolicy.IsClient110==true;
         public ImmutableArray<ResourceProbe> Probes=>_probes.Values.OrderBy(probe=>probe.Path,StringComparer.Ordinal).ToImmutableArray();
         public string Text(string path)
         {
@@ -478,12 +557,18 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
         public IReadOnlyDictionary<long,string> Index(string category)
         {
             if(_indices.TryGetValue(category,out var index))return index;
-            Require(_indices.Count<10,"Activity startup index budget exceeded");
+            Require(_indices.Count<(IsClient110?11:10),"Activity startup index budget exceeded");
             if(provider is null)index=syntheticIndices!.TryGetValue(category,out var rows)?rows:throw new InvalidDataException("Synthetic activity index is absent: "+category);
             else if(category.Equals("passiveobject",StringComparison.OrdinalIgnoreCase))
             {var portal=provider.ReadFatePortalIndex();index=portal.Entries;Hash(portal.SourcePath);}
             else index=provider.ReadCommerceIndex(category).Entries;
             _indices.Add(category,index);return index;
+        }
+        public string? TryText(string path)
+        {
+            try{return Text(path);}
+            catch(FileNotFoundException error) when(string.Equals(error.FileName?.Replace('\\','/'),path,StringComparison.OrdinalIgnoreCase))
+            {return null;}
         }
         public string Resolve(string category,long id)
         {
@@ -501,9 +586,10 @@ public sealed class LocalFateCatalog : ILocalFateCatalog
         public string Ability()
         {
             string path=Root+"etc/decisionsuntodestinyability.co";
-            if(provider is null){string syntheticText=Text(path);AbilityHash=Hash(path);return syntheticText;}
-            string text=provider.ReadFateAbilityText();var probe=provider.ProbeFateAbility();
-            _probes.Add(path,probe);_identity[path]=probe.Sha256;AbilityHash=probe.Sha256;return text;
+            string text=provider is null ? Text(path) : provider.ReadFateAbilityText();
+            if(provider is not null)_probes.Add(path,provider.ProbeFateAbility());
+            _identity[path]=ValidateAbilityHash(IsClient110,_probes[path].Sha256);
+            return text;
         }
         public string RuleHash()
         {

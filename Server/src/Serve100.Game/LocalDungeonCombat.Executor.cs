@@ -120,7 +120,7 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
                 ||LocalDungeonCombatRules.IsLateSettlementSpawnCleanup(run,room,report))
                 return new("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Accepted,account,assets,run)
                     {Reason=$"late settlement death ignored [actor={report.ActorKey},run={run.RunId:N}]"});
-            if(settlement.ExitOption is not null||!run.DungeonCleared||!LocalDungeonCombatRules.IsSettlementAltar(run,room,report.ActorKey))
+            if(settlement.ExitOption is not null||!run.DungeonCleared||!LocalDungeonCombatRules.IsSettlementPassive(run,room,report.ActorKey))
                 return Result(LocalDungeonCombatStatus.Rejected,reason:"The run is already in settlement");
         }
         // 剧情同伴/演员的过场移除：actor 属于 companions 段，不属于怪物生成行；
@@ -140,7 +140,12 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
             ||run.Definition?.ActiveHarlemHellMode is LocalHarlemHellRules.ModeOrdinaryHell or LocalHarlemHellRules.ModeCelestialRift)
         {
             int arbIndex=actor-LocalDungeonNavigation.ActorBase(run);
-            if(arbIndex>=0&&arbIndex<room.Monsters.Length&&room.Monsters[arbIndex].HellPhase>1)
+            // In a party the host may report the native phase-2 cleanup before
+            // a peer's phase-1 kill. Only this exact cleanup can take the existing
+            // deferred path below. CommittedCleanupBoss still requires every receipt.
+            if(arbIndex>=0&&arbIndex<room.Monsters.Length&&room.Monsters[arbIndex].HellPhase>1
+                &&!(LocalOperationHopeAdmission.IsOrdinaryPartyRun(run)
+                    &&LocalDungeonCombatRules.IsArbitratorPillarCleanup(run,room,room.Monsters[arbIndex],report)))
             {
                 ushort phase=room.Monsters[arbIndex].HellPhase;
                 if(room.Monsters.Select((m,i)=>(m,i)).Any(row=>row.m.HellPhase>0&&row.m.HellPhase<phase
@@ -574,6 +579,18 @@ public sealed partial class LocalDungeonCombatExecutor(ILocalAssetsStore store,I
         }
         if(run.DungeonCleared&&!(command is LocalDungeonDrainCleanupCommand&&removal))
         {
+            try
+            {
+                if(!report.GmAuthorized&&command is LocalDungeonDeathCommand
+                    &&LocalDungeonCombatRules.IsBakalDragonLadyPassageCleanup(account,assets,run,room,monster))
+                {
+                    if(run.DeadActors.Contains(actor))return Result(LocalDungeonCombatStatus.Replay,actor);
+                    var cleaned=run with {DeadActors=run.DeadActors.Add(actor),PendingBossCleanup=run.PendingBossCleanup.Remove(actor)};
+                    return new("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Accepted,
+                        account,assets,cleaned,actor,Apply:true){ProvenanceVersion="BakalDragonLadyPassageCleanup/v1"});
+                }
+            }
+            catch(InvalidDataException error){return Result(LocalDungeonCombatStatus.Rejected,actor,error.Message);}
             if(LocalDungeonCombatRules.IsLateSettlementSpawnCleanup(run,room,report))
                 return new("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Accepted,account,assets,run)
                     {Reason=$"late clear cleanup ignored [actor={report.ActorKey},run={run.RunId:N}]"});

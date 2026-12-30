@@ -6,7 +6,7 @@ using Serve100.Game;
 
 namespace Serve100.Infrastructure.Storage;
 
-internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
+internal sealed partial class MySqlStateStore:ILocalRaidRewardStore,ILocalRaidRewardCountReader
 {
     private ILocalRaidSourceRewardCatalog? _raidRewardCatalog;
     public void BindRaidRewardCatalog(ILocalRaidSourceRewardCatalog catalog)
@@ -26,7 +26,7 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
         var request=plan.Request;var source=RewardSource(request.Raid.RaidType,request.Raid.Mode);
         if(source.Source!=request.Program.Source)throw new InvalidDataException("Count policy differs from the exact admitted stage source");
         var buckets=LocalRaidRewardRules.Buckets(source.Reset,request.InitializationImage.ActivatedAtUtc);
-        string policy=LocalRaidRewardRules.Freeze(source.Reset);int found=0;LocalRaidRewardResetPolicy? replayPolicy=null;
+        int found=0;LocalRaidRewardResetPolicy? replayPolicy=null;
         foreach(var member in request.Members)
         {
             using var read=db.CreateCommand();read.Transaction=tx;
@@ -35,7 +35,7 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
             using var row=await read.ExecuteReaderAsync(token);
             if(!await row.ReadAsync(token))continue;
             found++;
-            var savedPolicy=ReadRaidResetPolicy(row.GetString(4),source.Reset);
+            var savedPolicy=ReadRaidResetPolicy(row.GetString(4),source.Reset) with {EntryOnly=false};
             if(replayPolicy is not null&&replayPolicy!=savedPolicy)throw new InvalidDataException("Mixed all-member admission policies");
             replayPolicy=savedPolicy;
             if(StrictUtf8.GetString(row.GetFieldValue<byte[]>(0))!=member.Identity.Account||row.GetInt32(1)!=request.Raid.RaidType||row.GetString(2)!=source.Identity
@@ -48,16 +48,17 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
         if(replay||verifyOnly)return;
         foreach(var member in request.Members)
         {
+            bool accountFull=false;
             if(!source.Reset.UnlimitedChallenges&&source.DailyAccountEntryLimit is {} accountLimit)
             {
                 if(accountLimit<=0)throw new InvalidDataException("Actual daily account entry limit is invalid");
                 using var accountQuota=db.CreateCommand();accountQuota.Transaction=tx;
-                accountQuota.CommandText="SELECT COUNT(DISTINCT character_id),COALESCE(MAX(CASE WHEN character_id=@uid THEN 1 ELSE 0 END),0) FROM local_raid_attempts WHERE account=@account AND raid_type=@type AND admitted_day_start=@day";
+                accountQuota.CommandText="SELECT COUNT(DISTINCT character_id),COALESCE(MAX(CASE WHEN character_id=@uid THEN 1 ELSE 0 END),0) FROM local_raid_attempts WHERE account=@account AND raid_type=@type AND admitted_day_start=@day AND JSON_EXTRACT(policy_json,'$.EntryOnly') IS NULL";
                 accountQuota.Parameters.AddWithValue("@account",member.Identity.Account);accountQuota.Parameters.AddWithValue("@uid",member.Identity.Uid);
                 accountQuota.Parameters.AddWithValue("@type",request.Raid.RaidType);accountQuota.Parameters.AddWithValue("@day",buckets.Day);
                 using var accounts=await accountQuota.ExecuteReaderAsync(token);
-                if(!await accounts.ReadAsync(token)||accounts.GetInt64(1)==0&&accounts.GetInt64(0)>=accountLimit)
-                    throw new InvalidDataException("Source daily account raid entry quota is exhausted");
+                if(!await accounts.ReadAsync(token))throw new InvalidDataException("Missing account raid quota");
+                accountFull=accounts.GetInt64(1)==0&&accounts.GetInt64(0)>=accountLimit;
             }
             using var quota=db.CreateCommand();quota.Transaction=tx;
             quota.CommandText="""
@@ -70,12 +71,12 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
                 """;
             quota.Parameters.AddWithValue("@uid",member.Identity.Uid);quota.Parameters.AddWithValue("@type",request.Raid.RaidType);
             quota.Parameters.AddWithValue("@day",buckets.Day);quota.Parameters.AddWithValue("@week",buckets.Week);
+            LocalRaidRewardResetPolicy policy;
             using(var counts=await quota.ExecuteReaderAsync(token))
             {
-                if(!await counts.ReadAsync(token)||counts.GetInt64(2)!=0||!source.Reset.UnlimitedChallenges
-                    &&(counts.GetInt64(0)>=source.Reset.DailyClearLimit||counts.GetInt64(1)>=source.Reset.WeeklyClearLimit
-                        ||!source.Reset.RetryAfterFailure&&counts.GetInt64(3)!=0))
-                    throw new InvalidDataException("A real raid member has exhausted count eligibility or owns an unresolved attempt");
+                if(!await counts.ReadAsync(token))throw new InvalidDataException("Missing character raid quota");
+                policy=LocalRaidRewardRules.AdmissionPolicy(source.Reset,_allowRepeatRaidEntry,accountFull,
+                    counts.GetInt64(0),counts.GetInt64(1),counts.GetInt64(2),counts.GetInt64(3));
             }
             using var insert=db.CreateCommand();insert.Transaction=tx;
             insert.CommandText="""
@@ -85,7 +86,7 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
                 """;
             RaidKey(insert,request.Raid.RaidId,member.Identity.Uid);insert.Parameters.AddWithValue("@account",member.Identity.Account);
             insert.Parameters.AddWithValue("@type",request.Raid.RaidType);insert.Parameters.AddWithValue("@source",source.Identity);
-            insert.Parameters.AddWithValue("@admission",plan.Receipt.ManifestSha256);insert.Parameters.AddWithValue("@policy",policy);
+            insert.Parameters.AddWithValue("@admission",plan.Receipt.ManifestSha256);insert.Parameters.AddWithValue("@policy",LocalRaidRewardRules.Freeze(policy));
             insert.Parameters.AddWithValue("@receipt",plan.ReceiptInput);insert.Parameters.AddWithValue("@lease",_raidRuntimeId.ToString("N"));
             insert.Parameters.AddWithValue("@retryPolicy",LocalRaidRewardRules.Freeze(new FrozenRaidRetryPolicy("SourceRewardV1",request.Program.Source.RuleEntrySha256,source.Retry)));
             LocalRaidFrozenReward? refund=null;
@@ -126,16 +127,21 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
             // A live attempt belongs to its frozen admission policy. Historical
             // replay can read either mode, but changing catalogs cannot rebind
             // an active scope or write eligibility/currency under a new policy.
-            foreach(var member in completion.Members)
-                await RequireRewardAttempt(db,tx,completion,member.Member,source,token);
             bool final=completion.StageIndex==source.Phases.Max(p=>p.StageIndex);
             var clearBuckets=LocalRaidRewardRules.Buckets(source.Reset,completion.CompletedAt);
             var frozen=completion.Members.ToBuilder();
             // Unlimited attempts use the permanent per-raid completion and
             // entitlement keys; calendar phase credits remain legacy-only.
-            for(int index=0;!source.Reset.UnlimitedChallenges&&index<frozen.Count;index++)
+            for(int index=0;index<frozen.Count;index++)
             {
-                var member=frozen[index];if(!member.Eligible)continue;
+                var member=frozen[index];
+                var attempt=await RequireRewardAttempt(db,tx,completion,member.Member,source,token);
+                if(!member.Eligible||attempt.UnlimitedChallenges)continue;
+                if(attempt.EntryOnly)
+                {
+                    frozen[index]=member with {DailyRewardAlreadyEarned=true};
+                    continue;
+                }
                 using var credit=db.CreateCommand();credit.Transaction=tx;
                 credit.CommandText="SELECT raid_id FROM local_raid_phase_reward_credits WHERE character_id=@uid AND raid_type=@type AND stage_index=@phase AND day_start=@day";
                 credit.Parameters.AddWithValue("@uid",member.Member.Uid);credit.Parameters.AddWithValue("@type",completion.RaidType);
@@ -207,6 +213,55 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
         }
         catch(MySqlException error){throw new LocalEntryPersistenceException("RaidCompletionRead",error);}
     }
+    internal const string RaidRewardCountQuery="""
+        SELECT r.raid_type,COUNT(CASE WHEN r.day_start=@day THEN 1 END),COUNT(r.raid_type)
+        FROM local_entry_accounts a
+        LEFT JOIN local_raid_attempts r ON r.character_id=a.selected_id AND r.account=a.account
+            AND r.raid_type IN (0,1,2,3,6,7) AND r.state=2 AND r.credited=1
+            AND r.week_start=@week
+        WHERE a.account=@account AND a.owner=@owner AND a.epoch=@epoch
+            AND a.selected_id=@uid AND a.phase=@phase
+        GROUP BY a.selected_id,r.raid_type
+        """;
+    public async Task<LocalRaidRewardCounts> ReadRaidRewardCountsAsync(LocalAccountSnapshot account,DateTimeOffset now,CancellationToken token)
+    {
+        if(account.OwnerGuid==Guid.Empty||account.Selected is not {} character||account.Phase!=LocalEntryPhase.TownReady)
+            throw new LocalEntryLeaseException();
+        var catalog=_raidRewardCatalog??throw new InvalidOperationException("Missing raid count catalog");
+        // All six SourceRewardV1 raids reset together. Limits still belong to each raid.
+        var buckets=LocalRaidRewardRules.Buckets(catalog.Get(6).Reset,now);
+        // Same character-wide final credits and completion buckets as PrepareRaidAttempts.
+        // Anchor on the current lease so zero credits and a stale owner are distinct.
+        try
+        {
+            using var db=await _factory.OpenAsync(token);
+            using var read=db.CreateCommand();
+            read.CommandText=RaidRewardCountQuery;
+            read.Parameters.AddWithValue("@account",account.Account);
+            read.Parameters.AddWithValue("@owner",OwnerBytes(account.OwnerGuid));
+            read.Parameters.AddWithValue("@epoch",account.Epoch);
+            read.Parameters.AddWithValue("@uid",character.Id);
+            read.Parameters.AddWithValue("@phase",(int)LocalEntryPhase.TownReady);
+            read.Parameters.AddWithValue("@day",buckets.Day);read.Parameters.AddWithValue("@week",buckets.Week);
+            using var row=await read.ExecuteReaderAsync(token);
+            if(!await row.ReadAsync(token))throw new LocalEntryLeaseException();
+            var used=new LocalRaidRewardUsage[8];
+            do
+            {
+                if(row.IsDBNull(0))continue; // Valid owner with no credited clears.
+                byte type=row.GetByte(0);
+                used[type]=LocalRaidRewardUsage.FromCredits(catalog.Get(type).Reset,row.GetUInt32(1),row.GetUInt32(2));
+            }while(await row.ReadAsync(token));
+            return new(used[6],used[7],DateTimeOffset.FromUnixTimeSeconds(buckets.Day).AddDays(1),
+                used[2],used[3],used[0],used[1]);
+        }
+        catch(MySqlException error)
+        {
+            token.ThrowIfCancellationRequested();
+            throw new LocalEntryPersistenceException("RaidRewardCounts",error);
+        }
+    }
+
     public Task<bool> HasPendingRaidRewardAsync(LocalAccountSnapshot account,CancellationToken token)
         =>HasPendingRaidEntitlementAsync(account,
             "SELECT 1 FROM local_raid_reward_entitlements WHERE account=a.account AND character_id=a.selected_id AND pending=1",
@@ -391,16 +446,20 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
         }
         catch(MySqlException error){throw new LocalEntryPersistenceException("RaidFailureRead",error);}
     }
-    private static async Task RequireRewardAttempt(MySqlConnection db,MySqlTransaction tx,LocalRaidRewardCompletion completion,
+    private static async Task<LocalRaidRewardResetPolicy> RequireRewardAttempt(MySqlConnection db,MySqlTransaction tx,LocalRaidRewardCompletion completion,
         LocalRaidRewardMember member,LocalRaidRewardSource source,CancellationToken token)
     {
         using var read=db.CreateCommand();read.Transaction=tx;
         read.CommandText="SELECT account,source_identity,admission_manifest,policy_json,state FROM local_raid_attempts WHERE raid_id=@raid AND character_id=@uid";
         RaidKey(read,completion.RaidId,member.Uid);using var row=await read.ExecuteReaderAsync(token);
         if(!await row.ReadAsync(token)||StrictUtf8.GetString(row.GetFieldValue<byte[]>(0))!=member.Account||row.GetString(1)!=completion.SourceIdentity
-            ||row.GetString(2)!=completion.AdmissionManifest||row.GetString(3)!=LocalRaidRewardRules.Freeze(source.Reset)
+            ||row.GetString(2)!=completion.AdmissionManifest
             ||completion.StageIndex==source.Phases.Max(p=>p.StageIndex)&&row.GetInt32(4)!=0)
             throw new InvalidDataException("Phase completion lacks its original active durable admission attempt");
+        var policy=ReadRaidResetPolicy(row.GetString(3),source.Reset);
+        if(policy.UnlimitedChallenges!=source.Reset.UnlimitedChallenges)
+            throw new InvalidDataException("Active raid reward mode changed after admission");
+        return policy;
     }
     private static async Task<LocalRaidRewardCompletion?> ReadRaidCompletion(MySqlConnection db,MySqlTransaction tx,Guid raid,byte phase,CancellationToken token)
     {
@@ -435,6 +494,7 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
         if(source.Identity!=completion.SourceIdentity)throw new InvalidDataException("Durable reward completion has another source policy");
         bool final=completion.StageIndex==source.Phases.Max(phase=>phase.StageIndex);
         LocalRaidRewardResetPolicy? savedPolicy=null;
+        var entryOnly=new HashSet<ushort>();
         foreach(var member in completion.Members)
         {
             var entitlement=await ReadEntitlement(db,tx,completion.RaidId,member.Member.Uid,token);
@@ -445,6 +505,13 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
             RaidKey(read,completion.RaidId,member.Member.Uid);using var row=await read.ExecuteReaderAsync(token);
             if(!await row.ReadAsync(token))throw new InvalidDataException("Missing durable reward attempt");
             var policy=ReadRaidResetPolicy(row.GetString(8),source.Reset);
+            if(policy.EntryOnly)
+            {
+                if(member.Eligible!=member.DailyRewardAlreadyEarned)
+                    throw new InvalidDataException("Entry-only member cannot claim a phase reward");
+                entryOnly.Add(member.Member.Uid);
+                policy=policy with {EntryOnly=false};
+            }
             if(savedPolicy is not null&&savedPolicy!=policy)throw new InvalidDataException("Mixed all-member admission policies");
             savedPolicy=policy;var clearBuckets=LocalRaidRewardRules.Buckets(policy,completion.CompletedAt);
             if(StrictUtf8.GetString(row.GetFieldValue<byte[]>(0))!=member.Member.Account||row.GetString(1)!=completion.AdmissionManifest
@@ -460,7 +527,7 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
             return;
         }
         var buckets=LocalRaidRewardRules.Buckets(savedPolicy,completion.CompletedAt);
-        foreach(var member in completion.Members.Where(member=>member.Eligible))
+        foreach(var member in completion.Members.Where(member=>member.Eligible&&!entryOnly.Contains(member.Member.Uid)))
         {
             using var read=db.CreateCommand();read.Transaction=tx;
             read.CommandText="SELECT raid_id FROM local_raid_phase_reward_credits WHERE character_id=@uid AND raid_type=@type AND stage_index=@phase AND day_start=@day";
@@ -471,14 +538,21 @@ internal sealed partial class MySqlStateStore:ILocalRaidRewardStore
                 throw new InvalidDataException("Durable phase credit is missing or differs from the frozen daily reward eligibility");
         }
     }
-    private static LocalRaidRewardResetPolicy ReadRaidResetPolicy(string json,LocalRaidRewardResetPolicy current)
+    private static LocalRaidRewardResetPolicy ParseRaidResetPolicy(string json)
     {
         var saved=JsonSerializer.Deserialize<LocalRaidRewardResetPolicy>(json)
             ??throw new InvalidDataException("Missing frozen raid admission policy");
+        if(LocalRaidRewardRules.Freeze(saved)!=json||saved.EntryOnly&&saved.UnlimitedChallenges)
+            throw new InvalidDataException("Invalid frozen raid admission policy");
+        return saved;
+    }
+    private static LocalRaidRewardResetPolicy ReadRaidResetPolicy(string json,LocalRaidRewardResetPolicy current)
+    {
+        var saved=ParseRaidResetPolicy(json);
         // Accept only the same reviewed source policy and exact canonical bytes.
         // The persisted attempt's original mode, not today's option, owns its
         // historical phase credits, refunds and completion verification.
-        if(LocalRaidRewardRules.Freeze(saved)!=json||saved with {UnlimitedChallenges=current.UnlimitedChallenges}!=current)
+        if(saved with {UnlimitedChallenges=current.UnlimitedChallenges,EntryOnly=false}!=current)
             throw new InvalidDataException("Frozen raid admission policy differs from its reviewed source");
         return saved;
     }

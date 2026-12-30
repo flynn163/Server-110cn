@@ -841,7 +841,7 @@ public static partial class LocalDungeonCombatRules
     public static bool IsLateSettlementSpawnCleanup(LocalDungeonState run,LocalDungeonRoom room,LocalDungeonDeathCommand report)
     {
         if(!run.DungeonCleared||report.GmAuthorized||!BodyMatches(report)||report.ReportedOwnerKey!=ushort.MaxValue
-            ||report.ActorKey is 0 or >=ushort.MaxValue||IsSettlementAltar(run,room,report.ActorKey))return false;
+            ||report.ActorKey is 0 or >=ushort.MaxValue||IsSettlementPassive(run,room,report.ActorKey))return false;
         // 盖波加 F4 3/4 阶段通关后 Final_ClearDummy(109015736)/吉赛尔(109015883) 会在 100ms 后跨面自毁上报，静默忽略不打断胜利演出。
         if(IsGaeBolgPhase4Dungeon(run.Definition)
             &&run.Definition!.Rooms.FirstOrDefault(r=>r.X==run.Definition.BossX&&r.Y==run.Definition.BossY) is {} gbBossRoom)

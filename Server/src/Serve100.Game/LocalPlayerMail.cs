@@ -16,6 +16,7 @@ public sealed record LocalPlayerMailAttachmentPolicy(uint TemplateId,string Reso
 {
     public ImmutableArray<byte> TradeEnchantLevels {get;init;}=[];
     public bool TradeOnlyAuction {get;init;}
+    public bool OneTradeMaterial {get;init;}
 }
 public interface ILocalPlayerMailPolicy : ILocalAssetCarryPolicy
 {

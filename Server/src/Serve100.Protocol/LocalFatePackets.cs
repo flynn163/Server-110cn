@@ -36,16 +36,49 @@ public static class LocalFatePackets
     public const ushort AuthorizeOpcode=1918,NodeOpcode=1919,ResultOpcode=1894,RankShopOpcode=681,
         EquipmentOpcode=1895,AbilityReportOpcode=1896,StateOpcode=2055;
     public const byte CollectionList=44;
+    // 110CN, E33229FD: 153B500 registers both responses alongside N2055 and ACK1894/1895.
+    public const ushort AuthorizeOpcode110=1943,NodeOpcode110=1944;
+
+    public static bool IsEvent110(ReadOnlySpan<byte> body)=>
+        body.Length>=4 && BinaryPrimitives.ReadInt32LittleEndian(body)==EventId;
+
+    // C681 is shared with other events. Determine the application length before the
+    // codec validates the zero padding. Do not trim a legitimate zero faction or price.
+    public static int? EventRequestLength110(ReadOnlySpan<byte> body)
+    {
+        if(body.Length<8 || !IsEvent110(body))return null;
+        return BinaryPrimitives.ReadInt32LittleEndian(body[4..]) switch
+        {
+            3 or 6 or 7=>8,         // 1549080 / 15490D0 / 11A0F0D
+            1 or 2 or 4 or 5 or 9=>12, // 153DF6D / 153E0D4 / 1549130
+            8=>24,                // 119A655
+            _=>null
+        };
+    }
+
+    // 153B390 reads 0xB6 bytes into event+0x10. The known counters, ranks, effects,
+    // story and clear count retain their offsets. The four new bytes are reserved here.
+    public static byte[] State182(LocalFateWireState state)=>State(state,182);
+
+    public static byte[] Info110(LocalDungeonWireRun run)
+    {
+        var body=Client110DungeonPackets.DungeonStateN28(run);
+        // 3FB6147..3FB6188 reads a byte (default 11) at +18 into +280. Preserve
+        // the activity value here, independently of the constrained mode at +30.
+        body[18]=11;
+        return body;
+    }
 
     // Reference DLL951DED…: Client100Destiny2BodyBuilder.State (IL06006ADB),
     // EquipmentBodyBuilder state offsets134/138/142. No Game/PVF access here.
-    public static byte[] State178(LocalFateWireState state)
+    public static byte[] State178(LocalFateWireState state)=>State(state,178);
+    private static byte[] State(LocalFateWireState state,int width)
     {
         if(state.Points<0 || state.SinSpent<0 || state.StoryCount is <0 or >6 || state.FullClears<0
             || state.Blessings.Count!=7 || state.Sins.Count!=7 || state.Equipped.Count!=3
             || state.Blessings.Any(v=>v<0) || state.Sins.Any(v=>v<0) || state.Equipped.Any(v=>v<0))
             throw new ProtocolException("Invalid fate state projection");
-        var body=new byte[178];
+        var body=new byte[width];
         I32(body,1,state.Points);I32(body,73,state.SinSpent);
         for(int index=0;index<7;index++)
         {
@@ -105,10 +138,11 @@ public static class LocalFatePackets
     // dynamic field2 is zero and there are no entries does it emit this
     // canonical nine-byte body. State0/1 is the existing local policy;
     // the native getter3379780 itself returns a full U8.
+    public static bool IsEmptyReport110(ReadOnlySpan<byte> body)=>
+        body.Length==9 && body[..8].SequenceEqual<byte>([4,0,0,0,16,0,32,0]) && body[8]<=1;
     public static LocalFateEmptyConsumptionRequest ReadEmptyConsumption9(ReadOnlySpan<byte> body)
     {
-        Width(body,9);
-        if(!body[..8].SequenceEqual<byte>([4,0,0,0,16,0,32,0]) || body[8]>1)
+        if(!IsEmptyReport110(body))
             throw new ProtocolException("Unsupported native fate empty consumption fields");
         return new(body[8],Copy(body));
     }
@@ -170,13 +204,16 @@ public static class LocalFatePackets
     // N1896's counted ID list is a separate notification, not a success ACK.
     public static LocalFateAbilityReportRequest ReadAbilityReport12(ReadOnlySpan<byte> body)
     {
-        Width(body,12);Zero(body[..4]);
-        return new(BinaryPrimitives.ReadUInt32LittleEndian(body[4..]),BinaryPrimitives.ReadUInt32LittleEndian(body[8..]),Copy(body));
+        Width(body,12);return AbilityReportFields(body);
     }
     // 110CN 客户端把该报告补零到 16 字节，保留完整原始字段。
     public static LocalFateAbilityReportRequest ReadAbilityReport16(ReadOnlySpan<byte> body)
     {
-        Width(body,16);Zero(body[..4]);Zero(body[12..]);
+        Width(body,16);Zero(body[12..]);return AbilityReportFields(body);
+    }
+    private static LocalFateAbilityReportRequest AbilityReportFields(ReadOnlySpan<byte> body)
+    {
+        Zero(body[..4]);
         return new(BinaryPrimitives.ReadUInt32LittleEndian(body[4..]),BinaryPrimitives.ReadUInt32LittleEndian(body[8..]),Copy(body));
     }
     // Matched AF044 sender45B1C0 writes an opaque caller U32 then fixed zero U32;
@@ -227,13 +264,16 @@ public static class LocalFatePackets
         && BinaryPrimitives.ReadInt32LittleEndian(body[4..])==9;
     public static LocalFateFactionRequest ReadFaction12(ReadOnlySpan<byte> body)
     {
-        Width(body,12);if(!IsFaction(body))throw new ProtocolException("Invalid fate faction selector");
-        return new(BinaryPrimitives.ReadInt32LittleEndian(body[8..]),Copy(body));
+        Width(body,12);return FactionFields(body);
     }
     // 110CN 客户端发送 event/action9/faction 再加 4 字节零尾（共 16 字节）。
     public static LocalFateFactionRequest ReadFaction16(ReadOnlySpan<byte> body)
     {
-        Width(body,16);Zero(body[12..]);if(!IsFaction(body))throw new ProtocolException("Invalid fate faction selector");
+        Width(body,16);Zero(body[12..]);return FactionFields(body);
+    }
+    private static LocalFateFactionRequest FactionFields(ReadOnlySpan<byte> body)
+    {
+        if(!IsFaction(body))throw new ProtocolException("Invalid fate faction selector");
         return new(BinaryPrimitives.ReadInt32LittleEndian(body[8..]),Copy(body));
     }
     public static bool IsShop(ReadOnlySpan<byte> body)=>body.Length>=8
@@ -352,6 +392,10 @@ public static class LocalFatePackets
             throw new ProtocolException("Invalid native fate result exit fields");
         return new(body[0],body[1],Copy(body));
     }
+    // Unsettled 110CN retreat is distinct from a confirmed result. Preserve the
+    // original opcode so the existing return transaction can be acknowledged on C72.
+    public static bool IsRetreat110(ReadOnlySpan<byte> body)=>body.SequenceEqual<byte>([1,2,0]);
+    public static bool IsResultExit110(ReadOnlySpan<byte> body)=>body is [1 or 2,2,1] or [2,2,0];
     public static byte[] ResultExitAccepted(byte action,byte option)=>[1,action,option];
     // Matched ACK72 consumer337B820 reads option even when flag is zero.
     public static byte[] ResultExitRejected(byte option)=>[0,0,0,option];
@@ -394,10 +438,14 @@ public static class LocalFatePackets
     }
     // Same-hash N40 registered341DCB9 ->33F7E30 consumes3*U16,U32,
     // raw153 at33F7ECB, U8,U16. This raw call is NOT patched to119.
-    public static byte[] Ground40(ushort player,ushort x,ushort y,ushort scene,ReadOnlySpan<byte> itemCore153)
+    public static byte[] Ground40(ushort player,ushort x,ushort y,ushort scene,ReadOnlySpan<byte> itemCore153,bool client110=false)
     {
         Identity(player);Identity(scene);Width(itemCore153,153);
-        return new PacketWriter(166).U16(player).U16(x).U16(y).U32(scene).Raw(itemCore153).U8(0).U16(player).Bytes();
+        // 110CN: N40 registration 3FF925B -> 3FD3610, raw item width 188 at 3FD3698.
+        var writer=new PacketWriter(client110?201:166).U16(player).U16(x).U16(y).U32(scene);
+        if(client110)writer.Raw(Client110CommercePackets.ToItemRow188(itemCore153));
+        else writer.Raw(itemCore153);
+        return writer.U8(0).U16(player).Bytes();
     }
     public static byte[] GroundCore153(uint template,uint count=1)
     {

@@ -37,11 +37,13 @@ public static class LocalReceiptChanges
     public static LocalAssetsSnapshot Add(LocalAssetsSnapshot assets,LocalRewardReceipt receipt)
     {
         ArgumentNullException.ThrowIfNull(receipt);
+        var result=assets.Receipts.Add(receipt.Key,receipt);
+        // Re-adding an identical value is a no-op, including inside a larger batch.
+        if(ReferenceEquals(result,assets.Receipts))return assets;
         var prior=assets.ReceiptDelta;
         bool extend=prior is {Pending:true}&&prior.BaseRevision==assets.Revision&&ReferenceEquals(prior.Result,assets.Receipts);
         var original=extend?prior!.Base:assets.Receipts;
         var additions=(extend?prior!.Additions:ImmutableArray<LocalRewardReceipt>.Empty).Add(receipt);
-        var result=assets.Receipts.Add(receipt.Key,receipt);
         LocalDungeonReceiptHistory.Advance(assets.Receipts,result,[receipt]);
         return assets with {Receipts=result,ReceiptDelta=new(original,result,assets.Revision,additions,true)};
     }

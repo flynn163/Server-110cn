@@ -74,6 +74,8 @@ public readonly record struct LocalEquipmentSpecificitySnapshot(
     public int ActiveTierCount => Math.Min(SelectedCount, UnlockedPoints);
 }
 
+public sealed record Client110EquipmentSpecificityCost(long Gold, ImmutableArray<Client110MaterialRequirement> Materials);
+
 /// <summary>
 /// 110CN PVF etc/newrandomoption/equipmentspecificity.etc 规则表（带实证离线默认值）。
 /// </summary>
@@ -84,6 +86,10 @@ public sealed record Client110EquipmentSpecificityTable(
 {
     public const int WireSlotCount = 6;
     public const int DefaultTierCount = 5;
+
+    public ImmutableArray<Client110EquipmentSpecificityCost> TierCosts { get; init; } =
+        Enumerable.Repeat(new Client110EquipmentSpecificityCost(75_000, [new(10327283, 90), new(10344910, 156)]),
+            DefaultTierCount).ToImmutableArray();
 
     private static readonly ImmutableArray<int> DefaultThresholds = [1, 120, 240, 360, 480];
 

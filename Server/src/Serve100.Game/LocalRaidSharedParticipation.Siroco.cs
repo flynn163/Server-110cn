@@ -23,7 +23,8 @@ public sealed partial class LocalRaidRecruiting
         int afterSuccess=after.Stage.Symbols.GetValueOrDefault(231);
         if(mode==LocalRaidMode.Normal)
         {
-            if(before.Stage.Symbols.GetValueOrDefault(226)!=1||afterHp!=1||afterSuccess!=1)return none;
+            if(!NormalDamageCoversRemaining(before.Stage,before.Mechanics)
+                ||afterHp!=before.Stage.Symbols.GetValueOrDefault(226)||afterSuccess!=1)return none;
         }
         else if(mode==LocalRaidMode.Hard)
         {
@@ -78,7 +79,7 @@ public sealed partial class LocalRaidRecruiting
         var p=evidence.SharedTerminalSuccess;
         var mode=after.Reservation.Program.Mode;
         if(p is null||evidence.NativeDeathReport is not null||!evidence.SourceClearProof.IsEmpty||w.Fence.RunId==evidence.Fence.RunId
-            ||!(mode switch {LocalRaidMode.Normal=>p.SharedHpAtTerminal==1&&p.SourceSuccessValue==1,
+            ||!(mode switch {LocalRaidMode.Normal=>p.SharedHpAtTerminal is >=1 and <=10000&&p.SourceSuccessValue==1,
                 LocalRaidMode.Hard=>p.SharedHpAtTerminal<=0&&p.SourceSuccessValue is 0 or 1,_=>false})
             ||p.BeforeStageVersion!=w.StageVersion
             ||p.AfterStageVersion<=p.BeforeStageVersion||p.AfterStageVersion>after.Stage.Version
@@ -98,8 +99,9 @@ public sealed partial class LocalRaidRecruiting
                 .Select(member=>member.Identity.Uid).SequenceEqual(evidence.Participants))return false;
         bool validTerminalSymbols=mode switch
         {
-            LocalRaidMode.Normal=>before.Stage.Symbols.GetValueOrDefault(226)==1
-                &&after.Stage.Symbols.GetValueOrDefault(226)==1&&after.Stage.Symbols.GetValueOrDefault(231)==1,
+            LocalRaidMode.Normal=>NormalDamageCoversRemaining(before.Stage,before.Mechanics)
+                &&before.Stage.Symbols.GetValueOrDefault(226)==p.SharedHpAtTerminal
+                &&after.Stage.Symbols.GetValueOrDefault(226)==p.SharedHpAtTerminal&&after.Stage.Symbols.GetValueOrDefault(231)==1,
             LocalRaidMode.Hard=>after.Stage.Symbols.GetValueOrDefault(226)==p.SharedHpAtTerminal
                 &&after.Stage.Symbols.GetValueOrDefault(231)==p.SourceSuccessValue,
             _=>false

@@ -7,7 +7,7 @@ using Serve100.Game;
 
 namespace Serve100.Infrastructure.Resources;
 
-/// <summary>Startup-only use facts for the three deterministic event4171 exchange boxes.</summary>
+/// <summary>Startup-only use facts for the legacy and 110CN deterministic event4171 exchange boxes.</summary>
 public sealed class LocalFateRewardBoxCatalog : ILocalFateRewardBoxCatalog
 {
     private const int Budget=1024*1024;
@@ -52,34 +52,58 @@ public sealed class LocalFateRewardBoxCatalog : ILocalFateRewardBoxCatalog
     {
         LocalFateExchangeRules.ValidateDefinition(exchange);
         var boxes=ImmutableDictionary.CreateBuilder<uint,LocalFateBoxRule>();
-        foreach(var row in new[]{(Source:490023504u,Reward:490023505u,Weight:1000u,Count:1u),
-            (Source:490023506u,Reward:10319615u,Weight:1000u,Count:50u),
-            (Source:490023507u,Reward:490023508u,Weight:10000u,Count:1u)})
+        bool client110=source.IsClient110 && HasClient110Boxes(source.ResolveText(490023504,ItemPath(490023504)));
+        var products=client110?LocalFateRewardBoxRules.Client110Products:LocalFateRewardBoxRules.Products;
+        foreach(var pair in products.OrderBy(pair=>pair.Key))
         {
+            var row=(Source:pair.Key,pair.Value.Reward,pair.Value.Count);
             string path=ItemPath(row.Source),text=source.ResolveText(row.Source,path);
             var parsed=Item(source,row.Source,text,path,parent:true);
             // Do not mint a second acquisition identity for an already-purchased or mailed source instance.
             Require(parsed==exchange.Offers[row.Source].Product,"Reward box source differs from its prepared exchange acquisition template");
-            string booster=Block(text,"booster info");
-            Require(Tokens(WithoutBlocks(booster,"etc")).Length==0,"Reward box booster contains an unsupported pool field");
-            uint[] pool=Integers(Block(booster,"etc"));
-            Require(pool.SequenceEqual(new[]{1u,row.Reward,row.Weight,row.Count}),
-                "Reward box requires its complete reviewed single-candidate pool");
-            uint rawHide=Scalar(text,"hide booster info");
-            Require(rawHide==1,"Reward box hide booster info differs from the source integer");int hide=(int)rawHide;
-            string rewardPath=ItemPath(row.Reward),rewardText=source.ResolveText(row.Reward,rewardPath);
-            var reward=Item(source,row.Reward,rewardText,rewardPath,parent:false);
+            uint weight=RequirePool(text,row.Source,client110);
+            const int hide=1;
+            string rewardPath=client110?FormattableString.Invariant($"stackable/{row.Reward/1000*1000+1}/{row.Reward}.stk"):ItemPath(row.Reward);
+            string rewardText=source.ResolveText(row.Reward,rewardPath);
+            var reward=client110?source.Client110Reward(row.Reward,row.Count,rewardText,rewardPath)
+                :Item(source,row.Reward,rewardText,rewardPath,parent:false);
             byte attach=row.Reward==490023505? (byte)5:TradeAttachType;
             boxes.Add(row.Source,new(exchange.Offers[row.Source].Product,reward,row.Count,hide){RewardAttachType=attach});
-            source.Semantic(row.Source,FormattableString.Invariant($"draw=1;reward={row.Reward};weight={row.Weight};count={row.Count};hide={hide};attach={attach};source-stack={parsed.StackLimit};reward-stack={reward.StackLimit};reward-bag={reward.FirstBagSlot}..{reward.LastBagSlot};kind=stackable;durability=0;min=1;jobs=65535;qualification=none"));
+            source.Semantic(row.Source,FormattableString.Invariant($"draw=1;reward={row.Reward};weight={weight};count={row.Count};hide={hide};attach={attach};source-stack={parsed.StackLimit};reward-stack={reward.StackLimit};reward-bag={reward.FirstBagSlot}..{reward.LastBagSlot};kind=stackable;durability=0;min=1;jobs=65535;qualification=none"));
         }
-        return new(boxes.ToImmutable(),source.RuleHash(),ArchivedEventReactivated:true);
+        return new(boxes.ToImmutable(),source.RuleHash(),ArchivedEventReactivated:true){Client110=client110};
+    }
+
+    // Both releases include 504. Select one whole catalog, then reject any mixture of old and new pools.
+    internal static bool HasClient110Boxes(string first)
+    {
+        var previous=LocalFateRewardBoxRules.Products[490023504];
+        var current=LocalFateRewardBoxRules.Client110Products[490023504];
+        uint[] pool=Integers(Block(Block(first,"booster info"),"etc"));
+        if(pool.SequenceEqual(new[]{1u,previous.Reward,1000u,previous.Count}))return false;
+        Require(pool.SequenceEqual(new[]{1u,current.Reward,1000u,current.Count}),"Unknown 110CN Fate exchange revision");
+        return true;
+    }
+
+    internal static uint RequirePool(string text,uint id,bool client110)
+    {
+        var product=(client110?LocalFateRewardBoxRules.Client110Products:LocalFateRewardBoxRules.Products)[id];
+        uint weight=!client110 && id==490023507?10000u:1000u;
+        string booster=Block(text,"booster info");
+        Require(Tokens(WithoutBlocks(booster,"etc")).Length==0,"Reward box booster contains an unsupported pool field");
+        Require(Integers(Block(booster,"etc")).SequenceEqual(new[]{1u,product.Reward,weight,product.Count}),
+            "Reward box requires its complete reviewed single-candidate pool");
+        Require(Scalar(text,"hide booster info")==1,"Reward box hide booster info differs from the source integer");
+        if(client110)Require(Quoted(Block(text,"item category"))=="event","110CN Fate box must belong to the event category");
+        return weight;
     }
 
     private static LocalItemTemplate Item(Source source,uint id,string text,string path,bool parent)
     {
+        bool eventIcon=source.IsClient110 && id!=10319615;
+        if(eventIcon)LocalFateCatalog.ValidateClient110IconMarks(text);
         string[] common=["name","explain","flavor text","grade","rarity","usable job","attach type","minimum level",
-            "icon","icon mark","stackable type","move wav","expiration date","item category","stack limit","weight","field image"];
+            "icon",eventIcon?"icon marks":"icon mark","stackable type","move wav","expiration date","item category","stack limit","weight","field image"];
         string[] specific=parent?["booster info","etc","hide booster info","action usable place","purchase limit","need material"]
             :id switch
             {
@@ -162,7 +186,7 @@ public sealed class LocalFateRewardBoxCatalog : ILocalFateRewardBoxCatalog
     private static void KnownTags(string text,IEnumerable<string> tags)
     {
         var allowed=tags.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var blocks=new HashSet<string>(["usable job","booster info","etc","purchase limit","need material","item category",
+        var blocks=new HashSet<string>(["usable job","icon marks","booster info","etc","purchase limit","need material","item category",
             "string data","action type","action usable place","transformation mythology info","transformation input","transformation output"],
             StringComparer.OrdinalIgnoreCase);
         var scope=new Stack<string>();
@@ -224,7 +248,7 @@ public sealed class LocalFateRewardBoxCatalog : ILocalFateRewardBoxCatalog
         RegexOptions.Multiline|RegexOptions.Singleline|RegexOptions.CultureInvariant|RegexOptions.IgnoreCase,TimeSpan.FromSeconds(1)).Cast<Match>().ToArray();
     private static void Require(bool condition,string message){if(!condition)throw new InvalidDataException(message);}
 
-    // Temporary startup owner: one index, exactly six resolved members, at most six texts/one Mi characters.
+    // Temporary startup owner: six legacy members or seven boxes and six 110CN rewards, at most one Mi characters.
     // Successful/null preparation drops all borrowed input references; gameplay reads only the immutable definition.
     private sealed class Source(PvfResourceProvider? provider,IReadOnlyDictionary<string,string>? texts,
         IReadOnlyDictionary<string,IReadOnlyDictionary<long,string>>? indices)
@@ -234,6 +258,27 @@ public sealed class LocalFateRewardBoxCatalog : ILocalFateRewardBoxCatalog
         private readonly Dictionary<string,ResourceProbe> _probes=new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string,string> _identity=new(StringComparer.Ordinal);
         private int _characters;
+        private LocalPvfItemTemplates? _items;
+        public LocalItemTemplate Client110Reward(uint id,uint count,string text,string path)
+        {
+            if(!IsClient110 || provider is null)throw new InvalidDataException("Missing 110CN Fate item provider");
+            _items??=new LocalPvfItemTemplates(provider);
+            var template=_items.Get(id)??throw new InvalidDataException($"Missing 110CN Fate exchange reward {id}");
+            string expectedType=id switch
+            {
+                10336286=>"`[town and dungeon]` 0",
+                10345004=>"`[material]` 1",
+                10327281 or 10327282 or 10334795 or 10344910=>"`[material]` 0",
+                _=>throw new InvalidDataException("Unreviewed 110CN Fate exchange reward")
+            };
+            Require(template.TemplateId==id && template.ResourceHash==Hash(path) && !template.InitialSealed
+                && !template.FatigueTimeMonthlyDeletion && count>0 && count<=LocalItemRules.StackCapacity(template)
+                && Section(text,"stackable type")==expectedType && Section(text,"attach type")=="`[trade]`"
+                && Tokens(Block(text,"usable job")).SequenceEqual(new[]{"`[all]`"}) && Scalar(text,"minimum level")==1,
+                $"110CN Fate exchange reward {id} has an unsupported type, count, ownership or qualification");
+            return template;
+        }
+        public bool IsClient110=>provider?.BudgetPolicy.IsClient110==true;
         public ImmutableArray<ResourceProbe> Probes=>_probes.Values.OrderBy(probe=>probe.Path,StringComparer.Ordinal).ToImmutableArray();
         public string ResolveText(uint id,string expected)
         {
@@ -249,7 +294,7 @@ public sealed class LocalFateRewardBoxCatalog : ILocalFateRewardBoxCatalog
             string text=provider is null?texts!.TryGetValue(path,out var found)?found:throw new InvalidDataException("Synthetic reward resource missing")
                 :provider.ReadText(path,Budget);
             text=text.Replace("\r","");
-            Require(text.Length<=Budget && _texts.Count<6 && checked(_characters+text.Length)<=Budget,"Reward startup text working set exceeds its bound");
+            Require(text.Length<=Budget && _texts.Count<(IsClient110?13:6) && checked(_characters+text.Length)<=Budget,"Reward startup text working set exceeds its bound");
             _characters+=text.Length;_texts.Add(path,text);
             var probe=provider is null?new ResourceProbe("synthetic",texts!.Count,path,Encoding.UTF8.GetByteCount(text),
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))):provider.Probe(path);

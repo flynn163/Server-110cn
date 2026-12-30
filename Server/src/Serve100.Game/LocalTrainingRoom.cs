@@ -39,6 +39,16 @@ public sealed record LocalTrainingRoomStopwatchSaveCommand(
 
 public static class LocalTrainingRoomRules
 {
+    internal const int Gate = 102;
+    internal const uint Dungeon = 5000;
+
+    internal static bool PartyPractice(LocalDungeonDefinition? definition) => definition is
+    {
+        Id: Dungeon, IsTrainingRoom: true, HellDungeon: false, Difficulty: 0, ChallengeStage: 0,
+        EntryFatigueCost: 0, RoomFatigueCost: 0, RunEntryCost: null,
+        UsesOrdinaryRewards: false, DisableClearReward: true, DisableDrops: true, DisableExperience: true
+    };
+
     public const int MaxMonsters = 20;
     public const int MaxSkillsPerMode = 64;
     public const byte MaxModeType = 5;

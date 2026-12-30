@@ -28,9 +28,9 @@
       "expects_ack": 0,
       "server_status": "implemented",
       "server_handler": "LocalBuffRegistrationPackets.Equipment",
-      "wire_layout": "U8(38) + 38 * [U8(enabled) + U8(part) + U8(list: 0|1|2|3|7|noList) + U16(slot)] = 191B",
-      "notes": "反汇编 DNF.exe 0x24df7a0..0x24df929：当 enabled==1 时，0x24df898 调用 0x1445ed240(list) 获取背包(0)/装扮(1)/个人仓库(2)/宠物(7)容器并通过 0x14467c4c0(inven, slot) 取物品；返回 NULL 且 list==3 时走穿戴装备栏。110CN noList=50，100 级 noList=49。",
-      "verified_source": "DNF.exe RVA 0x24df7a0 + LocalBuffRegistrationPackets.cs",
+      "wire_layout": "U8(38) + 38 * [U8(enabled) + U8(part) + U8(list: 0|1|2|3|7|49|noList) + U16(slot)] = 191B",
+      "notes": "反汇编 DNF.exe 0x24df7a0..0x24df929：当 enabled==1 时，0x24df898 调用 0x1445ed240(list) 获取背包(0)/装扮(1)/个人仓库(2)/金库 2(49)/宠物(7)容器并通过 0x14467c4c0(inven, slot) 取物品；返回 NULL 且 list==3 时走穿戴装备栏。110CN noList=50，100 级 noList=49。",
+      "verified_source": "DNF.exe RVA 0x24df7a0、0x45ed26b + LocalBuffRegistrationPackets.cs。110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b，ImageBase 0x140000000。Capstone x64 静态核对。",
       "client_rvas": ["0x24df7a0"]
     }
   ],
@@ -39,8 +39,8 @@
       "rva": "0x24df7a0",
       "name": "NOTIFUNC_ENUM_NOTIPACKET_SKILL_SWITCH_INVENTORY",
       "domain": "inventory_assets",
-      "role": "处理 N1360 BUFF 换装 38 槽位同步，0x24df898 经 0x1445ed240(list) 原生支持背包(0)/装扮(1)/个人仓库(2)/宠物(7) 与穿戴(3)",
-      "verified_source": "DNF.exe 110CN 反汇编"
+      "role": "处理 N1360 BUFF 换装 38 槽位同步，0x24df898 经 0x1445ed240(list) 原生支持背包(0)/装扮(1)/个人仓库(2)/金库 2(49)/宠物(7) 与穿戴(3)",
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b，ImageBase 0x140000000。Capstone x64 静态核对。 RVA 0x24df89f、0x45ed26b、0x24df8b1"
     },
     {
       "rva": "0x3f5e020",

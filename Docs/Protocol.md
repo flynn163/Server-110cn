@@ -585,6 +585,10 @@ N13消费函数03401C60，list12分支03401D31..03401D6D先读取U16实际容量
 
 ## BUFF强化登记1421/1360/1361
 
+110CN 的 C1421、N1360 和 N1361 使用真实容器号 49（0x31）和实际格号表示金库 2。选技能或清空部位使用 list 50、slot FFFF。list 49 搭配 FFFF 不能清空登记。100CN 继续使用 list 49、slot FFFF 作为空来源。110CN 本机 DNF.exe（SHA256 E33229FD…164DE22B）的 N1360 读取器在 RVA 0x24df89f 调用 0x45ed240，0x45ed26b 识别金库 2，0x24df8b1 按格取物。详见[个人金库与换装流程](110CN/protocol-db/overrides/zz_20261228_personal_vault_buff.json)。
+
+### 100CN 登记与通用同步时序
+
 匹配DNF.exe SHA256 `C1B772ACB7C4C5086A4AD64DA619DEA3547B73BFD2D06DB93A24367186DD0E8B`、ImageBase0x140000000；以下均RVA。本轮复用2026-10-24只读text快照，并用Capstone5.0.7有界核对；配置的E盘REA入口不可用，没有新的Ghidra结果。原始字节与汇编保留于仓库外研究目录，不附客户端或原始抓包。
 
 C2S/Game/class1/1421完整6B：`skill U16 / part U8 / list U8 / slot U16`。01606528..01606595设置1421并依次调用04FB2AA0、04FB2680、04FB2680、04FB2AA0。真实`05010C000900`为技能261、部位12、list0、slot9；装扮`050100010000`为部位0/list1/slot0，宠物`05011A070200`为部位26/list7/slot2。016062C5..0160631D的技能选择发送`part=38/list=49/slot=FFFF`，实际`05012631FFFF`对应技能261；解除普通部位沿原生空来源list49、slotFFFF。模板／UID不是客户端请求字段，由服务端读取当前完整实例。

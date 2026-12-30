@@ -903,6 +903,60 @@ public static partial class Client110FestivalItemsModule
         }
     }
 
+    // ======================== C394 特权瞬移 (12B -> 2B ACK394 + 110CN N23/N24) ========================
+
+    private sealed class PrivilegeTeleportHandler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            const ushort opcode = Client110FestivalItemsPackets.PrivilegeTeleportOpcode;
+            (uint Town, byte Area, ushort X, ushort Y) request;
+            try
+            {
+                request = Client110FestivalItemsPackets.ReadPrivilegeTeleport(packet.Body);
+            }
+            catch (ProtocolException ex)
+            {
+                await SendAckAsync(context, opcode, packet.Sequence, Client110FestivalItemsPackets.PrivilegeTeleportAck(false), token);
+                await context.RecordResultAsync("Client110PrivilegeTeleportRejected", ex.Message);
+                return new("Client110PrivilegeTeleportRejected", ex.Message);
+            }
+
+            var command = new LocalTeleportCommand(packet.Sequence, 0, 0, 0, request.Town, request.Area, request.X, request.Y)
+            {
+                FromPrivilege = true
+            };
+            var effect = await context.Session.SubmitAsync(command, token);
+            var outcome = effect.Outcome as LocalTeleportOutcome
+                ?? throw new ProtocolException("Privilege teleport owner omitted its result");
+            if (outcome.Result == LocalTeleportStatus.LeaseLost)
+                throw new ProtocolException("Privilege teleport account lease lost");
+
+            bool success = outcome.Result is LocalTeleportStatus.Used or LocalTeleportStatus.Replay;
+            await SendFreeTeleportAsync(context, packet.Sequence, opcode, Client110FestivalItemsPackets.PrivilegeTeleportAck(success),
+                success ? outcome.Account.Selected : null, token);
+            string status = "Client110PrivilegeTeleport" + outcome.Result;
+            await context.RecordResultAsync(status, JsonSerializer.Serialize(new
+            {
+                request.Town, request.Area, request.X, request.Y, outcome.Reason, Revision = outcome.Account.Selected?.Revision
+            }));
+            return new(status, outcome.Reason);
+        }
+    }
+
+    private static async ValueTask SendFreeTeleportAsync(RouteContext context, ushort sequence, ushort opcode, byte[] ackBody,
+        LocalCharacter? character, CancellationToken token)
+    {
+        var bodies = new List<(byte Class, ushort Opcode, byte[] Body)> { (1, opcode, ackBody) };
+        if (character is not null)
+        {
+            var actor = LocalEntryModule.View(character);
+            bodies.Add((0, 23, Client110EntryPackets.Area(actor)));
+            bodies.Add((0, 24, Client110EntryPackets.Town(actor)));
+        }
+        await SendAllAsync(context, sequence, bodies, token);
+    }
+
     // ======================== C462 光环移动 (18B -> 1B ACK462 成 + 110CN N23/N24 / 7B ACK462 败) ========================
 
     private sealed class AuraTeleportHandler : IFrameHandler

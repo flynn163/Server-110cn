@@ -16,6 +16,10 @@ public sealed record LocalRaidRewardResetPolicy(string Identity,string Evidence,
     // canonical policy byte; resource limits remain available for bounded mode.
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool UnlimitedChallenges {get;init;}
+    // Per member, fixed by the admission transaction. A helper can join the
+    // run without taking a reward or a phase credit from the next reset.
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EntryOnly {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool GuaranteedGoldCards {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -94,6 +98,19 @@ public interface IPreparedLocalRaidRewardCompletion:IDisposable
     bool Replay {get;}
     void Commit();
 }
+// Display only. The admission transaction remains authoritative for entry and reward eligibility.
+public readonly record struct LocalRaidRewardUsage(uint Daily,uint Weekly)
+{
+    public static LocalRaidRewardUsage FromCredits(LocalRaidRewardResetPolicy reset,uint day,uint week)
+        =>reset.UnlimitedChallenges?default:new(Math.Min(day,checked((uint)reset.DailyClearLimit)),Math.Min(week,reset.WeeklyClearLimit));
+}
+public sealed record LocalRaidRewardCounts(LocalRaidRewardUsage Siroco,LocalRaidRewardUsage Ozma,DateTimeOffset NextReset,
+    LocalRaidRewardUsage Fiendwar=default,LocalRaidRewardUsage Prey=default,
+    LocalRaidRewardUsage Anton=default,LocalRaidRewardUsage Luke=default);
+public interface ILocalRaidRewardCountReader
+{
+    Task<LocalRaidRewardCounts> ReadRaidRewardCountsAsync(LocalAccountSnapshot account,DateTimeOffset now,CancellationToken token);
+}
 public interface ILocalRaidRewardStore
 {
     ValueTask<IPreparedLocalRaidRewardCompletion> PrepareSharedRaidCompletionAsync(LocalRaidRewardCompletionRequest request,CancellationToken token);
@@ -127,6 +144,9 @@ public sealed class LocalRaidRewardCapacityException:Exception
 
 public static partial class LocalRaidRewardRules
 {
+    public static LocalRaidRewardCountScope SourceCountScope(byte type)
+        =>type is 2 or 3 or 7?LocalRaidRewardCountScope.Cumulative:LocalRaidRewardCountScope.CurrentPhase;
+
     public static bool HasPending(LocalRaidRewardEntitlement entitlement)=>entitlement.Retry is not null&&!entitlement.RetryClaimed
         ||entitlement.Completions.Any(completion=>!entitlement.ClaimedPhases.Contains(completion.StageIndex)
             &&completion.Members.Any(member=>member.Member.Account==entitlement.Account&&member.Member.Uid==entitlement.Uid
@@ -147,6 +167,16 @@ public static partial class LocalRaidRewardRules
         return Freeze(new {runtime.RaidId,runtime.Generation,runtime.Stage.Scope,
             Admission=runtime.Admission.ManifestSha256,State="failed"});
     }
+    public static LocalRaidRewardResetPolicy AdmissionPolicy(LocalRaidRewardResetPolicy reset, bool allowRepeat,
+        bool accountFull, long daily, long weekly, long active, long failed)
+    {
+        if(active!=0||reset.EntryOnly)throw new InvalidDataException("Unresolved raid attempt or invalid source policy");
+        if(reset.UnlimitedChallenges||(!accountFull&&daily<reset.DailyClearLimit&&weekly<reset.WeeklyClearLimit
+            &&(reset.RetryAfterFailure||failed==0)))return reset;
+        if(!allowRepeat)throw new InvalidDataException("Member or account raid quota is exhausted");
+        return reset with {EntryOnly=true};
+    }
+
     public static (long Day,long Week) Buckets(LocalRaidRewardResetPolicy policy,DateTimeOffset at)
     {
         if(string.IsNullOrWhiteSpace(policy.Identity)||string.IsNullOrWhiteSpace(policy.Evidence)||policy.DailyClearLimit<=0

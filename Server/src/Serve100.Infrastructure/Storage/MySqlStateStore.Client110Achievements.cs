@@ -53,6 +53,28 @@ internal sealed partial class MySqlStateStore : IClient110AchievementStore
         LocalAccountSnapshot expected, Client110AchievementProjectCommand request, CancellationToken token)
     {
         var catalog = _client110Achievements ?? throw new InvalidDataException("110CN achievements are unavailable");
+        if (expected.Phase != LocalEntryPhase.TownReady || expected.Selected is null)
+            throw new LocalEntryLeaseException();
+
+        // 进城/切频道只读刷新快速路径：先读取单行成就状态，无新增进度时跳过独占写锁与全量快照加载。
+        if (request.Kind == 0)
+        {
+            try
+            {
+                await using var roDb = await _factory.OpenAsync(token);
+                await using var roTx = await roDb.BeginTransactionAsync(IsolationLevel.RepeatableRead, isReadOnly: true, cancellationToken: token);
+                var previousRead = await ReadAchievementStateAsync(roDb, roTx, expected.Account, token);
+                await roTx.CommitAsync(token);
+                var observedRead = catalog.Observe(previousRead, expected);
+                if (ReferenceEquals(observedRead, previousRead))
+                    return new ReadOnlyAchievementProjection(catalog.Project(observedRead, expected));
+            }
+            catch (MySqlException error)
+            {
+                throw new LocalEntryPersistenceException("Client110AchievementPrepare", error);
+            }
+        }
+
         MySqlWriteTransaction? write = null;
         IPreparedLocalAssetsWrite? assetsWrite = null;
         try
@@ -103,6 +125,14 @@ internal sealed partial class MySqlStateStore : IClient110AchievementStore
                 throw new LocalEntryPersistenceException("Client110AchievementPrepare", error);
             throw;
         }
+    }
+
+    private sealed class ReadOnlyAchievementProjection(Client110AchievementProjection projection) : IPreparedCommandEffect
+    {
+        public CommandEffect Success { get; } = new("Client110Achievement",
+            new Client110AchievementOutcome(projection));
+        public CommandEffect? Commit() => null;
+        public void Dispose() { }
     }
 
     private sealed class PreparedAchievementProjection(MySqlWriteTransaction write, IPreparedLocalAssetsWrite? assets,

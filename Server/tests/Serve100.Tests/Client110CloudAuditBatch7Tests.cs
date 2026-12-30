@@ -20,6 +20,7 @@ internal static class Client110CloudAuditBatch7Tests
         yield return ("P0-1C C160 19B/24B low-ID avatar ability=0 frame preserves exact selection candidate without mis-trim", GiftSelection19BLowIdAbilityZero);
         yield return ("P0-2 C64 death countdown allows any 110CN revival coin SKU (e.g. 100003) while 100-cap stays 100004-only", DeathCountdownAnyRevivalCoinSku);
         yield return ("P1-3 C1421 BUFF registration supports personal cargo list=2 across domain and N1360 packet", BuffRegistrationPersonalCargoList2);
+        yield return ("110CN personal vault 2 resolves buff gear by instance and respects versioned empty slots", ExtendedCargoBuffSource);
         yield return ("P1-4 C897 HP/MP recovery allows cleared dungeon on 110CN while 100-cap stays strict", HpMpRecoveryClearedAndLateExit);
         yield return ("P2-5 C43 110CN stale low-16bit SceneSlot pickup detected cleanly without missing-death-receipt error", StaleSceneSlotPickupSilentReject);
         yield return ("Real 110CN Script.pvf integration: 100003 coin SKU, 490026345 +10/+5 weapon box, 490033822 -> 490033928 one-shot chain", RealClient110PvfIntegration);
@@ -273,6 +274,36 @@ internal static class Client110CloudAuditBatch7Tests
         var badBoxOutcome = (LocalCommerceOutcome)badBox.Outcome!;
         Check.Equal(LocalCommerceStatus.Rejected, badBoxOutcome.Result);
         Check.Equal(490033822u, badBoxOutcome.OpenedBoxTemplate);
+    }
+
+    private static Task ExtendedCargoBuffSource()
+    {
+        var account = CreateAccount();
+        var source = MakeAsset(ArmorTemplate(100190001, 19), 49, 3);
+        var vault = MakeAssets(account, [source]);
+        var skills = new LocalGameplayRulesTests.SkillsCatalog();
+        const long now = 1770000000;
+        var cmd = new LocalBuffRegistrationCommand(12, 19, 49, 3);
+        Check.Throws<InvalidDataException>(() => LocalBuffRegistrationRules.Plan(account, vault, cmd, skills, now));
+        var saved = LocalBuffRegistrationRules.Plan(account, vault, cmd with { Client110 = true }, skills, now);
+        Check.Equal(source.InstanceId, saved.Gameplay.BuffRegistration!.Items[19]);
+        Check.True(LocalBuffRegistrationRules.Slots(saved, vault, now).IsEmpty);
+        Check.Equal(new LocalBuffRegistrationSlot(19, 49, 3),
+            LocalBuffRegistrationRules.Slots(saved, vault, now, client110: true).Single());
+        var registered = account with { Selected = saved };
+        Check.Equal(1, Client110ReturnMissionProof.Check(new(1, "buff switching equipment", 1, 1, [], [], false),
+            registered, vault, MakeContext(registered, vault).Snapshot, now - 1, now));
+        foreach (var absent in new[] { source with { InstanceId = Guid.NewGuid() }, source with { Location = 12 },
+            source with { Attributes = source.Attributes with { ExpiresAt = now } },
+            source with { Slot = vault.ExtendedPersonalCargoCapacity }, source with { Template = ArmorTemplate(100190002, 18) } })
+            Check.True(LocalBuffRegistrationRules.Slots(saved, vault with { Items = [absent] }, now, client110: true).IsEmpty);
+        var clear = cmd with { Slot = ushort.MaxValue };
+        Check.Throws<InvalidDataException>(() => LocalBuffRegistrationRules.Plan(registered, vault,
+            clear with { Client110 = true }, skills, now));
+        Check.True(LocalBuffRegistrationRules.Plan(registered, vault, clear, skills, now).Gameplay.BuffRegistration!.Items.IsEmpty);
+        Check.True(LocalBuffRegistrationRules.Plan(registered, vault, clear with { Client110 = true, List = 50 },
+            skills, now).Gameplay.BuffRegistration!.Items.IsEmpty);
+        return Task.CompletedTask;
     }
 
     private static Task BuffRegistrationPersonalCargoList2()

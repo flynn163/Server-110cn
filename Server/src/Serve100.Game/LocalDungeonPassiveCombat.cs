@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -18,8 +20,126 @@ public sealed record LocalDungeonPassiveDeathReceiptResult(uint Actor,uint Exper
     public LocalQuestDropReceipt? QuestDrop {get;init;}
 }
 
+internal static class LocalGrandineStone
+{
+    internal const uint Item=3341;
+    internal static bool Applies(LocalDungeonState run,LocalDungeonRoom room,uint code)
+        =>run.Definition is {Id:104 or 7136 or 7137,DisableDrops:false}
+            &&room.GrandineStonePer10000 is >0 and <=10000&&LocalDungeonCombatRules.IsGrandineStoneCode(code);
+
+    // N29 reserves the whole template group on the first C39. Only a manual
+    // C43 can identify an individual released slot before the last break.
+    internal static bool CanSweep(LocalDungeonState run,LocalDungeonRoom room,uint code,LocalAssetsSnapshot? assets)
+    {
+        if(!run.DeadPassiveObjects.Contains((room.X,room.Y,code))||room.GrandineStones.IsDefaultOrEmpty)return false;
+        int count=room.PassiveObjectCodes.Count(value=>value==code);
+        if(count==0||room.GrandineStones.Count(row=>row.Code==code)!=count)return false;
+        return count==1||assets is not null&&LocalDungeonReceiptHistory.ForPassive(assets.Receipts,
+            LocalDungeonCombatRules.PassiveKey(run,room,code)).Count==count;
+    }
+
+    // Use the frozen per-template placement ordinal, independent of break order.
+    internal static bool Won(LocalDungeonState run,LocalDungeonRoom room,uint code,int ordinal)
+    {
+        string key=LocalDungeonCombatRules.PassiveKey(run,room,code);
+        for(int salt=0;salt<32;salt++)
+        {
+            byte[] digest=SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant(
+                $"grandine-3341/v1|{run.Seed}|{key}|{ordinal}|{salt}")));
+            uint value=BinaryPrimitives.ReadUInt32LittleEndian(digest);
+            if(value<4294960000U)return value%10000<room.GrandineStonePer10000;
+        }
+        throw new InvalidDataException("Grandine building draw exhausted its rejection budget");
+    }
+
+    internal static int FirstMonsterSlot(LocalDungeonDefinition definition)
+    {
+        int count=LocalDungeonNavigation.OrderedRooms(definition).Sum(r=>r.GrandineStones.IsDefault?0:r.GrandineStones.Length);
+        if(count>=ushort.MaxValue)throw new InvalidDataException("Grandine reservations exceed scene slots");
+        return count+1;
+    }
+
+    // Slots are unique across rooms, including missed rolls. A cached room keeps
+    // its original bindings. C43 echoes this slot even when identical rocks break
+    // in a different order from the map declaration.
+    internal static IEnumerable<(byte Association,ushort Slot,uint Code)> Plan(LocalDungeonState run,LocalDungeonRoom room)
+    {
+        if(room.GrandineStones.IsDefaultOrEmpty||!Applies(run,room,10673))yield break;
+        int slot=0;
+        foreach(var other in LocalDungeonNavigation.OrderedRooms(run.Definition!))
+        {
+            if(other.X==room.X&&other.Y==room.Y)break;
+            if(!other.GrandineStones.IsDefault)slot+=other.GrandineStones.Length;
+        }
+        var ordinals=new Dictionary<uint,int>();
+        foreach(var stone in room.GrandineStones)
+        {
+            if(++slot>=run.NextGroundSlot||slot>=ushort.MaxValue)
+                throw new InvalidDataException("Missing Grandine ground slot reservation");
+            int ordinal=ordinals.GetValueOrDefault(stone.Code);
+            ordinals[stone.Code]=ordinal+1;
+            if(Won(run,room,stone.Code,ordinal))
+                yield return (stone.Association,(ushort)slot,stone.Code);
+        }
+    }
+
+    internal static ImmutableArray<LocalDungeonGroundDrop> Freeze(LocalDungeonState run,LocalDungeonRoom room,
+        ushort actor,string key,LocalItemTemplate? item)
+    {
+        var drops=ImmutableArray.CreateBuilder<LocalDungeonGroundDrop>();
+        foreach(var row in Plan(run,room))
+        {
+            if(row.Code!=actor)continue;
+            if(item is not {TemplateId:Item,Kind:LocalItemKind.Stackable,FirstBagSlot:121,LastBagSlot:176}
+                ||!LocalItemRules.ValidTemplate(item)||LocalDungeonDropRules.HasLifetime(item))
+                throw new InvalidDataException("Grandine stone material template is unavailable");
+            var reward=new LocalDungeonDropReward(0,item){StackCount=1};
+            LocalDungeonDropRules.ValidateReward(reward);
+            drops.Add(new(((uint)actor<<16)|row.Slot,room.X,room.Y,actor,run.CharacterId,key,reward){SceneSlot=row.Slot});
+        }
+        return drops.ToImmutable();
+    }
+
+    internal static LocalRewardReceipt Validate(LocalRewardReceipt receipt,LocalDungeonState run,LocalDungeonRoom room,
+        LocalDungeonDeathCommand report,LocalDungeonPassiveDeathReceiptResult result,LocalAssetsSnapshot assets,bool ground)
+    {
+        string key=LocalDungeonCombatRules.PassiveKey(run,room,report.ActorKey);
+        int placements=room.PassiveObjectCodes.Count(c=>c==report.ActorKey);
+        int ordinal=0;
+        if(placements>1)
+        {
+            var entries=LocalDungeonReceiptHistory.ForPassive(assets.Receipts,key);
+            if(entries.Count>placements)throw new InvalidDataException("Grandine building count exceeds placements");
+            ordinal=entries.Values.Count(entry=>entry.Revision<receipt.Revision);
+            key+=":"+Convert.ToHexString(SHA256.HashData(report.CompleteBody.AsSpan()));
+        }
+        var grants=receipt.Grants.Where(row=>row.TemplateId==Item).ToArray();
+        if(ground)
+        {
+            var expected=ordinal==0?Freeze(run,room,checked((ushort)report.ActorKey),key,
+                result.Drops.FirstOrDefault()?.Reward?.Template):ImmutableArray<LocalDungeonGroundDrop>.Empty;
+            if(receipt.Key!=key||result.DropRuleHash!=run.Definition!.ResourceHash||grants.Length!=0
+                ||!expected.SequenceEqual(result.Drops))
+                throw new InvalidDataException("Grandine ground reservations differ from the frozen room");
+            return receipt;
+        }
+        // Historical direct-grant receipts must never yield a second ground item.
+        if(receipt.Key!=key||result.DropRuleHash!=run.Definition!.ResourceHash||!result.Drops.IsEmpty
+            ||grants.Length!=(Won(run,room,report.ActorKey,ordinal)?1:0)
+            ||grants.Any(grant=>grant.Granted!=1||grant.Location!=0||grant.Slot is <121 or >176||grant.InstanceId==Guid.Empty))
+            throw new InvalidDataException("Grandine building receipt differs from the frozen roll");
+        return grants.Length==0?receipt:receipt with {Grants=receipt.Grants.Remove(grants[0])};
+    }
+}
+
 public static partial class LocalDungeonCombatRules
 {
+    // Extra codes reference the same two objects. C39 identifies a template, not a placement.
+    public static bool IsGrandineStoneCode(uint code) => code is 10673 or 10674 or >=20151 and <=20162;
+
+    public const string GrandineGroundVersion="TrustedLocalClientGrandineGround/v1";
+    public static IEnumerable<(byte Association,ushort Slot,uint Item)> GrandineRoomItems(LocalDungeonState run,LocalDungeonRoom room)
+        =>LocalGrandineStone.Plan(run,room).Select(row=>(row.Association,row.Slot,LocalGrandineStone.Item));
     public const string PassiveVersion="TrustedLocalClientPassiveObjectDeath/v1";
     public const string PassiveDropVersion="TrustedLocalClientPassiveObjectDropDeath/v2";
     public const string WidePassiveVersion="TrustedLocalClientQuest3205PassiveDeath/v2";
@@ -56,10 +176,13 @@ public static partial class LocalDungeonCombatRules
             (5097,0,74195,53764)=>2942,
             _=>0
         };
-    // The altar's native death follows the last monster and settlement entry.
-    // This exception records only its task fact; combat and settlement stay frozen.
-    public static bool IsSettlementAltar(LocalDungeonState run,LocalDungeonRoom room,uint code)
-        =>code==69268&&SupportedWidePassive(run,room,code);
+    // The altar and attached rocks can break after the last monster. Keep the
+    // regular passive body, frozen source and receipt checks for both.
+    public static bool IsSettlementPassive(LocalDungeonState run,LocalDungeonRoom room,uint code)
+        =>code==69268&&SupportedWidePassive(run,room,code)
+            ||!run.InCinematicLayer&&LocalGrandineStone.Applies(run,room,code)
+                &&!room.GrandineStones.IsDefaultOrEmpty&&room.GrandineStones.Any(row=>row.Code==code)
+                &&room.PassiveObjectCodes.Contains(code);
     public static bool SupportedWidePassive(LocalDungeonState run,LocalDungeonRoom room,uint code)
     {
         if(run.Definition is not {} definition)return false;
@@ -98,6 +221,8 @@ public static partial class LocalDungeonCombatRules
         var frozen=LocalDungeonNavigation.OrderedRooms(definition).SingleOrDefault(r=>r.X==room.X&&r.Y==room.Y);
         if(frozen is null||frozen.MapId!=room.MapId||frozen.Gates!=room.Gates
             ||!frozen.Monsters.SequenceEqual(room.Monsters)||!frozen.Companions.SequenceEqual(room.Companions)||!frozen.MapAliases.SetEquals(room.MapAliases)
+            ||frozen.GrandineStonePer10000!=room.GrandineStonePer10000
+            ||!frozen.GrandineStones.AsSpan().SequenceEqual(room.GrandineStones.AsSpan())
             ||!frozen.PassiveObjectCodes.SequenceEqual(room.PassiveObjectCodes))return false;
         // Passive template identities share the native U16 notice field with
         // generated monster actors. Ambiguous keys cannot mint either fact.
@@ -105,20 +230,24 @@ public static partial class LocalDungeonCombatRules
         return code<first||(ulong)code>=(ulong)first+(uint)(room.Monsters.Length+room.Companions.Length);
     }
     public static string PassiveInput(LocalAccountSnapshot account,LocalDungeonState run,LocalDungeonRoom room,
-        LocalDungeonDeathCommand report,bool nativeObject=false)=>JsonSerializer.Serialize(new LocalDungeonPassiveDeathReceiptInput(
-            Source,PassiveSourceVersion(report.ActorKey,nativeObject),account.Account,run.FactOwner,run.FactEpoch,account.Selected!.Id,run.RunId,
+        LocalDungeonDeathCommand report,bool nativeObject=false,bool stoneGround=false)=>JsonSerializer.Serialize(new LocalDungeonPassiveDeathReceiptInput(
+            Source,stoneGround?GrandineGroundVersion:PassiveSourceVersion(report.ActorKey,nativeObject),account.Account,run.FactOwner,run.FactEpoch,account.Selected!.Id,run.RunId,
             run.Definition!.Id,run.Definition.MazeIndex,room.X,room.Y,room.MapId,room.PassiveObjectCodes.IndexOf(report.ActorKey),
             report.ActorKey,run.Definition.ResourceHash,1,39,Convert.ToBase64String(report.CompleteBody.AsSpan())));
     public static LocalDungeonCombatOutcome? ReadCommittedPassiveDeath(LocalAccountSnapshot account,LocalAssetsSnapshot assets,
-        LocalDungeonState run,LocalDungeonRoom room,uint code)
+        LocalDungeonState run,LocalDungeonRoom room,uint code,string? repeatedKey=null)
     {
         bool repeated=RepeatedQuestPassive(run,room,code);
         string baseKey=PassiveKey(run,room,code);
         // 同码多实例（3519 根特外围铁笼、3455 蚂蚁窝）每次放置各自提交一条事件，
         // 收据 key 带实例摘要后缀；读取时按前缀匹配到那一条。
-        string? key=repeated
-            ?LocalDungeonReceiptHistory.ForPassive(assets.Receipts,baseKey).Keys.FirstOrDefault()
-            :baseKey;
+        string? key=baseKey;
+        if(repeated)
+        {
+            var bucket=LocalDungeonReceiptHistory.ForPassive(assets.Receipts,baseKey);
+            key=repeatedKey??bucket.Keys.FirstOrDefault();
+            if(key is null||!bucket.ContainsKey(key))return null;
+        }
         if(key is null||!assets.Receipts.TryGetValue(key,out var receipt))return null;
         if(!run.Current(account)||!assets.Current(account)||run.RunId==Guid.Empty||!UniquePassive(run,room,code)&&!repeated
             ||!run.DeadPassiveObjects.Contains((room.X,room.Y,code))||receipt.Key!=key
@@ -134,10 +263,12 @@ public static partial class LocalDungeonCombatRules
             if(body.Length!=74)throw new InvalidDataException("Passive report is incomplete");
             var report=new LocalDungeonDeathCommand(BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan()),
                 BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan()[4..]),body);
-            bool nativeObject=input.Version==PassiveDropVersion;
+            bool stoneGround=input.Version==GrandineGroundVersion;
+            if(stoneGround&&!LocalGrandineStone.Applies(run,room,code))throw new InvalidDataException("Unexpected Grandine source");
+            bool nativeObject=stoneGround||input.Version==PassiveDropVersion;
             if(nativeObject&&(code>=ushort.MaxValue||result.DropRuleHash.Length!=64))
                 throw new InvalidDataException("Native passive drop version lacks its frozen source");
-            if(report.ActorKey!=code||!PassiveBodyMatches(report)||PassiveInput(account,run,room,report,nativeObject)!=receipt.Input
+            if(report.ActorKey!=code||!PassiveBodyMatches(report)||PassiveInput(account,run,room,report,nativeObject,stoneGround)!=receipt.Input
                 ||result.Actor!=code||result.ExperienceAward!=0||!result.QuestChanged&&result.QuestDrop is null
                     &&result.Drops.IsEmpty&&result.DropRuleHash.Length==0
                 ||result.Drops.IsDefault||result.DropRuleHash.Length!=0&&(result.DropRuleHash.Length!=64||!result.DropRuleHash.All(Uri.IsHexDigit))
@@ -146,11 +277,17 @@ public static partial class LocalDungeonCombatRules
                 throw new InvalidDataException("Committed passive input/result differs from the frozen room");
             if(!result.Drops.IsEmpty&&code>=ushort.MaxValue)
                 throw new InvalidDataException("Wide passive object cannot carry a U16 ground reward identity");
-            if(!result.Drops.IsEmpty)
+            if(!result.Drops.IsEmpty&&!stoneGround)
             {
                 LocalDungeonDropRules.ValidateDrops(run,room,checked((ushort)code),account.Selected!.Id,result.Drops,passive:nativeObject);
             }
-            LocalQuestDrops.ValidateReceipt(result.QuestDrop,receipt,run,key,code,3);
+            var questReceipt=receipt;
+            if(LocalGrandineStone.Applies(run,room,code))
+            {
+                if(!nativeObject)throw new InvalidDataException("Grandine building receipt lacks object provenance");
+                questReceipt=LocalGrandineStone.Validate(receipt,run,room,report,result,assets,stoneGround);
+            }
+            LocalQuestDrops.ValidateReceipt(result.QuestDrop,questReceipt,run,key,code,3);
             return new(LocalDungeonCombatStatus.Replay,account,assets,run,code<ushort.MaxValue?(ushort)code:(ushort)0)
                 {ProvenanceVersion=input.Version,PassiveObjectCode=code,QuestItemsChanged=!receipt.Grants.IsEmpty,
                     Drops=result.Drops,DropRuleHash=result.DropRuleHash};
@@ -160,9 +297,8 @@ public static partial class LocalDungeonCombatRules
     }
 }
 
-// A template code is not a connection-unique monster actor. This narrowly
-// delegated event requires a unique current-room PVF object and an active
-// matching task. It neither clears rooms nor awards monster experience/drops.
+// Passive codes are template IDs. Only frozen room placements attached to
+// a quest or an object reward may advance. Never generate monster EXP.
 internal static class LocalDungeonPassiveCombat
 {
     public static async ValueTask<CommandEffect> ExecuteAsync(ILocalAssetsStore store,ILocalQuestCatalog quests,
@@ -170,15 +306,16 @@ internal static class LocalDungeonPassiveCombat
         LocalDungeonState run,LocalDungeonRoom room,CancellationToken token,Func<uint,LocalItemTemplate?>? questItems=null,
         bool enableServerQuestDropRolls=true,ILocalDungeonObjectDropCatalog? objectDrops=null,ILocalClient110GrowthCatalog? growth110=null)
     {
-        bool duplicateHunt=room.PassiveObjectCodes.Count(code=>code==report.ActorKey)>1
-            &&LocalQuestsRules.IsActiveHuntPassiveTarget(account,quests,run,report.ActorKey);
+        bool stone=LocalGrandineStone.Applies(run,room,report.ActorKey);
+        bool repeatedPlacement=room.PassiveObjectCodes.Count(code=>code==report.ActorKey)>1
+            &&(stone||LocalQuestsRules.IsActiveHuntPassiveTarget(account,quests,run,report.ActorKey));
         // U32 宽被动任务目标（5947 全蚀市场奴隶）同一房间可能有多个放置：仍要求宽被动
         // 白名单与冻结房间，但不再强制唯一；重复放置走带正文摘要的独立收据逐只计数。
         if(report.ActorKey>=ushort.MaxValue&&(!LocalDungeonCombatRules.SupportedWidePassive(run,room,report.ActorKey)
-            ||room.PassiveObjectCodes.Count(code=>code==report.ActorKey)!=1&&!duplicateHunt))
+            ||room.PassiveObjectCodes.Count(code=>code==report.ActorKey)!=1&&!repeatedPlacement))
             return new("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Rejected,account,assets,run,
                 Reason:"Wide passive object has no supported unique scene source"));
-        if(room.PassiveObjectCodes.Count(code=>code==report.ActorKey)>1&&!duplicateHunt)
+        if(room.PassiveObjectCodes.Count(code=>code==report.ActorKey)>1&&!repeatedPlacement)
             return await LocalDungeonPassiveQuestDrops.ExecuteAsync(store,quests,report,account,assets,run,room,token,questItems,
                 enableServerQuestDropRolls);
         ushort actor=report.ActorKey<ushort.MaxValue?(ushort)report.ActorKey:(ushort)0;
@@ -187,7 +324,7 @@ internal static class LocalDungeonPassiveCombat
             {ProvenanceVersion=LocalDungeonCombatRules.PassiveVersion});
         // 同码多实例的任务目标（如 3455 蚂蚁窝两个 18568）用重复行形状校验，
         // 仍然要求冻结房间完全一致；其它重复实例继续走房间模板掉落路径。
-        bool frozenUnique=duplicateHunt?LocalDungeonCombatRules.RepeatedQuestPassive(run,room,report.ActorKey)
+        bool frozenUnique=repeatedPlacement?LocalDungeonCombatRules.RepeatedQuestPassive(run,room,report.ActorKey)
             :LocalDungeonCombatRules.UniquePassive(run,room,report.ActorKey);
         if(!LocalDungeonCombatRules.PassiveBodyMatches(report)||!frozenUnique
             ||run.Definition!.ResourceHash.Length!=64||!run.Definition.ResourceHash.All(Uri.IsHexDigit))
@@ -197,38 +334,119 @@ internal static class LocalDungeonPassiveCombat
         int placements=room.PassiveObjectCodes.Count(code=>code==report.ActorKey);
         // 同码多实例（3519 铁笼、3455 蚂蚁窝）在 actor 码上无法区分，但原生报告正文
         // 带唯一实例尾巴；用它的摘要做 key 后缀，让每个放置各提交一条持久事件。
-        string key=duplicateHunt
+        string key=repeatedPlacement
             ?baseKey+":"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(report.CompleteBody.AsSpan()))
             :baseKey;
         if(assets.Receipts.TryGetValue(key,out var prior))
         {
             try
             {
-                var replay=LocalDungeonCombatRules.ReadCommittedPassiveDeath(account,assets,run,room,report.ActorKey);
+                var replay=LocalDungeonCombatRules.ReadCommittedPassiveDeath(account,assets,run,room,report.ActorKey,key);
                 if(replay is null)return Reject("Committed passive event is absent");
                 string repeated=LocalDungeonCombatRules.PassiveInput(account,run,room,report,
-                    replay.ProvenanceVersion==LocalDungeonCombatRules.PassiveDropVersion);
+                    replay.ProvenanceVersion==LocalDungeonCombatRules.PassiveDropVersion,
+                    replay.ProvenanceVersion==LocalDungeonCombatRules.GrandineGroundVersion);
                 return prior.Input!=repeated?Reject("Passive report conflicts with its complete permanent input"):new("LocalDungeonCombat",replay);
             }
             catch(InvalidDataException error){return Reject(error.Message);}
         }
         // 同码多实例按房间放置数封顶：每个放置一条收据，到顶即视为消耗完。
-        bool consumed=duplicateHunt
-            ?LocalDungeonReceiptHistory.ForPassive(assets.Receipts,baseKey).Count>=placements
+        int ordinal=repeatedPlacement?LocalDungeonReceiptHistory.ForPassive(assets.Receipts,baseKey).Count:0;
+        bool consumed=repeatedPlacement
+            ?ordinal>=placements
             :run.DeadPassiveObjects.Contains((room.X,room.Y,report.ActorKey));
-        if(run.DungeonCleared&&!LocalDungeonCombatRules.IsSettlementAltar(run,room,report.ActorKey)||consumed)
+        if(run.DungeonCleared&&!LocalDungeonCombatRules.IsSettlementPassive(run,room,report.ActorKey)||consumed)
             return Reject("The passive event is already consumed or the run is complete");
         var character=account.Selected!;
         bool managedMaterial=LocalNativeSpecialObjectDrops.Owns(run,room,report.ActorKey);
         bool lostLand=run.Definition!.Id==4000&&LocalLostLandObjectDrops.Owns(room,report.ActorKey);
-        bool nativeObject=lostLand||!managedMaterial&&objectDrops?.SupportsObject(run,room,report.ActorKey)==true;
-        string input=LocalDungeonCombatRules.PassiveInput(account,run,room,report,nativeObject);
+        bool nativeObject=stone||lostLand||!managedMaterial&&objectDrops?.SupportsObject(run,room,report.ActorKey)==true;
+        string input=LocalDungeonCombatRules.PassiveInput(account,run,room,report,nativeObject,stone);
         // 遗忘之地宝箱使用副本自己的晶石表。它和普通物件的金币/装备通道不是同一次抽取。
         ImmutableArray<LocalDungeonDropReward> objectRewards=lostLand
             ?LocalLostLandObjectDrops.Roll(run,room,report.ActorKey,questItems)
-            :nativeObject?objectDrops!.RollObject(run,room,report.ActorKey):[];
-        bool questQualifying=LocalQuestDrops.HasSource(character,quests,run.Definition.Id,report.ActorKey,3,run.Definition.Difficulty);
-        bool qualifying=nativeObject||questQualifying;
+            :nativeObject&&!stone
+            ?objectDrops!.RollObject(run,room,report.ActorKey):[];
+        bool questQualifying;
+        try{questQualifying=HasObjective(character,assets,run,room,report,quests);}
+        catch(InvalidDataException error){return Reject(error.Message);}
+        if(!nativeObject&&!questQualifying)return Reject("The current task maze has no active matching passive objective or native object drop source");
+        var nextCharacter=questQualifying
+            ?LocalQuestsRules.AdvanceDungeon(character,assets,new(key,checked((int)run.Definition.Id),
+                LocalQuestDungeonEventKind.MonsterKilled,checked((int)report.ActorKey),3,room.MapId,run.Definition.Difficulty),quests)
+            :character;
+        LocalQuestDropPlan questDrop;ImmutableArray<LocalAssetGrant> grants;LocalAssetsSnapshot nextAssets;ImmutableArray<LocalDungeonGroundDrop> ground=[];LocalDungeonState nextRun;string dropHash="";
+        try
+        {
+            questDrop=enableServerQuestDropRolls&&questQualifying
+                ?LocalQuestDrops.Plan(account,assets,run,key,report.ActorKey,3,quests,questItems)
+                :new([],null);
+            grants=questDrop.Grants;
+            // C39 carries the template, not its position. The first report binds
+            // the N29 reservations. Each distinct break authorizes at most one C43.
+            if(stone&&ordinal==0)
+                ground=LocalGrandineStone.Freeze(run,room,actor,key,questItems?.Invoke(LocalGrandineStone.Item));
+            bool changed=!LocalItemRules.SameProfile(character.Gameplay,nextCharacter.Gameplay)||!questDrop.Grants.IsEmpty;
+            if(!objectRewards.IsEmpty)
+                ground=LocalDungeonDropRules.Freeze(run,room,checked((ushort)report.ActorKey),character.Id,objectRewards,passive:true,growth110:growth110);
+            if(!changed&&ground.IsEmpty&&questDrop.Receipt is null&&!nativeObject)return Reject("The passive event cannot advance an active objective");
+            dropHash=stone?run.Definition.ResourceHash:lostLand?run.Definition.LostLandDropHash:nativeObject?objectDrops?.Hash??"":"";
+            if((nativeObject||!ground.IsEmpty)&&(dropHash.Length!=64||!dropHash.All(Uri.IsHexDigit)))return Reject("Native object reward lacks frozen rule provenance");
+            (nextAssets,nextRun)=PlanEvent(account,assets,nextCharacter,run,room,report,key,input,questDrop,changed,ground,dropHash,stone);
+        }
+        catch(InvalidDataException error){return Reject(error.Message);}
+        IPreparedLocalAssetsWrite write;
+        nextCharacter=LocalDungeonCheckpoint.Capture(nextCharacter,nextRun);
+        try{write=await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token);}
+        catch(LocalEntryPersistenceException){return Reject("Passive preparation rolled back");}
+        catch(InvalidDataException error){return Reject(error.Message);}
+        try
+        {
+            LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);
+            var accepted=new CommandEffect("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Accepted,
+                write.ProposedAccount,write.ProposedAssets,nextRun,actor,
+                QuestChanged:!LocalItemRules.SameProfile(character.Gameplay,nextCharacter.Gameplay)||!questDrop.Grants.IsEmpty,Apply:true)
+                {ProvenanceVersion=stone?LocalDungeonCombatRules.GrandineGroundVersion:LocalDungeonCombatRules.PassiveSourceVersion(report.ActorKey,nativeObject),PassiveObjectCode=report.ActorKey,
+                    QuestItemsChanged=!grants.IsEmpty,Drops=stone?[]:ground,DropRuleHash=dropHash});
+            return new("LocalDungeonCombat",Prepared:new LocalDungeonPreparedEffect(write,accepted,Reject("Passive commit rolled back")));
+        }
+        catch(InvalidDataException error){write.Dispose();return Reject(error.Message);}
+        catch{write.Dispose();throw;}
+    }
+
+    // Only merge new one-to-one attachments. Legacy same-code placements order their
+    // receipts by revision, so two of those can never share a commit.
+    internal static (LocalAssetsSnapshot Assets,LocalDungeonState Run)? TryPlanGrandineBreak(
+        LocalAccountSnapshot account,LocalAssetsSnapshot assets,LocalDungeonState run,LocalDungeonRoom room,
+        LocalDungeonDeathCommand report,ILocalQuestCatalog quests,Func<uint,LocalItemTemplate?>? questItems)
+    {
+        uint code=report.ActorKey;
+        if(report.GmAuthorized||report.EvildomParty is not null||run.DungeonCleared
+            ||!LocalGrandineStone.Applies(run,room,code)||room.GrandineStones.IsDefaultOrEmpty
+            ||room.GrandineStones.Count(row=>row.Code==code)!=1||!LocalDungeonCombatRules.UniquePassive(run,room,code)
+            ||!LocalDungeonCombatRules.PassiveBodyMatches(report)||!run.Definition!.ResourceHash.All(Uri.IsHexDigit)
+            ||LocalDungeonCombatRules.IsStoryCompanionRemoval(run,room,report)
+            ||code==LocalDungeonCombatRules.PassiveTerminalCode(run)||run.DeadPassiveObjects.Contains((room.X,room.Y,code)))
+            return null;
+        string key=LocalDungeonCombatRules.PassiveKey(run,room,code);
+        if(assets.Receipts.ContainsKey(key))return null;
+        try
+        {
+            // Defer before rolling a quest reward or advancing any objective.
+            var character=account.Selected!;
+            if(HasObjective(character,assets,run,room,report,quests))return null;
+            string input=LocalDungeonCombatRules.PassiveInput(account,run,room,report,nativeObject:true,stoneGround:true);
+            var ground=LocalGrandineStone.Freeze(run,room,(ushort)code,key,questItems?.Invoke(LocalGrandineStone.Item));
+            return PlanEvent(account,assets,character,run,room,report,key,input,new([],null),false,ground,
+                run.Definition.ResourceHash,stone:true);
+        }
+        catch(InvalidDataException){return null;}
+    }
+
+    private static bool HasObjective(LocalCharacter character,LocalAssetsSnapshot assets,LocalDungeonState run,
+        LocalDungeonRoom room,LocalDungeonDeathCommand report,ILocalQuestCatalog quests)
+    {
+        bool questQualifying=LocalQuestDrops.HasSource(character,quests,run.Definition!.Id,report.ActorKey,3,run.Definition.Difficulty);
         ushort sourceQuest=LocalDungeonCombatRules.QuestForPassiveSource(run,room,report.ActorKey);
         foreach(ushort id in character.Gameplay.Quests.Active.Keys)
         {
@@ -252,58 +470,31 @@ internal static class LocalDungeonPassiveCombat
                     if((quest.Data[5*i]==run.Definition.Id||declaredQuest&&quest.Data[5*i]==-1)
                         &&(quest.Data[5*i+1]==-1||quest.Data[5*i+1]==run.Definition.Difficulty)
                         &&quest.Data[5*i+2]==report.ActorKey&&quest.Data[5*i+3]==3&&active.Remaining[i]>0)
-                        questQualifying=qualifying=true;
+                        questQualifying=true;
             }
-            catch(InvalidDataException){return Reject("Active passive task differs from its frozen resource objective");}
+            catch(InvalidDataException){throw new InvalidDataException("Active passive task differs from its frozen resource objective");}
         }
-        if(!qualifying)return Reject("The current task maze has no active matching passive objective or native object drop source");
-        var nextCharacter=questQualifying
-            ?LocalQuestsRules.AdvanceDungeon(character,assets,new(key,checked((int)run.Definition.Id),
-                LocalQuestDungeonEventKind.MonsterKilled,checked((int)report.ActorKey),3,room.MapId,run.Definition.Difficulty),quests)
-            :character;
-        LocalQuestDropPlan questDrop;LocalAssetsSnapshot nextAssets;ImmutableArray<LocalDungeonGroundDrop> ground=[];LocalDungeonState nextRun;string dropHash="";
-        try
-        {
-            questDrop=enableServerQuestDropRolls&&questQualifying
-                ?LocalQuestDrops.Plan(account,assets,run,key,report.ActorKey,3,quests,questItems)
-                :new([],null);
-            bool changed=!LocalItemRules.SameProfile(character.Gameplay,nextCharacter.Gameplay)||!questDrop.Grants.IsEmpty;
-            if(!objectRewards.IsEmpty)
-                ground=LocalDungeonDropRules.Freeze(run,room,checked((ushort)report.ActorKey),character.Id,objectRewards,passive:true,growth110:growth110);
-            if(!changed&&ground.IsEmpty&&questDrop.Receipt is null&&!nativeObject)return Reject("The passive event cannot advance an active objective");
-            dropHash=lostLand?run.Definition.LostLandDropHash:nativeObject?objectDrops?.Hash??"":ground.IsEmpty?"":objectDrops?.Hash??"";
-            if((nativeObject||!ground.IsEmpty)&&(dropHash.Length!=64||!dropHash.All(Uri.IsHexDigit)))return Reject("Native object reward lacks frozen rule provenance");
-            bool terminal=report.ActorKey==LocalDungeonCombatRules.PassiveTerminalCode(run);
-            long now=System.Diagnostics.Stopwatch.GetTimestamp();
-            uint? elapsed=terminal?(run.StartedAtTimestamp<=0||now<run.StartedAtTimestamp?0:
-                (uint)Math.Min(uint.MaxValue,(now-run.StartedAtTimestamp)*1000d/System.Diagnostics.Stopwatch.Frequency)):null;
-            nextAssets=LocalAssetMutations.PlanChange(account,assets,[],questDrop.Grants,new(),new(key,input,
-                JsonSerializer.Serialize(new LocalDungeonPassiveDeathReceiptResult(report.ActorKey,0,changed)
-                {QuestDrop=questDrop.Receipt,Drops=ground,DropRuleHash=dropHash,ClearElapsedMilliseconds=elapsed})),nextCharacter);
-            nextRun=run with {DeadPassiveObjects=run.DeadPassiveObjects.Add((room.X,room.Y,report.ActorKey)),
-                GroundDrops=run.GroundDrops.AddRange(ground.Select(drop=>new KeyValuePair<uint,LocalDungeonGroundDrop>(drop.ObjectKey,drop))),
-                NextGroundSlot=checked(run.NextGroundSlot+ground.Length)};
-            if(terminal)nextRun=nextRun with {DungeonCleared=true,ClearElapsedMilliseconds=elapsed!.Value,
-                ClearedRooms=nextRun.ClearedRooms.Add((room.X,room.Y))};
-        }
-        catch(InvalidDataException error){return Reject(error.Message);}
-        IPreparedLocalAssetsWrite write;
-        nextCharacter=LocalDungeonCheckpoint.Capture(nextCharacter,nextRun);
-        try{write=await store.PrepareGameplayChangeAsync(account,assets,nextCharacter,nextAssets,token);}
-        catch(LocalEntryPersistenceException){return Reject("Passive preparation rolled back");}
-        catch(InvalidDataException error){return Reject(error.Message);}
-        try
-        {
-            LocalPreparedGameplayProof.Validate(write,account,assets,nextCharacter,nextAssets);
-            var accepted=new CommandEffect("LocalDungeonCombat",new LocalDungeonCombatOutcome(LocalDungeonCombatStatus.Accepted,
-                write.ProposedAccount,write.ProposedAssets,nextRun,actor,
-                QuestChanged:!LocalItemRules.SameProfile(character.Gameplay,nextCharacter.Gameplay)||!questDrop.Grants.IsEmpty,Apply:true)
-                {ProvenanceVersion=LocalDungeonCombatRules.PassiveSourceVersion(report.ActorKey,nativeObject),PassiveObjectCode=report.ActorKey,
-                    QuestItemsChanged=!questDrop.Grants.IsEmpty,Drops=ground,DropRuleHash=dropHash});
-            return new("LocalDungeonCombat",Prepared:new LocalDungeonPreparedEffect(write,accepted,Reject("Passive commit rolled back")));
-        }
-        catch(InvalidDataException error){write.Dispose();return Reject(error.Message);}
-        catch{write.Dispose();throw;}
+        return questQualifying;
+    }
+
+    private static (LocalAssetsSnapshot Assets,LocalDungeonState Run) PlanEvent(LocalAccountSnapshot account,
+        LocalAssetsSnapshot assets,LocalCharacter nextCharacter,LocalDungeonState run,LocalDungeonRoom room,
+        LocalDungeonDeathCommand report,string key,string input,LocalQuestDropPlan questDrop,bool changed,
+        ImmutableArray<LocalDungeonGroundDrop> ground,string dropHash,bool stone)
+    {
+        bool terminal=report.ActorKey==LocalDungeonCombatRules.PassiveTerminalCode(run);
+        long now=System.Diagnostics.Stopwatch.GetTimestamp();
+        uint? elapsed=terminal?(run.StartedAtTimestamp<=0||now<run.StartedAtTimestamp?0:
+            (uint)Math.Min(uint.MaxValue,(now-run.StartedAtTimestamp)*1000d/System.Diagnostics.Stopwatch.Frequency)):null;
+        var nextAssets=LocalAssetMutations.PlanChange(account,assets,[],questDrop.Grants,new(),new(key,input,
+            JsonSerializer.Serialize(new LocalDungeonPassiveDeathReceiptResult(report.ActorKey,0,changed)
+            {QuestDrop=questDrop.Receipt,Drops=ground,DropRuleHash=dropHash,ClearElapsedMilliseconds=elapsed})),nextCharacter);
+        var nextRun=run with {DeadPassiveObjects=run.DeadPassiveObjects.Add((room.X,room.Y,report.ActorKey)),
+            GroundDrops=run.GroundDrops.AddRange(ground.Select(drop=>new KeyValuePair<uint,LocalDungeonGroundDrop>(drop.ObjectKey,drop))),
+            NextGroundSlot=stone?run.NextGroundSlot:checked(run.NextGroundSlot+ground.Length)};
+        if(terminal)nextRun=nextRun with {DungeonCleared=true,ClearElapsedMilliseconds=elapsed!.Value,
+            ClearedRooms=nextRun.ClearedRooms.Add((room.X,room.Y))};
+        return (nextAssets,nextRun);
     }
 
     public static async ValueTask<CommandEffect> GrantLostLandBoxAsync(ILocalAssetsStore store,

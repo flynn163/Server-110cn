@@ -8,6 +8,8 @@ public sealed record LocalPartyDungeonCohort(LocalPartyRoster Roster,LocalDungeo
     ImmutableHashSet<Guid> Loaded,long RoomGeneration,long LoadingStarted)
 {
     public LocalGuildPartyDungeonPendingEvent? PendingGuildEvent {get;init;}
+    // Set only by the leader's targeted 110CN C15 at Poongjin. Never a general party gate override.
+    internal bool FollowTrainingLeader {get;init;}
 }
 
 internal sealed record LocalPartyDungeonWorldState(ImmutableDictionary<Guid,LocalPartyDungeonCohort> Cohorts) : IModuleState

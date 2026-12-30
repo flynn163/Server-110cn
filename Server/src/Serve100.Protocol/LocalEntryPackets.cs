@@ -61,6 +61,7 @@ public sealed record LocalCharacterView(ushort Id, string Name, byte Job, byte L
     public IReadOnlyList<LocalActorSkillView> Skills { get; init; } = [];
     public IReadOnlyList<LocalActorSkillView>? SecondSkills {get;init;}
     public byte SkillStyle {get;init;}=255;
+    public (byte First, byte Second) AttackTypes {get;init;}
     public ushort BuffSkill {get;init;}
     public byte EquipmentSlotMask { get; init; }
     public bool RenamePending {get;init;}

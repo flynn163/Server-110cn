@@ -21,6 +21,19 @@ public sealed partial record LocalItemAttributes
 }
 public static class LocalItemTradeRules
 {
+    internal static LocalItemAsset PrepareOneTradeMaterial(LocalItemAsset row,ILocalPlayerMailPolicy policy)
+    {
+        var template=row.Template;
+        if(template is not {Kind:LocalItemKind.Stackable,FirstBagSlot:121,LastBagSlot:176,PvfGiftItem:false,
+                InitialSealed:false,AccountAfterFirstTrade:false,TradePolicy:null}
+            ||row.Attributes.TradeState is not null||!policy.AllowClient110ExtendedMail
+            ||policy.Attachment(template.TemplateId) is not {OneTradeMaterial:true,TradeOnlyAuction:false} permission
+            ||permission.ResourceHash!=template.ResourceHash||permission.TemplateId!=template.TemplateId
+            ||policy.TradeTemplate(template.TemplateId) is not {TradePolicy:{Limit:1,AccountAfterTrade:true} trade} verified
+            ||verified!=(template with {TradePolicy=trade,AccountAfterFirstTrade=true,PvfGiftItem=true})
+            ||!LocalItemRules.OrdinaryCore(row))return row;
+        return row with {Template=verified,Attributes=row.Attributes with {TradeState=NewState(verified)}};
+    }
     public static bool SupportedDeadline(LocalItemAsset row,long at)
     {
         var t=row.Template;

@@ -70,7 +70,7 @@ internal sealed partial class MySqlStateStore
             await using var transaction = await db.BeginTransactionAsync(
                 IsolationLevel.RepeatableRead, isReadOnly: true, cancellationToken: token);
             var (current,assets,_)=await ReadGameplaySnapshot(db,transaction,expected,false,token,
-                fenceBeforeAssets:true,selectedCharacterOnly:true,pickupAssets:previous);
+                fenceBeforeAssets:true,selectedCharacterOnly:true,pickupAssets:previous,loginRead:true);
             LocalAssetsRules.Validate(assets, current);
             token.ThrowIfCancellationRequested();
             await transaction.CommitAsync(token);

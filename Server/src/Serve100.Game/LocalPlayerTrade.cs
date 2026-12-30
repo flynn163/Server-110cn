@@ -136,6 +136,7 @@ public static class LocalPlayerTradeRules
         if(LocalFixedExpirationPolicy.IsExpired(row,now))return "道具已到期，无法放入交易栏。";
         var rule=policy.Attachment(row.Template.TemplateId);
         if(rule?.TradeOnlyAuction==true)return "此道具仅限拍卖行交易，无法放入交易栏。";
+        if(rule?.OneTradeMaterial==true)row=LocalItemTradeRules.PrepareOneTradeMaterial(row,policy);
         var verified=policy.TradeTemplate(row.Template.TemplateId);
         bool sealedOffer=(rule?.Rule==LocalMailAttachmentRule.Sealed
             ||rule?.Rule==LocalMailAttachmentRule.TradeLimit&&row.Template.InitialSealed)&&IsSealedTradableEquipment(row);
@@ -232,8 +233,8 @@ public static class LocalPlayerTradeRules
             var row=offer.Source;ushort first=LocalItemRules.BagFirstSlot(row.Template),last=LocalItemRules.BagLastSlot(row.Template,before);
             byte location=LocalItemRules.BagLocation(row.Template);
             var verified=policy.TradeTemplate(row.Template.TemplateId);
-            var transferable=row;
-            if(UsesDisplayedTradeCount(row,verified))
+            var transferable=LocalItemTradeRules.PrepareOneTradeMaterial(row,policy);
+            if(UsesDisplayedTradeCount(transferable,verified))
             {
                 var template=row.Template with {TradePolicy=verified!.TradePolicy};
                 transferable=row with {Template=template,Attributes=row.Attributes with {TradeState=LocalItemTradeRules.NewState(template)}};

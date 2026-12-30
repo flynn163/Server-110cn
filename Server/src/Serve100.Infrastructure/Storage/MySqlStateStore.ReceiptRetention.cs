@@ -14,7 +14,7 @@ internal sealed partial class MySqlStateStore
     private const int FragmentMergeTargetBytes = 64 * 1024;
     private const int FragmentMergeReuseThresholdBytes = 48 * 1024;
     private const int FragmentMergeMinSavingsRows = 32;
-    private static long ReceiptArchiveCutoff() => DateTimeOffset.UtcNow.AddDays(-30).ToUnixTimeSeconds();
+    private static long ReceiptArchiveCutoff() => DateTimeOffset.UtcNow.AddDays(-7).ToUnixTimeSeconds();
 
     private sealed record ArchivedReceiptBlock(int AppendNo,byte[] Document);
     internal sealed record ReceiptBlockChange(int AppendNo,byte[]? RetainedDocument);
@@ -28,10 +28,13 @@ internal sealed partial class MySqlStateStore
         IReadOnlyList<PreparedReceiptArchiveChunk> ArchiveChunks,
         IReadOnlyList<ReceiptBlockChange> Changes,
         int UnchangedPrefixCount,
-        IReadOnlyList<byte[]>? RebuiltTailBlocks);
+        IReadOnlyList<byte[]>? RebuiltTailBlocks)
+    {
+        internal bool WindowOnly { get; init; }
+    }
 
     private static readonly Regex RetiredReceiptReference=new(
-        @"dungeon-(?:death|pickup):[0-9a-fA-F]{32}:[0-9]+:[0-9]+:[0-9]+:[0-9]+",
+        @"dungeon-(?:death|passive-death|pickup):[0-9a-fA-F]{32}:[0-9]+:[0-9]+:[0-9]+:[0-9]+",
         RegexOptions.CultureInvariant|RegexOptions.Compiled,TimeSpan.FromSeconds(2));
 
     // 无锁只读预规划：在进入写事务前完成全量读取、可回收筛选、碎片合并与 GZip 压缩，
@@ -40,13 +43,21 @@ internal sealed partial class MySqlStateStore
     internal async Task<(bool GenerationMatched,PreparedReceiptCompaction? Plan)> PrepareCompactRetiredReceiptHistoryAsync(
         MySqlConnection db,long characterId,ImmutableArray<byte> expectedGeneration,
         IEnumerable<string> activeQuestKeys,CancellationToken token,
-        int minimumAppends=ReceiptRetentionMinimumAppends,bool mergeFragments=false)
+        int minimumAppends=ReceiptRetentionMinimumAppends,bool mergeFragments=false,ReceiptSweep? sweep=null)
     {
         if(minimumAppends<0)throw new ArgumentOutOfRangeException(nameof(minimumAppends));
+        if(sweep is { Started:true })
+            return await sweep.NextAsync(db,characterId,expectedGeneration,token);
+        int sourceRows;
+        long sourceBytes;
         using(var precheck=db.CreateCommand())
         {
             precheck.CommandText=ReceiptDigestProjectionSql+";"+
-                "SELECT COUNT(*) FROM local_character_receipt_appends WHERE character_id=@id";
+                """
+                SELECT COUNT(*), COALESCE(SUM(receipts_length),0) +
+                    COALESCE((SELECT receipts_length FROM local_character_receipts WHERE character_id=@id),0)
+                FROM local_character_receipt_appends WHERE character_id=@id
+                """;
             precheck.Parameters.AddWithValue("@id",characterId);
             await using var preRows=await precheck.ExecuteReaderAsync(token);
             if(!await preRows.ReadAsync(token))return (false,null);
@@ -55,8 +66,17 @@ internal sealed partial class MySqlStateStore
                 return (false,null);
             if(!await preRows.NextResultAsync(token)||!await preRows.ReadAsync(token))
                 return (false,null);
-            if(preRows.GetInt64(0)<minimumAppends)
-                return (true,null);
+            sourceRows=preRows.GetInt32(0);
+            if(sourceRows<minimumAppends)return (true,null);
+            sourceBytes=preRows.GetInt64(1);
+        }
+        if(RequiresReceiptWindow(sourceRows,sourceBytes))
+        {
+            if(!mergeFragments || expectedGeneration.IsDefaultOrEmpty)return (true,null);
+            if(sweep is not null)
+                return await sweep.StartAsync(db,characterId,expectedGeneration,sourceRows,sourceBytes,activeQuestKeys,token);
+            // A partial scan alone never proves the absence of cross-run references.
+            return await PrepareReceiptWindowAsync(db,characterId,expectedGeneration,sourceRows,token);
         }
 
         // 单次网络往返拉取 base + appends + 前后 generation 校验（一致性快照读，不加任何行锁）
@@ -75,7 +95,10 @@ internal sealed partial class MySqlStateStore
 
         if(!await rows.NextResultAsync(token)||!await rows.ReadAsync(token))return (false,null);
         byte[] baseDocument=rows.GetFieldValue<byte[]>(0);
-        var builder=ReadReceiptValues(baseDocument,token).ToBuilder();
+        long bytesRead=baseDocument.Length;
+        if(bytesRead>sourceBytes)return (false,null);
+        var baseValues=ReadReceiptValues(baseDocument,token);
+        var builder=baseValues.ToBuilder();
 
         if(!await rows.NextResultAsync(token))return (false,null);
         var rawBlocks=new List<(int AppendNo,byte[] Raw)>();
@@ -86,6 +109,7 @@ internal sealed partial class MySqlStateStore
             int appendNo=rows.GetInt32(0);
             if(appendNo!=checked(++countRows))throw new InvalidDataException("Receipt append sequence is incomplete.");
             byte[] raw=rows.GetFieldValue<byte[]>(1);
+            if(countRows>sourceRows||(bytesRead+=raw.Length)>sourceBytes)return (false,null);
             var added=ReadAppendReceiptValues(raw,token);
             if(added.Count==0)throw new InvalidDataException("Receipt append is empty.");
             foreach(var pair in added)
@@ -97,9 +121,9 @@ internal sealed partial class MySqlStateStore
             ||!generation.AsSpan().SequenceEqual(rows.GetFieldValue<byte[]>(0)))
             return (false,null);
 
-        if(countRows<minimumAppends)return (true,null);
+        if(countRows!=sourceRows||bytesRead!=sourceBytes)return (false,null);
         var values=builder.ToImmutable();
-        var removable=SelectRetiredReceiptKeys(values,activeQuestKeys,token);
+        var removable=SelectRetiredReceiptKeys(values,activeQuestKeys.Concat(baseValues.Keys),token);
         var plan=await BuildPreparedCompactionAsync(characterId,generation,values,rawBlocks,removable,mergeFragments,token);
         return (true,plan);
     }
@@ -302,6 +326,8 @@ internal sealed partial class MySqlStateStore
         MySqlConnection db,MySqlTransaction tx,PreparedReceiptCompaction plan,
         CancellationToken token,bool verifyArchiveReadback=true,bool verifyFullRoundTrip=true)
     {
+        if(plan.WindowOnly && verifyFullRoundTrip)
+            throw new InvalidOperationException("Cannot compare a partial receipt window to the entire ledger.");
         if(plan.ArchiveChunks.Count>0)
         {
             long nextArchive=0;
@@ -342,7 +368,9 @@ internal sealed partial class MySqlStateStore
             }
         }
 
-        if(plan.RebuiltTailBlocks is { } rebuiltTail)
+        if(plan.WindowOnly && plan.Changes.Count>0)
+            await ApplySweepChangesAsync(db,tx,plan,token);
+        else if(plan.RebuiltTailBlocks is { } rebuiltTail)
         {
             await ApplyRebuiltReceiptTailAsync(db,tx,plan.CharacterId,plan.UnchangedPrefixCount,rebuiltTail,plan.SourceRowCount,token);
         }
@@ -390,20 +418,24 @@ internal sealed partial class MySqlStateStore
         await batch.FlushAsync(token);
     }
 
+    private static async Task ExpireReceiptArchivesAsync(MySqlConnection db,MySqlTransaction tx,long characterId,CancellationToken token)
+    {
+        using var expiry=db.CreateCommand();
+        expiry.Transaction=tx;
+        // Any remaining expired chunks put this character back on the next scheduled pass.
+        expiry.CommandText="DELETE FROM local_character_receipt_archives WHERE character_id=@id AND created_at<@cutoff ORDER BY archive_no LIMIT 16";
+        expiry.Parameters.AddWithValue("@id",characterId);
+        expiry.Parameters.AddWithValue("@cutoff",ReceiptArchiveCutoff());
+        await expiry.ExecuteNonQueryAsync(token);
+    }
+
     // The run itself is not restored after login. Only receipts still used by
     // cross-run rules remain on the character's hot read path.
     internal async Task<int> CompactRetiredReceiptHistoryAsync(MySqlConnection db,MySqlTransaction tx,long characterId,
         IEnumerable<string> activeQuestKeys,CancellationToken token,int minimumAppends=ReceiptRetentionMinimumAppends)
     {
         if(minimumAppends<0)throw new ArgumentOutOfRangeException(nameof(minimumAppends));
-        using(var expiry=db.CreateCommand())
-        {
-            expiry.Transaction=tx;
-            expiry.CommandText="DELETE FROM local_character_receipt_archives WHERE character_id=@id AND created_at<@cutoff";
-            expiry.Parameters.AddWithValue("@id",characterId);
-            expiry.Parameters.AddWithValue("@cutoff",ReceiptArchiveCutoff());
-            await expiry.ExecuteNonQueryAsync(token);
-        }
+        await ExpireReceiptArchivesAsync(db,tx,characterId,token);
         using(var count=db.CreateCommand())
         {
             count.Transaction=tx;
@@ -493,7 +525,7 @@ internal sealed partial class MySqlStateStore
         foreach(var pair in values)
         {
             token.ThrowIfCancellationRequested();
-            if(IsRetiredPickup(pair.Key)||IsOrdinaryRetiredDeath(pair.Key,pair.Value))candidates.Add(pair.Key);
+            if(IsRetirableCombat(pair.Key,pair.Value))candidates.Add(pair.Key);
         }
         var protectedKeys=new HashSet<string>(activeQuestKeys,StringComparer.Ordinal);
         // Town story validation reconstructs prerequisite keys from actor IDs.
@@ -503,29 +535,7 @@ internal sealed partial class MySqlStateStore
         {
             token.ThrowIfCancellationRequested();
             if(candidates.Contains(pair.Key)||!HasRunKey(pair.Key,"dungeon-death:"))continue;
-            bool protectRoom=false;
-            int? cleanupBossActor=null;
-            try
-            {
-                using var document=JsonDocument.Parse(pair.Value.Input);
-                var source=document.RootElement;
-                if(source.ValueKind!=JsonValueKind.Object
-                    ||source.TryGetProperty("ScriptTerminal",out var terminal)&&terminal.ValueKind!=JsonValueKind.Null)
-                {
-                    protectRoom=true;
-                }
-                else if(source.TryGetProperty("CleanupBossActor",out var boss)&&boss.ValueKind!=JsonValueKind.Null)
-                {
-                    if(boss.ValueKind!=JsonValueKind.Number||!boss.TryGetInt32(out var actor)||actor<0)
-                        protectRoom=true;
-                    else if(actor!=0)
-                        cleanupBossActor=actor;
-                }
-            }
-            catch(JsonException){protectRoom=true;}
-            string roomPrefix=pair.Key[..(pair.Key.LastIndexOf(':')+1)];
-            if(protectRoom)protectedRooms.Add(roomPrefix);
-            else if(cleanupBossActor is int bossActor)protectedKeys.Add(roomPrefix+bossActor);
+            ProtectStoryPrerequisites(pair.Key,pair.Value,room=>protectedRooms.Add(room),key=>protectedKeys.Add(key));
         }
         foreach(string key in candidates)
             if(key.StartsWith("dungeon-death:",StringComparison.Ordinal)
@@ -545,6 +555,34 @@ internal sealed partial class MySqlStateStore
         return candidates;
     }
 
+    private static void ProtectStoryPrerequisites(string key,LocalRewardReceipt receipt,
+        Action<string> protectRoomKey,Action<string> protectKey)
+    {
+        bool protectRoom=false;
+        int? cleanupBossActor=null;
+        try
+        {
+            using var document=JsonDocument.Parse(receipt.Input);
+            var source=document.RootElement;
+            if(source.ValueKind!=JsonValueKind.Object
+                ||source.TryGetProperty("ScriptTerminal",out var terminal)&&terminal.ValueKind!=JsonValueKind.Null)
+            {
+                protectRoom=true;
+            }
+            else if(source.TryGetProperty("CleanupBossActor",out var boss)&&boss.ValueKind!=JsonValueKind.Null)
+            {
+                if(boss.ValueKind!=JsonValueKind.Number||!boss.TryGetInt32(out var actor)||actor<0)
+                    protectRoom=true;
+                else if(actor!=0)
+                    cleanupBossActor=actor;
+            }
+        }
+        catch(JsonException){protectRoom=true;}
+        string roomPrefix=key[..(key.LastIndexOf(':')+1)];
+        if(protectRoom)protectRoomKey(roomPrefix);
+        else if(cleanupBossActor is int bossActor)protectKey(roomPrefix+bossActor);
+    }
+
     private static bool HasRunKey(string key,string prefix)
     {
         if(!key.StartsWith(prefix,StringComparison.Ordinal))return false;
@@ -553,6 +591,49 @@ internal sealed partial class MySqlStateStore
             &&Guid.TryParseExact(key.Substring(begin,32),"N",out var run)&&run!=Guid.Empty;
     }
     private static bool IsRetiredPickup(string key)=>HasRunKey(key,"dungeon-pickup:");
+
+    private static bool IsRetirableCombat(string key,LocalRewardReceipt receipt)
+    {
+        var match=RetiredReceiptReference.Match(key);
+        if(!match.Success || match.Index!=0 || match.Length!=key.Length)return false;
+        if(!IsRetiredPickup(key))return IsOrdinaryRetiredDeath(key,receipt) || IsRetiredStone(key,receipt);
+        if(!receipt.SpecialGrants.IsDefaultOrEmpty)return false;
+        // Preserve the legacy opaque pickup format. Structured inputs must use
+        // a known version and must belong to the run named by the key.
+        if(!receipt.Input.AsSpan().TrimStart().StartsWith("{"))return true;
+        try
+        {
+            using var doc=JsonDocument.Parse(receipt.Input);
+            var input=doc.RootElement;
+            return input.TryGetProperty("Version",out var version) && version.ValueKind==JsonValueKind.String &&
+                version.GetString() is LocalDungeonDropRules.PickupVersion or LocalDungeonDropRules.LegacyPickupVersion &&
+                input.TryGetProperty("RunId",out var run) && run.ValueKind==JsonValueKind.String &&
+                run.TryGetGuid(out var id) && key.StartsWith($"dungeon-pickup:{id:N}:",StringComparison.Ordinal);
+        }
+        catch(JsonException){return false;}
+    }
+
+    // Only the ordinary Grandine ground drops are qualified. In particular a
+    // quest cage, a scripted terminal or a repeated object is never a stone.
+    private static bool IsRetiredStone(string key,LocalRewardReceipt receipt)
+    {
+        if(!HasRunKey(key,"dungeon-passive-death:") || !receipt.Grants.IsEmpty ||
+            !receipt.SpecialGrants.IsDefaultOrEmpty)return false;
+        try
+        {
+            var input=JsonSerializer.Deserialize<LocalDungeonPassiveDeathReceiptInput>(receipt.Input);
+            var result=JsonSerializer.Deserialize<LocalDungeonPassiveDeathReceiptResult>(receipt.Result);
+            return input is { Source:LocalDungeonCombatRules.Source, Version:LocalDungeonCombatRules.GrandineGroundVersion,
+                    Dungeon:104 or 7136 or 7137, Class:1, Opcode:39 } &&
+                LocalDungeonCombatRules.IsGrandineStoneCode(input.Code) &&
+                key==$"dungeon-passive-death:{input.RunId:N}:{input.MazeIndex}:{input.RoomX}:{input.RoomY}:{input.Code}" &&
+                result is { ExperienceAward:0, QuestChanged:false, QuestDrop:null, ClearElapsedMilliseconds:null } &&
+                result.Actor==input.Code && !result.Drops.IsDefault &&
+                result.Drops.All(drop=>drop is not null && drop.DeathKey==key) &&
+                JsonSerializer.Serialize(input)==receipt.Input && JsonSerializer.Serialize(result)==receipt.Result;
+        }
+        catch(JsonException){return false;}
+    }
 
     private static readonly HashSet<string> DeathReceiptInputProperties=new(
         typeof(LocalDungeonDeathReceiptInput).GetProperties().Select(property=>property.Name),StringComparer.Ordinal);

@@ -23,6 +23,7 @@ public sealed record RouteContext(GameSession Session, Func<byte[], Cancellation
     public bool NativeChannelInformationPreSent { get; init; }
     public bool Client110Bridge { get; init; }
     public ILocalUniqueAvatarActionCatalog? Client110AvatarActions {get;init;}
+    public ILocalFateCatalog? Client110Fate {get;init;}
     public bool NativeTownProfile140 {get;init;}
     public DateTimeOffset? AradOnlineSince {get;init;}
     public long? NativeRequestPosition {get;init;}

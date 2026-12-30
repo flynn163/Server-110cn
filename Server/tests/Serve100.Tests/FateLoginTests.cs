@@ -136,7 +136,7 @@ internal static class FateLoginTests
     }
     private sealed class Catalog(LocalFateDefinition? definition):ILocalFateCatalog
     {public LocalFateDefinition? Definition=>definition;}
-    private sealed class Store(LocalCharacter actor):ILocalEntryStore
+    internal sealed class Store(LocalCharacter actor):ILocalEntryStore
     {
         public LocalAccountSnapshot Current {get;private set;}=new("local",Guid.Empty,0,LocalEntryPhase.Exited,[actor],null);
         public Task InitializeLocalEntryAsync(CancellationToken token)=>Task.CompletedTask;

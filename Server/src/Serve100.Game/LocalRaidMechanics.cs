@@ -45,6 +45,26 @@ public sealed partial class LocalRaidMechanicsPlanner : IStageRuntimeDomainPlann
     private readonly SirocoBossFormPolicy? sirocoPolicy;
     public string Identity {get;}
     public Guid EvidenceId=>evidence;
+    private const int OzmaAltarSeconds=180;
+    private bool NormalOzmaPhaseOne=>program is {RaidType:7,Mode:LocalRaidMode.Normal}
+        &&stage.Scope.StageIndex==0;
+
+    public long ScheduleDelayTicks(StageAction action,long declaredTicks)
+    {
+        if(!NormalOzmaPhaseOne)return declaredTicks;
+        // 赤红乐园祭坛重新开放也会恢复卡赞不死。实际复开、面板计时和解除不死必须共用截止时间。
+        const int altar=100000598;
+        int seconds=action switch
+        {
+            StageReserveDungeonState {Dungeon.Value:altar,State:StageDungeonState.Open,DelayRaw:90}=>OzmaAltarSeconds,
+            StageSetTimer {Key:{Family:StageTimerFamily.Ordinary,RawB:altar,RawA:1},DurationRaw:90}=>OzmaAltarSeconds,
+            StageSetTimer {Key:{Family:StageTimerFamily.Ordinary,RawB:altar,RawA:3},DurationRaw:30}=>OzmaAltarSeconds,
+            StageSetTimer {Key:{Family:StageTimerFamily.Ordinary,RawB:altar,RawA:4},DurationRaw:35}=>OzmaAltarSeconds+5,
+            _=>0
+        };
+        return seconds==0?declaredTicks:checked(seconds*timestampFrequency);
+    }
+
 
     public LocalRaidMechanicsPlanner(StageProgram program,StageExecutionState stage,LocalRaidMechanicsSnapshot before,
         Guid evidence,long timestampFrequency,long unixSeconds)
@@ -100,6 +120,7 @@ public sealed partial class LocalRaidMechanicsPlanner : IStageRuntimeDomainPlann
             if(occupancy is null)w.Write("local-raid-mechanics-bindings/v6-siroco-shared-prefix");
             else {w.Write("local-raid-mechanics-bindings/v7-siroco-occupancy");w.Write(occupancy.Definition.Identity);w.Write(LocalRaidSirocoOccupancyDefinition.Policy);}
             w.Write(stage.Scope.SourceIdentity);w.Write(vmSymbols.Identity);
+            if(NormalOzmaPhaseOne){w.Write("ozma-normal-altar/v2");w.Write(OzmaAltarSeconds);}
             w.Write(shipDefinition?.Identity??"");w.Write(shipPolicy?.Identity??"");
             w.Write(sanityDefinition?.Identity??"");w.Write(sanityPolicy?.Identity??"");
             w.Write(sirocoBindings?.Identity??"");w.Write(sirocoPolicy?.Identity??"");

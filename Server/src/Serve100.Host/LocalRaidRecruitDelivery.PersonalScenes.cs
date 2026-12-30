@@ -11,17 +11,20 @@ public sealed partial class LocalRaidRecruitDelivery
     {
         var character=receiver.Account.Selected!;var identity=receiver.Identity;
         var view=LocalEntryModule.View(character);
-        bool shared=client110&&room is {Prepared.RaidType:6,Members.Length:>1}
-            &&room.RunId==receipt.Run&&room.RoomGeneration==receipt.RoomGeneration;
-        if(shared)
-            await SharedBodiesAsync(identity,LocalRaidSharedFrames.PeerRooms110(room!,identity),guard,token);
+        // After the receiver's own C37 and the full-team loading barrier,
+        // attach the other slots to the cached room before releasing N30.
+        if(client110&&room is not null&&room.RunId==receipt.Run&&room.RoomGeneration==receipt.RoomGeneration)
+            await SharedBodiesAsync(identity,LocalRaidSharedFrames.PeerRooms110(room,identity),guard,token);
         await SharedBodiesAsync(identity,new (ushort,byte[])[]
         {
             (37,LocalEntryModule.CharacterState(character)),
             (30,new byte[5]),(120,LocalEntryPackets.TownScene()),
             (36,client110?Client110EntryPackets.Fatigue(view):LocalEntryPackets.Fatigue(view)),(3,LocalDungeonPackets.State(identity.Uid))
         },guard,token);
-        if(shared&&room!.Prepared.Mode is LocalRaidMode.Normal or LocalRaidMode.Hard)
+        // N3 before N29 does not register peers in the newly created room.
+        // Every receiver gets its own room's survivors after the C37 barrier.
+        if(client110&&room is {Prepared.RaidType:6 or 7,Members.Length:>1}
+            &&room.RunId==receipt.Run&&room.RoomGeneration==receipt.RoomGeneration)
             foreach(var peer in room.Members)
             {
                 if(peer.Identity==identity||peer.Life is not (LocalRaidSharedMemberLife.Ready or LocalRaidSharedMemberLife.Dead)

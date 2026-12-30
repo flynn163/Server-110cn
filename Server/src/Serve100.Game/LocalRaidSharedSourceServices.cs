@@ -369,7 +369,7 @@ public sealed partial class LocalRaidSharedSourceServices:ILocalRaidSharedRuntim
                 if(context.Program.Mode==LocalRaidMode.Normal&&FiendwarDomainPlanner.IsBossArea(clearArea)&&!nextStage.Cleared)
                 {
                     int topS=nextStage.Symbols.GetValueOrDefault(92),botS=nextStage.Symbols.GetValueOrDefault(93);
-                    if((topS==10&&botS is 1 or 4 or 9||botS==10&&topS is 1 or 4 or 9)&&(context.Runtime?.Reservation.Parties.Length??1)<=1)
+                    if((topS==10&&botS is 1 or 4 or 9||botS==10&&topS is 1 or 4 or 9)&&(context.Runtime?.CombatParties.Length??1)<=1)
                     {
                         int otherSym=topS==10?93:92;
                         var applied=RunFiendwarFact(context,nextStage,mechanics,runs,effects,new StageOwnerSymbolValue(Symbol(context.Program,otherSym),10));
@@ -424,7 +424,7 @@ public sealed partial class LocalRaidSharedSourceServices:ILocalRaidSharedRuntim
             {
                 int topS=nextStage.Symbols.GetValueOrDefault(92);
                 int botS=nextStage.Symbols.GetValueOrDefault(93);
-                if((topS==4&&botS==1||botS==4&&topS==1)&&(context.Runtime?.Reservation.Parties.Length??1)<=1)
+                if((topS==4&&botS==1||botS==4&&topS==1)&&(context.Runtime?.CombatParties.Length??1)<=1)
                 {
                     int mirrorKey=topS==4?93:92;
                     var applied=RunFiendwarFact(context,nextStage,mechanics,runs,effects,new StageOwnerSymbolValue(Symbol(context.Program,mirrorKey),4));
@@ -738,7 +738,7 @@ public sealed partial class LocalRaidSharedSourceServices:ILocalRaidSharedRuntim
         var mode=context.Program.Mode;
         bool ready=mode switch
         {
-            LocalRaidMode.Normal=>nextStage.Symbols.GetValueOrDefault(226)==1,
+            LocalRaidMode.Normal=>LocalRaidRecruiting.NormalDamageCoversRemaining(nextStage,mechanics),
             LocalRaidMode.Guide=>nextStage.Symbols.TryGetValue(226,out int gHp)&&gHp is >0 and <=10000
                 &&nextStage.Symbols.GetValueOrDefault(227)>=gHp,
             LocalRaidMode.Hard=>LocalRaidRecruiting.HardDamageCoversRemaining(nextStage,mechanics),
@@ -805,7 +805,7 @@ public sealed partial class LocalRaidSharedSourceServices:ILocalRaidSharedRuntim
         if(row.ReturnVillageTimeRaw is >0 and int declared)return checked((long)declared*frequency);
         return (program.RaidType is 0 or 1 or 3)&&!(program.RaidType==3&&phase==1&&dungeon==5003)?checked(5L*frequency):null;
     }
-    internal static string? RetryCooldownKey(StageDungeonDefinition declaration,ushort uid)
+    public static string? RetryCooldownKey(StageDungeonDefinition declaration,ushort uid)
         =>declaration.MemberRetryTimeRaw is >0
             ?(declaration.RetryTimeGroupRaw is >0 and int group?$"{uid}:g:{group}":$"{uid}:d:{declaration.Id.Value}"):null;
     internal static LocalRaidSharedSourceSnapshot RecordRetryCooldown(StageProgram program,byte phase,uint dungeon,

@@ -89,30 +89,44 @@ public static partial class Client110LegionPreBakalModule
             if (scope.IsMultiMemberParty && !scope.IsSenderLeader)
                 errCode = LegionGateErrorCode;
 
-            if (errCode == 0 && runtime.StrictGates)
+            string? quotaFailAnnouncement = null;
+            if (errCode == 0 && (runtime.StrictGates || runtime.EnforceWeeklyQuotas))
             {
                 foreach (var member in scope.OnlineMembers)
                 {
+                    await runtime.HydrateWeeklyUsageAsync(member.Account.Account, member.Character.Id, member.OwnState, token);
                     long fame = LocalFarmingDungeonRules.Fame(member.Character);
                     lock (member.OwnState.SyncRoot)
                     {
                         if (legionType == (uint)Client110LegionType.Ispins)
                         {
-                            if (fame < runtime.Catalog.Ispins.OperationTiers[0].RequiredFame
-                                || member.OwnState.IspinsWeeklyEntryUsed >= runtime.Catalog.Ispins.WeeklyEntryLimit)
+                            if (runtime.StrictGates && fame < runtime.Catalog.Ispins.OperationTiers[0].RequiredFame)
                                 errCode = LegionGateErrorCode;
+                            else if (runtime.EnforceWeeklyQuotas && member.OwnState.IspinsWeeklyEntryUsed >= runtime.Catalog.Ispins.WeeklyEntryLimit)
+                            {
+                                errCode = LegionGateErrorCode;
+                                quotaFailAnnouncement = $"{member.Character.Name} 本周的失落之地：伊斯大陆入场次数已用尽（{member.OwnState.IspinsWeeklyEntryUsed}/{runtime.Catalog.Ispins.WeeklyEntryLimit}）。";
+                            }
                         }
                         else if (legionType == (uint)Client110LegionType.DimensionCloister)
                         {
-                            if (fame < runtime.Catalog.DimensionCloister.OperationTiers[0].RequiredFame
-                                || member.OwnState.CloisterWeeklyEntryUsed >= runtime.Catalog.DimensionCloister.WeeklyEntryLimit)
+                            if (runtime.StrictGates && fame < runtime.Catalog.DimensionCloister.OperationTiers[0].RequiredFame)
                                 errCode = LegionGateErrorCode;
+                            else if (runtime.EnforceWeeklyQuotas && member.OwnState.CloisterWeeklyEntryUsed >= runtime.Catalog.DimensionCloister.WeeklyEntryLimit)
+                            {
+                                errCode = LegionGateErrorCode;
+                                quotaFailAnnouncement = $"{member.Character.Name} 本周的大魔法师的次元回廊入场次数已用尽（{member.OwnState.CloisterWeeklyEntryUsed}/{runtime.Catalog.DimensionCloister.WeeklyEntryLimit}）。";
+                            }
                         }
                         else if (legionType == (uint)Client110LegionType.DuskyIsland)
                         {
-                            if (fame < runtime.Catalog.DuskyIsland.OperationTiers[0].RequiredFame
-                                || member.OwnState.DuskyWeeklyEntryUsed >= runtime.Catalog.DuskyIsland.WeeklyEntryLimit)
+                            if (runtime.StrictGates && fame < runtime.Catalog.DuskyIsland.OperationTiers[0].RequiredFame)
                                 errCode = LegionGateErrorCode;
+                            else if (runtime.EnforceWeeklyQuotas && member.OwnState.DuskyWeeklyEntryUsed >= runtime.Catalog.DuskyIsland.WeeklyEntryLimit)
+                            {
+                                errCode = LegionGateErrorCode;
+                                quotaFailAnnouncement = $"{member.Character.Name} 本周的幽暗岛入场次数已用尽（{member.OwnState.DuskyWeeklyEntryUsed}/{runtime.Catalog.DuskyIsland.WeeklyEntryLimit}）。";
+                            }
                         }
                         else
                         {
@@ -259,32 +273,41 @@ public static partial class Client110LegionPreBakalModule
 
             if (errCode == 0)
             {
+                uint bucketId = legionType switch
+                {
+                    (uint)Client110LegionType.Ispins => Client110AdvancedDungeonWeeklyRules.IspinsBucketDungeonId,
+                    (uint)Client110LegionType.DimensionCloister => Client110AdvancedDungeonWeeklyRules.CloisterBucketDungeonId,
+                    (uint)Client110LegionType.DuskyIsland => Client110AdvancedDungeonWeeklyRules.DuskyIslandBucketDungeonId,
+                    _ => 0u
+                };
                 foreach (var member in scope.OnlineMembers)
                 {
                     lock (member.OwnState.SyncRoot)
                     {
                         if (legionType == (uint)Client110LegionType.Ispins)
                         {
-                            if (runtime.StrictGates && member.OwnState.IspinsWeeklyEntryUsed < runtime.Catalog.Ispins.WeeklyEntryLimit)
+                            if (runtime.EnforceWeeklyQuotas && member.OwnState.IspinsWeeklyEntryUsed < runtime.Catalog.Ispins.WeeklyEntryLimit)
                                 member.OwnState.IspinsWeeklyEntryUsed++;
-                            if (!runtime.StrictGates)
+                            if (!runtime.EnforceWeeklyQuotas)
                                 Array.Clear(member.OwnState.IspinsPhaseRewardUsed);
                         }
                         else if (legionType == (uint)Client110LegionType.DimensionCloister)
                         {
-                            if (runtime.StrictGates && member.OwnState.CloisterWeeklyEntryUsed < runtime.Catalog.DimensionCloister.WeeklyEntryLimit)
+                            if (runtime.EnforceWeeklyQuotas && member.OwnState.CloisterWeeklyEntryUsed < runtime.Catalog.DimensionCloister.WeeklyEntryLimit)
                                 member.OwnState.CloisterWeeklyEntryUsed++;
-                            if (!runtime.StrictGates)
+                            if (!runtime.EnforceWeeklyQuotas)
                                 Array.Clear(member.OwnState.CloisterPhaseRewardUsed);
                         }
                         else if (legionType == (uint)Client110LegionType.DuskyIsland)
                         {
-                            if (runtime.StrictGates && member.OwnState.DuskyWeeklyEntryUsed < runtime.Catalog.DuskyIsland.WeeklyEntryLimit)
+                            if (runtime.EnforceWeeklyQuotas && member.OwnState.DuskyWeeklyEntryUsed < runtime.Catalog.DuskyIsland.WeeklyEntryLimit)
                                 member.OwnState.DuskyWeeklyEntryUsed++;
-                            if (!runtime.StrictGates)
+                            if (!runtime.EnforceWeeklyQuotas)
                                 Array.Clear(member.OwnState.DuskyPhaseRewardUsed);
                         }
                     }
+                    if (runtime.EnforceWeeklyQuotas && bucketId != 0)
+                        await runtime.PersistWeeklyUsageAsync(member.Account.Account, member.Character.Id, bucketId, isRewardClear: false, token);
                 }
             }
 
@@ -295,10 +318,11 @@ public static partial class Client110LegionPreBakalModule
                 packet.Sequence,
                 Client110LegionPreBakalPackets.WrapClass1AckSuccess(Client110LegionPreBakalPackets.Ack2042(errCode)),
                 token);
-            if (errCode != 0 && !string.IsNullOrWhiteSpace(fatigueFailAnnouncement))
+            string? rejectAnnouncement = quotaFailAnnouncement ?? fatigueFailAnnouncement;
+            if (errCode != 0 && !string.IsNullOrWhiteSpace(rejectAnnouncement))
             {
                 await SendNoticeFrameAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
-                    LocalServerNoticePackets.Announcement(fatigueFailAnnouncement), token);
+                    LocalServerNoticePackets.Announcement(rejectAnnouncement), token);
             }
 
             if (errCode == 0)

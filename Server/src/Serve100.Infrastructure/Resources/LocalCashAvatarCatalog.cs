@@ -188,8 +188,13 @@ public sealed partial class LocalCashAvatarCatalog : ILocalCashAvatarCatalog
 
     internal static ImmutableDictionary<byte,ushort> ParseSelectedAbilities(string equipment,
         IReadOnlyDictionary<uint,ImmutableDictionary<byte,ushort>> cases,bool allowDuplicateIds=false)
+        =>ParseSelectedAbilities(equipment,new GiftResourceScript(equipment).Fields,cases,out _,allowDuplicateIds);
+
+    internal static ImmutableDictionary<byte,ushort> ParseSelectedAbilities(string equipment,
+        IReadOnlyList<GiftResourceScript.Field> fields,IReadOnlyDictionary<uint,ImmutableDictionary<byte,ushort>> cases,
+        out uint? sharedCase,bool allowDuplicateIds=false)
     {
-        var fields=new GiftResourceScript(equipment).Fields;
+        sharedCase=null;
         var inlineFields=fields.Where(f=>f.Name=="avatar select ability").ToArray();
         var caseFields=fields.Where(f=>f.Name=="ability case index").ToArray();
         ImmutableDictionary<byte,ushort> abilities;
@@ -197,15 +202,14 @@ public sealed partial class LocalCashAvatarCatalog : ILocalCashAvatarCatalog
         {
             // Native05342F65..05342F95 writes each occurrence to the same resource field.
             // Identical repetitions are unambiguous; conflicting definitions remain unsupported.
-            uint? key=null;
             foreach(var field in caseFields)
             {
                 if(!uint.TryParse(field.Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint value)
-                    || key is uint previous && previous!=value)
+                    || sharedCase is uint previous && previous!=value)
                     throw new InvalidDataException("Cash avatar shared ability case is invalid or conflicting");
-                key=value;
+                sharedCase=value;
             }
-            if((!allowDuplicateIds && inlineFields.Length>0) || !cases.TryGetValue(key!.Value,out abilities!))
+            if((!allowDuplicateIds && inlineFields.Length>0) || !cases.TryGetValue(sharedCase!.Value,out abilities!))
                 throw new InvalidDataException("Cash avatar shared ability case is absent or ambiguous");
             if(allowDuplicateIds && inlineFields.Length>0)
             {
@@ -236,6 +240,10 @@ public sealed partial class LocalCashAvatarCatalog : ILocalCashAvatarCatalog
         return abilities;
     }
     internal static ImmutableDictionary<uint,ImmutableDictionary<byte,ushort>> ParseAbilityCases(string abilityDatas)
+        =>ParseAbilityCases(abilityDatas,null);
+
+    internal static ImmutableDictionary<uint,ImmutableDictionary<byte,ushort>> ParseAbilityCases(string abilityDatas,
+        Action<uint,string,ImmutableDictionary<byte,ushort>>? onCase)
     {
         var cases=ImmutableDictionary.CreateBuilder<uint,ImmutableDictionary<byte,ushort>>();
         foreach(Match block in Regex.Matches(abilityDatas,@"(?ims)^\[ability case\]\s*(.*?)^\[/ability case\]",
@@ -244,8 +252,11 @@ public sealed partial class LocalCashAvatarCatalog : ILocalCashAvatarCatalog
             var header=Regex.Match(block.Groups[1].Value,@"^\s*(\d+)\s+");
             if(!header.Success || !uint.TryParse(header.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint id))
                 throw new InvalidDataException("Cash avatar ability case header is invalid");
-            if(!cases.TryAdd(id,ParseAbilities(block.Groups[1].Value[header.Length..])))
+            string body=block.Groups[1].Value[header.Length..];
+            var abilities=ParseAbilities(body);
+            if(!cases.TryAdd(id,abilities))
                 throw new InvalidDataException("Cash avatar ability case is duplicated");
+            onCase?.Invoke(id,body,abilities);
         }
         return cases.ToImmutable();
     }

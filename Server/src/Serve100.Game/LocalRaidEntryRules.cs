@@ -59,9 +59,9 @@ internal static class LocalRaidEntryRules
             return Reject(LocalEntryStatus.Invalid);
         var raid=snapshot.Get<LocalRaidState>();
         bool current=raid?.Current(account,channel)==true;
-        if(current&&raid is {RaidType:7,Mode:LocalRaidMode.Guide or LocalRaidMode.Normal,Phase:LocalRaidPhase.Running}&&raid.SourceHash==rules.SourceHash
+        if(current&&raid is {RaidType:6 or 7,Phase:LocalRaidPhase.Running}&&raid.SourceHash==rules.SourceHash
             &&change.PreviousTown==origin.Town&&change.PreviousArea==origin.Area&&change.Area==origin.Area
-            &&LocalRaidSharedTownRecovery.RestoredOzmaPhaseOne(account.OwnerGuid,snapshot))
+            &&LocalRaidSharedTownRecovery.RestoredPhaseOne(account.OwnerGuid,snapshot))
         {
             var refreshed=origin with {X=change.X,Y=change.Y,Direction=change.Direction};
             var waiting=raid.Mode==LocalRaidMode.Guide?(rules.SingleWaitingPoint??rules.WaitingPoint):rules.WaitingPoint;

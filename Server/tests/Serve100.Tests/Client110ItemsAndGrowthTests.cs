@@ -2558,57 +2558,50 @@ public static class Client110ItemsAndGrowthTests
     {
         var pool = Client110LegionEquipmentRewardPool.Default;
 
-        // 1) 伊斯大陆（原版结构 + 稀有概率×3）：1/2阶 0史诗 + 3.75%贴膜；3阶 60%定制 + 3.75%贴膜；全通无保底贴膜
-        int ispinsTier1Epics = 0, ispinsTier1Fusions = 0;
-        int ispinsTier3Customs = 0, ispinsTier3Fusions = 0;
-        for (int i = 0; i < 400; i++)
+        // 穷举万分档位，不使用宽泛的统计容差。额外定制与贴膜必须互斥。
+        static void Verify(Client110WeeklyContent content, int tier, int custom, int fusion, int cubes = 0)
         {
-            var (t1Basic, t1Extra) = Client110LegionPreBakalModule.RollLegionStageEquipments(
-                pool, pool.IspinsFusions, $"ispins:t1:{i}",
-                guaranteedEpics: 0, bonusCustomChancePer10000: 0, fusionChancePer10000: 375, includeGuaranteedFusion: false);
-            Check.Equal(0, t1Extra.Length);
-            foreach (uint id in t1Basic)
+            var rolls = Enumerable.Range(0, 10000).Select(x => Client110LegionRewards.Draw(content, tier, (uint)x)).ToArray();
+            Check.Equal(custom, rolls.Count(x => x.Custom));
+            Check.Equal(fusion, rolls.Count(x => x.Fusion));
+            Check.Equal(cubes, rolls.Count(x => x.Cubes != 0));
+            Check.True(!rolls.Any(x => x.Fusion && (x.Custom || x.Cubes != 0)));
+            Check.Equal(content == Client110WeeklyContent.DimensionCloister && tier == 3 ? 500 : 0,
+                rolls.Count(x => x.Custom && x.Cubes != 0));
+            if (content == Client110WeeklyContent.DuskyIsland && tier == 3)
             {
-                if (pool.IspinsFusions.Contains(id)) ispinsTier1Fusions++;
-                else ispinsTier1Epics++;
-            }
-
-            var (t3Basic, t3Extra) = Client110LegionPreBakalModule.RollLegionStageEquipments(
-                pool, pool.IspinsFusions, $"ispins:t3:{i}",
-                guaranteedEpics: 0, bonusCustomChancePer10000: 6_000, fusionChancePer10000: 375, includeGuaranteedFusion: false);
-            Check.Equal(0, t3Extra.Length);
-            foreach (uint id in t3Basic)
-            {
-                if (pool.IspinsFusions.Contains(id)) ispinsTier3Fusions++;
-                else { Check.True(pool.CustomEpics.Contains(id), "Ispins tier 3 bonus must be custom epic"); ispinsTier3Customs++; }
+                Check.Equal(1300, rolls.Count(x => x.Cubes == 2));
+                Check.Equal(800, rolls.Count(x => x.Cubes == 3));
             }
         }
-        Check.Equal(0, ispinsTier1Epics);
-        Check.True(ispinsTier1Fusions is > 0 and < 40, $"Ispins tier 1 fusion rate (~3.75%) out of band: {ispinsTier1Fusions}/400");
-        Check.True(ispinsTier3Customs is > 180 and < 300, $"Ispins tier 3 custom rate (~60%) out of band: {ispinsTier3Customs}/400");
-        Check.True(ispinsTier3Fusions is > 0 and < 40, $"Ispins tier 3 fusion rate (~3.75%) out of band: {ispinsTier3Fusions}/400");
-
-        // 2) 次元回廊（原版结构 + 稀有概率×3）：1/2阶 0史诗 + 5%贴膜；超越阶 60%定制 + 5%贴膜；全通无保底贴膜
-        var (cloisterBasic, cloisterExtra) = Client110LegionPreBakalModule.RollLegionStageEquipments(
-            pool, pool.CloisterFusions, "cloister:test:t1",
-            guaranteedEpics: 0, bonusCustomChancePer10000: 0, fusionChancePer10000: 500, includeGuaranteedFusion: false);
-        Check.Equal(0, cloisterExtra.Length);
-        Check.True(cloisterBasic.All(id => pool.CloisterFusions.Contains(id)), "Cloister tier 1/2 flip only rolls optional fusion");
-
-        // 3) 幽暗岛：1阶必1史诗/0贴膜；因果毁灭必2史诗(含定制) + 必1幽暗岛贴膜
-        var (duskyT1Basic, duskyT1Extra) = Client110LegionPreBakalModule.RollLegionStageEquipments(
-            pool, pool.DuskyFusions, "dusky:test:t1",
-            guaranteedEpics: 1, bonusCustomChancePer10000: 0, fusionChancePer10000: 0, includeGuaranteedFusion: false);
-        Check.Equal(1, duskyT1Basic.Length);
-        Check.Equal(0, duskyT1Extra.Length);
-
+        for (int tier = 0; tier < 3; tier++)
+        {
+            Verify(Client110WeeklyContent.Ispins, tier, tier == 2 ? 2000 : 0, 125);
+            Verify(Client110WeeklyContent.DimensionCloister, tier, tier == 2 ? 2000 : 0, 167);
+            Check.Equal(tier == 2 ? 3 : 2, Client110LegionRewards.DuskyRewardTier(3, tier));
+        }
+        Verify(Client110WeeklyContent.DimensionCloister, 3, 2000, 167, 2500);
+        Verify(Client110WeeklyContent.DuskyIsland, 0, 0, 0);
+        Verify(Client110WeeklyContent.DuskyIsland, 1, 2000, 100);
+        Verify(Client110WeeklyContent.DuskyIsland, 2, 4000, 500);
+        Verify(Client110WeeklyContent.DuskyIsland, 3, 0, 1000, 2100);
         var (duskyLibBasic, duskyLibExtra) = Client110LegionPreBakalModule.RollLegionStageEquipments(
-            pool, pool.DuskyFusions, "dusky:test:lib",
-            guaranteedEpics: 2, bonusCustomChancePer10000: 0, fusionChancePer10000: 0,
-            customSharePer10000: 6_000, forceFirstCustomEpic: true, includeGuaranteedFusion: true);
+            pool, Client110WeeklyContent.DuskyIsland, 3, Client110LegionRewards.Draw(Client110WeeklyContent.DuskyIsland, 3, 2100), "lib");
         Check.Equal(2, duskyLibBasic.Length);
-        Check.True(pool.CustomEpics.Contains(duskyLibBasic[0]), "Dusky liberation must guarantee a custom epic");
-        Check.True(duskyLibExtra.Length == 1 && pool.DuskyFusions.Contains(duskyLibExtra[0]), "Dusky liberation must guarantee a Dusky fusion");
+        Check.True(pool.CustomEpics.Contains(duskyLibBasic[0]));
+        Check.Equal(1, duskyLibExtra.Length);
+        var (_, noFusion) = Client110LegionPreBakalModule.RollLegionStageEquipments(
+            pool, Client110WeeklyContent.DuskyIsland, 3, Client110LegionRewards.Draw(Client110WeeklyContent.DuskyIsland, 3, 3100), "lib");
+        Check.True(noFusion.IsEmpty);
+        foreach (var content in new[] { Client110WeeklyContent.DimensionCloister, Client110WeeklyContent.Ispins })
+        {
+            var (normal, extra) = Client110LegionPreBakalModule.RollLegionStageEquipments(
+                pool, content, 0, Client110LegionRewards.Draw(content, 0, 0), "normal");
+            Check.True(normal.IsEmpty && (content == Client110WeeklyContent.Ispins ? pool.IspinsFusions : pool.CloisterFusions).Contains(extra.Single()));
+            var (advanced, _) = Client110LegionPreBakalModule.RollLegionStageEquipments(
+                pool, content, 2, Client110LegionRewards.Draw(content, 2, 0), "advanced");
+            Check.True(pool.CustomEpics.Contains(advanced.Single()));
+        }
 
         // 4) 机械崛起：开战通关：必1史诗 + 50%追加第2件 + 10%巴卡尔防具贴膜（不再硬保底3史诗+1贴膜）
         int preBakalMin = int.MaxValue, preBakalMax = 0, preBakalFusions = 0;

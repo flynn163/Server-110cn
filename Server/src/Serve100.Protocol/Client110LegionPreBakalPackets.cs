@@ -875,6 +875,27 @@ public static class Client110LegionPreBakalPackets
             .U32(berserkDragonGauge)
             .Bytes();
 
+    // N1434 replaces the whole client map. Each row has one subtype (0).
+    // The main weekly field already includes hard clears, so the third counter stays zero.
+    public static byte[] Notice1434RaidCounts(ReadOnlySpan<(byte Type, uint Daily, uint Weekly)> rows)
+    {
+        if (rows.Length is 0 or > 9) throw new ArgumentOutOfRangeException(nameof(rows));
+        var writer = new PacketWriter(1 + rows.Length * (Notice1434SingleRaidBytes - 1)).U8((byte)rows.Length);
+        int seen = 0;
+        foreach (var (type, daily, weekly) in rows)
+        {
+            if (type > 8 || (seen & (1 << type)) != 0) throw new ArgumentException("Invalid or duplicate raid", nameof(rows));
+            seen |= 1 << type;
+            writer.U8(type).U32(daily).U32(weekly).U32(0).U8(1).U8(0).U32(0).U32(weekly).U32(0);
+        }
+        return writer.Bytes();
+    }
+
+    // Raid lobby and Pre-Bakal both read the shared weekly count, but use
+    // different fields. Never copy a reward count into an entry counter.
+    public static byte[] MachineRevolutionRewards(uint used)
+        => Notice1434SingleRaid(Client110BakalRaidPackets.RaidType, weeklyClearCount: used, subKind1Used: used);
+
     /// <summary>
     /// N1434 (0x59a) 团本每日/每周通关与奖励次数同步（DNF.exe 0x14399cb40 -> 0x1439a5590 -> g_RaidMgr+0x380）。
     /// 单团本单子项精确 28B：U8(1) + U8(raidType) + U32(daily) + U32(weekly) + U32(unk2) + U8(1) + U8(subType) + U32(kind0Used) + U32(kind1Used) + U32(subUnk)。

@@ -32,6 +32,7 @@ public sealed record LocalDungeonCompanion(uint Code,byte Level,byte Type,byte S
 {
     public bool CreditsPlayerKills {get;init;}
 }
+public readonly record struct LocalGrandinePlacement(uint Code,byte Association);
 public sealed record LocalDungeonRoom(byte X, byte Y, uint MapId, ImmutableArray<LocalDungeonMonster> Monsters, byte Gates=15)
 {
     public LocalDungeonScriptTransfer? ScriptTransfer {get;init;}
@@ -49,6 +50,10 @@ public sealed record LocalDungeonRoom(byte X, byte Y, uint MapId, ImmutableArray
     public ImmutableArray<LocalDungeonRoom> ExtraCinematicLayers { get; init; }=[];
     public ImmutableHashSet<uint> MapAliases { get; init; }=ImmutableHashSet<uint>.Empty;
     public ImmutableArray<uint> PassiveObjectCodes { get; init; }=[];
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public ushort GrandineStonePer10000 { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<LocalGrandinePlacement> GrandineStones { get; init; }
     // 遗忘之地宝箱：同一模板在本房只登记一次，打开时按这些表序号各抽一次。
     public ImmutableArray<LocalLostLandObjectDrop> LostLandObjectDrops { get; init; }=[];
     public ImmutableHashSet<uint> NpcTemplates { get; init; }=ImmutableHashSet<uint>.Empty;
@@ -210,7 +215,12 @@ public sealed record LocalDungeonDefinition(uint Id, byte MinimumLevel, byte Maz
         =>StoryExperience is {} profile
             &&(profile.BonusPercents.IsDefault||Difficulty>=profile.BonusPercents.Length)
                 ?this with {StoryExperience=null}:this;
+    // 掉落目录还须核对实际运行种子。采样、演员和清房仍使用原 run 的完整布局。
+    public LocalDungeonDefinition? DropSource(uint seed) => LocalSuddenDungeonMissionRules.PreparedSource(this, seed);
+
     public bool MatchesPreparedVariant(LocalDungeonDefinition candidate)=>candidate==this
+        ||candidate.SuddenMission is not null
+            &&LocalSuddenDungeonMissionRules.PreparedSource(candidate) is {} source&&MatchesPreparedVariant(source)
         ||candidate is {ClassicHellActive:true,ClassicHell:{} hell}&&ClassicHell is null
             &&Rooms.FirstOrDefault(r=>r.X==hell.X&&r.Y==hell.Y) is {} original
             &&MatchesPreparedVariant(candidate with {ClassicHell=null,ClassicHellActive=false,
@@ -1086,6 +1096,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
     Func<LocalAccountSnapshot,LocalCharacter,LocalAssetsSnapshot?,uint>? client110Fame=null,
     bool disableOrdinaryCheckpoints=false,Func<uint,LocalItemTemplate?>? itemTemplates=null) : ICommandExecutor
 {
+    internal bool FollowTrainingLeader {get;init;}
+
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command, CommandContext context, CancellationToken token)
     {
         if(command is LocalAbaddonViewCommand)
@@ -1194,13 +1206,15 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
         if (expectedPriorRun is not null && !ReferenceEquals(expectedPriorRun, run))
             return Result(LocalDungeonStatus.Rejected, run, reason: "Dungeon state changed before managed admission");
 
+        int? NativeGate(uint target)=>FollowTrainingLeader&&target==LocalTrainingRoomRules.Dungeon
+            ?LocalTrainingRoomRules.Gate:towns.DungeonGate(character.Town,character.Area);
         CommandEffect Unavailable(uint target,string reason)
         {
             var specialChannel=context.Snapshot.Get<LocalChannelState>() is {Kind:LocalChannelKind.SpecialLobby,Ready:true,Position:{} pt} sp
                 &&LocalSpecialChannelRules.IsClient110(sp.SpecialChannelId)?sp:null;
             int? unavailableGate=specialChannel is {Position:{} spPt}
                 ?(towns.DungeonGate(spPt.Town,spPt.Area)??LocalSpecialChannelRules.Client110DungeonGate(specialChannel.SpecialChannelId))
-                :towns.DungeonGate(character.Town,character.Area);
+                :NativeGate(target);
             byte? required=unavailableGate is {} gate?catalog.MinimumEntryLevel(gate,target,character):null;
             bool tooLow=required is {} minimum && character.Level<minimum;
             return Result(LocalDungeonStatus.Rejected,run,reason:reason,
@@ -1316,7 +1330,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     &&run.RunId!=Guid.Empty&&select.Target==(run.RequestedDungeon==0?replayDefinition.Id:run.RequestedDungeon))
                     return Result(LocalDungeonStatus.SelectorAcknowledged,run);
                 if(loading&&!select.DirectMoveReplaceActive)return Result(LocalDungeonStatus.Rejected,run,reason:"A run is already active");
-                int? nativeTownGate=towns.DungeonGate(character.Town,character.Area);
+                int? nativeTownGate=NativeGate(select.Target);
                 int? gate=client110Special is {Position:{} specialPoint}
                     ?LocalSpecialChannelRules.Client110ResolvedDungeonGate(client110Special.SpecialChannelId,towns.DungeonGate(specialPoint.Town,specialPoint.Area))
                     :((select.Target!=0?LocalSpecialChannelRules.Client110AdvancedDungeonGateByDungeon(select.Target,nativeTownGate):null)
@@ -1444,7 +1458,7 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     }
                     return Result(LocalDungeonStatus.EntryReplay,run);
                 }
-                int? enterNativeTownGate=towns.DungeonGate(character.Town,character.Area);
+                int? enterNativeTownGate=NativeGate(enter.Dungeon);
                 int? currentGate=run.Client110SpecialLobbyEntry
                     ?(client110Special is {Position:{} enterPoint}
                         ?LocalSpecialChannelRules.Client110ResolvedDungeonGate(client110Special.SpecialChannelId,towns.DungeonGate(enterPoint.Town,enterPoint.Area))
@@ -1688,6 +1702,8 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                     NextTaskOriginalDifficulty=inheritedDifficultyApplied?enter.Difficulty:null,
                     VillageElevator=null,StormWrathWeek=0,RubyEntry=null,AbaddonEntry=null,AbaddonClock=null,AbaddonSymbols=0,WeiyangEntry=null,
                     WeiyangAltarObservations=ImmutableDictionary<ushort,LocalWeiyangAltarObservation>.Empty,DisableCheckpoint=disableOrdinaryCheckpoints};
+                if(definition.Id is 104 or 7136 or 7137)
+                    started=started with {NextGroundSlot=LocalGrandineStone.FirstMonsterSlot(definition)};
                 if(rubyAssetsEntry is not null)started=started with {RubyEntry=LocalRubyCurse.CreateEntry(rubyAssetsEntry,started)};
                 bool weeklyStorm=LocalStormWrathWeeklyRules.Supports(definition.Id);
                 if(weeklyStorm&&assetsStore is null)

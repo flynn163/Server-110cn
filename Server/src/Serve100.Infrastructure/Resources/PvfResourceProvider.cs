@@ -27,7 +27,7 @@ public sealed class PvfResourceProvider : IResourceProvider
     private readonly string? _stringPoolCachePath;
     private readonly string? _indexCachePath;
     private readonly PvfTextDiskCache? _textDiskCache;
-    private readonly PvfPreparationCache? _preparationCache;
+    private PvfPreparationCache? _preparationCache;
     private readonly ResourceCacheSettings _settings;
     private readonly ResourceBudgetPolicy _budgetPolicy;
     private readonly ResourceLoadObserver? _observer;
@@ -106,15 +106,28 @@ public sealed class PvfResourceProvider : IResourceProvider
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,string> _rawSha256Cache=new(StringComparer.OrdinalIgnoreCase);
     internal T Cached<T>(string category,string key,Func<T> factory,bool replaceCategory=false) where T:class
     {
-        if(_preparationCache is null)return factory();
+        if(_preparedIdentity is null)return factory();
         using var read=Acquire();SourceCurrent(read.Archive);
-        T value=_preparationCache.Cached(category,key,factory,replaceCategory);
+        var cache=Volatile.Read(ref _preparationCache);
+        T value=cache is null?factory():cache.Cached(category,key,factory,replaceCategory);
         SourceCurrent(read.Archive);return value;
     }
     public void FlushPreparationCache(bool pruneUnusedCategories = false)
     {
-        if(_preparationCache is null)return;
-        using var read=Acquire();SourceCurrent(read.Archive);_preparationCache.Flush(pruneUnusedCategories);SourceCurrent(read.Archive);
+        var cache=Volatile.Read(ref _preparationCache);
+        if(cache is null)return;
+        using var read=Acquire();SourceCurrent(read.Archive);cache.Flush(pruneUnusedCategories);SourceCurrent(read.Archive);
+    }
+    // Only call after the last startup flush. The typed catalogs and the bounded
+    // live LRUs remain valid. Late misses read the same source under a provider lease.
+    internal (long TextBytes, long PreparedBytes) ReleaseStartupCaches()
+    {
+        // Cached() may already be in a factory. Detach, don't dispose the managed
+        // dictionary beneath an active reader. No file handles survive a cache operation.
+        var cache=Interlocked.Exchange(ref _preparationCache,null);
+        long prepared=cache?.Info.Bytes??0;
+        long text=_textDiskCache?.ReleaseSnapshot()??0;
+        return (text,prepared);
     }
     public string PreparationCacheSkipped=>_preparationCache?.Skipped??"";
     public (int Entries,long Bytes,long Hits,long Misses) PreparationCacheInfo=>_preparationCache?.Info??default;

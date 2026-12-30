@@ -1,4 +1,5 @@
-﻿using Serve100.Game;
+﻿using System.Runtime.CompilerServices;
+using Serve100.Game;
 using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
 
@@ -139,6 +140,16 @@ internal static class Client110EntrySyncPipeline
         IClient110AdvancedDungeonStore? elvenmereStore,
         Client110SocialModule.TownAudience? skinAudience) : IFrameHandler
     {
+        private sealed class SpecialLobbySyncStamp
+        {
+            public long Epoch;
+            public ushort CharacterId;
+            public int ChannelId;
+            public bool Projected;
+        }
+
+        private readonly ConditionalWeakTable<GameSession, SpecialLobbySyncStamp> _specialLobbySync = new();
+
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
             var effectiveContext = Client110MallGiftModule.PrepareCommerceContext(context, commerce);
@@ -192,50 +203,67 @@ internal static class Client110EntrySyncPipeline
                     effectiveContext, packet.Sequence, valorTrace.Counts(traceAssets, DateTimeOffset.UtcNow), token);
             }
             await festivalProjector(packet, effectiveContext, result, token);
-            if (attendanceCatalog is not null && festivalCatalog is not null
-                && (LocalEntryModule.IsInitialTownProjection(result)
-                    || result.Outcome == "LocalEntrySpecialLobbyLoading"
-                    || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            bool isTownInitial = LocalEntryModule.IsInitialTownProjection(result);
+            bool isSpecialLobbyRepeat = false;
+            if (effectiveContext.Session.Snapshot.Get<LocalAccountSnapshot>() is { Selected: { } syncChar } syncAccount)
+            {
+                var lobbyStamp = _specialLobbySync.GetOrCreateValue(effectiveContext.Session);
+                if (syncAccount.Phase == LocalEntryPhase.TownReady)
+                {
+                    lobbyStamp.Projected = false;
+                }
+                else if (!isTownInitial && beforeAccount?.Phase != LocalEntryPhase.TownReady)
+                {
+                    if (lobbyStamp.Projected
+                        && lobbyStamp.Epoch == syncAccount.Epoch
+                        && lobbyStamp.CharacterId == syncChar.Id
+                        && lobbyStamp.ChannelId == effectiveContext.ChannelId)
+                    {
+                        isSpecialLobbyRepeat = true;
+                    }
+                    else
+                    {
+                        lobbyStamp.Epoch = syncAccount.Epoch;
+                        lobbyStamp.CharacterId = syncChar.Id;
+                        lobbyStamp.ChannelId = effectiveContext.ChannelId;
+                        lobbyStamp.Projected = true;
+                    }
+                }
+            }
+            bool needEntryModules = isTownInitial
+                || (!isSpecialLobbyRepeat && beforeAccount?.Phase != LocalEntryPhase.TownReady);
+            bool needLobbyOrEntryModules = needEntryModules
+                || (!isSpecialLobbyRepeat && result.Outcome == "LocalEntrySpecialLobbyLoading");
+
+            if (attendanceCatalog is not null && festivalCatalog is not null && needLobbyOrEntryModules)
             {
                 await Client110AttendanceEventsModule.ProjectEntryAsync(
                     effectiveContext, packet.Sequence, attendanceCatalog, festivalCatalog,
                     battlePass, clock ?? (() => DateTimeOffset.UtcNow), token);
             }
-            if (growthSupportCatalog is not null && festivalCatalog is not null
-                && (LocalEntryModule.IsInitialTownProjection(result)
-                    || result.Outcome == "LocalEntrySpecialLobbyLoading"
-                    || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            if (growthSupportCatalog is not null && festivalCatalog is not null && needLobbyOrEntryModules)
             {
                 await Client110GrowthSupportModule.ProjectEntryAsync(
                     effectiveContext, packet.Sequence, growthSupportCatalog, festivalCatalog,
                     clock ?? (() => DateTimeOffset.UtcNow), token);
             }
             await Client110DungeonModule.ProjectSpecialRewardEntryAsync(packet, effectiveContext, result, token);
-            if (achievementEnabled && (LocalEntryModule.IsInitialTownProjection(result)
-                || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            if (achievementEnabled && needEntryModules)
                 await Client110AchievementModule.ProjectAsync(packet, effectiveContext, token);
-            if (adventureCollectionEnabled && (LocalEntryModule.IsInitialTownProjection(result)
-                || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            if (adventureCollectionEnabled && needEntryModules)
                 await Client110AdventureCollectionModule.ProjectTownAsync(effectiveContext, packet.Sequence, token, quests);
-            if (elvenmereStore is not null && quests is not null && (LocalEntryModule.IsInitialTownProjection(result)
-                || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            if (elvenmereStore is not null && quests is not null && needEntryModules)
                 await Client110ElvenmereModule.ProjectTownQuestProgressAsync(
                     effectiveContext, packet.Sequence, quests, elvenmereStore, clock?.Invoke() ?? DateTimeOffset.UtcNow, token);
-            if (monsterCollectionCatalog is not null && (LocalEntryModule.IsInitialTownProjection(result)
-                || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            if (monsterCollectionCatalog is not null && needEntryModules)
                 await Client110MonsterCollectionModule.ProjectTownAsync(effectiveContext, packet.Sequence, monsterCollectionCatalog, token);
-            if (itemDictionaryBookmarkEnabled && (LocalEntryModule.IsInitialTownProjection(result)
-                || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            if (itemDictionaryBookmarkEnabled && needEntryModules)
                 await Client110ItemDictionaryBookmarkModule.ProjectTownAsync(effectiveContext, packet.Sequence, token);
-            if (returnCatalog is not null && (LocalEntryModule.IsInitialTownProjection(result)
-                || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            if (returnCatalog is not null && needEntryModules)
                 await Client110ReturnModule.ProjectAsync(packet, effectiveContext, returnCatalog, token);
-            if (dungeonAndLifeStore is not null && (LocalEntryModule.IsInitialTownProjection(result)
-                || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            if (dungeonAndLifeStore is not null && needEntryModules)
                 await Client110DungeonAndLifeModule.ProjectEntryAsync(effectiveContext, packet.Sequence, dungeonAndLifeStore, token);
-            if (skinStorageEnabled && (LocalEntryModule.IsInitialTownProjection(result)
-                || result.Outcome == "LocalEntrySpecialLobbyLoading"
-                || beforeAccount?.Phase != LocalEntryPhase.TownReady))
+            if (skinStorageEnabled && needLobbyOrEntryModules)
                 await Client110SkinStorageModule.ProjectTownEntryAsync(effectiveContext, packet.Sequence, token, skinAudience);
             if (result.Outcome is "LocalEntryTownLoading" or "LocalEntryTownEntered" or "LocalEntryTownReady"
                 or "LocalEntrySpecialLobbyReady")

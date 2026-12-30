@@ -149,7 +149,7 @@ public static class Client110GrowthSupportModule
         {
             frames.Add((0, Client110FestivalItemsPackets.EventVisibilityOpcode,
                 Client110FestivalItemsPackets.EventVisibility108(
-                    combinedEventIds,
+                    Client110FateTown.OpenEventIds(combinedEventIds, context.Client110Fate),
                     battlePassEndsAt,
                     dailyAttendanceDoubleDaysMmdd: Client110FestivalItemsPackets.UpcomingSundayMmdd(now))));
         }

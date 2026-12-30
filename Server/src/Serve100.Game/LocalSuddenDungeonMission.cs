@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 
 namespace Serve100.Game;
@@ -56,6 +57,16 @@ public sealed record LocalSuddenDungeonMissionRewardOutcome(
 /// </summary>
 public static class LocalSuddenDungeonMissionRules
 {
+    // 只认入场时构造的完整不可变实例。重连按原种子重新调用 ApplyEntry，重新绑定，
+    // 不向存档或网络写入资源图。修改房间、传送门或奖励得到的新实例没有此绑定。
+    private sealed record EntrySource(LocalDungeonDefinition Definition, uint Seed);
+    private static readonly ConditionalWeakTable<LocalDungeonDefinition, EntrySource> Sources = new();
+
+    internal static LocalDungeonDefinition? PreparedSource(LocalDungeonDefinition definition, uint? seed = null)
+        => definition.SuddenMission is null ? definition
+            : Sources.TryGetValue(definition, out var source) && (seed is null || source.Seed == seed)
+                ? source.Definition : null;
+
     public const uint DummyMapId = 400004859u;
     public const uint ClearDummyCode = 407003631u;
     public const uint ProbabilityScale = 100000u;
@@ -146,12 +157,14 @@ public static class LocalSuddenDungeonMissionRules
             .Add(new LocalDungeonWarp(config.PortalX, config.PortalY, config.DummyX, config.DummyY))
             .Add(new LocalDungeonWarp(config.DummyX, config.DummyY, config.PortalX, config.PortalY));
 
-        return definition with
+        var expanded = definition with
         {
             Rooms = definition.Rooms.Add(missionRoom),
             Warps = warps,
             SuddenMission = active
         };
+        Sources.Add(expanded, new(definition, seed));
+        return expanded;
     }
 
     public static bool IsClearDummy(LocalDungeonDefinition? definition, LocalDungeonRoom? room, LocalDungeonMonster monster)

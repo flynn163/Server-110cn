@@ -57,7 +57,12 @@ public static class Client110WeeklyDungeonModule
 
     private static readonly (int Type, uint BucketDungeonId)[] AdvancedDungeonMappings =
     [
+        (28, Client110AdvancedDungeonWeeklyRules.BakalRaidBucketDungeonId),
+        (29, Client110AdvancedDungeonWeeklyRules.IspinsBucketDungeonId),
+        (31, Client110AdvancedDungeonWeeklyRules.PreBakalBucketDungeonId),
+        (32, Client110AdvancedDungeonWeeklyRules.CloisterBucketDungeonId),
         (33, Client110AdvancedDungeonWeeklyRules.GaeBolgF1DungeonId),
+        (34, Client110AdvancedDungeonWeeklyRules.DuskyIslandBucketDungeonId),
         (38, Client110AdvancedDungeonWeeklyRules.NoblesseBoardFinalDungeonId),
         (39, Client110AdvancedDungeonWeeklyRules.NoblesseSemiDungeonId),
         (40, Client110AdvancedDungeonWeeklyRules.DcodDungeonId),

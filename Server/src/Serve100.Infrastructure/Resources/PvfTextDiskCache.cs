@@ -188,16 +188,20 @@ internal sealed class PvfTextDiskCache : IDisposable
         return true;
     }
 
-    public void Dispose()
+    public void Dispose() => ReleaseSnapshot();
+
+    internal long ReleaseSnapshot()
     {
         lock (_gate)
         {
-            if (_disposed) return;
+            if (_disposed) return 0;
             _disposed = true;
+            long bytes = _snapshot.LongLength;
             try { _append?.Dispose(); } catch (IOException) { }
             _append = null;
             _snapshot = [];
             _records = new();
+            return bytes;
         }
     }
 }

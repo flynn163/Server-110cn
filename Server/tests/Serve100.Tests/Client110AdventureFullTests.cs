@@ -23,6 +23,7 @@ internal static class Client110AdventureFullTests
         yield return ("110CN MonsterCollection refine/decompose/upgrade/group-reward/drop/grant rules", MonsterCollectionRulesAndFullLoop);
         yield return ("110CN ItemDictionaryBookmark C2032/N2224 wire layout & state transitions", ItemDictionaryBookmarkWireAndState);
         yield return ("110CN WeeklyDungeonInfo C782/ACK782/N706 & C783/N708 config persistence", WeeklyDungeonInfoAndConfig);
+        yield return ("110CN endgame weekly quota buckets persist across restarts and allow solo Bakal with 3-entry limit", EndgameWeeklyQuotaPersistenceAndBakalSoloLimit);
         yield return ("110CN real Script.pvf loads AdventureCollection, MonsterCollection & Arad Gabriel", RealPvfIntegration);
     }
 
@@ -1210,5 +1211,129 @@ internal static class Client110AdventureFullTests
             Check.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(row1[(0x18C + 33 * 4)..])); // Gaebolg reward used = 1
             pos += Client110WeeklyDungeonPackets.CharacterStructBytes;
             Check.Equal(n706.Length, pos);
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+    }
+
+    private static async Task EndgameWeeklyQuotaPersistenceAndBakalSoloLimit()
+    {
+        var now = new DateTimeOffset(2026, 12, 30, 4, 0, 0, TimeSpan.Zero);
+        long week = Client110AdvancedDungeonWeeklyRules.CurrentWeek(now);
+        var state = Client110AdvancedDungeonWeeklyState.Empty;
+
+        // 1. Verify AllSpecs count is unchanged while 5 endgame buckets enforce 3 entries / 1 reward
+        Check.Equal(10, Client110AdvancedDungeonWeeklyRules.AllSpecs.Length);
+        uint[] endgameBuckets =
+        [
+            Client110AdvancedDungeonWeeklyRules.IspinsBucketDungeonId,
+            Client110AdvancedDungeonWeeklyRules.CloisterBucketDungeonId,
+            Client110AdvancedDungeonWeeklyRules.DuskyIslandBucketDungeonId,
+            Client110AdvancedDungeonWeeklyRules.PreBakalBucketDungeonId,
+            Client110AdvancedDungeonWeeklyRules.BakalRaidBucketDungeonId
+        ];
+        foreach (uint bucket in endgameBuckets)
+        {
+            Check.True(Client110AdvancedDungeonWeeklyRules.HasEntryRemaining(state, week, 101, bucket), "fresh entry remaining");
+            state = Client110AdvancedDungeonWeeklyRules.RecordEntry(state, week, 101, bucket);
+            state = Client110AdvancedDungeonWeeklyRules.RecordEntry(state, week, 101, bucket);
+            state = Client110AdvancedDungeonWeeklyRules.RecordClearReward(state, week, 101, bucket);
+            Check.True(Client110AdvancedDungeonWeeklyRules.HasEntryRemaining(state, week, 101, bucket), "3rd entry remaining");
+            Check.True(!Client110AdvancedDungeonWeeklyRules.HasRewardRemaining(state, week, 101, bucket), "reward capped at 1");
+            state = Client110AdvancedDungeonWeeklyRules.RecordEntry(state, week, 101, bucket);
+            Check.True(!Client110AdvancedDungeonWeeklyRules.HasEntryRemaining(state, week, 101, bucket), "4th entry blocked");
+            Check.True(Client110AdvancedDungeonWeeklyRules.HasEntryRemaining(state, week + 1, 101, bucket), "next week resets");
+        }
+
+        // 2. Verify WeeklyDungeonInfo maps types 28/29/31/32/34 from persisted state
+        var stats = new LocalCharacterStats(new Dictionary<string, long>
+        {
+            ["hp_max"] = 1000, ["mp_max"] = 500, ["strength"] = 100, ["vitality"] = 80,
+            ["intelligence"] = 90, ["spirit"] = 70, ["fire_resistance"] = 0, ["water_resistance"] = 0,
+            ["dark_resistance"] = 0, ["light_resistance"] = 0, ["inventory_limit"] = 100,
+            ["hp_regen_speed"] = 10, ["mp_regen_speed"] = 10, ["move_speed"] = 1000,
+            ["attack_speed"] = 1000, ["cast_speed"] = 1000, ["hit_recovery"] = 500,
+            ["jump_power"] = 100, ["weight"] = 10000
+        }.ToImmutableDictionary());
+        var hero = new LocalCharacter(101, 0, "SoloHero", 0, 110, 0, 1, stats, 152, 0, 500, 200, 1, 0, "");
+        var acc = new LocalAccountSnapshot("cloud:quota", Guid.NewGuid(), 1, LocalEntryPhase.Selected, [hero], hero);
+        var row = Client110WeeklyDungeonModule.BuildCharacterRow(
+            acc, hero, null, state, now, LocalProgressionRules.DayKey(now), week);
+        foreach (int slot in new[] { 28, 29, 31, 32, 34 })
+        {
+            Check.Equal(3, row.WeeklyUsed[slot]);
+            Check.Equal(1, row.RewardUsed[slot]);
+        }
+
+        // 3. Verify Bakal coordinator with EnforceWeeklyQuotas=true, StrictGates=false allows solo start 3 times and blocks 4th even after restart
+        var store = new InMemoryClient110AdvancedDungeonStore();
+        var clock = new FixedTimeProvider(now);
+        var opts = new Client110BakalRaidOptions(
+            StrictGates: false,
+            EnforceWeeklyQuotas: true,
+            WeeklyStore: store,
+            Clock: clock,
+            EnforceEntryTicket: false,
+            EnableInvaderWaveTimer: false,
+            EnableAuctionTimer: false);
+
+        for (int attempt = 1; attempt <= 3; attempt++)
+        {
+            var coordinator = new Client110BakalRaidModule.Client110BakalRaidCoordinator(opts);
+            await using var session = new GameSession(16, new AdventureProfileTestExecutor(null));
+            var snap = new LocalAccountSnapshot("cloud:quota", session.Id, attempt, LocalEntryPhase.Selected, [hero], hero);
+            await session.SubmitAsync(new AdventureProfileSeedCommand(snap, new(LocalChannelKind.SpecialLobby)));
+            var sent = new List<WirePacket>();
+            var ctx = new RouteContext(session, (raw, _) =>
+            {
+                sent.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+                return ValueTask.CompletedTask;
+            }, (_, _) => ValueTask.CompletedTask) { Client110Bridge = true, ChannelId = 83 };
+
+            byte[] createBody = new byte[10];
+            createBody[0] = Client110BakalRaidPackets.RaidType;
+            var createRes = await coordinator.HandleCreateAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110BakalRaidPackets.CreateOpcode, (ushort)attempt, false, createBody, createBody),
+                ctx, default);
+            Check.Equal("Client110BakalRaidCreated", createRes.Outcome);
+
+            // Assign leader to red party (Action=1 MoveParty, MemberUid=hero.Id, TargetParty=1)
+            byte[] moveParty = new byte[12];
+            BinaryPrimitives.WriteUInt32LittleEndian(moveParty.AsSpan(0), 1u);
+            BinaryPrimitives.WriteUInt32LittleEndian(moveParty.AsSpan(4), hero.Id);
+            BinaryPrimitives.WriteUInt32LittleEndian(moveParty.AsSpan(8), 1u);
+            await coordinator.HandleManagerAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110BakalRaidPackets.ManagerOpcode, (ushort)(attempt + 10), false, moveParty, moveParty),
+                ctx, default);
+
+            // Solo start must succeed while StrictGates=false
+            byte[] startBody = new byte[8];
+            var startRes = await coordinator.HandleStartAsync(
+                new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110BakalRaidPackets.StartOpcode, (ushort)(attempt + 20), false, startBody, startBody),
+                ctx, default);
+            Check.Equal("Client110BakalRaidStarted", startRes.Outcome);
+        }
+
+        // Simulate server restart with a brand new coordinator backed by the same persisted store
+        var restarted = new Client110BakalRaidModule.Client110BakalRaidCoordinator(opts);
+        await using var session4 = new GameSession(16, new AdventureProfileTestExecutor(null));
+        var snap4 = new LocalAccountSnapshot("cloud:quota", session4.Id, 4, LocalEntryPhase.Selected, [hero], hero);
+        await session4.SubmitAsync(new AdventureProfileSeedCommand(snap4, new(LocalChannelKind.SpecialLobby)));
+        var sent4 = new List<WirePacket>();
+        var ctx4 = new RouteContext(session4, (raw, _) =>
+        {
+            sent4.Add(PacketCodec.Decode(raw, TransportKind.Game, PacketDirection.ServerToClient));
+            return ValueTask.CompletedTask;
+        }, (_, _) => ValueTask.CompletedTask)
+            { Client110Bridge = true, ChannelId = 83 };
+        byte[] create4 = new byte[10];
+        create4[0] = Client110BakalRaidPackets.RaidType;
+        var res4 = await restarted.HandleCreateAsync(
+            new WirePacket(TransportKind.Game, PacketDirection.ClientToServer, 1, Client110BakalRaidPackets.CreateOpcode, 40, false, create4, create4),
+            ctx4, default);
+        Check.Equal("BakalRaidCreateRejected", res4.Outcome);
+        Check.True(sent4.Any(p => p.Class == 0 && p.Opcode == LocalServerNoticePackets.Opcode), "weekly limit notice emitted");
     }
 }

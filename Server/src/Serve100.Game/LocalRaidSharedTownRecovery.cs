@@ -20,10 +20,13 @@ public sealed class LocalRaidSharedTownRecovery:IModuleState
     public static bool RestoredOzmaGuidePhaseOne(Guid owner,SessionSnapshot snapshot)
         =>RestoredOzmaPhaseOne(owner,snapshot);
     public static bool RestoredOzmaPhaseOne(Guid owner,SessionSnapshot snapshot)
+        =>snapshot.Get<LocalRaidSharedPlayerProjection>()?.Runtime?.Stage.Scope.RaidType==7&&RestoredPhaseOne(owner,snapshot);
+    public static bool RestoredPhaseOne(Guid owner,SessionSnapshot snapshot)
     {
         if(snapshot.Get<LocalRaidSharedTownRecovery>() is not {Restored:true} recovery||!recovery.Current(owner,snapshot)
             ||snapshot.Get<LocalRaidSharedPlayerProjection>() is not {Runtime:{Phase:LocalRaidSharedRuntimePhase.Running,
-                Reservation.Program.Mode:LocalRaidMode.Guide or LocalRaidMode.Normal,Stage.Scope.RaidType:7} runtime} projection
+                Stage.Scope.RaidType:6 or 7} runtime} projection
+            ||!LocalRaidModeRules.Supported(runtime.Stage.Scope.RaidType,runtime.Reservation.Program.Mode)
             ||projection.Identity!=recovery.Identity||runtime.RaidId!=recovery.RaidId
             ||!LocalRaidLobbyRules.SameArea(recovery.Point,runtime.Reservation.Lobby.WaitingPoint)
             ||!runtime.SettledCompletions.TryGetValue(0,out var settlement))return false;

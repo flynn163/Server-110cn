@@ -14,7 +14,7 @@ public sealed partial class LocalRaidRecruitDelivery
         raid is {Mode:LocalRaidMode.Normal,RaidType:3 or 6 or 7}
             or {Mode:LocalRaidMode.Hard,RaidType:6};
 
-    private static LocalSharedRaidParty? ActualParty(LocalRaidRecruiting recruiting,LocalPlayerIdentity player)
+    internal static LocalSharedRaidParty? ActualParty(LocalRaidRecruiting recruiting,LocalPlayerIdentity player)
     {
         var state=recruiting.Snapshot;
         if(!state.Memberships.TryGetValue(player.Account,out var binding)||binding.Identity!=player

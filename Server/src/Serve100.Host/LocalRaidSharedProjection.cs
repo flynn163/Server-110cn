@@ -60,8 +60,12 @@ internal static class LocalRaidSharedProjection
     public static uint Id(LocalSharedRaid raid,bool client110=false)
         =>LocalRaidPackets.ComposeId(raid.Index,checked((byte)raid.ChannelId),
             client110?(byte)Client110ChannelDirectoryPackets.DefaultServerGroup:(byte)0);
+    internal static bool ShowsClears(byte type,bool client110)=>type==6||client110&&type==7;
+    internal static uint MemberClears(byte type,LocalRaidSharedParticipation participation,ushort uid,byte stage)
+        =>participation.Clears(uid,stage,LocalRaidRewardRules.SourceCountScope(type)==LocalRaidRewardCountScope.Cumulative);
     public static LocalRaidMemberView Member(LocalSharedRaid raid,LocalSharedRaidMember member,
-        OzmaSanitySnapshot? sanity=null,IEnumerable<LocalRaidSharedRun>? runs=null,bool client110=false)
+        OzmaSanitySnapshot? sanity=null,IEnumerable<LocalRaidSharedRun>? runs=null,bool client110=false,
+        LocalRaidSharedParticipation? participation=null,byte stage=0)
     {
         uint rawAc=0,rawB0=0;byte rawB4=0;
         if(raid.RaidType==7&&sanity is not null&&sanity.Members.TryGetValue(member.Identity.Uid,out var gauge))
@@ -74,10 +78,15 @@ internal static class LocalRaidSharedProjection
         }
         ushort location=raid.RaidType==3&&raid.Phase is (LocalRaidPhase.Preparing or LocalRaidPhase.Running)
             ?member.PreyLocation==0?(ushort)2:member.PreyLocation:ushort.MaxValue;
+        bool showClears=ShowsClears(raid.RaidType,client110)&&participation is not null;
+        uint cleared=showClears?MemberClears(raid.RaidType,participation!,member.Identity.Uid,stage):0;
+        byte cleared8=cleared>byte.MaxValue?byte.MaxValue:(byte)cleared;
+        ushort cleared16=cleared>ushort.MaxValue?ushort.MaxValue:(ushort)cleared;
+        ushort raw7A=showClears?cleared16:location;
         byte serverGroup=client110?(byte)Client110ChannelDirectoryPackets.DefaultServerGroup:(byte)0;
         return new(member.Identity.Uid,serverGroup,LocalEntryPackets.EncodeCharacterName(member.Name),
             new(checked((sbyte)member.Job),member.GrowType,raid.RaidType==3?(byte)0:member.GroupNumber,
-                0,0,255,member.Level,0,0,0,0,0),[],new(member.PreySlotCode,location,0),[],
+                0,0,255,member.Level,cleared8,0,0,0,0),[],new(member.PreySlotCode,raw7A,0),[],
             new(0,0,0,0,0,0,0,0,0,0,rawAc,rawB0,rawB4));
     }
     public static LocalRaidMetadataView Metadata(LocalSharedRaid raid,bool client110=false)
@@ -97,7 +106,9 @@ internal static class LocalRaidSharedProjection
     public static LocalRaidListRow[] Rows(IEnumerable<LocalSharedRaid> raids,bool client110=false)
         =>raids.Select(raid=>new LocalRaidListRow(Metadata(raid,client110),checked((byte)raid.Members.Length))).ToArray();
     public static LocalRaidMemberView[] Members(LocalSharedRaid raid,OzmaSanitySnapshot? sanity=null,
-        IEnumerable<LocalRaidSharedRun>? runs=null,bool client110=false)=>raid.Members.Select(member=>Member(raid,member,sanity,runs,client110)).ToArray();
+        IEnumerable<LocalRaidSharedRun>? runs=null,bool client110=false,
+        LocalRaidSharedParticipation? participation=null,byte stage=0)
+        =>raid.Members.Select(member=>Member(raid,member,sanity,runs,client110,participation,stage)).ToArray();
     public static LocalCharacterView Actor(LocalPlayerConnectionView subject)
     {
         var actor=LocalEntryModule.View(subject.Account.Selected??throw new ProtocolException("Peer info has no real selected character"));

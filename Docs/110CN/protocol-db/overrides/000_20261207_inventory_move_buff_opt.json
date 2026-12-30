@@ -41,9 +41,9 @@
       "logical_len": "191",
       "server_status": "implemented",
       "server_handler": "LocalBuffRegistrationModule.cs::ProjectionHandler",
-      "wire_layout": "U8(38) + 38 × { U8(present:0/1) + U8(part:0..37) + U8(list:0/1/2/3/7 或 110CN空哨兵50) + U16(slot 或 0xFFFF) } [191B]",
+      "wire_layout": "U8(38) + 38 × { U8(present:0/1) + U8(part:0..37) + U8(list:0/1/2/3/7/49 或 110CN空哨兵50) + U16(slot 或 0xFFFF) } [191B]",
       "notes": "【2026-12-07 优化实锤】DNF.exe 0x24df7a0 收到 N1360 会重扫全部 38 部位槽位并刷新 BUFF 换装 UI。110CN 下仅在角色重建(N2 Mode1)、整理(C20)/进图(C37)或 38 部位实际槽位列表相对上次投影发生变化时才下发 N1360，移动非换装普通物品禁止重复推送。",
-      "verified_source": "DNF.exe RVA 0x24df7a0 + LocalBuffRegistrationModule.cs::ProjectionHandler",
+      "verified_source": "DNF.exe RVA 0x24df7a0、0x45ed26b + LocalBuffRegistrationModule.cs::ProjectionHandler",
       "client_rvas": ["0x24df7a0"]
     },
     {
@@ -56,9 +56,9 @@
       "logical_len": "6",
       "server_status": "implemented",
       "server_handler": "LocalBuffRegistrationModule.cs::RegistrationHandler",
-      "wire_layout": "U16(skillId) + U8(part:0..37或38表示选技能) + U8(list:0/1/2/3/7或50表示空) + U16(slot或0xFFFF) [6B]",
+      "wire_layout": "U16(skillId) + U8(part:0..37或38表示选技能) + U8(list:0/1/2/3/7/49或50表示空) + U16(slot或0xFFFF) [6B]",
       "notes": "【2026-12-07 性能实锤】云服 events.jsonl 实测此前单次 C1421 耗时 57.5~66.4ms（因每次先全库 ReadAssetsAsync 再进事务）。LocalBuffRegistrationExecutor 已优化为复用会话已验证的 LocalAssetsSnapshot 做规划，有变更直接进事务锁与租约校验，仅当缓存规划结果为 Unchanged 时才回源 ReadAssetsAsync 核验租约。",
-      "verified_source": "云服 events.jsonl 纳秒耗时实测 + LocalBuffRegistration.cs::LocalBuffRegistrationExecutor",
+      "verified_source": "云服 events.jsonl 纳秒耗时实测 + LocalBuffRegistration.cs::LocalBuffRegistrationExecutor + Client110HostM2Tests.ExtendedCargoBuff",
       "client_rvas": []
     }
   ],

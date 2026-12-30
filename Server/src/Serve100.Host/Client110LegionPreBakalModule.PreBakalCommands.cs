@@ -41,7 +41,14 @@ public static partial class Client110LegionPreBakalModule
             if (!scope.IsSenderLeader)
                 memberErrors[0] = LegionGateErrorCode;
             else if (!alreadyStarting)
+            {
+                if (runtime.EnforceWeeklyQuotas)
+                {
+                    foreach (var member in scope.OnlineMembers)
+                        await runtime.HydrateWeeklyUsageAsync(member.Account.Account, member.Character.Id, member.OwnState, token);
+                }
                 CheckPreBakalEntryGates(scope, runtime, memberErrors);
+            }
 
             if (memberErrors.Any(error => error != 0))
             {
@@ -111,7 +118,7 @@ public static partial class Client110LegionPreBakalModule
 
         private static void CheckPreBakalEntryGates(LegionPartyScope scope, RuntimeState runtime, uint[] errors)
         {
-            if (!runtime.StrictGates)
+            if (!runtime.StrictGates && !runtime.EnforceWeeklyQuotas)
                 return;
 
             foreach (var member in scope.OnlineMembers)
@@ -120,9 +127,9 @@ public static partial class Client110LegionPreBakalModule
                 long fame = LocalFarmingDungeonRules.Fame(member.Character);
                 lock (member.OwnState.SyncRoot)
                 {
-                    if (fame < runtime.Catalog.PreBakal.RequiredFame)
+                    if (runtime.StrictGates && fame < runtime.Catalog.PreBakal.RequiredFame)
                         errors[slot] = LegionGateErrorCode;
-                    else if (member.OwnState.PreBakalWeeklyEntryUsed >= runtime.Catalog.PreBakal.WeeklyEntryLimit)
+                    else if (runtime.EnforceWeeklyQuotas && member.OwnState.PreBakalWeeklyEntryUsed >= runtime.Catalog.PreBakal.WeeklyEntryLimit)
                         errors[slot] = PreBakalWeeklyCountError;
                 }
             }
@@ -130,7 +137,7 @@ public static partial class Client110LegionPreBakalModule
 
         private static void ChargePreBakalEntryCounts(LegionPartyScope scope, RuntimeState runtime)
         {
-            if (!runtime.StrictGates)
+            if (!runtime.EnforceWeeklyQuotas)
                 return;
 
             foreach (var member in scope.OnlineMembers)
@@ -140,6 +147,12 @@ public static partial class Client110LegionPreBakalModule
                     if (member.OwnState.PreBakalWeeklyEntryUsed < runtime.Catalog.PreBakal.WeeklyEntryLimit)
                         member.OwnState.PreBakalWeeklyEntryUsed++;
                 }
+                _ = runtime.PersistWeeklyUsageAsync(
+                    member.Account.Account,
+                    member.Character.Id,
+                    Client110AdvancedDungeonWeeklyRules.PreBakalBucketDungeonId,
+                    isRewardClear: false,
+                    CancellationToken.None);
             }
         }
 

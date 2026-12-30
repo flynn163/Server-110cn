@@ -138,13 +138,20 @@ internal static class LocalComboChainTests
         var reset=uploaded with {Gameplay=uploaded.Gameplay with {Skills=[new(46,1,14)]}};
         Check.Bytes(LocalComboPackets.Combinations([new(118,[46]),new(119,[])],LocalComboPackets.TrimMarker),
             LocalSkillsModule.ComboProjection(reset,catalog).Single().Body);
-        // The town-load rebuilding pass still ships the raw preset first so the bar
-        // is created, then the authoritative copy behind it.
-        var rebuilt=LocalSkillsModule.ComboProjection(uploaded,catalog,rebuild:true);
+        // The first town projection creates the bar with the raw preset commit
+        // frame, followed by the authoritative trimmed copy.
+        var rebuilt=LocalSkillsModule.ComboProjection(learned,catalog,rebuild:true);
         Check.Equal(2,rebuilt.Length);
         Check.Equal(LocalComboPackets.CommitMarker,rebuilt[0].Body[0]);
         Check.Equal(LocalComboPackets.TrimMarker,rebuilt[1].Body[0]);
-        Check.True(rebuilt[1].Body.SequenceEqual(authoritative[0].Body));
+        Check.True(rebuilt[1].Body.SequenceEqual(trimmed[0].Body));
+        // Once a C500 arrangement has been saved, town/channel entry must not
+        // emit the PVF commit frame again or the client rebuilds and re-uploads
+        // the PVF tail, permanently replacing the player's arrangement.
+        var savedEntry=LocalSkillsModule.ComboProjection(uploaded,catalog,rebuild:true);
+        Check.Equal(1,savedEntry.Length);
+        Check.Equal(LocalComboPackets.TrimMarker,savedEntry[0].Body[0]);
+        Check.True(savedEntry[0].Body.SequenceEqual(authoritative[0].Body));
         // The upload lives in the character's gameplay JSON, so the field has to
         // survive a plain System.Text.Json round trip (the store uses defaults).
         var json=System.Text.Json.JsonSerializer.Serialize(uploaded.Gameplay);

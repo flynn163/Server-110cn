@@ -11,7 +11,7 @@ public sealed partial class LocalRaidRecruitDelivery
     internal static TimeSpan GuideTerminalRemoveDelay=TimeSpan.FromMilliseconds(2000);
 
     private static bool DeliversSettlementInTown(LocalSharedRaid raid)
-        =>raid is {RaidType:6,Mode:LocalRaidMode.Guide}
+        =>raid is {RaidType:6,Mode:LocalRaidMode.Guide or LocalRaidMode.Normal or LocalRaidMode.Hard}
             ||raid is {RaidType:7,Mode:LocalRaidMode.Guide or LocalRaidMode.Normal};
 
     private sealed class SharedReceipt(Guid raid,long generation)
@@ -25,6 +25,11 @@ public sealed partial class LocalRaidRecruitDelivery
         public long ReadyRoom;
         public bool Initial,Boarded,PreparationStarted,Ended,DeliveredFailureResult,RememberedGuideResult,TimeoutReturnSent;
         public byte[]? PartyBody,LastSanityBody;
+        public string? MemberClearSignature;
+        public string? MapOccupancy;
+        public readonly HashSet<LocalPlayerIdentity> HiddenCampPeers=[];
+        public readonly Dictionary<string,long> RetryNotices=[];
+        public Guid? MapRestoredRun;
         public byte StageIndex,MetadataState;
         public ushort LeaderUid;
         public LocalRaidSharedPersonalScene? Personal;
@@ -43,7 +48,49 @@ public sealed partial class LocalRaidRecruitDelivery
         public long TownRestoredAtMs;
         public long TownSceneReadyAtMs;
         public long FinalSettlementDeliveredAtMs;
+        public long? SirocoMovieDeadlineMs;
+        public bool SirocoMovieFinished;
     }
+
+    // The delivery worker and this handler share the recipient's projection gate.
+    // The raid itself can already be over when the native player sends C651.
+    internal async ValueTask<RouteResult> SirocoMovieAsync(WirePacket packet,RouteContext context,CancellationToken token)
+    {
+        byte action=Client110BakalRaidPackets.ReadEndingMovie(packet.Body);
+        var gate=LocalRevivalModule.ProjectionGate(context.Session);
+        await gate.WaitAsync(token);
+        try
+        {
+            Recipient? recipient;
+            lock(_gate)_recipients.TryGetValue(context.Session,out recipient);
+            if(action>1||recipient?.Shared is not {SirocoMovieDeadlineMs:not null} receipt
+                ||!_players.TryGet(context.Session,out var player)||!Ready(player)
+                ||player.Identity.ChannelId!=context.ChannelId
+                ||player.Snapshot.Get<LocalRaidSharedPlayerProjection>() is not
+                    {Runtime:{Phase:LocalRaidSharedRuntimePhase.Ended,Stage.Scope.RaidType:6} runtime} projection
+                ||projection.Identity!=player.Identity||runtime.RaidId!=receipt.Raid||runtime.Generation!=receipt.Generation
+                ||(action==0&&(receipt.SirocoMovieFinished||receipt.SirocoMovieDeadlineMs<=Environment.TickCount64)))
+            {
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,packet.Opcode,packet.Sequence,
+                    Client110BakalRaidPackets.AckRejected(1)),token);
+                return new("SirocoMovieRejected");
+            }
+            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,packet.Opcode,packet.Sequence,
+                Client110BakalRaidPackets.AckAccepted()),token);
+            if(action==0)
+                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,
+                    Client110BakalRaidPackets.SkipEndingMovieNoticeOpcode,packet.Sequence,[]),token);
+            else if(!receipt.SirocoMovieFinished)
+            {
+                receipt.SirocoMovieFinished=true;
+                WakeRecipient(recipient);
+            }
+            return new("SirocoMovieAccepted",$"action={action}");
+        }
+        finally {gate.Release();}
+    }
+    private static string MemberClearSignature(LocalSharedRaid raid,LocalRaidSharedParticipation participation,byte stage)
+        => stage+":"+string.Join(",",raid.Members.Select(member=>member.Identity.Uid+"="+LocalRaidSharedProjection.MemberClears(raid.RaidType,participation,member.Identity.Uid,stage)));
     private async ValueTask SendInitialAsync(Recipient recipient,LocalPlayerIdentity identity,SharedReceipt receipt,
         LocalRaidSharedRuntime runtime,LocalSharedRaid raid,Func<bool> guard,CancellationToken token)
     {
@@ -51,8 +98,10 @@ public sealed partial class LocalRaidRecruitDelivery
         var initialSanity=runtime.Reservation.InitialMechanics.Sanity;
         bool client110=recipient.Context.Client110Bridge;
         await SendAsync(identity,LocalRaidPackets.ModifyOpcode,LocalRaidPackets.Created(
-            LocalRaidSharedFrames.Metadata(raid,0,initialState,initialSanity,client110:client110),
-            LocalRaidSharedProjection.Members(raid,initialSanity,client110:client110),client110),0,guard,token);
+            LocalRaidSharedFrames.Metadata(raid,0,initialState,initialSanity,client110:client110,participation:runtime.Participation),
+            LocalRaidSharedProjection.Members(raid,initialSanity,client110:client110,participation:runtime.Participation,stage:0),client110),0,guard,token);
+        if(LocalRaidSharedProjection.ShowsClears(raid.RaidType,client110))
+            receipt.MemberClearSignature=MemberClearSignature(raid,runtime.Participation,0);
         recipient.OwnRaid=raid;
         await SharedBodiesAsync(identity,LocalRaidSharedFrames.Initial(runtime,_recruiting.CurrentTimestamp),guard,token,receipt);
         receipt.LastFiendwarStage=runtime.Reservation.InitialStage;receipt.LastFiendwarDomain=runtime.Reservation.InitialMechanics.FiendwarDomain;
@@ -173,6 +222,21 @@ public sealed partial class LocalRaidRecruitDelivery
                         if(stageIndex==finalStageIndex&&DeliversSettlementInTown(settledRaid))
                             ForgetGuideResult(identity,runtime.RaidId);
                     }
+                    // Without cards there is no panel step to close the movie. Keep
+                    // only this player's display until confirmation or the PVF deadline.
+                    // N574 needs the raid object, so it must precede N578 removal.
+                    if(terminal.SirocoMovieDeadlineMs is >0)
+                    {
+                        long remaining=terminal.SirocoMovieDeadlineMs.Value-Environment.TickCount64;
+                        if(!terminal.SirocoMovieFinished&&remaining>0)
+                        {
+                            ScheduleWake(recipient,TimeSpan.FromMilliseconds(remaining));
+                            return true;
+                        }
+                        await SendAsync(identity,LocalRaidPackets.StateOpcode,LocalRaidPackets.State(4,0),0,Guard,token);
+                        terminal.SirocoMovieDeadlineMs=0;
+                        terminal.SirocoMovieFinished=true;
+                    }
                     if(DeliversSettlementInTown(settledRaid)&&runtime.SettledCompletions.ContainsKey(finalStageIndex)
                         &&terminal.DeliveredSettledPhases.Contains(finalStageIndex)
                         &&recipient.OwnRaid is {} pendingRemove&&pendingRemove.RaidId==terminal.Raid)
@@ -232,14 +296,18 @@ public sealed partial class LocalRaidRecruitDelivery
                 throw new LocalPlayerProjectionStaleException();
             await InfoAsync(recipient,identity,subject,Guard,0,token,includeDetails:true);
         }
-        byte metadataState=LocalRaidSharedFrames.RaidState(runtime).State;
+        bool panelFinished=client110&&receipt.DeliveredSettledPhases.Contains(0);
+        byte metadataState=LocalRaidSharedFrames.RaidState(runtime,panelFinished).State;
         bool settleInTown=DeliversSettlementInTown(raid);
         (long Cursor,byte Stage,LocalRaidRewardCompletion Completion)? phaseNotice=null;
         if(receipt.Initial
             &&receipt.StageIndex<runtime.Stage.Scope.StageIndex
             &&runtime.SettledCompletions.TryGetValue(receipt.StageIndex,out var priorSettlement))
         {
-            var transition=settleInTown&&runtime.History[0].Cursor<=receipt.Cursor+1
+            // A late Siroco update may include the entire intermission. Finish
+            // the old phase's panel before publishing the new phase in that case.
+            var transition=settleInTown&&raid is not {RaidType:6,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard}
+                &&runtime.History[0].Cursor<=receipt.Cursor+1
                 ?runtime.History.FirstOrDefault(item=>item.Cursor>receipt.Cursor&&item.SourceEffects.OfType<LocalRaidSharedPhaseEffect>()
                     .Any(phase=>phase.NextStage==runtime.Stage.Scope.StageIndex&&item.PhaseGeneration>phase.Scope.PhaseGeneration)):null;
             if(transition is not null)
@@ -247,9 +315,8 @@ public sealed partial class LocalRaidRecruitDelivery
             else
             {
                 if(settleInTown&&!await GuideTownReadyAsync())return true;
-                if(raid is {RaidType:6,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard})
-                    await EnsureExitedRunReturnedAsync();
                 await DeliverSettlementAsync(receipt,raid,receipt.StageIndex,priorSettlement);
+                if(!receipt.DeliveredSettledPhases.Contains(receipt.StageIndex))return true;
             }
         }
         if(!receipt.Initial)
@@ -260,10 +327,12 @@ public sealed partial class LocalRaidRecruitDelivery
             if(useCurrentSnapshot)
             {
                 await SendAsync(identity,LocalRaidPackets.ModifyOpcode,LocalRaidPackets.Created(
-                    LocalRaidSharedFrames.Metadata(raid,runtime.Stage.Scope.StageIndex,metadataState,runtime.Mechanics.Sanity,runtime.Runs.Values,client110),
-                    LocalRaidSharedProjection.Members(raid,runtime.Mechanics.Sanity,runtime.Runs.Values,client110),client110),0,Guard,token);
+                    LocalRaidSharedFrames.Metadata(raid,runtime.Stage.Scope.StageIndex,metadataState,runtime.Mechanics.Sanity,runtime.Runs.Values,client110,participation:runtime.Participation),
+                    LocalRaidSharedProjection.Members(raid,runtime.Mechanics.Sanity,runtime.Runs.Values,client110,participation:runtime.Participation,stage:runtime.Stage.Scope.StageIndex),client110),0,Guard,token);
+                if(LocalRaidSharedProjection.ShowsClears(raid.RaidType,client110))
+                    receipt.MemberClearSignature=MemberClearSignature(raid,runtime.Participation,runtime.Stage.Scope.StageIndex);
                 recipient.OwnRaid=raid;
-                await SharedBodiesAsync(identity,LocalRaidSharedFrames.Current(runtime,_recruiting.CurrentTimestamp),Guard,token,receipt);
+                await SharedBodiesAsync(identity,LocalRaidSharedFrames.Current(runtime,_recruiting.CurrentTimestamp,panelFinished),Guard,token,receipt);
                 receipt.LastFiendwarStage=runtime.Stage;receipt.LastFiendwarDomain=runtime.Mechanics.FiendwarDomain;
                 receipt.Initial=true;receipt.StageIndex=runtime.Stage.Scope.StageIndex;receipt.MetadataState=metadataState;
                 receipt.LeaderUid=raid.Leader.Uid;
@@ -282,7 +351,7 @@ public sealed partial class LocalRaidRecruitDelivery
         }
         else if(runtime.History[0].Cursor>receipt.Cursor+1)
         {
-            await SharedBodiesAsync(identity,LocalRaidSharedFrames.Current(runtime,_recruiting.CurrentTimestamp),Guard,token,receipt);
+            await SharedBodiesAsync(identity,LocalRaidSharedFrames.Current(runtime,_recruiting.CurrentTimestamp,panelFinished),Guard,token,receipt);
             receipt.LastFiendwarStage=runtime.Stage;receipt.LastFiendwarDomain=runtime.Mechanics.FiendwarDomain;
             receipt.PreyTargets=runtime.PreyPartyTargets;
             if(receipt.Run is {} priorRun&&(projection.Run?.RunId!=priorRun
@@ -297,14 +366,39 @@ public sealed partial class LocalRaidRecruitDelivery
             foreach(byte oldPhase in runtime.SettledCompletions.Keys.Where(stage=>stage<runtime.Stage.Scope.StageIndex))
                 receipt.DeliveredSettledPhases.Add(oldPhase);
         }
+        bool membersPublished=false;
         if(receipt.RaidVersion!=raid.Version)
         {
+            var changedMembers=LocalRaidSharedProjection.Members(raid,runtime.Mechanics.Sanity,runtime.Runs.Values,client110,
+                participation:runtime.Participation,stage:runtime.Stage.Scope.StageIndex);
             if(raid.RaidType!=3||recipient.OwnRaid is not {} previous||previous.RaidId!=raid.RaidId
                 ||!previous.Members.AsSpan().SequenceEqual(raid.Members.AsSpan()))
+            {
                 await SendAsync(identity,LocalRaidPackets.ModifyOpcode,LocalRaidPackets.MembersChanged(
                     LocalRaidSharedProjection.Id(raid,client110),
-                    LocalRaidSharedProjection.Members(raid,runtime.Mechanics.Sanity,runtime.Runs.Values,client110),client110),0,Guard,token);
+                    changedMembers,client110),0,Guard,token);
+                membersPublished=true;
+            }
             recipient.OwnRaid=raid;receipt.RaidVersion=raid.Version;
+        }
+        if(LocalRaidSharedProjection.ShowsClears(raid.RaidType,client110))
+        {
+            // Participation can change on a dungeon clear without a
+            // roster Version bump. Push N578(action=3) whenever any count changes
+            // so the raid info panel updates even while it is already open.
+            string clearSignature=MemberClearSignature(raid,runtime.Participation,runtime.Stage.Scope.StageIndex);
+            if(receipt.MemberClearSignature!=clearSignature)
+            {
+                if(!membersPublished)
+                {
+                    var changedMembers=LocalRaidSharedProjection.Members(raid,runtime.Mechanics.Sanity,runtime.Runs.Values,client110,
+                        participation:runtime.Participation,stage:runtime.Stage.Scope.StageIndex);
+                    await SendAsync(identity,LocalRaidPackets.ModifyOpcode,LocalRaidPackets.MembersChanged(
+                        LocalRaidSharedProjection.Id(raid,client110),changedMembers,client110),0,Guard,token);
+                    membersPublished=true;
+                }
+                receipt.MemberClearSignature=clearSignature;
+            }
         }
         bool stageChanged=receipt.StageIndex!=runtime.Stage.Scope.StageIndex;
         bool leaderChanged=receipt.LeaderUid!=raid.Leader.Uid;
@@ -312,7 +406,7 @@ public sealed partial class LocalRaidRecruitDelivery
         async ValueTask SendMetadataAsync()
         {
             await SendAsync(identity,LocalRaidPackets.ModifyOpcode,LocalRaidPackets.MetadataChanged(
-                LocalRaidSharedFrames.Metadata(raid,runtime.Stage.Scope.StageIndex,metadataState,runtime.Mechanics.Sanity,runtime.Runs.Values,client110),client110),0,Guard,token);
+                LocalRaidSharedFrames.Metadata(raid,runtime.Stage.Scope.StageIndex,metadataState,runtime.Mechanics.Sanity,runtime.Runs.Values,client110,participation:runtime.Participation),client110),0,Guard,token);
             receipt.StageIndex=runtime.Stage.Scope.StageIndex;receipt.MetadataState=metadataState;
             receipt.LeaderUid=raid.Leader.Uid;
             if(stageChanged)receipt.PreyTargets=ImmutableDictionary<byte,int>.Empty;
@@ -359,7 +453,11 @@ public sealed partial class LocalRaidRecruitDelivery
         }
         foreach(var occurrence in runtime.History.Where(item=>item.Cursor>receipt.Cursor))
         {
-            var affected=occurrence.RunsAfter.FirstOrDefault(run=>run.Members.Any(member=>member.Identity==identity))
+            // After regrouping an exited run can still carry this UID. Prefer
+            // the live attempt, then the one this connection is returning from.
+            var affected=occurrence.RunsAfter.Where(run=>run.Members.Any(member=>member.Identity==identity))
+                .OrderByDescending(run=>run.Members.Any(member=>member.Identity==identity&&member.Life!=LocalRaidSharedMemberLife.Exited))
+                .ThenByDescending(run=>run.RunId==receipt.Run).FirstOrDefault()
                 ??(occurrence.RunAfter?.Members.Any(member=>member.Identity==identity)==true?occurrence.RunAfter:null);
             if(phaseNotice is {} notice&&occurrence.Cursor==notice.Cursor)
             {
@@ -506,14 +604,70 @@ public sealed partial class LocalRaidRecruitDelivery
                 receipt.LastSanityBody=sanityBody;
             }
         }
+        if(client110&&raid is {RaidType:6 or 7,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard})
+        {
+            // N578 roster refresh and scene changes can discard previously
+            // received N571 deltas. Publish one final view of all teams.
+            string occupancy=LocalRaidSharedFrames.OccupancyKey(runtime);
+            var restored=receiver.Snapshot.Get<LocalRaidSharedTownRecovery>() is {Restored:true} rec
+                &&rec.RaidId==runtime.RaidId?rec.RunId:(Guid?)null;
+            await SyncCampAndCooldownsAsync(receipt.MapRestoredRun!=restored&&restored.HasValue);
+            if(membersPublished||stageChanged||receipt.MapOccupancy!=occupancy||receipt.MapRestoredRun!=restored)
+            {
+                await SharedBodiesAsync(identity,LocalRaidSharedFrames.MapOccupancy(runtime,identity.Uid),Guard,token,receipt);
+                await SendAsync(identity,LocalRaidStagePackets.MapGroupsOpcode110,
+                    LocalRaidSharedFrames.MapGroups110(runtime),0,Guard,token);
+                receipt.MapOccupancy=occupancy;receipt.MapRestoredRun=restored;
+            }
+        }
         foreach(var (stageIndex,completion) in runtime.SettledCompletions.OrderBy(pair=>pair.Key))
             if(!settleInTown||receipt.PendingSettlementPhase==stageIndex||receipt.Run is null&&!AwaitingTownRestoration(raid,receipt))
             {
-                if(raid is {RaidType:6,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard})
-                    await EnsureExitedRunReturnedAsync();
                 await DeliverSettlementAsync(receipt,raid,stageIndex,completion);
             }
         return true;
+
+        async ValueTask SyncCampAndCooldownsAsync(bool justRestored)
+        {
+            var lobby=runtime!.Reservation.Lobby;
+            bool inCamp=receipt.Run is null&&LocalRaidLobbyRules.SameArea(receiver.Channel.Position,lobby.WaitingPoint);
+            if(!inCamp)
+            {
+                receipt.HiddenCampPeers.Clear();
+                receipt.RetryNotices.Clear();
+                return;
+            }
+            if(justRestored)receipt.HiddenCampPeers.Clear();
+            receipt.HiddenCampPeers.RemoveWhere(peer=>!raid.Members.Any(m=>m.Identity==peer));
+            foreach(var member in raid.Members)
+            {
+                var peer=member.Identity;
+                if(peer==identity||runtime.RetiredBindings.Contains(peer)
+                    ||!_players.TryGet(peer.Session,out var view)||view.Identity!=peer)continue;
+                bool away=runtime.Runs.Values.Any(run=>run.Occupies&&run.Members.Any(
+                    m=>m.Identity==peer&&m.Life!=LocalRaidSharedMemberLife.Exited));
+                if(!justRestored&&away==receipt.HiddenCampPeers.Contains(peer))continue;
+                if(!away&&(!LocalRaidLobbyRules.SameArea(view.Channel.Position,lobby.WaitingPoint)
+                    ||view.Snapshot.Get<LocalDungeonState>() is {Phase:not LocalDungeonPhase.Idle}))continue;
+                // Only remove the town model. N6 would also delete the raid peer
+                // and its party slot. Never send a camp warp to a fighting viewer.
+                var actor=LocalRaidSharedProjection.Actor(view);
+                await SendAsync(identity,23,LocalRaidSharedFrames.CampPeer110(actor,lobby,away),0,Guard,token);
+                if(away)receipt.HiddenCampPeers.Add(peer);else receipt.HiddenCampPeers.Remove(peer);
+            }
+            if(runtime.Stage.Scope.RaidType!=7)return;
+            var now=_recruiting.CurrentTimestamp;
+            var remaining=LocalRaidSharedFrames.CooldownNotices(runtime,raid,identity,now);
+            foreach(var (key,until,text) in remaining)
+            {
+                if(receipt.RetryNotices.GetValueOrDefault(key)==until)continue;
+                await SendAsync(identity,LocalChatPackets.PrivateOpcode,
+                    LocalChatPackets.Private(1,0,"[系统 攻坚战]",text),0,Guard,token);
+                receipt.RetryNotices[key]=until;
+            }
+            foreach(var key in receipt.RetryNotices.Keys.Where(key=>!remaining.Any(row=>row.Key==key)).ToArray())
+                receipt.RetryNotices.Remove(key);
+        }
 
         async ValueTask DeliverSceneAsync(LocalRaidSharedRun sceneRun,bool entry,bool prepareLoader,bool create,IReadOnlyDictionary<int,int> symbols)
         {
@@ -566,17 +720,6 @@ public sealed partial class LocalRaidRecruitDelivery
                     $"Raid={runtime.RaidId}; Run={sceneRun.RunId}; Dungeon={sceneRun.Prepared.Dungeon}; Room={sceneRun.Room.MapId}({sceneRun.Room.X},{sceneRun.Room.Y}); Gen={sceneRun.RoomGeneration}; Entry={entry}; PrepareLoader={prepareLoader}; Create={create}; Members={sceneRun.Members.Length}; Character={identity.Uid}");
             }
             catch { /* A diagnostic sink cannot undo a delivered scene or close the connection. */ }
-        }
-
-        async ValueTask EnsureExitedRunReturnedAsync()
-        {
-            if(receipt.Run is not {} activeRun)return;
-            bool stillInRun=projection.Run is {Entered:true} currentRun
-                &&currentRun.RunId==activeRun
-                &&currentRun.Members.Any(member=>member.Identity==identity&&member.Life!=LocalRaidSharedMemberLife.Exited);
-            if(stillInRun)return;
-            await SharedReturnAsync(recipient,receiver,Guard,token);
-            receipt.Run=null;receipt.LastRun=null;receipt.Personal=null;receipt.PersonalReady=null;receipt.Initialized.Clear();
         }
 
         bool AwaitingTownRestoration(LocalSharedRaid settledRaid,SharedReceipt target)
@@ -671,23 +814,48 @@ public sealed partial class LocalRaidRecruitDelivery
                     if(frames.Length>2)
                         steps.Add((step3Ms,[..frames[2..]]));
                 }
+                // The native NPC only sends C658 from recruiting (0) or intermission (5).
+                // Finish both the card and the no-entitlement path. Never send a late
+                // break state over the next stage, including coalesced clock updates.
+                bool resume=client110&&stage==0&&LocalRaidSharedFrames.ManualPhaseBreak(runtime!);
+                if(resume)
+                    steps.Add((steps[^1].DueMs+(fast?60:1200),[(LocalRaidPackets.StateOpcode,LocalRaidPackets.State(5,0))]));
+                bool sirocoEnding=client110&&settledRaid.RaidType==6&&stage==1
+                    &&runtime!.Phase==LocalRaidSharedRuntimePhase.Ended;
                 long elapsedMs=nowMs-target.PendingSettlementStartedAtMs;
                 while(target.SentSettlementFrames<steps.Count)
                 {
                     var (dueMs,stepFrames)=steps[target.SentSettlementFrames];
                     long remainMs=dueMs-elapsedMs;
-                    if(remainMs>0)
+                    if(remainMs>0&&!(sirocoEnding&&target.SentSettlementFrames==1&&target.SirocoMovieFinished))
                     {
                         ScheduleWake(recipient,TimeSpan.FromMilliseconds(remainMs));
                         return;
                     }
                     foreach(var (opcode,body) in stepFrames)
                         await SendAsync(identity,opcode,body,0,Guard,token);
+                    if(sirocoEnding&&target.SentSettlementFrames==0)
+                    {
+                        var times=runtime!.Reservation.Program.Common.MovieEndTimeRaw;
+                        int seconds=times is [_,_,>0,_]?times[2]:110;
+                        target.SirocoMovieDeadlineMs=Environment.TickCount64+Math.Min(seconds,180)*1000L;
+                    }
+                    else if(sirocoEnding&&target.SentSettlementFrames==1)
+                    {
+                        target.SirocoMovieDeadlineMs=0;
+                        target.SirocoMovieFinished=true;
+                    }
                     target.SentSettlementFrames++;
                 }
+                if(resume)target.MetadataState=5;
                 target.DeliveredSettledPhases.Add(stage);
                 target.PendingSettlementPhase=null;
             }
+            // The final credit is committed before settlement delivery, even if the bag is full.
+            if(client110&&stage==runtime!.Reservation.Program.Stages.Max(s=>s.WireIndex)
+                &&await ReadCountsAsync(recipient.Context,account,token) is {} counts)
+                await SendAsync(identity,Client110LegionPreBakalPackets.RaidClearCountNoticeOpcode,
+                    Client110RaidCountProjection.Shared(recipient.Context,account,counts),0,Guard,token);
             try
             {
                 string summary=string.Join(",",frames.Select(f=>f.Opcode==LocalRaidStagePackets.RewardListOpcode&&f.Body.Length>0

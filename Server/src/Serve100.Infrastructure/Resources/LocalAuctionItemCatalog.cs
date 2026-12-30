@@ -7,7 +7,7 @@ namespace Serve100.Infrastructure.Resources;
 
 public static class LocalAuctionItemCatalog
 {
-    public static LocalAuctionItemPermission ParsePermission(uint id,string text,string resourceHash)
+    public static LocalAuctionItemPermission ParsePermission(uint id,string text,string resourceHash,LocalItemTemplate? wearLimitedEquipment=null)
     {
         if(id is 0 or >int.MaxValue||resourceHash is not {Length:64}||!resourceHash.All(Uri.IsHexDigit))
             throw new InvalidDataException("Auction resource identity is invalid");
@@ -29,7 +29,18 @@ public static class LocalAuctionItemCatalog
             _=>LocalMailAttachmentRule.Unsupported
         };
         string trade=Read("trade limit"),maximum=Read("trade limit max");int limit=0;bool account=false;
-        if(trade.Length>0)
+        bool tradeOnlyAuction=fields.Any(f=>f.Name=="trade only auction"&&f.Value.Length==0);
+        // The equipment catalog must independently recognize the same wear-bound source.
+        bool wearLimit=wearLimitedEquipment is {Kind:LocalItemKind.Weapon or LocalItemKind.Equipment,InitialSealed:false}
+            &&wearLimitedEquipment.TemplateId==id&&wearLimitedEquipment.ResourceHash==resourceHash
+            &&tradeOnlyAuction&&fields.Count(f=>f.Name=="trade only auction")==1
+            &&!fields.Any(f=>f.Name is "attach type" or "trade limit max")
+            &&LocalPvfItemTemplates.HasWearLimit110(text);
+        if(wearLimit)
+        {
+            limit=1;account=true;rule=LocalMailAttachmentRule.TradeLimit;
+        }
+        else if(trade.Length>0)
         {
             var match=Regex.Match(trade,@"\A([1-9][0-9]*)\s+`\[(account|trade)\]`\z",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));
             if(!match.Success||!int.TryParse(match.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out limit)||limit>15)
@@ -46,17 +57,17 @@ public static class LocalAuctionItemCatalog
         if(attach=="`[trade limit account]`")account=true;
         // The existing pinned monster-card acquisition contract proves this
         // exact omitted-attach shape; no other absent permission is inferred.
-        if(attach.Length==0&&limit==1&&account)rule=LocalMailAttachmentRule.Free;
+        if(!wearLimit&&attach.Length==0&&limit==1&&account)rule=LocalMailAttachmentRule.Free;
         var lifetimes=fields.Where(f=>!(LocalFixedExpirationPolicy.DisableFixedExpirations && f.Name is "expiration date" or "fatiguetime monthly delete")
             && f.Name is "expiration date" or "usable period" or "period" or "expire time" or "lifetime"
             or "equipment duration" or "daily delete item" or "weekly delete item" or "monthly delete item" or "fatiguetime monthly delete"
             or "usable datetime" or "usable period after unsealing" or "title expiry date").ToArray();
         bool daily=LocalAuctionItemRules.DailyTicket(id)&&lifetimes is [{Name:"daily delete item",Value:"1"}];
-        bool tradeOnlyAuction=fields.Any(f=>f.Name=="trade only auction"&&f.Value.Length==0);
         if(fields.Any(f=>Regex.IsMatch(f.Name,@"(?i)trade|sealing|seal count|packagable",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1))
             &&f.Name is not ("attach type" or "trade limit" or "trade limit max")
             &&!(f.Name=="trade only auction"&&f.Value.Length==0)))rule=LocalMailAttachmentRule.Unsupported;
-        return new(id,resourceHash,rule,lifetimes.Length!=0,limit,account,daily,tradeOnlyAuction);
+        return new(id,resourceHash,rule,lifetimes.Length!=0,limit,account,daily,tradeOnlyAuction)
+            {WearLimitedEquipment=wearLimit?wearLimitedEquipment:null};
     }
     public static ImmutableDictionary<ushort,ImmutableHashSet<byte>> ParseOptionCategories(string text)
     {

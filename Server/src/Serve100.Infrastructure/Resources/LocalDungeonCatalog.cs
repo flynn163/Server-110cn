@@ -865,6 +865,7 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         Func<uint,bool> knownMonster,bool mainline,Func<uint,bool>? knownAic,Func<uint,string?>? objectTypes,SirocoMazePlacement? raidPlacement=null,LocalRaidRoomMapSelection? mapSelection=null,bool optionalRank=false,bool isClient110=false)
     {
         var questConnections=QuestConnections(selected,mainline&&id==100000196&&maze==0,isClient110);
+        ushort stoneRate=GrandineStoneRate(id,text,isClient110);
         long[] start=Numbers(Block(selected,"start map")),boss=Numbers(Block(selected,"boss map"));
         if((mainline?(start.Length<2||start.Length%2!=0||boss.Length<2||boss.Length%2!=0):(start.Length!=2||boss.Length!=2))
             ||id is 0 or >int.MaxValue)throw new InvalidDataException("Invalid ordinary maze identity");
@@ -1534,8 +1535,14 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 }
             }
             if(specification.Kind=="boss"&&firstSpec.Map!=map)aliases=aliases.Add(firstSpec.Map);
+            var passives=PassiveObjects(mapText,allowZero:mainline);
+            var stones=stoneRate>0?GrandineStonePlacements(mapText):ImmutableArray<LocalGrandinePlacement>.Empty;
+            // A normal decoration with the same template would be indistinguishable on C39.
+            if(passives.Any(LocalDungeonCombatRules.IsGrandineStoneCode))stones=[];
             var built=new LocalDungeonRoom(Width(x),Width(y),map,actors.ToImmutable(),(byte)(gate-'A'))
-                {MapAliases=aliases.Remove(map),PassiveObjectCodes=PassiveObjects(mapText,allowZero:mainline),NpcTemplates=UnconditionalNpcs(mapText),
+                {MapAliases=aliases.Remove(map),PassiveObjectCodes=passives.AddRange(stones.Select(s=>s.Code)),
+                    GrandineStones=stones.IsEmpty?default:stones,GrandineStonePer10000=stones.IsEmpty?(ushort)0:stoneRate,
+                    NpcTemplates=UnconditionalNpcs(mapText),
                     Companions=companions,CinematicLayer=cinematic,CinematicInterlude=cinematicInterlude,ExtraCinematicLayers=extraCinematicLayers};
             if(!lostLandTables.IsDefaultOrEmpty)
                 built=AttachLostLandObjects(built,mapText,lostLandTables);
@@ -2066,6 +2073,31 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
         }
         return warps.ToImmutable();
     }
+    internal static ushort GrandineStoneRate(uint dungeon,string text,bool isClient110)
+    {
+        if(!isClient110||dungeon is not (104 or 7136 or 7137))return 0;
+        var table=Numbers(Block(text,"special passive object item",optional:true));
+        return table is [0,-1,1,3341,>0 and <=10000,..]?(ushort)table[4]:(ushort)0;
+    }
+
+    internal static ImmutableArray<LocalGrandinePlacement> GrandineStonePlacements(string map)
+    {
+        var block=Block(map,"special passive object",optional:true);
+        // N29 numbers item-bearing parents, including group 1 (49013), but
+        // not scenery (16145). Each such parent in these maps has one action.
+        var matches=Regex.Matches(block,@"(?<!\S)(\d+)\s+-?\d+\s+-?\d+\s+-?\d+\s+1\s+`\[item\]`\s+(?:(0\s+1\s+-1\s+-1\s+-1)|(?:-?\d+\s+){4}-?\d+)(?=\s|$)",
+            RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));
+        if(matches.Count>byte.MaxValue||matches.Count!=Regex.Count(block,@"`\[item\]`"))
+            throw new InvalidDataException("Unsupported Grandine item association table");
+        var stones=ImmutableArray.CreateBuilder<LocalGrandinePlacement>();
+        for(int i=0;i<matches.Count;i++)
+            if(matches[i].Groups[2].Success
+                &&uint.TryParse(matches[i].Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint code)
+                &&LocalDungeonCombatRules.IsGrandineStoneCode(code))
+                stones.Add(new(code,(byte)i));
+        return stones.ToImmutable();
+    }
+
     private static ImmutableArray<uint> PassiveObjects(string map,bool allowZero=false)
     {
         bool declared=Match(map,@"^\[passive object\]").Success;

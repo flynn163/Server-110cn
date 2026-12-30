@@ -37,6 +37,9 @@ public sealed record LocalFateGroundDrop(uint ObjectKey,ushort SceneSlot,int Pha
 /// <summary>Durable plan and accepted client-delegated activity facts, never a second live session owner.</summary>
 public sealed record LocalFateRun(Guid RunId,string ResourceHash,ImmutableArray<int> Presets)
 {
+    // Zero retains the original reward plan, including unfinished runs from earlier builds.
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public byte Client110Tier { get; init; }
     public uint EventId { get; init; }
     public uint DungeonId { get; init; }
     public ImmutableArray<LocalFatePhaseReward> PhaseRewards { get; init; }=[];
@@ -58,7 +61,7 @@ public sealed record LocalFateRun(Guid RunId,string ResourceHash,ImmutableArray<
     public ImmutableArray<LocalFatePhaseReward> DeliveredRewards { get; init; }=[];
     public ImmutableArray<LocalFateGroundDrop> Drops { get; init; }=[];
     public bool Equals(LocalFateRun? other)=>other is not null && RunId==other.RunId && ResourceHash==other.ResourceHash
-        && Presets.SequenceEqual(other.Presets) && EventId==other.EventId && DungeonId==other.DungeonId
+        && Client110Tier==other.Client110Tier && Presets.SequenceEqual(other.Presets) && EventId==other.EventId && DungeonId==other.DungeonId
         && PhaseRewards.SequenceEqual(other.PhaseRewards) && Collection.SequenceEqual(other.Collection)
         && ShopNodes.SetEquals(other.ShopNodes) && ShopProducts.SetEquals(other.ShopProducts)
         && Phase==other.Phase && LastNode==other.LastNode && CompletedPhases.SetEquals(other.CompletedPhases)

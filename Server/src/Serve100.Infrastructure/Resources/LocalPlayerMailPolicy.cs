@@ -65,10 +65,19 @@ public sealed class LocalPlayerMailPolicy : ILocalPlayerMailPolicy
             var metadata=owner._resources.Cached("mail-attachment",template.PvfGiftItem?"gift:"+path:path,()=>owner.ReadItemMetadata(resource,template.PvfGiftItem));
             if(metadata.ResourceHash!=template.ResourceHash)
                 throw new InvalidDataException("Mail attachment and ordinary template resource identities differ");
-            var trade=ExtendedTradeTemplate(resource,template);
+            // The ordinary material parser stores dungeon tickets without a finite
+            // counter. Only the explicit free, one-trade PVF shape can supply it.
+            bool material=owner.AllowClient110ExtendedMail
+                &&metadata is {Rule:LocalMailAttachmentRule.TradeLimit,LifetimeRestricted:false,TradeOnlyAuction:false}
+                &&template is {Kind:LocalItemKind.Stackable,FirstBagSlot:121,LastBagSlot:176,PvfGiftItem:false,
+                    InitialSealed:false,AccountAfterFirstTrade:false,TradePolicy:null}
+                &&resource.Script.Section("stackable type")=="`[material]` 0"&&resource.Script.Section("attach type")=="`[free]`"
+                &&Regex.IsMatch(resource.Script.Section("trade limit"),@"^1\s+`\[account\]`$",RegexOptions.CultureInvariant);
+            var trade=ExtendedTradeTemplate(resource,material?template with
+                {PvfGiftItem=true,AccountAfterFirstTrade=true,TradePolicy=new(1,true,template.ResourceHash)}:template);
             var attachment=new LocalPlayerMailAttachmentPolicy(id,metadata.ResourceHash,metadata.Rule,metadata.LifetimeRestricted)
             {
-                TradeOnlyAuction=metadata.TradeOnlyAuction
+                TradeOnlyAuction=metadata.TradeOnlyAuction,OneTradeMaterial=material&&trade is not null
             };
             if(trade?.TradePolicy is not null)
                 attachment=attachment with {TradeEnchantLevels=owner.ReadTradeEnchantLevels(resource,trade)};
@@ -129,6 +138,8 @@ public sealed class LocalPlayerMailPolicy : ILocalPlayerMailPolicy
         catch(InvalidDataException){return null;}
     }
     public bool AllowClient110ExtendedMail=>_resources.BudgetPolicy.IsClient110;
+    internal LocalItemTemplate? WearLimitedEquipment(uint id)
+        =>AllowClient110ExtendedMail&&_templates.Get(id) is {} template&&_templates.BindsOnWear(template)?template:null;
     public LocalItemTemplate? TradeTemplate(uint templateId)
     {
         if(_tradeTemplates.TryGetValue(templateId,out var cached))return cached;

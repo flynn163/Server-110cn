@@ -100,7 +100,7 @@ public sealed partial class LocalAwakeningMaterialDropCatalog : ILocalAwakeningM
     public ImmutableArray<LocalDungeonDropReward> Roll(LocalDungeonState run,ushort actor,LocalDungeonMonster monster)
     {
         var snapshot=Current;
-        if(run.RunId==Guid.Empty||run.Definition is not {} definition
+        if(run.RunId==Guid.Empty||run.Definition?.DropSource(run.Seed) is not {} definition
             ||!(snapshot.Definitions.Contains(definition)||MatchesBlackPurgatory(snapshot,run)
                  ||definition.ClassicHellActive&&snapshot.Definitions.Any(row=>row.MatchesPreparedVariant(definition))
                 ||definition.Watcher is not null&&snapshot.Definitions.Any(row=>row.Watcher is not null&&row.MatchesPreparedVariant(definition))

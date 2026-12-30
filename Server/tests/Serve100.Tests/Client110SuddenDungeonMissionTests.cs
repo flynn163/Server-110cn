@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Diagnostics;
+using Serve100.Infrastructure.Storage;
 using Serve100.Game;
 using Serve100.Infrastructure.Resources;
 using Serve100.Protocol;
@@ -12,8 +14,139 @@ internal static class Client110SuddenDungeonMissionTests
     {
         yield return ("Parse suddendungeonmissionsystem.etc, roll entry, bidirectional warp and N2174/N2175 wire layout",
             EtcParseEntryWarpAndPackets);
+        yield return ("110CN sudden mission and ordinary runs commit monster and boss deaths then settle exactly once",
+            SuddenMissionCombatAndSettlement);
         yield return ("Sudden mission clear dummy 407003631 grants bag rewards with replay idempotency and mail fallback",
             ClearDummyRewardsBagAndMailFallback);
+    }
+
+    private sealed class Rooms(LocalDungeonDefinition selected) : ILocalDungeonCatalog
+    {
+        public ImmutableArray<uint> Available(int gate, byte level) => [selected.Id];
+        public LocalDungeonDefinition? Get(int gate, uint id, byte level) => id == selected.Id ? selected : null;
+    }
+
+    private sealed class Experience : ILocalDungeonExperienceCatalog
+    {
+        public string Hash => new('E', 64);
+        public uint Reward(uint monsterLevel, uint playerLevel, uint type, decimal multiplier) => 20;
+    }
+
+    private static async Task SuddenMissionCombatAndSettlement()
+    {
+        const uint id = 100002950;
+        var room = new LocalDungeonRoom(4, 1, 100006098, [new(11, 100, 0), new(12, 100, 3)]);
+        var prepared = new LocalDungeonDefinition(id, 1, 0, 4, 1, room)
+        {
+            Rooms = [room], ResourceHash = new('A', 64), SelectableDifficulties = [0, 1],
+            SuddenMissionConfig = LocalDungeonCatalog.ParseSuddenDungeonMissionEtc(SampleEtc).BuildForDungeon(id, 7, 2)
+        };
+        var drops = DungeonDropResourceTests.StoryDrops(prepared);
+        var materials = LocalAwakeningMaterialDropCatalog.Parse(AwakeningMaterialResourceTests.Source(),
+            LocalAwakeningMaterialDropCatalog.PrepareIds.Select(DungeonDropIntegrationTests.SealTemplate), [prepared]);
+        var selected = prepared.SelectDifficulty(1)!;
+        foreach (var (seed, triggered) in new[] { (4u, true), (1u, false) })
+        {
+            var runtime = LocalSuddenDungeonMissionRules.ApplyEntry(selected, seed);
+            Check.Equal(triggered, runtime.SuddenMission is not null);
+            var store = new SqliteStateStore(Path.Combine(Program.Work, $"sudden-{Guid.NewGuid():N}.db"));
+            await store.InitializeLocalEntryAsync(default);
+            LocalAccountSnapshot account;
+            using (var write = await store.PrepareLoginAsync(Guid.NewGuid(), default))
+            { write.Commit(); account = write.Proposed; }
+            using (var write = await store.PrepareSaveAsync(account, account with { Phase = LocalEntryPhase.CharacterList }, false, default))
+            { write.Commit(); account = write.Proposed; }
+            var template = new LocalEntryTests.SyntheticTemplates().Get(0)! with
+                { Gameplay = new([], new(0, 13, 0, 0, 156, 156, 0, 100, 80), LocalQuestState.Empty, true) };
+            using (var write = await store.PrepareCreateAsync(account, "SUDDEN", template, 1, default))
+            { write.Commit(); account = write.Proposed; }
+            using (var write = await store.PrepareSaveAsync(account, account with
+                { Phase = LocalEntryPhase.TownReady, Selected = account.Characters.Single() }, false, default))
+            { write.Commit(); account = write.Proposed; }
+            var owner = account.OwnerGuid;
+            ushort player = account.Selected!.Id;
+            var run = new LocalDungeonState(owner, account.Epoch, player, LocalDungeonPhase.Ready, 324, [id], runtime, seed)
+            {
+                RunId = Guid.NewGuid(), ActorFirst = 402, RewardLevel = account.Selected.Level,
+                StartedAtTimestamp = Stopwatch.GetTimestamp(), Room = room,
+                Visited = [(room.X, room.Y)], InitializedRooms = [(room.X, room.Y)]
+            };
+            ushort first = LocalDungeonNavigation.ActorBase(run);
+            ushort boss = checked((ushort)(first + 1));
+            var states = ImmutableDictionary<Type, IModuleState>.Empty
+                .Add(typeof(LocalAccountSnapshot), account)
+                .Add(typeof(LocalAssetsSnapshot), await store.ReadAssetsAsync(account, default))
+                .Add(typeof(LocalDungeonState), run);
+            var combat = new LocalDungeonCombatExecutor(store, new LocalGameplayRulesTests.QuestCatalog(),
+                new LocalGameplayRulesTests.ProgressionCatalog(), new Experience(), new FoundationExecutor(), true,
+                drops, materialDrops: materials);
+            var executor = new LocalDungeonSettlementExecutor(store, store, combat);
+            async Task<IModuleOutcome> Send(SessionCommand command)
+            {
+                var effect = await executor.ExecuteAsync(command, new(owner, new(true, 0, null, states)), default);
+                using var write = effect.Prepared;
+                var result = (write is null ? effect : write.Commit() ?? write.Success).Outcome!;
+                foreach (var state in result.StateChanges) states = states.SetItem(state.GetType(), state);
+                return result;
+            }
+            LocalDungeonDeathCommand Death(ushort actor)
+            {
+                var bytes = new byte[88];
+                BinaryPrimitives.WriteUInt32LittleEndian(bytes, actor);
+                BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(4), player);
+                bytes[30] = 1;
+                return new(actor, player, bytes.ToImmutableArray());
+            }
+            var mob = (LocalDungeonCombatOutcome)await Send(Death(first));
+            Check.True(mob.Result == LocalDungeonCombatStatus.Accepted, mob.Reason ?? mob.Status);
+            Check.True(!mob.Run.DungeonCleared);
+            // Rebuild from the committed checkpoint, without carrying over any runtime template reference.
+            if (triggered)
+            {
+                var reloaded = await store.ReadLocalEntryAsync(owner, account.Epoch, default);
+                var restored = reloaded.Selected!.Gameplay.DungeonCheckpoint!.Restore(reloaded, new Rooms(selected));
+                Check.True(restored.DeadActors.Contains(first) && !restored.DeadActors.Contains(boss));
+                Check.Equal(runtime.SuddenMission!.MapId, restored.Definition!.SuddenMission!.MapId);
+                Check.True(!ReferenceEquals(restored.Definition, runtime));
+                states = states.SetItem(typeof(LocalDungeonState), restored with
+                    { Phase = LocalDungeonPhase.Ready, InitializedRooms = run.InitializedRooms });
+            }
+            var kill = (LocalDungeonCombatOutcome)await Send(Death(boss));
+            Check.True(kill.Result == LocalDungeonCombatStatus.Accepted, kill.Reason ?? kill.Status);
+            Check.True(kill.Run.DungeonCleared && kill.DungeonClearCommitted);
+            Check.Equal(LocalDungeonCombatStatus.Replay, ((LocalDungeonCombatOutcome)await Send(Death(boss))).Result);
+            var confirm = LocalDungeonSettlementTests.Confirmation(boss, player);
+            Check.Equal(LocalDungeonSettlementStatus.Entered, ((LocalDungeonSettlementOutcome)await Send(confirm)).Result);
+            var play = LocalDungeonSettlementTests.Play();
+            var settled = (LocalDungeonSettlementOutcome)await Send(play);
+            Check.True(settled.Result == LocalDungeonSettlementStatus.Completed, settled.Reason ?? settled.Status);
+            Check.Equal(LocalDungeonSettlementStatus.ResultReplay, ((LocalDungeonSettlementOutcome)await Send(play)).Result);
+            var durable = await store.ReadLocalEntryAsync(owner, account.Epoch, default);
+            var saved = await store.ReadAssetsAsync(durable, default);
+            Check.Equal(2, saved.Receipts.Keys.Count(k => k.StartsWith("dungeon-death:", StringComparison.Ordinal)));
+            Check.Equal(2, saved.Receipts.Keys.Count(k => k.StartsWith("dungeon-settlement:", StringComparison.Ordinal)));
+            Check.True(saved.Receipts.ContainsKey(LocalDungeonSettlementRules.EntryKey(run)));
+            Check.True(saved.Receipts.ContainsKey(LocalDungeonSettlementRules.ResultKey(run)));
+            Check.Equal(settled.Account.Selected!.Revision, durable.Selected!.Revision);
+            Check.True(!saved.Receipts.ContainsKey(LocalSuddenDungeonMissionRules.RewardReceiptKey(run.RunId)));
+
+            if (runtime.SuddenMission is not { } mission) continue;
+            Check.True(prepared.MatchesPreparedVariant(runtime));
+            Check.True(prepared.MatchesPreparedVariant(LocalSuddenDungeonMissionRules.ApplyEntry(selected, seed)));
+            foreach (var invalid in new[]
+            {
+                run with { Seed = 1 },
+                run with { Definition = runtime with { Warps = [] } },
+                run with { Definition = runtime with { Rooms = runtime.Rooms.RemoveAt(1) } },
+                run with { Definition = runtime with { SuddenMission = mission with { Rewards = [] } } },
+                run with { Definition = runtime with { ResourceHash = new('F', 64) } },
+                run with { Definition = LocalSuddenDungeonMissionRules.ApplyEntry(selected with { Difficulty = 4 }, seed) }
+            })
+            {
+                Check.Throws<InvalidDataException>(() => drops.Roll(invalid, first, room.Monsters[0]));
+                Check.Throws<InvalidDataException>(() => materials.Roll(invalid, first, room.Monsters[0]));
+            }
+        }
     }
 
     private const string SampleEtc = """

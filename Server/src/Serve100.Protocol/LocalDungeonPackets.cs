@@ -11,12 +11,14 @@ public sealed record LocalDungeonWireMonster(uint Code,byte Level,byte Type)
     public bool ClassicHellApc {get;init;}
 }
 public sealed record LocalDungeonWireCompanion(uint Code,byte Level,byte Type,byte ScriptIndex);
+public readonly record struct LocalDungeonWirePassiveItem(byte Association,ushort SceneSlot,uint Item);
 public readonly record struct LocalDungeonWireExtraItem(byte ObjectIndex,uint ObjectKey,uint ItemId,uint StackCount);
 public sealed record LocalDungeonWireRun(uint Dungeon,byte Maze,byte BossX,byte BossY,byte X,byte Y,uint Map,uint Seed,
     IReadOnlyList<LocalDungeonWireMonster> Monsters,ushort ActorBase=402,bool CreateRoom=true)
 {
     public IReadOnlyList<LocalDungeonWireExtraItem> ExtraItems { get; init; }=[];
     public IReadOnlyList<LocalDungeonWireCompanion> Companions { get; init; }=[];
+    public IReadOnlyList<LocalDungeonWirePassiveItem> PassiveItems { get; init; }=[];
     public byte Difficulty { get; init; }
     public ushort ChallengeStage {get;init;}
     public byte TransitionMode { get; init; }

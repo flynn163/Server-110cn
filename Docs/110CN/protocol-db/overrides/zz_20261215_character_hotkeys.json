@@ -1,4 +1,15 @@
 {
+  "flows": [
+    {
+      "flow_id": "client110_lobby_character_hotkeys",
+      "domain": "entry_assets",
+      "title": "110CN 特殊大厅和决斗场入场时恢复角色键位",
+      "sequence_summary": "登录时尚未选角，N440 只能恢复已保存的账号键位。C4 成功后，特殊大厅和决斗场在首次 C120 或 C143 的 N24 之后恢复键位，首次 Ready 的完整 N2 Mode1 之后再恢复一次。每次按本次请求序号先发可用的 N440，再按账号是否有角色覆盖发送 N2302。读取本次同步的已提交设置，兼容两次同步之间的 C198。",
+      "pitfalls": "这两类大厅的账号阶段保持 Selected，不能依赖 TownReady，也不能只等第二次同步。后续重复 Ready 不重置键位。同一会话中即使重选同一角色也要按新的 SelectionGeneration 恢复。没有账号键位时可用当前角色键位构造 N440。只有其他角色有覆盖时发 N2302 [0,0]。此处不补发 N173 或触发冒险团登录。",
+      "related_opcodes": ["C4", "C7", "C120", "C143", "C198", "N2", "N24", "N440", "N2302"],
+      "verified_source": "Server/src/Serve100.Game/LocalEntry.cs (LocalTownSyncCommand, LocalSelectCommand), Server/src/Serve100.Host/LocalEntryModule.cs (RestoreClient110HotkeysAsync, Handler.HandleAsync), Server/tests/Serve100.Tests/SpecialChannelTests.Hotkeys.cs (HotkeysAllChannels, HotkeysSwitchCharacters). 110CN basic 合成发包验证，客户端界面未观察。"
+    }
+  ],
   "functions": [
     {
       "rva": "0x4288a70",

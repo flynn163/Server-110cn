@@ -686,9 +686,10 @@ public static partial class Client110LegionPreBakalModule
                     && ordinaryAccount.Phase is LocalEntryPhase.Selected or LocalEntryPhase.TownLoading or LocalEntryPhase.TownReady)
                 {
                     var ordinaryState = runtime.GetOrCreateState(ordinaryAccount.Account, ordinaryCharacter.Id);
+                    await runtime.HydrateWeeklyUsageAsync(ordinaryAccount.Account, ordinaryCharacter.Id, ordinaryState, token);
                     // 在城镇就按当前角色刷新军团次数，无需进入军团频道或打开作战面板。
                     await SendNoticeFrameAsync(context, Client110LegionPreBakalPackets.LegionEntryCharacInfoNoticeOpcode,
-                        packet.Sequence, BuildNotice2262(ordinaryState, runtime.Catalog, runtime.StrictGates), token);
+                        packet.Sequence, BuildNotice2262(ordinaryState, runtime.Catalog, runtime.EnforceWeeklyQuotas), token);
                     await SendPreBakalCountNoticesAsync(context, packet.Sequence, ordinaryState, runtime, token);
                 }
                 return result;
@@ -698,6 +699,7 @@ public static partial class Client110LegionPreBakalModule
                 return result;
 
             var ownState = runtime.GetOrCreateState(account.Account, character.Id);
+            await runtime.HydrateWeeklyUsageAsync(account.Account, character.Id, ownState, token);
             var scope = ResolvePartyScope(runtime, context, account, character);
             var state = scope.AuthoritativeState;
 
@@ -724,7 +726,7 @@ public static partial class Client110LegionPreBakalModule
                 {
                     if (!pushedInitialSync)
                         await SendNoticeFrameAsync(context, Client110LegionPreBakalPackets.LegionEntryCharacInfoNoticeOpcode,
-                            packet.Sequence, BuildNotice2262(ownState, runtime.Catalog, runtime.StrictGates, state), token);
+                            packet.Sequence, BuildNotice2262(ownState, runtime.Catalog, runtime.EnforceWeeklyQuotas, state), token);
                     await SendPreBakalCountNoticesAsync(context, packet.Sequence, ownState, runtime, token);
                 }
 
@@ -1212,7 +1214,7 @@ public static partial class Client110LegionPreBakalModule
             CancellationToken token)
         {
             await SendNoticeFrameAsync(context, Client110LegionPreBakalPackets.LegionEntryCharacInfoNoticeOpcode,
-                sequence, BuildNotice2262(ownState, runtime.Catalog, runtime.StrictGates, progressState), token);
+                sequence, BuildNotice2262(ownState, runtime.Catalog, runtime.EnforceWeeklyQuotas, progressState), token);
 
             if (channelType == runtime.Catalog.Ispins.ChannelType)
                 await SendNoticeFrameAsync(context, Client110LegionPreBakalPackets.IspinsInfoNoticeOpcode, sequence, BuildNotice2263(progressState, runtime.Catalog), token);

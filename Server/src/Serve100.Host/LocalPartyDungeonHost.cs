@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using Serve100.Game;
 using Serve100.Protocol;
@@ -35,14 +36,16 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
         var observed=coordinator.ForSession(source.Session.Id);
         var roster=observed?.Roster??(identity is null?null:world.For(identity));
         var gate=roster is not null?LocalSessionProjectionGate.ForParty(roster.Generation):LocalSessionProjectionGate.For(source.Session);
+        long started=source.Client110Bridge&&packet.Opcode is 16 or 37 or 45?Stopwatch.GetTimestamp():0;
         await gate.WaitAsync(token);
-        try{return await HandleCoreAsync(packet,source,token,publishParty,observed);}
+        try{return await HandleCoreAsync(packet,source,token,started,publishParty,observed);}
         finally{gate.Release();}
     }
 
-    private async ValueTask<RouteResult?> HandleCoreAsync(WirePacket packet,RouteContext source,CancellationToken token,
+    private async ValueTask<RouteResult?> HandleCoreAsync(WirePacket packet,RouteContext source,CancellationToken token,long started,
         Action<LocalPartyChange,RouteContext>? publishParty,LocalPartyDungeonCohort? observed)
     {
+        long acquired=started==0?0:Stopwatch.GetTimestamp();
         if(packet.Transport!=TransportKind.Game||packet.Class!=1)return null;
         bool active=coordinator.Contains(source.Session.Id);
         // Neither C37 nor C191 carries a room identifier. Do not hand a departed
@@ -166,7 +169,7 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
             ?new LocalDungeonReturnCommand {Client110Native=true}
             :packet.Opcode switch
             {
-                15=>new LocalDungeonSelectCommand(LocalDungeonPackets.ReadSelector(packet.Body)),
+                15=>new LocalDungeonSelectCommand(LocalDungeonPackets.ReadSelector(packet.Body)){Client110Native=source.Client110Bridge},
                 16=>wire.Enter(packet.Body),
                 37=>Loaded(packet.Body),
                 45=>wire.Move(packet),
@@ -185,6 +188,7 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
                     await Client110AvatarAutoPickup.SweepBeforeRoomMoveLockedAsync(peer,token,coordinator);
             }
         }
+        long prepared=started==0?0:Stopwatch.GetTimestamp();
         bool releaseGiveUpLock=packet.Opcode==42
             &&source.Session.Snapshot.Get<LocalDungeonState>() is
                 {Phase:LocalDungeonPhase.Ready or LocalDungeonPhase.Loading,DungeonCleared:false,RunId:var giveUpRun}
@@ -192,6 +196,7 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
         var result=roomRequest
             ?await coordinator.ExecuteRoomRequestAsync(identity,command,observed!,token)
             :await coordinator.ExecuteAsync(identity,command,token);
+        long executed=started==0?0:Stopwatch.GetTimestamp();
         // Every member's committed projection is queued independently. Failure
         // of the requester cannot suppress a healthy follower's entry/return.
         var failedMember=!result.Accepted&&command is LocalDungeonEnterCommand or LocalDungeonSelectCommand
@@ -272,7 +277,13 @@ public sealed partial class LocalPartyDungeonHost(LocalPartyWorld world,LocalPar
             frames.Add(Frame(0,488,0,LocalServerNoticePackets.Announcement(message)));
             Queue(source,frames,()=>identity.IsCurrent(false));
         }
-        await source.RecordResultAsync("LocalPartyDungeon"+result.Status,result.Reason);
+        string? detail=result.Reason;
+        if(started!=0&&result.Accepted)
+        {
+            static long Ms(long from,long to)=>(long)Stopwatch.GetElapsedTime(from,to).TotalMilliseconds;
+            detail=$"gateMs={Ms(started,acquired)} prepareMs={Ms(acquired,prepared)} executeMs={Ms(prepared,executed)} projectMs={Ms(executed,Stopwatch.GetTimestamp())} {detail}".TrimEnd();
+        }
+        await source.RecordResultAsync("LocalPartyDungeon"+result.Status,detail);
         return new("LocalPartyDungeon"+result.Status,result.Reason);
     }
 

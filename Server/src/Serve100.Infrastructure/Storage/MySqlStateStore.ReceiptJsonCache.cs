@@ -10,12 +10,15 @@ internal sealed partial class MySqlStateStore
         private readonly object _gate=new();
         private readonly Dictionary<long,LinkedListNode<ReceiptJson>> _entries=[];
         private readonly LinkedList<ReceiptJson> _lru=new();
+        private readonly Dictionary<long,long> _lastUsed=[];
+        private readonly TimeProvider _clock;
         // A destination channel can briefly overlap the old owner's lifetime.
         // These slots never keep a history alive. A collision or GC is a cold miss.
         private readonly WeakReference<ReceiptJson>?[] _oversized;
         private int _retainedBytes;
-        internal ReceiptJsonMemoCache(int byteLimit,int entryLimit)
+        internal ReceiptJsonMemoCache(int byteLimit,int entryLimit,TimeProvider? clock=null)
         {
+            _clock=clock??TimeProvider.System;
             if(byteLimit<=0)throw new ArgumentOutOfRangeException(nameof(byteLimit));
             if(entryLimit<=0)throw new ArgumentOutOfRangeException(nameof(entryLimit));
             _byteLimit=byteLimit;_entryLimit=entryLimit;
@@ -30,6 +33,7 @@ internal sealed partial class MySqlStateStore
             {
                 if(_entries.TryGetValue(characterId,out var node))
                 {
+                    _lastUsed[characterId]=_clock.GetTimestamp();
                     _lru.Remove(node);_lru.AddLast(node);return node.Value;
                 }
                 var slot=_oversized[characterId%_oversized.Length];
@@ -54,6 +58,7 @@ internal sealed partial class MySqlStateStore
                 if(memo.RetainedBytes<=0||memo.RetainedBytes>_byteLimit)return;
                 while(_lru.First is {} oldest &&
                     (_entries.Count>=_entryLimit||_retainedBytes>_byteLimit-memo.RetainedBytes))Remove(oldest);
+                _lastUsed[memo.CharacterId]=_clock.GetTimestamp();
                 var node=_lru.AddLast(memo);_entries.Add(memo.CharacterId,node);_retainedBytes+=memo.RetainedBytes;
             }
         }
@@ -68,8 +73,23 @@ internal sealed partial class MySqlStateStore
                     slot=null;
             }
         }
+        internal int Trim(TimeSpan idle,int targetBytes)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegative(targetBytes);
+            lock(_gate)
+            {
+                int before=_retainedBytes;
+                long now=_clock.GetTimestamp();
+                while(_lru.First is {} oldest && (_retainedBytes>targetBytes ||
+                    _clock.GetElapsedTime(_lastUsed[oldest.Value.CharacterId],now)>=idle))
+                    Remove(oldest);
+                return before-_retainedBytes;
+            }
+        }
+
         private void Remove(LinkedListNode<ReceiptJson> node)
         {
+            _lastUsed.Remove(node.Value.CharacterId);
             _entries.Remove(node.Value.CharacterId);_lru.Remove(node);_retainedBytes-=node.Value.RetainedBytes;
         }
     }

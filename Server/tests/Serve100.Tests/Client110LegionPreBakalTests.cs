@@ -5521,7 +5521,8 @@ public static partial class Client110LegionPreBakalTests
                     $"Dusky phase {phase} popup count out of bounds: B={basics.Count}, E={extras.Count}");
                 Check.True(extras.Any(e => e.Id == catalog.DuskyIsland.TotalRewardItemId),
                     $"Dusky phase {phase} N2261 must contain per-phase valor trace 10350727");
-                Check.Equal((ushort)1, extras[^1].Field0C); // 因果毁灭必出贴膜/定制 -> 末尾 Field0C=1 触发 0x1411bdae0 金牌
+                if (phase == 2)
+                    Check.Equal((ushort)1, extras[^1].Field0C); // 因果毁灭末关(17号卡)必出制胜者奖章/定制 -> 末尾 Field0C=1 触发 0x1411bdae0 金牌
 
                 await h.SendAsync(2045, BuildC2045((uint)Client110LegionType.DuskyIsland, phase, (byte)phase), seq++);
                 await h.SendAsync(72, [1, 2, 1], seq++);

@@ -1,0 +1,38 @@
+{
+  "domain": "inventory_assets",
+  "flows": [
+    {
+      "flow_id": "personal_vault_2_buff_registration_110cn",
+      "title": "110CN 个人金库 2 换装登记与恢复",
+      "sequence_summary": "同一角色的金库 2 已开放格可作为 C1421 登记来源。C19 移动后按登记实例 UID 更新 N1360，库存刷新覆盖来源时沿用 N1361 恢复流程。进图和 C1492 查看使用相同来源。",
+      "pitfalls": "110CN 的 list 49 为金库 2，list 50 与 slot FFFF 才表示空来源。100CN 仍以 49 与 FFFF 表示空来源。账号金库不可登记。实际技能加成待实机确认。",
+      "related_opcodes": [
+        "C19",
+        "ACK19",
+        "C1421",
+        "N1360",
+        "N1361",
+        "C1492"
+      ],
+      "related_rvas": [
+        "0x24df7a0",
+        "0x45ed240"
+      ],
+      "verified_source": "Server/src/Serve100.Game/LocalBuffRegistration.cs、Server/src/Serve100.Host/LocalBuffRegistrationModule.cs、Server/src/Serve100.Protocol/LocalBuffRegistrationPackets.cs、Client110HostM2Tests.ExtendedCargoBuff、Client110CloudAuditBatch7Tests.ExtendedCargoBuffSource。N1360 容器解析依据见同文件 ResolveInventoryByList。"
+    }
+  ],
+  "functions": [
+    {
+      "rva": "0x45ed240",
+      "name": "ResolveInventoryByList",
+      "class_or_module": "Inventory",
+      "summary_cn": "按容器编号返回库存。N1360 读取换装部位时经此函数查找个人金库和金库 2。",
+      "key_offsets": "0x24df89f 调用，0x45ed25e 判断 2，0x45ed26b 判断 0x31，0x24df8b1 用格号读取实例。",
+      "related_opcodes": [
+        "N1360",
+        "N1361"
+      ],
+      "verified_source": "110CN DNF.exe SHA256 e33229fd15b3e331ac95d8add33f40bd8aaefa9392c4bfb5173e51de164de22b，ImageBase 0x140000000。Capstone x64 静态核对。 RVA 0x24df898..0x24df8b6、0x45ed25e..0x45ed277。"
+    }
+  ]
+}

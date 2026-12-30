@@ -14,8 +14,11 @@ public sealed class LocalPvfAvatarAbilityChangeCatalog : ILocalAvatarAbilityChan
     private ImmutableDictionary<uint,LocalAvatarAbilityChangeDefinition> _sources=ImmutableDictionary<uint,LocalAvatarAbilityChangeDefinition>.Empty;
     private ImmutableDictionary<uint,LocalAvatarAbilityChangeTarget> _targets=ImmutableDictionary<uint,LocalAvatarAbilityChangeTarget>.Empty;
     private ImmutableDictionary<uint,string> _unavailable=ImmutableDictionary<uint,string>.Empty;
-    private string? _abilityDatas;
-    private ImmutableDictionary<uint,ImmutableDictionary<byte,ushort>>? _cases;
+    private sealed record Selection(ImmutableHashSet<byte> Abilities,ImmutableDictionary<byte,ushort> Skills);
+    private sealed record AbilityCases(ImmutableDictionary<uint,ImmutableDictionary<byte,ushort>> Jobs,
+        ImmutableDictionary<uint,Selection?> Selections);
+    private AbilityCases? _cases;
+    private const string InvalidSkill="Avatar skill choice has an invalid option or skill identity";
     public LocalPvfAvatarAbilityChangeCatalog(PvfResourceProvider provider)=>_resources=new(provider);
     internal LocalPvfAvatarAbilityChangeCatalog(CommerceResourceTexts resources)=>_resources=resources;
     public static LocalPvfAvatarAbilityChangeCatalog Parse(IReadOnlyDictionary<string,string> texts,
@@ -49,13 +52,9 @@ public sealed class LocalPvfAvatarAbilityChangeCatalog : ILocalAvatarAbilityChan
                 var foundSources=new Dictionary<uint,LocalAvatarAbilityChangeDefinition>();
                 var foundTargets=new Dictionary<uint,LocalAvatarAbilityChangeTarget>();
                 var foundUnavailable=new Dictionary<uint,string>();
-                string? abilityDatas=_abilityDatas;
-                ImmutableDictionary<uint,ImmutableDictionary<byte,ushort>>? cases=_cases;
-                if(abilityDatas is null&&pending.Any(id=>equipment.ContainsKey((long)id)))
-                {
-                    abilityDatas=_abilityDatas=_resources.Text("skill/abilitydatas.dat");
-                    cases=_cases=LocalCashAvatarCatalog.ParseAbilityCases(abilityDatas);
-                }
+                var cases=_cases;
+                if(cases is null&&pending.Any(id=>equipment.ContainsKey((long)id)))
+                    cases=_cases=IndexCases(_resources.Text("skill/abilitydatas.dat"));
                 (uint Id,LocalAvatarAbilityChangeDefinition? Source,LocalAvatarAbilityChangeTarget? Target,string? Unavailable) ParseOne(uint id)
                 {
                     LocalAvatarAbilityChangeDefinition? src=null;
@@ -74,7 +73,7 @@ public sealed class LocalPvfAvatarAbilityChangeCatalog : ILocalAvatarAbilityChan
                         string text=_resources.Text(target);
                         if(text.Contains("avatar",StringComparison.OrdinalIgnoreCase)
                             &&CommerceResourceTexts.Section(text,"equipment type").Contains("avatar",StringComparison.Ordinal))
-                            try{tgt=ParseTarget(id,text,_resources.Hash(target),abilityDatas!,cases!);}
+                            try{tgt=ParseTarget(id,text,_resources.Hash(target),cases!);}
                             catch(InvalidDataException ex){err="Avatar ability target: "+ex.Message;}
                     }
                     return (id,src,tgt,err);
@@ -149,10 +148,19 @@ public sealed class LocalPvfAvatarAbilityChangeCatalog : ILocalAvatarAbilityChan
         return new(source,byte.Parse(tuple.Groups[1].Value,CultureInfo.InvariantCulture),tuple.Groups[2].Value=="1");
     }
 
+    // One entry per declared case in this catalog's bounded abilitydatas snapshot.
+    // Structural errors still abort the batch. A bad skill only rejects its own targets.
+    private static AbilityCases IndexCases(string abilityDatas)
+    {
+        var selections=ImmutableDictionary.CreateBuilder<uint,Selection?>();
+        var jobs=LocalCashAvatarCatalog.ParseAbilityCases(abilityDatas,
+            (key,body,choices)=>selections.Add(key,ParseSelection(body,choices)));
+        return new(jobs,selections.ToImmutable());
+    }
+
     public static LocalAvatarAbilityChangeTarget ParseTarget(uint id,string definition,string hash,string abilityDatas)
-        =>ParseTarget(id,definition,hash,abilityDatas,LocalCashAvatarCatalog.ParseAbilityCases(abilityDatas));
-    private static LocalAvatarAbilityChangeTarget ParseTarget(uint id,string definition,string hash,string abilityDatas,
-        ImmutableDictionary<uint,ImmutableDictionary<byte,ushort>> cases)
+        =>ParseTarget(id,definition,hash,IndexCases(abilityDatas));
+    private static LocalAvatarAbilityChangeTarget ParseTarget(uint id,string definition,string hash,AbilityCases cases)
     {
         var script=new GiftResourceScript(definition);
         string[] slots=["hat avatar","hair avatar","face avatar","coat avatar","pants avatar","shoes avatar","breast avatar",
@@ -164,21 +172,14 @@ public sealed class LocalPvfAvatarAbilityChangeCatalog : ILocalAvatarAbilityChan
             throw new InvalidDataException("Avatar ability target type, grade or identity is invalid");
         bool declared=script.Fields.Any(f=>f.Name is "avatar select ability" or "ability case index");
         if(!declared)throw new InvalidDataException("Avatar has no selectable ability table");
-        var choices=LocalCashAvatarCatalog.ParseSelectedAbilities(definition,cases);
-        string selected;
-        var caseFields=script.Fields.Where(f=>f.Name=="ability case index").ToArray();
-        if(caseFields.Length>0)
-        {
-            // ParseSelectedAbilities already rejects conflicting duplicate indices;
-            // identical repetitions resolve to this same key, just as native overwrite does.
-            if(!uint.TryParse(caseFields[0].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint key))
-                throw new InvalidDataException("Avatar shared ability case identity is invalid");
-            var blocks=Regex.Matches(abilityDatas,@"(?ims)^\[ability case\]\s*(\d+)\s+(.*?)^\[/ability case\]",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));
-            var matches=blocks.Where(b=>uint.TryParse(b.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out uint candidate)&&candidate==key).ToArray();
-            if(matches.Length!=1)throw new InvalidDataException("Avatar shared ability case is absent or repeated");
-            selected=matches[0].Groups[2].Value;
-        }
-        else selected=script.Fields.Last(f=>f.Name=="avatar select ability").Value;
+        var choices=LocalCashAvatarCatalog.ParseSelectedAbilities(definition,script.Fields,cases.Jobs,out var key);
+        var selection=key is uint shared ? cases.Selections[shared]
+            : ParseSelection(script.Fields.Last(f=>f.Name=="avatar select ability").Value,choices);
+        if(selection is null)throw new InvalidDataException(InvalidSkill);
+        return new(id,hash,grade,selection.Abilities){Jobs=choices,Skills=selection.Skills};
+    }
+    private static Selection? ParseSelection(string selected,ImmutableDictionary<byte,ushort> choices)
+    {
         // Native0387A6CF distinguishes type43 and0387A6E8 checks the local
         // player's skill through virtual+1B38. Preserve the exact option->skill
         // mapping; Game checks prepared class / advancement availability rather
@@ -189,8 +190,8 @@ public sealed class LocalPvfAvatarAbilityChangeCatalog : ILocalAvatarAbilityChan
             if(!byte.TryParse(match.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out byte option)
                 ||!ushort.TryParse(match.Groups[2].Value,NumberStyles.None,CultureInfo.InvariantCulture,out ushort skill)||skill is 0 or >=512
                 ||!choices.ContainsKey(option)||!skills.TryAdd(option,skill))
-                throw new InvalidDataException("Avatar skill choice has an invalid option or skill identity");
+                return null;
         }
-        return new(id,hash,grade,choices.Keys.ToImmutableHashSet()){Jobs=choices,Skills=skills.ToImmutable()};
+        return new(choices.Keys.ToImmutableHashSet(),skills.ToImmutable());
     }
 }

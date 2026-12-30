@@ -440,6 +440,13 @@ public static partial class Client110AdvancedDungeonModule
                     HasSpecialCardFlag: cards is null ? (byte)(tier > 0 ? 1 : 0) : cards.Max(c => c.Gold),
                     Categories: [category0, [], [], [], [], []]));
             }
+            if (memberRewards.Count == 0)
+            {
+                memberRewards.Add(new Client110GaeBolgMemberReward(
+                    MemberSlotIndex: 0,
+                    HasSpecialCardFlag: 0,
+                    Categories: [[], [], [], [], [], []]));
+            }
 
             rewardN2362 = Client110AdvancedDungeonPackets.N2362GaeBolgClearReward(clearScore, memberRewards);
             gbState.LastGaeBolgRewardNotice = rewardN2362;

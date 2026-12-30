@@ -1277,7 +1277,7 @@ public sealed partial class LocalDungeonDropCatalog : ILocalDungeonDropCatalog,I
         if(run.RunId==Guid.Empty || run.Definition is not {} definition)
             throw new InvalidDataException("Dungeon drop source is not a prepared run definition");
         var prepared=snapshot.Definitions.FirstOrDefault(row=>row.Id==definition.Id&&row.MazeIndex==definition.MazeIndex&&row.ResourceVariant==definition.ResourceVariant);
-        if(prepared is null||!prepared.MatchesPreparedVariant(definition))
+        if(prepared is null||definition.DropSource(run.Seed) is not {} source||!prepared.MatchesPreparedVariant(source))
             throw new InvalidDataException("Dungeon drop source is not a prepared run definition");
         var room=run.Room??definition.Start;
         int offset=actor-LocalDungeonNavigation.ActorBase(run);

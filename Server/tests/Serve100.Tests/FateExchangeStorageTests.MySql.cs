@@ -31,7 +31,7 @@ internal static partial class FateExchangeStorageTests
     internal sealed class MySqlFixture(MySqlTestDatabase database, MySqlWriteLease lease)
         : TransactionFixture<MySqlStateStore>(new(lease)), IAsyncDisposable
     {
-        public static async Task<MySqlFixture> Create()
+        public static async Task<MySqlFixture> Create(LocalItemTemplate? material=null)
         {
             var database = await MySqlTestDatabase.CreateAsync();
             MySqlWriteLease? lease = null;
@@ -39,7 +39,7 @@ internal static partial class FateExchangeStorageTests
             {
                 lease = await MySqlLocalEntryTests.Activate(database);
                 var fixture = new MySqlFixture(database, lease);
-                await fixture.Seed();
+                await fixture.Seed(material);
                 return fixture;
             }
             catch

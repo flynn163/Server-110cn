@@ -36,7 +36,11 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
     // Fixed reply bytes belong to this connection, never to the legacy C1 identity.
     // ClosedAsync removes them; the weak key also cannot retain a retired session.
     private sealed class LoginReply(byte[] body)
-    { public byte[] Body {get;}=body;public bool SettingsSent; }
+    {
+        public byte[] Body {get;}=body;
+        public bool SettingsSent;
+        public (long SelectionGeneration,LocalEntryStatus Stage)? LastLobbyHotkeys;
+    }
     private readonly ConditionalWeakTable<GameSession,LoginReply> _loginReplies=new();
     private bool _disposed;
     private readonly LocalAdventureDirectory? _adventureDirectory=adventureDirectory;
@@ -165,24 +169,26 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                 ?Client110PreferencePackets.RestoreGameOptions(state.Client110GameOptions.AsSpan(),state.QuickChat.First.AsSpan(),state.QuickChat.Second.AsSpan())
                 :Client110PreferencePackets.EmptyGameOptions(state.QuickChat.First.AsSpan(),state.QuickChat.Second.AsSpan());
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110PreferencePackets.GameOptionsNoticeOpcode,sequence,optionsBody),token);
+            await RestoreClient110HotkeysAsync(context,state,sequence,token);
+            return;
         }
-        else if(!state.GameOptions.IsDefaultOrEmpty)
+        if(!state.GameOptions.IsDefaultOrEmpty)
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalGameOptionPackets.NotificationOpcode,sequence,
                 LocalGameOptionPackets.Restore(state.GameOptions.AsSpan(),state.QuickChat.First.AsSpan(),state.QuickChat.Second.AsSpan())),token);
-        if(context.Client110Bridge)
-        {
-            var binding=state.Selected is {} selected ? state.KeyProfiles110.Characters.GetValueOrDefault(selected.Id) : null;
-            var keys=state.Hotkeys.IsDefaultOrEmpty && binding!=null ? binding.Keys : state.Hotkeys;
-            if(!keys.IsDefaultOrEmpty)
-                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110PreferencePackets.HotkeyNoticeOpcode,sequence,
-                    Client110PreferencePackets.RestoreHotkeys(binding?.Layout??state.KeyProfiles110.Layout,keys.AsSpan())),token);
-            if(state.Selected!=null && (binding!=null || !state.KeyProfiles110.Characters.IsEmpty))
-                await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110PreferencePackets.CharacterHotkeyNoticeOpcode,sequence,
-                    Client110PreferencePackets.RestoreCharacterHotkeys(binding==null ? [] : binding.Keys.AsSpan())),token);
-        }
-        else if(!state.Hotkeys.IsDefaultOrEmpty)
+        if(!state.Hotkeys.IsDefaultOrEmpty)
             await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,LocalHotkeyPackets.NotificationOpcode,sequence,
                 LocalHotkeyPackets.Restore(state.Hotkeys.AsSpan())),token);
+    }
+    private static async ValueTask RestoreClient110HotkeysAsync(RouteContext context,LocalAccountSnapshot state,ushort sequence,CancellationToken token)
+    {
+        var binding=state.Selected is {} selected ? state.KeyProfiles110.Characters.GetValueOrDefault(selected.Id) : null;
+        var keys=state.Hotkeys.IsDefaultOrEmpty && binding!=null ? binding.Keys : state.Hotkeys;
+        if(!keys.IsDefaultOrEmpty)
+            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110PreferencePackets.HotkeyNoticeOpcode,sequence,
+                Client110PreferencePackets.RestoreHotkeys(binding?.Layout??state.KeyProfiles110.Layout,keys.AsSpan())),token);
+        if(state.Selected!=null && !state.KeyProfiles110.Characters.IsEmpty)
+            await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,Client110PreferencePackets.CharacterHotkeyNoticeOpcode,sequence,
+                Client110PreferencePackets.RestoreCharacterHotkeys(binding==null ? [] : binding.Keys.AsSpan())),token);
     }
     public async ValueTask ClosedAsync(TransportKind transport,GameSession session)
     {
@@ -271,6 +277,7 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
             FatigueLimit:c.Gameplay.Progression.FatigueLimit,
             Weapon:c.Weapon is {} weapon ? new(weapon.TemplateId,weapon.QualitySeed,weapon.Durability) : null)
             {MasteryLevel=growth.MasteryLevel,MasteryExperience=growth.MasteryExperience,
+                AttackTypes=Client110SkillsMailPackets.AttackTypes(c.Gameplay.CommandLocks.GetValueOrDefault().AsSpan()),
                 ExpertJob=c.Gameplay.ExpertJob?.Job??0,ExpertExperience=c.Gameplay.ExpertJob?.Experience??0,
                 BuffSkill=c.Gameplay.BuffRegistration is {Skill:>0} buff&&c.Gameplay.Skills.Any(s=>s.Id==buff.Skill&&s.Level>0)?buff.Skill:(ushort)0,
                 CloneTitleId=LocalTitleBookRules.Display(c,DateTimeOffset.UtcNow.ToUnixTimeSeconds()),
@@ -332,7 +339,8 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                     // 因此必须在发送 ACK1 之前下发全天候团本/军团/变换器 N108 开关。
                     await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,
                         Client110FestivalItemsPackets.EventVisibilityOpcode,packet.Sequence,
-                        Client110FestivalItemsPackets.EventVisibility108(Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds)),token);
+                        Client110FestivalItemsPackets.EventVisibility108(Client110FateTown.OpenEventIds(
+                            Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds,context.Client110Fate))),token);
                 }
                 await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,1,packet.Sequence,reply.Body),token);
                 if(!reply.SettingsSent)
@@ -467,6 +475,17 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                     var townChange=context.Client110Bridge
                         ?Client110EntryPackets.ReadTownChangeRequest(packet.Body)
                         :LocalEntryPackets.ReadTownChangeRequest(packet.Body);
+                    if(context.Client110Bridge && Client110FateTown.IsCampTravel(townChange))
+                    {
+                        if(Client110FateTown.Travel(townChange,packet.Body,context.Client110Fate) is not {} travel)
+                        {
+                            await Reply(LocalEntryPackets.TownChangeOpcode,Client110EntryPackets.TownChangeRejected(
+                                townChange.Town,townChange.Town==uint.MaxValue&&townChange.Area==byte.MaxValue?uint.MaxValue:townChange.Area));
+                            return new("LocalEntryRejected","Invalid activity town request");
+                        }
+                        command=travel;
+                        break;
+                    }
                     // The native NPC confirmation uses a recognized U32 tail.
                     // Its unsupported lobby transfer belongs to the owner's
                     // existing business refusal; unknown extended forms do not.
@@ -885,6 +904,19 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                     await Reply(LocalEntryPackets.RoomReturnOpcode,LocalEntryPackets.RoomReturnAccepted());
                     await Notice(LocalEntryPackets.AreaOpcode,AreaBody(returned));
                     await Notice(LocalEntryPackets.TownOpcode,TownBody(returned));break;
+            }
+            // 特殊大厅和决斗场保持 Selected。首次场景可能只有一次同步，后续 Ready
+            // 会重发完整角色。C120/C143 在同一会话内串行，每次选角各阶段只恢复一次。
+            if(context.Client110Bridge && outcome.Status is (LocalEntryStatus.SpecialLobbyLoading or LocalEntryStatus.SpecialLobbyReady
+                or LocalEntryStatus.DuelLoading or LocalEntryStatus.DuelReady)
+                && outcome.Channel is {} lobbyChannel && module._loginReplies.TryGetValue(context.Session,out var login))
+            {
+                var stamp=(lobbyChannel.SelectionGeneration,outcome.Status);
+                if(login.LastLobbyHotkeys!=stamp)
+                {
+                    await RestoreClient110HotkeysAsync(context,state,packet.Sequence,token);
+                    login.LastLobbyHotkeys=stamp;
+                }
             }
             // The client can rebuild its hotkey tables while creating the selected
             // character/scene. Restore committed account settings after that projection,

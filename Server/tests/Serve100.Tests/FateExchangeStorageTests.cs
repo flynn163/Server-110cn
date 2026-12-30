@@ -20,7 +20,7 @@ internal static partial class FateExchangeStorageTests
         public LocalAccountSnapshot Account = null!;
         public LocalAssetsSnapshot Assets = null!;
 
-        protected async Task Seed()
+        protected async Task Seed(LocalItemTemplate? material=null)
         {
             using(var login=await Store.PrepareLoginAsync(Guid.NewGuid(),default)){login.Commit();Account=login.Proposed;}
             using(var list=await Store.PrepareSaveAsync(Account,Account with {Phase=LocalEntryPhase.CharacterList},false,default)){list.Commit();Account=list.Proposed;}
@@ -29,7 +29,7 @@ internal static partial class FateExchangeStorageTests
             using(var select=await Store.PrepareSaveAsync(Account,Account with {Selected=Account.Characters[0],Phase=LocalEntryPhase.TownReady},false,default)){select.Commit();Account=select.Proposed;}
             Assets=await Store.ReadAssetsAsync(Account,default);
             await Save(Assets,Account.Selected! with {Level=100,State=0});
-            await Save(LocalAssetsRules.PlanGrant(Account,Assets,new LocalAssetGrant(Material,1000,new(0,0))));
+            await Save(LocalAssetsRules.PlanGrant(Account,Assets,new LocalAssetGrant(material??Material,1000,new(0,0))));
         }
 
         public async Task Save(LocalAssetsSnapshot planned,LocalCharacter? character=null)

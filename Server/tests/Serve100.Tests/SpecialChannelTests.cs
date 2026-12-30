@@ -11,6 +11,8 @@ internal static partial class SpecialChannelTests
 {
     public static IEnumerable<(string,Func<Task>)> Cases()
     {
+        yield return ("110CN hotkeys restore after scene and first ready across all 32 channels",HotkeysAllChannels);
+        yield return ("110CN hotkeys isolate characters and follow C198 across lobby reconnects",HotkeysSwitchCharacters);
         yield return ("Raid lobby first synchronization restores saved inventory gold skills and quests once",RaidHostProjection);
         yield return ("Special channel native login type69 retains fixed login layout",LoginBytes);
         yield return ("Special channel catalog and listeners share native identities",Catalog);
@@ -373,6 +375,8 @@ internal static partial class SpecialChannelTests
 
     private sealed class Boundary(LocalCharacter character):ILocalEntryStore,ILocalAssetsStore
     {
+        public Boundary(LocalCharacter first,LocalCharacter second):this(first)
+            =>Current=Current with {Characters=[first,second]};
         public LocalAccountSnapshot Current {get;private set;}=new("local",Guid.Empty,0,LocalEntryPhase.Exited,[character],null);
         public int Saves {get;private set;}
         public bool LeaseLost {get;set;}

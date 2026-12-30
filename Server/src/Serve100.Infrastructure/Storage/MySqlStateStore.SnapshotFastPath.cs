@@ -16,7 +16,11 @@ internal sealed partial class MySqlStateStore
         LocalAccountSnapshot AccountSnapshot,
         LocalAssetsSnapshot AssetsSnapshot,
         ReceiptJson? Receipts,
-        string? MailVersion);
+        string? MailVersion)
+    {
+        // Mutated only under _fastSnapshotGate. No persisted data is changed.
+        internal long LastUsed { get; set; } = Environment.TickCount64;
+    }
 
     private readonly object _fastSnapshotGate = new();
     private readonly Dictionary<(string Account, ushort CharacterId), LinkedListNode<CommittedSnapshotMemo>> _fastSnapshots = new();
@@ -50,6 +54,7 @@ internal sealed partial class MySqlStateStore
         {
             if (!_fastSnapshots.TryGetValue((account, characterId), out var node))
                 return null;
+            node.Value.LastUsed = Environment.TickCount64;
             _fastSnapshotLru.Remove(node);
             _fastSnapshotLru.AddLast(node);
             return node.Value;
@@ -89,6 +94,26 @@ internal sealed partial class MySqlStateStore
             }
             _fastSnapshots[key] = _fastSnapshotLru.AddLast(memo);
         }
+    }
+
+    // These are optional, version-checked accelerators. Dropping them does not
+    // invalidate the current session or discard any uncommitted operation.
+    internal (int Snapshots, int ReceiptBytes) TrimIdleCaches(bool pressure)
+    {
+        var idle = TimeSpan.FromMinutes(pressure ? 2 : 10);
+        int removed = 0;
+        lock (_fastSnapshotGate)
+        {
+            long now = Environment.TickCount64;
+            while (_fastSnapshotLru.First is { } oldest && now - oldest.Value.LastUsed >= idle.TotalMilliseconds)
+            {
+                _fastSnapshots.Remove((oldest.Value.Account, oldest.Value.CharacterId));
+                _fastSnapshotLru.RemoveFirst();
+                removed++;
+            }
+        }
+        int released = _receiptJson.Trim(idle, pressure ? ReceiptJsonCacheLimit / 4 : ReceiptJsonCacheLimit);
+        return (removed, released);
     }
 
     internal bool HasCommittedSnapshot(string account, ushort characterId)
@@ -282,6 +307,7 @@ internal sealed partial class MySqlStateStore
             var updatedAssets = prev.AssetsSnapshot with { Revision = selected.Revision };
             var updated = prev with { AccountSnapshot = nextAccount, AssetsSnapshot = updatedAssets };
             node.Value = updated;
+            node.Value.LastUsed = Environment.TickCount64;
             _fastSnapshotLru.Remove(node);
             _fastSnapshotLru.AddLast(node);
         }
@@ -326,6 +352,7 @@ internal sealed partial class MySqlStateStore
                 : prev.AssetsSnapshot with { Revision = selected.Revision };
             var updated = prev with { AccountSnapshot = nextAccount, AssetsSnapshot = updatedAssets };
             node.Value = updated;
+            node.Value.LastUsed = Environment.TickCount64;
             _fastSnapshotLru.Remove(node);
             _fastSnapshotLru.AddLast(node);
         }

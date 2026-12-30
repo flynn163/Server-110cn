@@ -39,6 +39,7 @@ public sealed partial class LocalRaidRecruitDelivery:IConnectionLifecycle,IAsync
         public LocalSharedRaid? OwnRaid,PreviousRaid;
         public LocalSharedRaidParty? OwnParty,PreviousParty;
         public SharedReceipt? Shared;
+        public LocalRaidCampInvitation? CampInvitation;
         public BiddingReceipt? Bidding;
         public Baseline? Baseline;
         public LobbyReturn? Return;
@@ -62,15 +63,29 @@ public sealed partial class LocalRaidRecruitDelivery:IConnectionLifecycle,IAsync
     private readonly IClient110ChnWeeklyMissionStore? _weeklyMissions;
     private bool _stopping;
     private Task? _stopTask;
+    private readonly ILocalRaidRewardCountReader? _countReader;
     public LocalRaidRecruitDelivery(LocalPlayerConnections players,LocalRaidRecruiting recruiting,IConnectionLifecycle inner,
-        int queueCapacity=32,TimeSpan? sendTimeout=null,IClient110ChnWeeklyMissionStore? weeklyMissions=null)
+        int queueCapacity=32,TimeSpan? sendTimeout=null,ILocalRaidRewardCountReader? countReader=null,IClient110ChnWeeklyMissionStore? weeklyMissions=null)
     {
         if(queueCapacity is <1 or >1024)throw new ArgumentOutOfRangeException(nameof(queueCapacity));
+        _countReader=countReader;
         _players=players;_recruiting=recruiting;_inner=inner;_queueCapacity=queueCapacity;
         _weeklyMissions=weeklyMissions;
         _sendTimeout=sendTimeout??TimeSpan.FromSeconds(15);
         if(_sendTimeout<=TimeSpan.Zero||_sendTimeout>TimeSpan.FromMinutes(1))throw new ArgumentOutOfRangeException(nameof(sendTimeout));
         ConnectionRecruiters.AddOrUpdate(players,recruiting);
+    }
+    internal async Task<LocalRaidRewardCounts?> ReadCountsAsync(RouteContext context,LocalAccountSnapshot account,CancellationToken token)
+    {
+        if(!context.Client110Bridge||_countReader is null)return null;
+        try{return await _countReader.ReadRaidRewardCountsAsync(account,DateTimeOffset.UtcNow,token);}
+        catch(LocalEntryLeaseException){return null;}
+        catch(LocalEntryPersistenceException)
+        {
+            // A transient display failure must neither publish a false full quota nor interrupt reward delivery.
+            await context.RecordResultAsync("RaidRewardCountsUnavailable","Retry on the next count refresh");
+            return null;
+        }
     }
     internal LocalRaidRecruiting Recruiting=>_recruiting;
     public int ActiveRecipients {get {lock(_gate)return _recipients.Count;}}
@@ -228,6 +243,48 @@ public sealed partial class LocalRaidRecruitDelivery:IConnectionLifecycle,IAsync
     }
     /// <summary>Required N7 is bounded and ordered on its recipient. A replay
     /// reuses a completed RequestId and cannot create another membership.</summary>
+    internal async ValueTask<bool> InviteToCampPartyAsync(LocalRaidCampInvitation invite,uint peer,ushort sequence,CancellationToken token)
+    {
+        Recipient? recipient;lock(_gate)_recipients.TryGetValue(invite.Target.Session,out recipient);
+        if(recipient is null||!recipient.Context.Client110Bridge
+            ||invite.Inviter.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected is not {} character)return false;
+        lock(recipient.Gate)
+        {
+            if(recipient.Closing||recipient.Identity!=invite.Target
+                ||recipient.CampInvitation is {} prior&&prior.Expires>Environment.TickCount64&&prior.Inviter!=invite.Inviter)
+                return false;
+            recipient.CampInvitation=invite;
+        }
+        bool Current()
+        {
+            lock(recipient.Gate)return !recipient.Closing&&ReferenceEquals(recipient.CampInvitation,invite);
+        }
+        try
+        {
+            await SendAsync(invite.Target,7,Client110PartyPackets.Invite110(invite.Inviter.Uid,peer,
+                invite.Destination.Index,LocalEntryModule.View(character).Stats[84]),sequence,Current,token);
+            return true;
+        }
+        catch(LocalPlayerProjectionStaleException)
+        {
+            lock(recipient.Gate)if(ReferenceEquals(recipient.CampInvitation,invite))recipient.CampInvitation=null;
+            return false;
+        }
+    }
+
+    internal LocalRaidCampInvitation? TakeCampInvitation(GameSession session,ushort inviter)
+    {
+        Recipient? recipient;lock(_gate)_recipients.TryGetValue(session,out recipient);
+        if(recipient is null)return null;
+        lock(recipient.Gate)
+        {
+            if(recipient.Closing||recipient.CampInvitation is not {} invite||invite.Inviter.Uid!=inviter
+                ||invite.Target!=recipient.Identity)return null;
+            recipient.CampInvitation=null;
+            return invite;
+        }
+    }
+
     public async ValueTask<bool> RequestedAsync(LocalRaidRecruitingOutcome outcome,ushort sequence,CancellationToken token)
     {
         if(outcome.Pending is not {} pending||outcome.Status is not (LocalRaidRecruitStatus.Applied or LocalRaidRecruitStatus.ApplyReplay))return false;

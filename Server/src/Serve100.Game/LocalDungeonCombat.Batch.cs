@@ -100,7 +100,10 @@ public sealed partial class LocalDungeonCombatExecutor
         if (!run.InitializedRooms.Contains((room.X, room.Y)))
             return WrapSingleAsBatch(await ExecuteSingleAsync(items[0], context, token));
 
-        if (assets is null || !assets.Current(account))
+        bool stones = LocalGrandineStone.Applies(run, room, items[0].ActorKey);
+        if (stones && (!LocalGrandineStone.Applies(run, room, items[1].ActorKey) || items[0].ActorKey == items[1].ActorKey))
+            return WrapSingleAsBatch(await ExecuteSingleAsync(items[0], context, token));
+        if (stones || assets is null || !assets.Current(account))
             assets = await store.ReadAssetsAsync(account, assets, token);
 
         token.ThrowIfCancellationRequested();
@@ -135,6 +138,19 @@ public sealed partial class LocalDungeonCombatExecutor
         {
             token.ThrowIfCancellationRequested();
             var report = items[i];
+            if (stones)
+            {
+                // A single contiguous prefix shares the checkpoint and transaction.
+                // Stop at the first replay, quest, monster or invalid placement.
+                var plan = LocalDungeonPassiveCombat.TryPlanGrandineBreak(
+                    account, workingAssets, workingRun, room, report, quests, questItems);
+                if (plan is null)
+                    break;
+                (workingAssets, workingRun) = plan.Value;
+                steps.Add(new((ushort)report.ActorKey, workingRun, workingCharacter, workingAssets,
+                    0, false, false, false, [], definition.ResourceHash, LocalDungeonCombatRules.GrandineGroundVersion));
+                continue;
+            }
             var planned = TryPlanMergeableKill(
                 report,
                 room,
@@ -192,7 +208,11 @@ public sealed partial class LocalDungeonCombatExecutor
         IPreparedLocalAssetsWrite write;
         try
         {
-            if (batchCombatProof is not null)
+            if (stones)
+            {
+                write = await store.PrepareGameplayChangeAsync(account, assets, finalCharacter, workingAssets, token);
+            }
+            else if (batchCombatProof is not null)
             {
                 try
                 {
@@ -236,6 +256,7 @@ public sealed partial class LocalDungeonCombatExecutor
                 {
                     Drops = step.Drops,
                     DropRuleHash = step.DropRuleHash,
+                    PassiveObjectCode = stones ? step.Actor : null,
                     QuestItemsChanged = false,
                     DungeonClearCommitted = step.DungeonClear,
                     ProvenanceVersion = step.ProvenanceVersion

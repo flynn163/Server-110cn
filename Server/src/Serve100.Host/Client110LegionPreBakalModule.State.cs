@@ -31,13 +31,17 @@ public static partial class Client110LegionPreBakalModule
         int preBakalStartCountdownMs = 0,
         Func<LocalBattlePassDefinition?>? battlePass = null,
         Func<RouteContext, ushort, uint, CancellationToken, ValueTask>? onContentCleared = null,
-        IClient110DumplingHouseStore? dumplings = null)
+        IClient110DumplingHouseStore? dumplings = null,
+        bool enforceWeeklyQuotas = false,
+        IClient110AdvancedDungeonStore? weeklyStore = null)
     {
         public Client110ClearRewardCatalog? ClearRewards { get; init; }
         public LocalPartyDungeonCoordinator? PartyDungeons { get; init; }
         public IClient110DumplingHouseStore? Dumplings { get; } = dumplings;
         public Client110LegionBakalCatalog Catalog { get; } = catalog;
         public bool StrictGates { get; } = strictGates;
+        public bool EnforceWeeklyQuotas { get; } = strictGates || enforceWeeklyQuotas;
+        public IClient110AdvancedDungeonStore? WeeklyStore { get; } = weeklyStore;
         public Func<RouteContext, Client110LegionRewardGrant, CancellationToken, ValueTask<bool>>? RewardGranter { get; } = rewardGranter;
         public ILocalItemTemplates? ItemTemplates { get; } = itemTemplates;
         public Func<DateTimeOffset> Clock { get; } = clock;
@@ -52,6 +56,74 @@ public static partial class Client110LegionPreBakalModule
         private readonly ConcurrentDictionary<CharacterKey, CharacterContentState> _states = new();
         private readonly Dictionary<Guid, CharacterContentState> _partyStates = new();
         private readonly ConcurrentDictionary<Guid, SyncStamp> _channelSyncStamps = new();
+        private readonly ConcurrentDictionary<(string Account, ushort CharacterId, long Week), byte> _weeklyHydrated = new();
+
+        public async ValueTask HydrateWeeklyUsageAsync(
+            string account, ushort characterId, CharacterContentState state, CancellationToken token)
+        {
+            if (WeeklyStore is null || string.IsNullOrWhiteSpace(account) || characterId == 0)
+                return;
+            long week = CurrentWeekKey();
+            var hydrateKey = (account, characterId, week);
+            if (_weeklyHydrated.ContainsKey(hydrateKey))
+                return;
+            try
+            {
+                var weekly = await WeeklyStore.ReadWeeklyAsync(account, token);
+                var ispins = Client110AdvancedDungeonWeeklyRules.ReadUsage(weekly, week, characterId, Client110AdvancedDungeonWeeklyRules.IspinsBucketDungeonId);
+                var cloister = Client110AdvancedDungeonWeeklyRules.ReadUsage(weekly, week, characterId, Client110AdvancedDungeonWeeklyRules.CloisterBucketDungeonId);
+                var dusky = Client110AdvancedDungeonWeeklyRules.ReadUsage(weekly, week, characterId, Client110AdvancedDungeonWeeklyRules.DuskyIslandBucketDungeonId);
+                var preBakal = Client110AdvancedDungeonWeeklyRules.ReadUsage(weekly, week, characterId, Client110AdvancedDungeonWeeklyRules.PreBakalBucketDungeonId);
+                lock (state.SyncRoot)
+                {
+                    if (state.WeekKey == week)
+                    {
+                        if (ispins.EntryUsed > state.IspinsWeeklyEntryUsed)
+                            state.IspinsWeeklyEntryUsed = ispins.EntryUsed;
+                        if (ispins.RewardUsed > 0)
+                            Array.Fill(state.IspinsPhaseRewardUsed, (ushort)1);
+                        if (cloister.EntryUsed > state.CloisterWeeklyEntryUsed)
+                            state.CloisterWeeklyEntryUsed = cloister.EntryUsed;
+                        if (cloister.RewardUsed > 0)
+                            Array.Fill(state.CloisterPhaseRewardUsed, (ushort)1);
+                        if (dusky.EntryUsed > state.DuskyWeeklyEntryUsed)
+                            state.DuskyWeeklyEntryUsed = dusky.EntryUsed;
+                        if (dusky.RewardUsed > 0)
+                            Array.Fill(state.DuskyPhaseRewardUsed, (ushort)1);
+                        if (preBakal.EntryUsed > state.PreBakalWeeklyEntryUsed)
+                            state.PreBakalWeeklyEntryUsed = preBakal.EntryUsed;
+                        if (preBakal.RewardUsed > 0)
+                            state.PreBakalWeeklyRewardClaimed = true;
+                    }
+                }
+                _weeklyHydrated[hydrateKey] = 1;
+            }
+            catch
+            {
+                // 持久化恢复失败时不阻断当前帧流程
+            }
+        }
+
+        public async ValueTask PersistWeeklyUsageAsync(
+            string account, ushort characterId, uint bucketDungeonId, bool isRewardClear, CancellationToken token)
+        {
+            if (WeeklyStore is null || string.IsNullOrWhiteSpace(account) || characterId == 0)
+                return;
+            long week = CurrentWeekKey();
+            try
+            {
+                await WeeklyStore.MutateWeeklyAsync(
+                    account,
+                    prev => isRewardClear
+                        ? Client110AdvancedDungeonWeeklyRules.RecordClearReward(prev, week, characterId, bucketDungeonId)
+                        : Client110AdvancedDungeonWeeklyRules.RecordEntry(prev, week, characterId, bucketDungeonId),
+                    token);
+            }
+            catch
+            {
+                // 持久化写入失败时不阻断当前帧流程
+            }
+        }
 
         public (ushort Entries, byte RewardMask) ReadPartyProgress(LocalPartyIdentity identity, int channel)
         {
@@ -69,7 +141,7 @@ public static partial class Client110LegionPreBakalModule
                     91 => (state.DuskyWeeklyEntryUsed, state.DuskyPhaseRewardUsed, state.DuskyState),
                     _ => throw new ArgumentOutOfRangeException(nameof(channel))
                 };
-                if (!StrictGates && status is LegionContentStateIdle or LegionContentStateFinished)
+                if (!EnforceWeeklyQuotas && status is LegionContentStateIdle or LegionContentStateFinished)
                     return (entries, 0);
                 byte mask = 0;
                 for (int i = 0; i < (channel == 81 ? 4 : 3); ++i)

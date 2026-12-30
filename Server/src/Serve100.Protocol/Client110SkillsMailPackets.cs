@@ -51,6 +51,18 @@ public static class Client110SkillsMailPackets
     }
 
     // Native N376 (0x144288b20): enforces ReadU32(len) == 0x400 before ReadRaw(0x400).
+    // C439/N376 stores one signed word per style. N2 copies the choices into
+    // byte fields and applies them to skill 197 independently of its learned level.
+    public static (byte First, byte Second) AttackTypes(ReadOnlySpan<byte> stored)
+    {
+        if (stored.IsEmpty) return default;
+        if (stored.Length is not (LegacyCommandLockBytes or CommandLockBytes))
+            throw new ProtocolException("Invalid attack conversion configuration");
+        static byte Choice(ushort value) => value <= 2 ? (byte)value : (byte)0;
+        return (Choice(BinaryPrimitives.ReadUInt16LittleEndian(stored)),
+            Choice(BinaryPrimitives.ReadUInt16LittleEndian(stored[2..])));
+    }
+
     public static byte[] CommandLockNotice(ReadOnlySpan<byte> flags1024)
     {
         if (flags1024.Length != CommandLockBytes)

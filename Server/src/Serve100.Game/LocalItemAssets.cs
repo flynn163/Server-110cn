@@ -164,7 +164,9 @@ public sealed record LocalAssetGrant(LocalItemTemplate Template,uint Count,Local
 public sealed record LocalAssetDebit(Guid InstanceId,uint Count,LocalItemAsset? Expected=null);
 public sealed record LocalWalletChange(long Gold=0,long Coin=0,long Cera=0);
 // Each business supplies its own stable source identity and full input/result, never a frame sequence.
-public sealed record LocalRewardReceipt(string Key,string Input,string Result,long Revision=0)
+public sealed partial record LocalRewardReceipt(
+    [property: System.Text.Json.Serialization.JsonPropertyOrder(-3)] string Key,
+    string Input,string Result,long Revision=0)
 {
     public ImmutableArray<LocalAssetGrantResult> Grants { get; init; } = [];
     // A batch retains each object's share; the durable Grants receive actual UIDs.
@@ -176,10 +178,10 @@ public sealed record LocalRewardReceipt(string Key,string Input,string Result,lo
     [System.Text.Json.Serialization.JsonIgnore]
     internal bool NoAssetGrants {get;init;}
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool MetadataOnly => NoAssetGrants||Result=="observed"
-        && Key.StartsWith("dungeon-first-hunt:v1:",StringComparison.Ordinal)
-        ||Result=="admitted"&&Key.StartsWith("guild-dungeon-entry:v1:",StringComparison.Ordinal)
-        ||Result=="cleared"&&Key.StartsWith("guild-dungeon-clear:v1:",StringComparison.Ordinal);
+    public bool MetadataOnly => NoAssetGrants
+        ||Key.StartsWith("dungeon-first-hunt:v1:",StringComparison.Ordinal)&&Result=="observed"
+        ||Key.StartsWith("guild-dungeon-entry:v1:",StringComparison.Ordinal)&&Result=="admitted"
+        ||Key.StartsWith("guild-dungeon-clear:v1:",StringComparison.Ordinal)&&Result=="cleared";
     // Opt-in complete special acquisition proof. Pending identities are replaced
     // only by the shared asset transaction; old receipts retain their JSON shape.
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]

@@ -75,7 +75,7 @@ internal sealed partial class MySqlStateStore
     }
 
     internal async Task<OfflineReceiptCandidate?> TryArchiveOfflineReceiptsAsync(
-        OfflineReceiptCandidate candidate, CancellationToken token)
+        OfflineReceiptCandidate candidate, CancellationToken token, Func<bool>? busy = null)
     {
         token.ThrowIfCancellationRequested();
         using var worker = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -86,7 +86,7 @@ internal sealed partial class MySqlStateStore
         }
         try
         {
-            return await ArchiveOfflineCharacterAsync(candidate, worker.Token);
+            return await ArchiveBatchesAsync(candidate, false, busy, worker.Token);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && worker.IsCancellationRequested)
         {
@@ -103,17 +103,37 @@ internal sealed partial class MySqlStateStore
         }
     }
 
-    private async Task<OfflineReceiptCandidate?> ArchiveOfflineCharacterAsync(
-        OfflineReceiptCandidate candidate, CancellationToken token)
+    private async Task<OfflineReceiptCandidate?> ArchiveBatchesAsync(
+        OfflineReceiptCandidate candidate, bool deselected, Func<bool>? busy, CancellationToken token)
     {
-        PreparedReceiptCompaction? precomputed = null;
-        if (!candidate.ExpiryDue)
+        // Dropping a pickup can release its source death. Rebuild the reference
+        // set once after that pass, so no committed intermediate state dangles.
+        for (int pass=0; pass<2; pass++)
         {
-            var preflight = await PreflightOfflineCompactionAsync(candidate, deselected: false, ReceiptRetentionMinimumAppends, token);
-            if (!preflight.Valid) return null;
-            if (preflight.Plan is null) return candidate;
-            precomputed = preflight.Plan;
+            var sweep=new ReceiptSweep(busy);
+            do
+            {
+                token.ThrowIfCancellationRequested();
+                if (busy?.Invoke()==true) return null;
+                var result=deselected
+                    ? await ArchiveDeselectedCharacterAsync(candidate,sweep,token)
+                    : await ArchiveOfflineCharacterAsync(candidate,sweep,token);
+                if (result is null) return null;
+                candidate=result;
+                if (sweep.More) await Task.Delay(25,token);
+            } while (sweep.More);
+            if (!sweep.RemovedPickup) break;
         }
+        return candidate;
+    }
+
+    private async Task<OfflineReceiptCandidate?> ArchiveOfflineCharacterAsync(
+        OfflineReceiptCandidate candidate, ReceiptSweep sweep, CancellationToken token)
+    {
+        var preflight = await PreflightOfflineCompactionAsync(candidate, deselected: false, ReceiptRetentionMinimumAppends, sweep, token);
+        if (!preflight.Valid || sweep.Paused) return null;
+        if (preflight.Plan is null && !candidate.ExpiryDue) return candidate;
+        var precomputed = preflight.Plan;
 
         using var write = await _lease.BeginWriteAsync(token, operation: $"ArchiveOffline:char={candidate.CharacterId}");
         using var cmd = LocalCommand(write, """
@@ -128,26 +148,22 @@ internal sealed partial class MySqlStateStore
         if (await cmd.ExecuteScalarAsync(token) is null) return null;
 
         cmd.CommandText = """
-            SELECT gameplay_json FROM local_entry_characters WHERE id=@id AND account=@account
+            SELECT 1 FROM local_entry_characters WHERE id=@id AND account=@account
               AND revision=@revision FOR SHARE SKIP LOCKED
             """;
-        if (await cmd.ExecuteScalarAsync(token) is not byte[] json) return null;
+        if (await cmd.ExecuteScalarAsync(token) is null) return null;
         cmd.CommandText = """
             SELECT 1 FROM local_character_receipt_generations WHERE character_id=@id
               AND receipt_generation=UNHEX(@generation) FOR UPDATE SKIP LOCKED
             """;
         if (await cmd.ExecuteScalarAsync(token) is null) return null;
 
+        if (candidate.ExpiryDue)
+            await ExpireReceiptArchivesAsync(write.Connection, write.Transaction, candidate.CharacterId, token);
         if (precomputed is not null)
         {
             await ApplyPreparedReceiptCompactionAsync(write.Connection, write.Transaction, precomputed, token,
-                verifyArchiveReadback: !_fastRuntimePath, verifyFullRoundTrip: !_fastRuntimePath);
-        }
-        else
-        {
-            var gameplay = ReadGameplayJson(StrictUtf8.GetString(json), restoreWeapons: false);
-            await CompactRetiredReceiptHistoryAsync(write.Connection, write.Transaction, candidate.CharacterId,
-                gameplay.Quests.Active.Values.SelectMany(quest => quest.Receipts), token);
+                verifyArchiveReadback: true, verifyFullRoundTrip: !_fastRuntimePath);
         }
         var generation = await ReadReceiptGenerationAsync(write.Connection, write.Transaction, candidate.CharacterId, false, token);
         write.Commit();
@@ -158,7 +174,7 @@ internal sealed partial class MySqlStateStore
     }
 
     private async Task<(bool Valid, PreparedReceiptCompaction? Plan)> PreflightOfflineCompactionAsync(
-        OfflineReceiptCandidate candidate, bool deselected, int minimumAppends, CancellationToken token)
+        OfflineReceiptCandidate candidate, bool deselected, int minimumAppends, ReceiptSweep sweep, CancellationToken token)
     {
         await using var db = await _factory.OpenAsync(token);
         using var cmd = db.CreateCommand();
@@ -192,7 +208,7 @@ internal sealed partial class MySqlStateStore
             gameplay.Quests.Active.Values.SelectMany(quest => quest.Receipts),
             token,
             minimumAppends: minimumAppends,
-            mergeFragments: _fastRuntimePath);
+            mergeFragments: _fastRuntimePath, sweep: sweep);
         return (matched, plan);
     }
 
@@ -228,7 +244,7 @@ internal sealed partial class MySqlStateStore
     }
 
     internal async Task<OfflineReceiptCandidate?> TryArchiveDeselectedReceiptsAsync(
-        OfflineReceiptCandidate candidate, CancellationToken token)
+        OfflineReceiptCandidate candidate, CancellationToken token, Func<bool>? busy = null)
     {
         token.ThrowIfCancellationRequested();
         using var worker = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -239,7 +255,7 @@ internal sealed partial class MySqlStateStore
         }
         try
         {
-            return await ArchiveDeselectedCharacterAsync(candidate, worker.Token);
+            return await ArchiveBatchesAsync(candidate, true, busy, worker.Token);
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && worker.IsCancellationRequested)
         {
@@ -256,16 +272,12 @@ internal sealed partial class MySqlStateStore
     }
 
     private async Task<OfflineReceiptCandidate?> ArchiveDeselectedCharacterAsync(
-        OfflineReceiptCandidate candidate, CancellationToken token)
+        OfflineReceiptCandidate candidate, ReceiptSweep sweep, CancellationToken token)
     {
-        PreparedReceiptCompaction? precomputed = null;
-        if (!candidate.ExpiryDue)
-        {
-            var preflight = await PreflightOfflineCompactionAsync(candidate, deselected: true, DeselectedReceiptMinimumAppends, token);
-            if (!preflight.Valid) return null;
-            if (preflight.Plan is null) return candidate;
-            precomputed = preflight.Plan;
-        }
+        var preflight = await PreflightOfflineCompactionAsync(candidate, deselected: true, DeselectedReceiptMinimumAppends, sweep, token);
+        if (!preflight.Valid || sweep.Paused) return null;
+        if (preflight.Plan is null && !candidate.ExpiryDue) return candidate;
+        var precomputed = preflight.Plan;
 
         // Use ReadCommitted and never lock local_entry_accounts so an online player
         // actively playing a sibling character on the same account is never blocked.
@@ -281,10 +293,10 @@ internal sealed partial class MySqlStateStore
         if (await cmd.ExecuteScalarAsync(token) is null) return null;
 
         cmd.CommandText = """
-            SELECT gameplay_json FROM local_entry_characters WHERE id=@id AND account=@account
+            SELECT 1 FROM local_entry_characters WHERE id=@id AND account=@account
               AND revision=@revision FOR SHARE SKIP LOCKED
             """;
-        if (await cmd.ExecuteScalarAsync(token) is not byte[] json) return null;
+        if (await cmd.ExecuteScalarAsync(token) is null) return null;
 
         cmd.CommandText = """
             SELECT 1 FROM local_character_receipt_generations WHERE character_id=@id
@@ -292,17 +304,12 @@ internal sealed partial class MySqlStateStore
             """;
         if (await cmd.ExecuteScalarAsync(token) is null) return null;
 
+        if (candidate.ExpiryDue)
+            await ExpireReceiptArchivesAsync(write.Connection, write.Transaction, candidate.CharacterId, token);
         if (precomputed is not null)
         {
             await ApplyPreparedReceiptCompactionAsync(write.Connection, write.Transaction, precomputed, token,
-                verifyArchiveReadback: !_fastRuntimePath, verifyFullRoundTrip: !_fastRuntimePath);
-        }
-        else
-        {
-            var gameplay = ReadGameplayJson(StrictUtf8.GetString(json), restoreWeapons: false);
-            await CompactRetiredReceiptHistoryAsync(write.Connection, write.Transaction, candidate.CharacterId,
-                gameplay.Quests.Active.Values.SelectMany(quest => quest.Receipts), token,
-                minimumAppends: DeselectedReceiptMinimumAppends);
+                verifyArchiveReadback: true, verifyFullRoundTrip: !_fastRuntimePath);
         }
 
         // Re-verify under ReadCommitted right before commit that the character was not selected concurrently.

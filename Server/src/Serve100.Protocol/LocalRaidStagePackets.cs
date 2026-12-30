@@ -14,6 +14,29 @@ public static class LocalRaidStagePackets
     public const ushort SymbolsOpcode=570,ParticipationOpcode=571,DungeonStatesOpcode=572,
         DungeonStateOpcode=573,MessageOpcode=575,MemberStateOpcode=576,TimerOpcode=583,RemainingOpcode=584,
         RewardListOpcode=587,ResultOpcode=588,SanityInfoOpcode=2066;
+    public const ushort MapGroupsOpcode110=621;
+
+    // N621 rebuilds the group/UID index used by the card controls in addition
+    // to N571. No monster HP overrides: -1 skips 39b2190, zero trailing values.
+    public static byte[] MapGroups110(IReadOnlyList<(byte Group,ushort[] Members)> groups)
+    {
+        Count(groups.Count);
+        var writer=Writer().U8((byte)groups.Count);
+        var seen=new HashSet<ushort>();
+        foreach(var (group,members) in groups)
+        {
+            Count(members.Length);
+            if(members.Length==0)throw new ProtocolException("Empty map group");
+            writer.U16(group).U8((byte)members.Length);
+            foreach(ushort uid in members)
+            {
+                if(!seen.Add(uid))throw new ProtocolException("Duplicate map member");
+                writer.U16(uid);
+            }
+            writer.U32(0).U32(uint.MaxValue).U8(0);
+        }
+        return writer.Bytes();
+    }
     public const byte ResultSuccess=0,ResultFailure=1;
     public const byte PartyCardRewardKind=0,IndividualRewardKind=3;
     public const int RewardCardTailBytes110=21;

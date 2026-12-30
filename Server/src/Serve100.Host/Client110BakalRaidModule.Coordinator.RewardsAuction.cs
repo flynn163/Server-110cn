@@ -1151,6 +1151,8 @@ public static partial class Client110BakalRaidModule
                 completion?.PendingSessions.Add(member.SessionId);
                 if (!IsRewardEligible(member) || deliveryPlayers[i].Cards.Count == 0)
                     continue;
+                if (!TryConsumeBakalWeeklyRewardLocked(member.Account, member.CharacterId))
+                    continue;
                 var items = deliveryPlayers[i].Cards
                     .Where(c => c.ItemId != 0 && c.Count != 0)
                     .Select(c => (c.ItemId, (uint)c.Count))

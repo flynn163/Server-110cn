@@ -146,6 +146,9 @@ public sealed class LocalDungeonPickupExecutor(ILocalAssetsStore store,ICommandE
                     }
                     if(!nextRun.GroundDrops.TryGetValue(pickup.ObjectKey,out var current)||current!=drop)
                         throw new InvalidDataException("The current ground object is absent or differs from its permanent death receipt");
+                    if(source.GrandineBreaks is int breaks&&source.Drops.Count(d=>working.Receipts.ContainsKey(
+                        LocalDungeonDropRules.PickupKey(run,originRoom,d.ObjectKey)))>=breaks)
+                        throw new InvalidDataException("Grandine pickup requires another building break");
                     var raw=RewardCore(drop.Reward);
                     ImmutableArray<LocalAssetGrant> grants=drop.Reward.Template is {} template
                         ?[new(template,drop.Reward.ItemCount,new(drop.Reward.QualitySeed,drop.Reward.Durability,

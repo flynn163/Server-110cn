@@ -151,6 +151,11 @@ public static partial class Client110DungeonModule
     internal static byte ArbitratorHellGrade(uint seed, bool arbitratorPity = false)
         => LocalArbitratorGaugeRules.HellGrade(seed, arbitratorPity);
 
+    private static LocalDungeonWirePassiveItem[] PassiveRoomItems(LocalDungeonState run, LocalDungeonRoom room, bool create)
+        => !create || room.GrandineStones.IsDefaultOrEmpty ? [] :
+            LocalDungeonCombatRules.GrandineRoomItems(run, room)
+                .Select(p => new LocalDungeonWirePassiveItem(p.Association, p.Slot, p.Item)).ToArray();
+
     private static LocalDungeonWireMonster[] RoomMonsters110(LocalDungeonRoom room)
         => room.Monsters.Where(m => !m.WatcherIntruder)
             .Select(m => new LocalDungeonWireMonster(m.Code, m.Level, m.Type)
@@ -179,6 +184,7 @@ public static partial class Client110DungeonModule
             LocalDungeonNavigation.ActorBase(run),
             CreateRoom: true)
         {
+            PassiveItems = PassiveRoomItems(run, room, true),
             ExtraItems = LostLandExtraItems(run, room.X, room.Y),
             Companions = room.Companions.Select(c => new LocalDungeonWireCompanion(c.Code, c.Level, c.Type, c.ScriptIndex)).ToArray(),
             Difficulty = definition.Difficulty,
@@ -215,6 +221,7 @@ public static partial class Client110DungeonModule
             LocalDungeonNavigation.SceneActorBase(run),
             createRoom)
         {
+            PassiveItems = PassiveRoomItems(run, next, createRoomOverride ?? run.CreateCurrentRoom),
             ExtraItems = createRoom ? LostLandExtraItems(run, next.X, next.Y) : [],
             Companions = next.Companions.Select(c => new LocalDungeonWireCompanion(c.Code, c.Level, c.Type, c.ScriptIndex)).ToArray(),
             TransitionMode = run.TransitionMode,

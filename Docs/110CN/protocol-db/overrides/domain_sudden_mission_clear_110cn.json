@@ -1,0 +1,18 @@
+{
+  "flows": [
+    {
+      "flow_id": "client110_sudden_mission_combat_and_settlement",
+      "domain": "dungeon_combat",
+      "title": "白图触发紧急任务时的击杀、掉落与领主结算",
+      "sequence_summary": "110CN 普通地下城按入场种子选择迷宫和紧急任务。ApplyEntry 追加任务房、双向传送门并绑定原难度定义与种子，N2174 通知任务出现。C39 按本局布局核对演员，普通和材料掉落用同种子绑定的原定义核对预备目录。领主死亡和清图提交后，C117 确认进入结算，C46 确认战绩。恢复保存点时按原种子重建任务布局和来源绑定。",
+      "pitfalls": "白色大地 100002950、柯涅恩山 100002962、纳瑟乌森林 100002676 曾在触发紧急任务后整场 C39 报 Dungeon drop source is not a prepared run definition。C117 显示 Pending boss confirmation 只是前面没有正式死亡收据的结果。普通和觉醒材料目录均须校验来源，不能按副本编号放行、替换实际演员布局、强制清图或提前发任务奖。",
+      "related_opcodes": [
+        "N2174",
+        "C39",
+        "C117",
+        "C46"
+      ],
+      "verified_source": "110CN 的 Client110DungeonCombatRejected、Client110DungeonSettlementPendingConfirmation 脱敏诊断与紧急任务合成回归。Server/src/Serve100.Game/LocalSuddenDungeonMission.cs ApplyEntry、LocalDungeon.cs MatchesPreparedVariant、LocalDungeonCheckpoint.cs Restore，Server/src/Serve100.Infrastructure/Resources/LocalDungeonDropCatalog.cs RollOrdinary、LocalAwakeningMaterialDropCatalog.cs Roll，Server/src/Serve100.Host/Client110DungeonModule.Flow.cs，Server/tests/Serve100.Tests/Client110SuddenDungeonMissionTests.cs SuddenMissionCombatAndSettlement。"
+    }
+  ]
+}

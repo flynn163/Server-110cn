@@ -21,6 +21,17 @@ public static partial class LocalRaidModule
                         :LocalPartyPeerPackets.ReadInvite(packet.Body);
                     return await delivery.NearbyMenuAsync(packet,context,invite,token);
                 }
+                if(context.Client110Bridge&&isPeerEnvelope&&packet.Body[2]==0
+                    &&context.Session.Snapshot.Get<LocalRaidSharedPlayerProjection>() is {Active:true,Runtime.Reservation.Raid:
+                        {RaidType:6 or 7,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard}} camp)
+                {
+                    var peer=Client110PartyPackets.ReadInvite110(packet.Body);
+                    var invitation=delivery.Recruiting.CampInvite(camp.Identity,peer.Target);
+                    bool sent=invitation is not null&&await delivery.InviteToCampPartyAsync(invitation,peer.Peer,packet.Sequence,token);
+                    await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,packet.Opcode,packet.Sequence,
+                        LocalPartyPeerPackets.InviteReply(sent,0)),token);
+                    return new(sent?"SharedRaidCampInvited":"SharedRaidCampInviteRejected");
+                }
                 // C10 shares the 13B (or 110CN 15B) peer envelope with other kinds.
                 // Only kind10 belongs to recruiting; an unimplemented kind must
                 // not receive its ACK or enter the shared raid owner.
@@ -33,6 +44,39 @@ public static partial class LocalRaidModule
             }
             else if(automatic)
             {
+                if(context.Client110Bridge&&packet.Body.Length is 7 or 9
+                    &&delivery.TakeCampInvitation(context.Session,System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(packet.Body)) is {} invitation)
+                {
+                    var answer=LocalPartyPeerPackets.ReadAnswer(packet.Body);
+                    bool ok=!answer.Accepted;
+                    if(answer.Accepted)
+                    {
+                        var joined=await context.Session.SubmitAsync(new LocalRaidManageCommand(0,invitation.Target.Uid,
+                            invitation.Destination.GroupNumber,context.NativePartyNotices){Invitation=invitation},token);
+                        ok=joined.Outcome is LocalRaidOutcome {Result:LocalRaidStatus.GroupChanged};
+                        if(ok)delivery.Publish();
+                    }
+                    else if(context.OnlinePeer(invitation.Inviter.Session.Id) is {} inviter)
+                    {
+                        bool SameRaid()=>delivery.Recruiting.TryGetIdentity(inviter.Session.Id,out var current)
+                            &&current==invitation.Inviter&&delivery.Recruiting.Snapshot.Memberships
+                                .GetValueOrDefault(current.Account)?.RaidId==invitation.RaidId;
+                        inviter.TrySendBatch?.Invoke([PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,8,packet.Sequence,
+                            LocalPartyPeerPackets.Declined(invitation.Target.Uid,answer.RawValue))],SameRaid);
+                    }
+                    await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,packet.Opcode,packet.Sequence,
+                        LocalPartyPeerPackets.AnswerReply(ok,answer.Target,0)),token);
+                    return new(!answer.Accepted?"SharedRaidCampDeclined":ok?"SharedRaidCampJoined":"SharedRaidCampJoinRejected");
+                }
+                // A late decline after leaving camp is not a 7-byte automatic
+                // party confirmation. Consume the ordinary reply without joining.
+                if(context.Client110Bridge&&packet.Body.Length==9)
+                {
+                    var expired=LocalPartyPeerPackets.ReadAnswer(packet.Body);
+                    await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,packet.Opcode,packet.Sequence,
+                        LocalPartyPeerPackets.AnswerReply(false,expired.Target,0)),token);
+                    return new("SharedRaidCampJoinRejected");
+                }
                 var request=LocalRaidPartyPackets.ReadAutoConfirm(packet.Body);applicantUid=request.TargetUid;
                 command=new LocalRaidPartyAutoConfirmCommand(request.TargetUid);
             }

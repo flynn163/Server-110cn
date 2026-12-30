@@ -24,6 +24,7 @@ public static class Client110HostM2Tests
         yield return ("110CN Host M2 C19 equip/unequip reasserts only affected 188B bag slots before worn restore and rejects invalid moves",
             MoveEquipmentC19Refreshes188BagWornAndRejectsInvalid);
         yield return ("110CN Host M2 equipped lock follows weapon after C19", LockedWeaponSwap);
+        yield return ("110CN personal vault 2 keeps the registered weapon on move and direct registration", ExtendedCargoBuff);
         yield return ("110CN Host M2 C19 0->3 Count=1 DestinationTemplate=0 swaps equipped weapon and keeps strict source validation",
             MoveEquipmentC19SwapsEquippedWhenDestinationTemplateZero);
         yield return ("110CN Host M2 C18 discard (action=1) and skill clear cube consume (action=2) emit protobuf ACK18 and 188B N13",
@@ -383,6 +384,55 @@ public static class Client110HostM2Tests
         Check.Equal((byte)3, h.Sent[2].Body[0]);
         Check.Equal(WeaponTemplate.TemplateId, BinaryPrimitives.ReadUInt32LittleEndian(h.Sent[2].Body.AsSpan(5)));
         Check.Equal(run.RunId, h.Session.Snapshot.Get<LocalDungeonState>()!.RunId);
+    }
+
+    private static async Task ExtendedCargoBuff()
+    {
+        await using var h = new HostHarness(withBuffRegistration: true);
+        var bag = MakeWeaponAsset(WeaponTemplate, 0, 9, 77777);
+        h.SeedCharacter(1, "BuffVault", 0, 110, 0, true, weapons: [bag]);
+        await h.EnterTownReadyAsync();
+        await h.DispatchAsync(1421, [10, 0, 38, 50, 255, 255]);
+        await h.DispatchAsync(1421, [10, 0, 12, 0, 9, 0]);
+        h.Sent.Clear();
+        await h.DispatchAsync(19, MoveBody(0, 9, WeaponTemplate.TemplateId, 1, 49, 4, 0, 0));
+        Check.Equal((byte)1, h.Sent.Single(p => p.Opcode == 19).Body[0]);
+        Check.False(h.Sent.Any(p => p.Opcode is 13 or 1361));
+        Check.Bytes([1, 12, 49, 4, 0], h.Sent.Single(p => p.Opcode == 1360).Body[61..66]);
+        Check.Bytes([1, 12, 49, 4, 0], LocalBuffRegistrationModule.EntryEquipment(h.Store.Account, h.Session, client110: true)![61..66]);
+        Check.Bytes([0, 12, 49, 255, 255], LocalBuffRegistrationModule.EntryEquipment(h.Store.Account, h.Session)![61..66]);
+        Check.Throws<ProtocolException>(() => LocalBuffRegistrationPackets.Equipment([new(12, 49, 4)]));
+        async Task Register(byte list, ushort slot, bool accepted, bool active)
+        {
+            h.Sent.Clear();
+            await h.DispatchAsync(1421, new PacketWriter(6).U16(10).U8(12).U8(list).U16(slot).Bytes());
+            Check.Bytes(accepted ? [1] : [0, 0, 0], h.Sent.Single(p => p.Opcode == 1421).Body);
+            var restored = h.Sent.Where(p => p.Opcode == 1361).ToArray();
+            Check.Equal(2, restored.Length);
+            Check.Equal((ushort)0, BinaryPrimitives.ReadUInt16LittleEndian(restored[0].Body));
+            Check.Equal((ushort)10, BinaryPrimitives.ReadUInt16LittleEndian(restored[1].Body));
+            Check.Bytes(active ? [1, 12, 49, 4, 0] : [0, 12, 50, 255, 255], restored[1].Body[63..68]);
+        }
+        await Register(49, ushort.MaxValue, false, true);
+        await Register(50, ushort.MaxValue, true, false);
+        await Register(49, 4, true, true);
+        await Register(12, 4, false, true);
+        await Register(49, 5, false, true);
+        Check.Equal(bag.Weapon.InstanceId, h.Store.Account.Selected!.Gameplay.BuffRegistration!.Items[12]);
+        h.Sent.Clear();
+        await h.DispatchAsync(1492, [1, 0]);
+        var preview = h.Sent.Single(p => p.Class == 1 && p.Opcode == 1492);
+        Check.Bytes([1, 1, 0, 10, 0, 1, 12, 49, 4, 0], preview.Body[..10]);
+
+        await h.DispatchAsync(7, []);
+        await h.DispatchAsync(8, [255, 255, 2]);
+        await h.DispatchAsync(4, [0, 0]);
+        h.Sent.Clear();
+        await h.DispatchAsync(120, []);
+        await h.DispatchAsync(120, []);
+        var restored = h.Sent.Last(p => p.Opcode == 1361);
+        Check.Equal((ushort)10, BinaryPrimitives.ReadUInt16LittleEndian(restored.Body));
+        Check.Bytes([1, 12, 49, 4, 0], restored.Body[63..68]);
     }
 
     private static async Task LockedWeaponSwap()

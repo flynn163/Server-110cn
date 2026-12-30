@@ -28,6 +28,9 @@ public sealed partial class LocalRaidExecutor
         // transport failure cannot roll it back or repeat the membership change.
         if(shared.Raid?.Phase==LocalRaidPhase.Running&&shared.Status is LocalRaidRecruitStatus.PartyConfirmed or LocalRaidRecruitStatus.PartyReplay)
             return new("LocalRaid",new LocalRaidOutcome(LocalRaidStatus.PartyReplay,account,old){Recruiting=shared});
+        if(shared.Raid?.Phase==LocalRaidPhase.Running&&shared.Status is LocalRaidRecruitStatus.GroupChanged or LocalRaidRecruitStatus.GroupReplay)
+            return new("LocalRaid",new LocalRaidOutcome(shared.Status==LocalRaidRecruitStatus.GroupChanged
+                ?LocalRaidStatus.GroupChanged:LocalRaidStatus.GroupReplay,account,old){Recruiting=shared});
         var projected=recruiting.Project(player,shared);
         var party=recruiting.ProjectParty(player,shared);
         var previousParty=context.Snapshot.Get<LocalRaidSubpartyState>();

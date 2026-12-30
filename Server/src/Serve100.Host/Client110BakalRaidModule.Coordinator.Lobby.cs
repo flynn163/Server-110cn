@@ -29,7 +29,143 @@ public static partial class Client110BakalRaidModule
         private readonly Dictionary<Guid, uint> _sessionToRaidId = [];
         private readonly Dictionary<(string Account, ushort CharacterId), Queue<Client110LegionRewardGrant>> _pendingRewards = [];
         private readonly HashSet<string> _enqueuedDeliveryKeys = new(StringComparer.Ordinal);
+        private readonly Dictionary<(string Account, ushort CharacterId), (long Week, byte EntryUsed, byte RewardUsed)> _weeklyUsage = [];
         private ushort _nextRaidIndex = 1;
+
+        private bool EnforceWeeklyQuotas => _options.StrictGates || _options.EnforceWeeklyQuotas;
+
+        private long CurrentBakalWeek() => Client110AdvancedDungeonWeeklyRules.CurrentWeek(_clock.GetUtcNow());
+
+        private async ValueTask<bool> HasBakalWeeklyEntryRemainingAsync(
+            string account, ushort characterId, CancellationToken token)
+        {
+            if (!EnforceWeeklyQuotas || string.IsNullOrWhiteSpace(account) || characterId == 0)
+                return true;
+            long week = CurrentBakalWeek();
+            byte used = 0;
+            if (_options.WeeklyStore is { } store)
+            {
+                try
+                {
+                    var state = await store.ReadWeeklyAsync(account, token);
+                    var persisted = Client110AdvancedDungeonWeeklyRules.ReadUsage(
+                        state, week, characterId, Client110AdvancedDungeonWeeklyRules.BakalRaidBucketDungeonId);
+                    used = persisted.EntryUsed;
+                    lock (_gate)
+                    {
+                        var key = (account, characterId);
+                        if (_weeklyUsage.TryGetValue(key, out var mem) && mem.Week == week)
+                        {
+                            used = Math.Max(used, mem.EntryUsed);
+                            _weeklyUsage[key] = (week, used, Math.Max(persisted.RewardUsed, mem.RewardUsed));
+                        }
+                        else
+                        {
+                            _weeklyUsage[key] = (week, persisted.EntryUsed, persisted.RewardUsed);
+                        }
+                    }
+                }
+                catch
+                {
+                    lock (_gate)
+                    {
+                        if (_weeklyUsage.TryGetValue((account, characterId), out var mem) && mem.Week == week)
+                            used = mem.EntryUsed;
+                    }
+                }
+            }
+            else
+            {
+                lock (_gate)
+                {
+                    if (_weeklyUsage.TryGetValue((account, characterId), out var mem) && mem.Week == week)
+                        used = mem.EntryUsed;
+                }
+            }
+
+            Client110AdvancedDungeonWeeklyRules.TryGetSpec(
+                Client110AdvancedDungeonWeeklyRules.BakalRaidBucketDungeonId, out var spec);
+            byte limit = spec.WeeklyEntryMax > 0 ? spec.WeeklyEntryMax : (byte)3;
+            return used < limit;
+        }
+
+        private async ValueTask RecordBakalWeeklyEntriesAsync(
+            IReadOnlyList<(string Account, ushort CharacterId)> members, CancellationToken token)
+        {
+            if (!EnforceWeeklyQuotas || members.Count == 0)
+                return;
+            long week = CurrentBakalWeek();
+            Client110AdvancedDungeonWeeklyRules.TryGetSpec(
+                Client110AdvancedDungeonWeeklyRules.BakalRaidBucketDungeonId, out var spec);
+            byte limit = spec.WeeklyEntryMax > 0 ? spec.WeeklyEntryMax : (byte)3;
+            foreach (var (account, charId) in members)
+            {
+                if (string.IsNullOrWhiteSpace(account) || charId == 0)
+                    continue;
+                lock (_gate)
+                {
+                    var key = (account, charId);
+                    var cur = _weeklyUsage.TryGetValue(key, out var mem) && mem.Week == week
+                        ? mem
+                        : (Week: week, EntryUsed: (byte)0, RewardUsed: (byte)0);
+                    byte nextEntry = cur.EntryUsed < limit ? (byte)(cur.EntryUsed + 1) : limit;
+                    _weeklyUsage[key] = (week, nextEntry, cur.RewardUsed);
+                }
+                if (_options.WeeklyStore is { } store)
+                {
+                    try
+                    {
+                        await store.MutateWeeklyAsync(
+                            account,
+                            prev => Client110AdvancedDungeonWeeklyRules.RecordEntry(
+                                prev, week, charId, Client110AdvancedDungeonWeeklyRules.BakalRaidBucketDungeonId),
+                            token);
+                    }
+                    catch
+                    {
+                        // 持久化写入异常不阻断当前帧流程
+                    }
+                }
+            }
+        }
+
+        private bool TryConsumeBakalWeeklyRewardLocked(string account, ushort characterId)
+        {
+            if (!EnforceWeeklyQuotas || string.IsNullOrWhiteSpace(account) || characterId == 0)
+                return true;
+            long week = CurrentBakalWeek();
+            Client110AdvancedDungeonWeeklyRules.TryGetSpec(
+                Client110AdvancedDungeonWeeklyRules.BakalRaidBucketDungeonId, out var spec);
+            byte rewardLimit = spec.WeeklyRewardMax > 0 ? spec.WeeklyRewardMax : (byte)1;
+            var key = (account, characterId);
+            var cur = _weeklyUsage.TryGetValue(key, out var mem) && mem.Week == week
+                ? mem
+                : (Week: week, EntryUsed: (byte)0, RewardUsed: (byte)0);
+            if (cur.RewardUsed >= rewardLimit)
+                return false;
+            byte nextReward = (byte)(cur.RewardUsed + 1);
+            byte nextEntry = Math.Max(cur.EntryUsed, nextReward);
+            _weeklyUsage[key] = (week, nextEntry, nextReward);
+            if (_options.WeeklyStore is { } store)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await store.MutateWeeklyAsync(
+                            account,
+                            prev => Client110AdvancedDungeonWeeklyRules.RecordClearReward(
+                                prev, week, characterId, Client110AdvancedDungeonWeeklyRules.BakalRaidBucketDungeonId),
+                            CancellationToken.None);
+                    }
+                    catch
+                    {
+                        // 忽略后台持久化瞬时异常
+                    }
+                });
+            }
+            return true;
+        }
 
         public Client110BakalRaidCoordinator(
             Client110BakalRaidOptions? options = null,
@@ -134,6 +270,16 @@ public static partial class Client110BakalRaidModule
                 await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
                     LocalServerNoticePackets.Announcement("巴卡尔攻坚战需要达到 110 级并位于巴卡尔等待区。"), token);
                 return new("BakalRaidCreateRejected", "Strict gate check failed");
+            }
+
+            string leaderAccount = context.Session.Snapshot.Get<LocalAccountSnapshot>()?.Account
+                ?? LocalAccountSnapshot.LocalAccount;
+            if (!await HasBakalWeeklyEntryRemainingAsync(leaderAccount, character.Id, token))
+            {
+                await SendAckAsync(context, packet, Client110BakalRaidPackets.AckRejected(3), token);
+                await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
+                    LocalServerNoticePackets.Announcement($"{character.Name} 本周的巴卡尔攻坚战入场次数已用尽。"), token);
+                return new("BakalRaidCreateRejected", "Weekly entry limit exhausted");
             }
 
             uint wireRaidId;
@@ -2288,6 +2434,31 @@ public static partial class Client110BakalRaidModule
             ushort rejectError = 0;
             string? rejectAnnouncement = null;
 
+            if (EnforceWeeklyQuotas)
+            {
+                List<(string Account, ushort CharacterId, string Name)> quotaMembers = [];
+                lock (_gate)
+                {
+                    if (TryFindSessionRaidLocked(context.Session.Id, out var checkRaid)
+                        && checkRaid.LeaderSessionId == context.Session.Id
+                        && checkRaid.StateRaw == RaidStateRecruiting)
+                    {
+                        foreach (var m in checkRaid.Members)
+                            quotaMembers.Add((m.Account, m.CharacterId, m.Name));
+                    }
+                }
+                foreach (var qm in quotaMembers)
+                {
+                    if (!await HasBakalWeeklyEntryRemainingAsync(qm.Account, qm.CharacterId, token))
+                    {
+                        await SendAckAsync(context, packet, Client110BakalRaidPackets.Ack658StartRejected(4), token);
+                        await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
+                            LocalServerNoticePackets.Announcement($"{qm.Name} 本周的巴卡尔攻坚战入场次数已用尽，无法开始攻坚。"), token);
+                        return new("Client110BakalStartRejected", "err=4;weeklyLimit");
+                    }
+                }
+            }
+
             uint startedWireRaidId = 0;
             BakalStartAttempt? admission = null;
             lock (_gate)
@@ -2526,6 +2697,20 @@ public static partial class Client110BakalRaidModule
                     await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
                         LocalServerNoticePackets.Announcement(rejectAnnouncement), token);
                 return new("Client110BakalStartRejected", $"err={rejectError}");
+            }
+
+            if (EnforceWeeklyQuotas)
+            {
+                List<(string Account, ushort CharacterId)> startedMembers = [];
+                lock (_gate)
+                {
+                    if (_raidsByWireId.TryGetValue(startedWireRaidId, out var startedRaid))
+                    {
+                        foreach (var m in startedRaid.Members)
+                            startedMembers.Add((m.Account, m.CharacterId));
+                    }
+                }
+                await RecordBakalWeeklyEntriesAsync(startedMembers, token);
             }
 
             try

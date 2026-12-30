@@ -7,7 +7,8 @@ namespace Serve100.Host;
 internal static class LocalRaidSharedFrames
 {
     public static LocalRaidMetadataView Metadata(LocalSharedRaid raid,byte stage,byte state,
-        OzmaSanitySnapshot? sanity=null,IEnumerable<LocalRaidSharedRun>? runs=null,bool client110=false)
+        OzmaSanitySnapshot? sanity=null,IEnumerable<LocalRaidSharedRun>? runs=null,bool client110=false,
+        LocalRaidSharedParticipation? participation=null)
     {
         if(raid.Phase is not (LocalRaidPhase.Preparing or LocalRaidPhase.Running))
             throw new ProtocolException("Shared runtime metadata requires its real active raid");
@@ -15,11 +16,17 @@ internal static class LocalRaidSharedFrames
         byte singleRaw=raid.Mode==LocalRaidMode.Guide?(byte)1:(byte)0;
         byte hardRaw=raid.Mode==LocalRaidMode.Hard?(byte)1:(byte)0;
         return new(LocalRaidSharedProjection.Id(raid,client110),raid.TitleBytes.ToArray(),raid.RaidType,state,stage,0,
-            new(singleRaw,hardRaw,0,0,0,0,0,0,raid.RecruitRoles,0,0,0),LocalRaidSharedProjection.Member(raid,leader,sanity,runs,client110));
+            new(singleRaw,hardRaw,0,0,0,0,0,0,raid.RecruitRoles,0,0,0),LocalRaidSharedProjection.Member(raid,leader,sanity,runs,client110,participation,stage));
     }
 
-    public static (byte State,sbyte Substate) RaidState(LocalRaidSharedRuntime runtime)
-        =>RaidState(runtime.Stage,runtime.Mechanics.SharedSource);
+    public static bool ManualPhaseBreak(LocalRaidSharedRuntime runtime) =>
+        runtime is {Phase:LocalRaidSharedRuntimePhase.Running,Stage.Cleared:true,Stage.Scope.StageIndex:0,
+            Reservation.Raid:{RaidType:6,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard} or {RaidType:7,Mode:LocalRaidMode.Normal},
+            Mechanics.SharedSource.NextPhaseAtTick:not null}
+        && runtime.SettledCompletions.ContainsKey(0);
+
+    public static (byte State,sbyte Substate) RaidState(LocalRaidSharedRuntime runtime,bool panelFinished=false)
+        =>panelFinished && ManualPhaseBreak(runtime) ? ((byte)5,(sbyte)0) : RaidState(runtime.Stage,runtime.Mechanics.SharedSource);
 
     public static (byte State,sbyte Substate) RaidState(StageExecutionState stage,LocalRaidSharedSourceSnapshot? source)
     {
@@ -107,13 +114,15 @@ internal static class LocalRaidSharedFrames
         }
         bool splitRewardChannels=raid is {RaidType:6,Mode:LocalRaidMode.Guide or LocalRaidMode.Normal or LocalRaidMode.Hard}
             ||raid is {RaidType:7,Mode:LocalRaidMode.Guide or LocalRaidMode.Normal};
+        // Keep custom materials off Siroco's personal flip. The full, committed
+        // inventory is still reported by the claim receipt, including jackpots.
+        bool finalSiroco=client110&&stageIndex==1&&raid is {RaidType:6,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard};
         var players=new List<LocalRaidRewardPlayerView>(raid.Members.Length);
         var partyCards=new List<LocalRaidRewardPlayerView>();
         for(int i=0;i<raid.Members.Length;i++)
         {
             var member=raid.Members[i];
-            var result=completion.Members.FirstOrDefault(m=>m.Member.Uid==member.Identity.Uid&&m.Member.Account==member.Identity.Account)
-                ??completion.Members.FirstOrDefault(m=>m.Member.Uid==member.Identity.Uid);
+            var result=completion.Members.FirstOrDefault(m=>m.Member.Uid==member.Identity.Uid&&m.Member.Account==member.Identity.Account);
             var cards=new List<LocalRaidRewardCardView>();
             var party=new List<LocalRaidRewardCardView>();
             if(result is {Eligible:true,DailyRewardAlreadyEarned:false})
@@ -122,9 +131,20 @@ internal static class LocalRaidSharedFrames
                 for(int grantIndex=0;grantIndex<reward.Grants.Length;grantIndex++)
                 {
                     var grant=reward.Grants[grantIndex];
-                    var list=splitRewardChannels&&!reward.GrantChannels.IsDefault
-                        &&grantIndex<reward.GrantChannels.Length&&reward.GrantChannels[grantIndex]=="party_card"?party:cards;
-                    list.Add(new(0,grant.Template.TemplateId,(ushort)Math.Clamp(grant.Count,1u,ushort.MaxValue),IsGoldRewardCard(grant)));
+                    string? channel = splitRewardChannels && !reward.GrantChannels.IsDefault && grantIndex < reward.GrantChannels.Length
+                        ? reward.GrantChannels[grantIndex] : null;
+                    var list = channel is "party_card" or "party_base" or "party_gold"
+                        ? party : cards;
+                    byte gold = channel switch
+                    {
+                        "party_base" => 0,
+                        "party_gold" => 1,
+                        _ => IsGoldRewardCard(grant)
+                    };
+                    if(finalSiroco&&grant.Template.Kind==LocalItemKind.Stackable
+                        &&channel is "party_base" or "party_gold")
+                        AddMaterialCard(list,grant.Template.TemplateId,grant.Count,gold);
+                    else list.Add(new(0,grant.Template.TemplateId,(ushort)Math.Clamp(grant.Count,1u,ushort.MaxValue),gold));
                 }
             }
             var player=new LocalRaidRewardPlayerView(member.Identity.Uid,(byte)i,LocalEntryPackets.EncodeCharacterName(member.Name),0,cards);
@@ -148,9 +168,31 @@ internal static class LocalRaidSharedFrames
         return(LocalRaidStagePackets.ResultOpcode,LocalRaidStagePackets.Result(LocalRaidStagePackets.ResultFailure,runtime.Stage.Scope.StageIndex,elapsed));
     }
 
+    // The jackpot and the regular draw may grant the same stackable. Display
+    // that stack once without modifying the frozen grants or their provenance.
+    private static void AddMaterialCard(List<LocalRaidRewardCardView> cards,uint item,uint count,byte gold)
+    {
+        int last=cards.FindLastIndex(c=>c.ItemId==item);
+        if(last>=0)
+        {
+            var previous=cards[last];
+            ushort add=(ushort)Math.Min(count,(uint)(ushort.MaxValue-previous.Count));
+            cards[last]=previous with {Count=(ushort)(previous.Count+add),IsGoldRaw=Math.Max(previous.IsGoldRaw,gold)};
+            count-=add;
+        }
+        while(count>0)
+        {
+            ushort chunk=(ushort)Math.Min(count,ushort.MaxValue);
+            cards.Add(new(0,item,chunk,gold));
+            count-=chunk;
+            gold=0;
+        }
+    }
+
     private static byte IsGoldRewardCard(LocalAssetGrant grant)
         =>grant.Template.Kind!=LocalItemKind.Stackable
-            ||grant.Template.TemplateId is 490021380 or 490022791 or 490023186 or 490021199 or 10316033
+            ||grant.Template.TemplateId is 10342931u or 10344903u
+                or 490021380 or 490022791 or 490023186 or 490021199 or 10316033
                 or (>=490018410 and <=490018471)
             ||grant.Template.MonsterCard
             ||grant.Template.MythologyHash is not null
@@ -186,19 +228,6 @@ internal static class LocalRaidSharedFrames
             LocalDungeonNavigation.ActorBase(mirror),create)
             {Difficulty=WireDifficulty(run.Prepared,stageSymbols),ChallengeStage=layout.ChallengeStage,
                 Companions=room.Companions.Select(companion=>new LocalDungeonWireCompanion(companion.Code,companion.Level,companion.Type,companion.ScriptIndex)).ToArray()};
-    }
-
-    internal static IEnumerable<(ushort Opcode,byte[] Body)> PeerRooms110(LocalRaidSharedRun run,LocalPlayerIdentity recipient)
-    {
-        static bool Present(LocalRaidSharedRunMember m)=>m.Life is LocalRaidSharedMemberLife.Ready or LocalRaidSharedMemberLife.Dead
-            &&m.PersonalScene is not ({Active:true} or {AwaitingParentLoad:true});
-        if(run is not {Prepared:{RaidType:6,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard},
-                Members.Length:>1,Phase:LocalDungeonPhase.Ready}
-            ||!run.Members.Any(m=>m.Identity==recipient&&Present(m)))yield break;
-        var wire=WireRun(run,recipient,create:false);
-        foreach(var peer in run.Members)
-            if(peer.Identity!=recipient&&Present(peer))
-                yield return (29,Client110DungeonPackets.RoomStateSharedN29(wire,peer.Slot));
     }
 
     private static byte? SceneRecipientSlot(LocalRaidSharedRun run,LocalPlayerIdentity recipient,bool individualMove)
@@ -251,6 +280,31 @@ internal static class LocalRaidSharedFrames
         return rows.ToImmutable();
     }
 
+    private static ReadOnlySpan<byte> RoomSpawn(LocalRaidSharedRun run,bool entry)
+        =>(!entry||run is {BoardWarp:not null,RoomGeneration:1})
+            &&run.DoorSpawn is {IsDefault:false,Length:Client110DungeonPackets.RoomExtensionBytes}
+            ?run.DoorSpawn.AsSpan():default;
+
+    // The normal Ozma PVF declares individual movement for combat maps,
+    // but not the connecting areas 592/597/602. The shared catalog may
+    // omit the flag. Never let an arriving peer create the room again.
+    internal static IEnumerable<(ushort Opcode,byte[] Body)> PeerRooms110(LocalRaidSharedRun run,LocalPlayerIdentity recipient)
+    {
+        if(run is not {Members.Length:>1,Phase:LocalDungeonPhase.Ready}
+            ||!run.Members.Any(m=>m.Identity==recipient&&Present(m)))yield break;
+        bool siroco=run.Prepared is {RaidType:6,Mode:LocalRaidMode.Normal or LocalRaidMode.Hard};
+        bool ozma=run.Prepared is {RaidType:7,Mode:LocalRaidMode.Normal}
+            &&(run.Prepared.Layout.IndividualMapMovement||run.Prepared.Dungeon is
+                >=100000593 and <=100000596 or >=100000598 and <=100000601 or >=100000603 and <=100000612);
+        if(!siroco&&!ozma)yield break;
+        static bool Present(LocalRaidSharedRunMember m)=>m.Life is LocalRaidSharedMemberLife.Ready or LocalRaidSharedMemberLife.Dead
+            &&m.PersonalScene is not ({Active:true} or {AwaitingParentLoad:true});
+        var wire=WireRun(run,recipient,create:false);
+        foreach(var peer in run.Members)
+            if(peer.Identity!=recipient&&Present(peer))
+                yield return (29,Client110DungeonPackets.RoomStateSharedN29(wire,peer.Slot,RoomSpawn(run,run.RoomGeneration==1)));
+    }
+
     public static ImmutableArray<(ushort Opcode,byte[] Body)> Scene110(LocalRaidSharedRun run,LocalPlayerIdentity recipient,
         LocalAccountSnapshot account,RouteContext context,bool entry,bool prepareLoader,bool create,
         OzmaSanitySnapshot? sanity=null,IEnumerable<LocalRaidSharedRun>? runs=null,IReadOnlyDictionary<int,int>? stageSymbols=null,
@@ -263,8 +317,17 @@ internal static class LocalRaidSharedFrames
         var wire=WireRun(run,recipient,create,stageSymbols);
         if(entry)
         {
-            if(prepareLoader)rows.Add((27,Client110DungeonPackets.EmptyN27()));
-            rows.Add((5,LocalDungeonPackets.Permissions([run.Prepared.Dungeon])));
+            if(prepareLoader&&run.BoardWarp is not null&&run.RoomGeneration==1)
+            {
+                rows.Add((5,LocalDungeonPackets.Permissions([run.Prepared.Dungeon])));
+                rows.Add((27,Client110DungeonPackets.DirectMoveN27(run.BoardWarp.KeepState
+                    ?Client110DungeonPackets.DirectMoveKeepAllStateMask:Client110DungeonPackets.DirectMoveEnableMask)));
+            }
+            else
+            {
+                if(prepareLoader)rows.Add((27,Client110DungeonPackets.EmptyN27()));
+                rows.Add((5,LocalDungeonPackets.Permissions([run.Prepared.Dungeon])));
+            }
             rows.Add((2,LocalActorProjection.Mode0(ctx110,actor)));
             rows.Add((2,LocalActorProjection.Mode1(ctx110,actor)));
             // P0-1: Native 110CN N2 Mode1 clears worn slots when count==0 (0x3fca626..0x3fca67f);
@@ -279,7 +342,8 @@ internal static class LocalRaidSharedFrames
             rows.Add((28,Client110DungeonPackets.DungeonStateN28(wire)));
             rows.Add((Client110DungeonPackets.ConsumableUseLimitNoticeOpcode,Client110DungeonPackets.ConsumableUseLimitN1584()));
         }
-        rows.Add((29,recipientSlot is {} slot?Client110DungeonPackets.RoomStateSharedN29(wire,slot):Client110DungeonPackets.RoomStateN29(wire)));
+        var extension=RoomSpawn(run,entry);
+        rows.Add((29,recipientSlot is {} slot?Client110DungeonPackets.RoomStateSharedN29(wire,slot,extension):Client110DungeonPackets.RoomStateN29(wire,extension)));
         rows.Add((36,Client110EntryPackets.Fatigue(actor)));
         if(entry)
             rows.Add((120,LocalEntryPackets.TownScene()));
@@ -548,10 +612,10 @@ internal static class LocalRaidSharedFrames
         return result.ToImmutable();
     }
 
-    public static ImmutableArray<(ushort Opcode,byte[] Body)> Current(LocalRaidSharedRuntime runtime,long? now=null)
+    public static ImmutableArray<(ushort Opcode,byte[] Body)> Current(LocalRaidSharedRuntime runtime,long? now=null,bool panelFinished=false)
     {
         var result=ImmutableArray.CreateBuilder<(ushort,byte[])>();
-        var (state,substate)=RaidState(runtime);
+        var (state,substate)=RaidState(runtime,panelFinished);
         result.Add((LocalRaidPackets.StateOpcode,LocalRaidPackets.State(state,substate)));
         AppendSymbolSnapshot(result,runtime.Stage.Symbols,runtime.Stage.Scope.RaidType);
         AppendDungeonSnapshot(result,runtime.Stage.Dungeons);
@@ -638,18 +702,83 @@ internal static class LocalRaidSharedFrames
     private static ushort[] OccupyingUids(LocalRaidSharedRun run)
         =>run.Members.Where(member=>member.Life!=LocalRaidSharedMemberLife.Exited).Select(member=>member.Identity.Uid).ToArray();
 
+    internal static byte[] CampPeer110(LocalCharacterView peer,LocalRaidLobbyDefinition lobby,bool away)
+    {
+        var outside=lobby.RecruitingPoint;
+        return Client110EntryPackets.Area(away
+            ?peer with {Town=checked((byte)outside.Town),Area=checked((byte)outside.Area),X=outside.X,Y=outside.Y,AreaState=1}
+            :peer with {AreaState=1});
+    }
+
+    internal static List<(string Key,long Until,string Text)> CooldownNotices(
+        LocalRaidSharedRuntime runtime,LocalSharedRaid raid,LocalPlayerIdentity viewer,long now)
+    {
+        var result=new List<(string,long,string)>();
+        if(runtime.Mechanics.SharedSource is not {} source||source.MemberRetryUntilTicks.IsEmpty
+            ||runtime.Origin.TimestampFrequency<=0||runtime.Stage.Cleared
+            ||raid.Members.FirstOrDefault(m=>m.Identity==viewer) is not {} self)return result;
+        var stage=runtime.Reservation.Program.Stages.Single(s=>s.WireIndex==runtime.Stage.Scope.StageIndex);
+        var seen=new HashSet<string>();
+        foreach(var member in raid.Members)
+        {
+            if(member.Identity!=viewer&&(self.GroupNumber==0||member.GroupNumber!=self.GroupNumber))continue;
+            if(runtime.RetiredBindings.Contains(member.Identity)||runtime.DisconnectedMembers.ContainsKey(member.Identity.Account))continue;
+            foreach(var dungeon in stage.Dungeons)
+            {
+                if(LocalRaidSharedSourceServices.RetryCooldownKey(dungeon,member.Identity.Uid) is not {} key
+                    ||!source.MemberRetryUntilTicks.TryGetValue(key,out var until)||until<=now||!seen.Add(key))continue;
+                long seconds=1+(until-now-1)/runtime.Origin.TimestampFrequency;
+                string area=dungeon.Id.Value switch
+                {
+                    100000610 or 100000611 or 100000612=>"混沌王座",
+                    100000609=>"阿尔米斯",
+                    100000608=>"艾罗雷诺",
+                    100000604=>"混沌之门内部",
+                    100000601=>"恐怖圣地格罗贝尼",
+                    100000598=>"赤红乐园祭坛",
+                    _=>"地下城"
+                };
+                if(dungeon.RetryTimeGroupRaw is >0)area+="（共享冷却）";
+                result.Add((key,until,$"{member.Name} 的{area}再入场冷却还剩 {seconds} 秒。"));
+            }
+        }
+        return result;
+    }
+
+    // The per-team icon uses N571. The repeated member marks additionally
+    // require an intersection with the group vectors built by N621.
+    internal static byte[] MapGroups110(LocalRaidSharedRuntime runtime)
+        =>LocalRaidStagePackets.MapGroups110(runtime.Runs.Values.Where(run=>run.Occupies)
+            .OrderBy(run=>run.GroupNumber).ThenBy(run=>run.PartyIndex)
+            .Select(run=>(run.GroupNumber,OccupyingUids(run))).ToArray());
+
+    internal static string OccupancyKey(LocalRaidSharedRuntime runtime)
+        =>string.Join(";",runtime.Runs.Values.Where(run=>run.Occupies).OrderBy(run=>run.PartyIndex)
+            .Select(run=>$"{run.RunId}:{run.Prepared.Dungeon}:{run.GroupNumber}:{run.RoomGeneration}:{run.Phase}:{string.Join(",",OccupyingUids(run))}"));
+
+    internal static ImmutableArray<(ushort Opcode,byte[] Body)> MapOccupancy(LocalRaidSharedRuntime runtime,ushort? recipient=null)
+    {
+        var rows=ImmutableArray.CreateBuilder<(ushort Opcode,byte[] Body)>();
+        AppendParticipationSnapshot(rows,runtime,runtime.Stage.Dungeons.Keys,runtime.Runs.Values,clearStage:true,recipient:recipient);
+        return rows.ToImmutable();
+    }
+
     private static void AppendParticipationSnapshot(ImmutableArray<(ushort Opcode,byte[] Body)>.Builder rows,
-        LocalRaidSharedRuntime runtime,IEnumerable<StageDungeonId> stageDungeons,IEnumerable<LocalRaidSharedRun> runs)
+        LocalRaidSharedRuntime runtime,IEnumerable<StageDungeonId> stageDungeons,IEnumerable<LocalRaidSharedRun> runs,bool clearStage=false,ushort? recipient=null)
     {
         var active=runs.Where(run=>run.Occupies).OrderBy(run=>run.PartyIndex).ToArray();
         IEnumerable<uint> dungeons=active.Select(run=>run.Prepared.Dungeon);
-        if(runtime.Reservation.Program is {RaidType:6,Mode:LocalRaidMode.Guide or LocalRaidMode.Normal or LocalRaidMode.Hard})
+        if(clearStage||runtime.Reservation.Program is {RaidType:6,Mode:LocalRaidMode.Guide or LocalRaidMode.Normal or LocalRaidMode.Hard})
             dungeons=dungeons.Concat(stageDungeons.Select(id=>checked((uint)id.Value)));
 
         // N571 removes named UIDs (0) or appends a party (2). Remove first so replay is idempotent.
         var roster=runtime.Reservation.InitializationImage.Members;
         var removals=dungeons.Distinct().Order().Select(id=>new LocalRaidDungeonParticipationView(id,0,roster));
-        var additions=active.Select(run=>new LocalRaidDungeonParticipationView(run.Prepared.Dungeon,2,OccupyingUids(run)));
+        // The 110 board resolves the first UID through the current actor
+        // table before looking up its group. Prefer the local actor in its
+        // own party. Never introduce a member not present in the live run.
+        var additions=active.Select(run=>new LocalRaidDungeonParticipationView(run.Prepared.Dungeon,2,
+            OccupyingUids(run).OrderByDescending(uid=>uid==recipient).ToArray()));
         foreach(var chunk in removals.Concat(additions).Chunk(255))
             rows.Add((LocalRaidStagePackets.ParticipationOpcode,LocalRaidStagePackets.Participation(chunk)));
     }

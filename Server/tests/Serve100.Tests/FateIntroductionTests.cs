@@ -20,7 +20,7 @@ internal static class FateIntroductionTests
     }
     // Independent minimal structural fixtures. Source probe contains
     // decisionsuntodestiny2_1/2.qst; dialogue, names and presentation are omitted.
-    private static string Source(ushort id)=>"[grade]\n`[special]`\n[difficulty]\n`M`\n"+
+    internal static string Source(ushort id)=>"[grade]\n`[special]`\n[difficulty]\n`M`\n"+
         "[npc index]\n400001285\n[complete npc index]\n"+(id==8884?"400001285":"400001287")+"\n"+
         "[event]\n1\n[synchronization account quest]\n1\n"+
         (id==8885?"[pre required quest]\n8884\n[/pre required quest]\n":"")+
@@ -93,8 +93,9 @@ internal static class FateIntroductionTests
         Check.Equal(0,(await f.Assets()).Receipts.Count);
         var first=await f.Apply(new LocalQuestCompleteCommand(8884));AssertClaim(first,8884,original.Gold+100,before);
         await f.Replay(8884,first);
-        var clearedAccept=await f.Apply(new LocalQuestAcceptCommand(8884));
-        Check.Equal(LocalGameplayStatus.Accepted,clearedAccept.Result);Check.Equal(0U,clearedAccept.Remaining);
+        // A stale accept must not re-register a cleared quest via ACK31.
+        await f.Rejected(new LocalQuestAcceptCommand(8884));
+        Check.Equal((byte)1,f.Account.Selected!.Gameplay.Quests.Cleared[8884]);
         Check.True(!f.Account.Selected!.Gameplay.Quests.Active.ContainsKey(8884));Check.Equal(original.Gold+100,(await f.Assets()).Gold);
         var secondAccept=await f.Apply(new LocalQuestAcceptCommand(8885));Check.Equal(LocalGameplayStatus.Accepted,secondAccept.Result);
         await f.Rejected(new LocalQuestTriggerCommand(8885,0,0));

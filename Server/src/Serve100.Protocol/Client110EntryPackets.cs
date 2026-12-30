@@ -696,12 +696,10 @@ public static class Client110EntryPackets
             .Bytes();
     }
 
-    private static void WriteSkill197Levels(Span<byte> levels, LocalCharacterView character)
+    private static void WriteAttackTypes(Span<byte> destination, LocalCharacterView character)
     {
-        levels[0] = character.Skills.FirstOrDefault(skill => skill.Id == 197)?.Level ?? 0;
-        levels[1] = character.SecondSkills is null
-            ? levels[0]
-            : character.SecondSkills.FirstOrDefault(skill => skill.Id == 197)?.Level ?? 0;
+        destination[0] = character.AttackTypes.First;
+        destination[1] = character.AttackTypes.Second;
     }
 
     private static void WriteActorSkillTrees(PacketWriter writer, LocalCharacterView character)
@@ -731,7 +729,7 @@ public static class Client110EntryPackets
         BinaryPrimitives.WriteUInt32LittleEndian(mode1Header.AsSpan(Mode1MasteryLevelOffset, 4), character.MasteryLevel);
         BinaryPrimitives.WriteUInt64LittleEndian(mode1Header.AsSpan(Mode1MasteryExperienceOffset, 8), character.MasteryExperience);
         mode1Header[Mode1CrystalContractOffset] = character.CrystalContractSelection; // 0x4305a98 -> CUser+0x119b1
-        WriteSkill197Levels(mode1Header.AsSpan(0x13, 2), character); // 0x4305af1/0x4305afe
+        WriteAttackTypes(mode1Header.AsSpan(0x13, 2), character); // 0x4305af1/0x4305afe
         BinaryPrimitives.WriteUInt32LittleEndian(mode1Header.AsSpan(Mode1FameOffset, 4), character.Fame);
         WriteAlignedEquipmentSpecificity36(mode1Header.AsSpan(Mode1EquipmentSpecificityOffset, 36), character.EquipmentSpecificity);
         var writer = new PacketWriter(4096 + worn.Count * 224)
@@ -799,7 +797,7 @@ public static class Client110EntryPackets
         var mode3Header = new byte[Mode3HeaderBytes];
         BinaryPrimitives.WriteUInt32LittleEndian(mode3Header.AsSpan(Mode3AdventureLevelOffset, 4), character.AdventureLevel);
         mode3Header[Mode3CrystalContractOffset] = character.CrystalContractSelection; // 0x43088d3 -> CUser+0x119b1
-        WriteSkill197Levels(mode3Header.AsSpan(0x0b, 2), character); // 0x43085a7/0x43085b3
+        WriteAttackTypes(mode3Header.AsSpan(0x0b, 2), character); // 0x43085a7/0x43085b3
         BinaryPrimitives.WriteUInt32LittleEndian(mode3Header.AsSpan(Mode3FameOffset, 4), character.Fame);
         WriteAlignedEquipmentSpecificity36(mode3Header.AsSpan(Mode3EquipmentSpecificityOffset, 36), character.EquipmentSpecificity);
 

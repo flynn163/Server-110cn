@@ -10,13 +10,18 @@ namespace Serve100.Host;
 /// </summary>
 internal static class Client110AvatarAutoPickup
 {
+    private sealed record PendingSweep(Guid RunId, byte X, byte Y);
+
     private sealed class SessionState
     {
-        public readonly object Sync = new();
-        public Guid ScheduledRunId;
-        public byte ScheduledRoomX;
-        public byte ScheduledRoomY;
-        public bool ScheduledActive;
+        public PendingSweep? Pending;
+
+        public void Release(PendingSweep sweep)
+        {
+            lock (this)
+                if (ReferenceEquals(Pending, sweep))
+                    Pending = null;
+        }
     }
 
     private static readonly ConditionalWeakTable<GameSession, SessionState> States = new();
@@ -57,33 +62,23 @@ internal static class Client110AvatarAutoPickup
         if (!policy.Enabled)
             return;
 
-        var eligible = Client110AvatarAutoPickupRules.SelectEligibleDrops(run, character.Id, maxCount: 1);
+        var eligible = Client110AvatarAutoPickupRules.SelectEligibleDrops(run, character.Id, maxCount: 1,
+            assets: liveContext.Session.Snapshot.Get<LocalAssetsSnapshot>());
         if (eligible.IsEmpty)
             return;
 
         var state = States.GetOrCreateValue(liveContext.Session);
-        lock (state.Sync)
+        var sweep = new PendingSweep(run.RunId, room.X, room.Y);
+        lock (state)
         {
-            if (state.ScheduledActive
-                && state.ScheduledRunId == run.RunId
-                && state.ScheduledRoomX == room.X
-                && state.ScheduledRoomY == room.Y)
-            {
+            if (state.Pending == sweep)
                 return;
-            }
-            state.ScheduledActive = true;
-            state.ScheduledRunId = run.RunId;
-            state.ScheduledRoomX = room.X;
-            state.ScheduledRoomY = room.Y;
+            state.Pending = sweep;
         }
 
         TimeSpan delay = DelayOverride?.Invoke(policy.Tier) ?? policy.Delay;
         if (delay < TimeSpan.Zero)
             delay = TimeSpan.Zero;
-
-        Guid targetRunId = run.RunId;
-        byte targetRoomX = room.X;
-        byte targetRoomY = room.Y;
 
         _ = Task.Run(async () =>
         {
@@ -92,7 +87,7 @@ internal static class Client110AvatarAutoPickup
                 if (delay > TimeSpan.Zero)
                     await Task.Delay(delay).ConfigureAwait(false);
 
-                await ExecuteScheduledSweepAsync(liveContext, targetRunId, targetRoomX, targetRoomY).ConfigureAwait(false);
+                await ExecuteScheduledSweepAsync(liveContext, state, sweep).ConfigureAwait(false);
             }
             catch
             {
@@ -100,15 +95,7 @@ internal static class Client110AvatarAutoPickup
             }
             finally
             {
-                lock (state.Sync)
-                {
-                    if (state.ScheduledRunId == targetRunId
-                        && state.ScheduledRoomX == targetRoomX
-                        && state.ScheduledRoomY == targetRoomY)
-                    {
-                        state.ScheduledActive = false;
-                    }
-                }
+                state.Release(sweep);
             }
         });
     }
@@ -163,9 +150,8 @@ internal static class Client110AvatarAutoPickup
 
     private static async Task ExecuteScheduledSweepAsync(
         RouteContext context,
-        Guid expectedRunId,
-        byte expectedRoomX,
-        byte expectedRoomY)
+        SessionState state,
+        PendingSweep sweep)
     {
         if (!context.Session.Snapshot.Active)
             return;
@@ -178,7 +164,10 @@ internal static class Client110AvatarAutoPickup
         await gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
         try
         {
-            await SweepCurrentRoomLockedAsync(context, expectedRunId, expectedRoomX, expectedRoomY, coordinator, CancellationToken.None)
+            // Only coalesce drops until we take the snapshot. A later break needs its own sweep,
+            // even if the previous worker has not finished sending the pickup notices yet.
+            state.Release(sweep);
+            await SweepCurrentRoomLockedAsync(context, sweep.RunId, sweep.X, sweep.Y, coordinator, CancellationToken.None)
                 .ConfigureAwait(false);
         }
         finally
@@ -227,7 +216,8 @@ internal static class Client110AvatarAutoPickup
         if (!policy.Enabled)
             return 0;
 
-        var drops = Client110AvatarAutoPickupRules.SelectEligibleDrops(run, character.Id);
+        var drops = Client110AvatarAutoPickupRules.SelectEligibleDrops(run, character.Id,
+            assets: context.Session.Snapshot.Get<LocalAssetsSnapshot>());
         if (drops.IsEmpty)
             return 0;
 

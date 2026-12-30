@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json;
 
 namespace Serve100.Game;
 
@@ -6,8 +7,13 @@ namespace Serve100.Game;
 // separate channel build; the complete ordinary CommandLocks belongs to both
 // native pages together and is never swapped or copied into Other.
 public sealed record LocalSkillStyleOffer(string ResourceHash);
+public sealed record LocalSkillStyleLegacySource(LocalItemAsset Item,string PurchaseEvidenceSha256,Guid Operation=default);
 public sealed record LocalSkillStylePurchase(ImmutableArray<LocalCashBuySelection> Lines,DateTimeOffset PurchasedAt,
-    ImmutableArray<uint> QualitySeeds);
+    ImmutableArray<uint> QualitySeeds)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public LocalSkillStyleLegacySource? LegacySource {get;init;}
+}
 public static class LocalSkillStyles
 {
     public const uint Commodity=100494,TemplateId=821,Cera=5800;
@@ -108,6 +114,14 @@ public static class LocalSkillStyles
     public static void ValidatePurchase(LocalAccountSnapshot account,LocalAssetsSnapshot before,LocalCharacter character,LocalAssetsSnapshot next,
         LocalSkillStylePurchase purchase,ILocalCommerceCatalog catalog,ILocalItemTemplates templates,ILocalCashAvatarCatalog? avatars,ILocalSkillCatalog skills)
     {
+        if(purchase.LegacySource is not null)
+        {
+            var redemption=PlanLegacyRedemption(account,before,purchase,catalog,templates,skills);
+            if(!LocalItemRules.SameAssets(redemption.Assets,next)
+                ||!LocalAssetsRules.SameAccountFacts(account with {Selected=redemption.Character},account with {Selected=character}))
+                throw new InvalidDataException("Legacy skill style redemption must consume its exact source and grant only the second page");
+            return;
+        }
         if(purchase.Lines.IsDefaultOrEmpty||purchase.QualitySeeds.IsDefault
             ||purchase.Lines.Any(line=>line is null)
             ||purchase.Lines.Count(line=>line.Ordinary&&catalog.ResolveCash(account.Selected!,line.Commodity).SkillStyle is not null)!=1)
@@ -115,5 +129,35 @@ public static class LocalSkillStyles
         var plan=LocalCashCartRules.Plan(account,before,purchase.Lines,purchase.PurchasedAt,catalog,templates,avatars,purchase.QualitySeeds,skills);
         if(!LocalItemRules.SameAssets(plan.Assets,next)||!LocalAssetsRules.SameAccountFacts(account with {Selected=plan.Character},account with {Selected=character}))
             throw new InvalidDataException("Skill style purchase must commit exactly its complete cart and both skill pages");
+    }
+    public static LocalCashCartPlan PlanLegacyRedemption(LocalAccountSnapshot account,LocalAssetsSnapshot before,
+        LocalSkillStylePurchase purchase,ILocalCommerceCatalog catalog,ILocalItemTemplates templates,ILocalSkillCatalog skills)
+    {
+        if(purchase.LegacySource is not {} proof||purchase.Lines.IsDefault||!purchase.Lines.IsEmpty
+            ||purchase.QualitySeeds.IsDefault||!purchase.QualitySeeds.IsEmpty||purchase.PurchasedAt.ToUnixTimeSeconds()<=0
+            ||proof.Item is null||string.IsNullOrEmpty(proof.PurchaseEvidenceSha256)
+            ||proof.PurchaseEvidenceSha256.Length!=64||proof.PurchaseEvidenceSha256.Any(c=>!Uri.IsHexDigit(c)))
+            throw new InvalidDataException("Legacy skill style redemption requires a complete frozen source and purchase evidence");
+        var character=account.Selected??throw new InvalidDataException("Legacy skill style redemption needs a selected character");
+        var offer=catalog.ResolveCash(character,Commodity);RequireOffer(offer);
+        if(offer.SkillStyle!.ResourceHash!=Client110SourceHash)
+            throw new InvalidDataException("Legacy skill style redemption belongs to the matched 110CN service");
+        var source=LocalItemRules.All(before).SingleOrDefault(row=>row.InstanceId==proof.Item.InstanceId);
+        var template=templates.Get(TemplateId)??throw new InvalidDataException("Legacy skill style source template is unavailable");
+        long now=purchase.PurchasedAt.ToUnixTimeSeconds();
+        if(source is null||source.InstanceId==Guid.Empty||!LocalItemRules.Same(source,proof.Item)
+            ||source.Template.TemplateId!=TemplateId||source.Template.ResourceHash!=Client110SourceHash
+            ||source.Template.Kind!=LocalItemKind.Stackable||source.Count==0
+            ||!LocalItemQuickSlots.OpenInventory(source,before)||source.Attributes.Locked
+            ||LocalFixedExpirationPolicy.IsExpired(source,now)||LocalFixedExpirationPolicy.EffectiveExpiry(source) is not null
+            ||!LocalItemRules.SameBoxSourceTemplate(source.Template,template)||!LocalItemRules.OrdinaryNew(source))
+            throw new InvalidDataException("Legacy skill style source is missing changed locked expired or unsupported");
+        string key="skill-style:legacy821:"+source.InstanceId.ToString("N");
+        if(before.Receipts.ContainsKey(key))throw new InvalidDataException("Legacy skill style source was already redeemed");
+        var nextCharacter=character with {Gameplay=Grant(character,skills)};
+        var next=LocalAssetMutations.PlanChange(account,before,[new(source.InstanceId,1,source)],[],new(),nextCharacter:nextCharacter,debitTime:purchase.PurchasedAt);
+        next=LocalReceiptChanges.Add(next,new(key,JsonSerializer.Serialize(new {Source=source,proof.PurchaseEvidenceSha256,proof.Operation,purchase.PurchasedAt}),
+            JsonSerializer.Serialize(new {SourceCount=source.Count-1,SkillStyle=(byte)0})));
+        return new(nextCharacter,next,false,[]);
     }
 }
