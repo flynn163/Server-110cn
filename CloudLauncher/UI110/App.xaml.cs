@@ -97,6 +97,15 @@ public partial class App : Application
                 for (int i = 0; i < legacyFlags.Length; i++) Environment.SetEnvironmentVariable(legacyFlags[i], previousFlags[i]);
             }
 
+            // 2.5 僵尸 DNF.exe 判定边界自检（绝不误杀正常游玩或刚启动 15 秒内的进程）
+            if (TclsSharedMemoryLauncher.IsZombieCandidate(hasVisibleWindow: true, TimeSpan.FromMinutes(10), TclsSharedMemoryLauncher.ZombieProcessGracePeriod))
+                throw new InvalidOperationException("Visible DNF window must never be classified as a zombie.");
+            if (TclsSharedMemoryLauncher.IsZombieCandidate(hasVisibleWindow: false, TimeSpan.FromSeconds(14), TclsSharedMemoryLauncher.ZombieProcessGracePeriod))
+                throw new InvalidOperationException("Newly started DNF process inside grace period must not be classified as a zombie.");
+            if (!TclsSharedMemoryLauncher.IsZombieCandidate(hasVisibleWindow: false, TimeSpan.FromSeconds(15), TclsSharedMemoryLauncher.ZombieProcessGracePeriod))
+                throw new InvalidOperationException("Hidden DNF process past grace period must be classified as a zombie.");
+            _ = TclsSharedMemoryLauncher.HasVisibleTopLevelWindow(Environment.ProcessId);
+
             // 3. 客户端检测与 ACE 移出/还原隔离自检（验证绝不修改或替换 DNF.exe）
             string tempDir = Path.Combine(Path.GetTempPath(), "dnf110-launcher-selftest-" + Guid.NewGuid().ToString("N"));
             try

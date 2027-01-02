@@ -122,12 +122,13 @@ public sealed class LocalLevel100CapsuleExecutor(ILocalAssetsStore store,Func<ui
             long now=(clock??(()=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))();
             if(!LocalItemQuickSlots.OpenInventory(source,before))throw new InvalidDataException("Level capsule source slot is not open");
             Qualify(character,source,capsule,now,towns,progression.EffectiveMaxLevel,townScene);
+            byte effectiveTargetLevel=Math.Min(capsule.TargetLevel,progression.EffectiveMaxLevel);
             string cooldownKey=capsule.CooldownGroup is {} group?$"group:{group}":$"item:{capsule.Template.TemplateId}";
             var cooldowns=character.Gameplay.PotionCooldowns;
             if(cooldowns is null||cooldowns.Count>4096||cooldowns.Any(p=>p.Value<0||p.Key.Length>32||!ValidCooldownKey(p.Key)))
                 throw new InvalidDataException("Saved consumable cooldown state is invalid");
             if(cooldowns.GetValueOrDefault(cooldownKey)>now)throw new InvalidDataException("Level capsule cooldown has not elapsed");
-            var nextCharacter=LocalLevel100CapsuleRules.Use(character,capsule.TargetLevel,use.Argument0,progression,skills,token);
+            var nextCharacter=LocalLevel100CapsuleRules.Use(character,effectiveTargetLevel,use.Argument0,progression,skills,token);
             cooldowns=cooldowns.Where(p=>p.Value>now).ToImmutableDictionary();
             if(capsule.CooldownMilliseconds>0)
             {
@@ -139,7 +140,7 @@ public sealed class LocalLevel100CapsuleExecutor(ILocalAssetsStore store,Func<ui
                 Level100CapsuleCooldownUntilMilliseconds=capsule.Template.TemplateId==LocalLevel100CapsuleRules.TemplateId&&capsule.CooldownMilliseconds>0
                     ?checked(now+capsule.CooldownMilliseconds):nextCharacter.Gameplay.Level100CapsuleCooldownUntilMilliseconds}};
             var receipt=new LocalRewardReceipt($"level100-capsule:{source.InstanceId:N}:{checked(before.Revision+1)}",
-                JsonSerializer.Serialize(new{Request=use,Source=source.InstanceId,Template=capsule.Template.TemplateId,Hash=capsule.Template.ResourceHash,Target=capsule.TargetLevel}),
+                JsonSerializer.Serialize(new{Request=use,Source=source.InstanceId,Template=capsule.Template.TemplateId,Hash=capsule.Template.ResourceHash,Target=effectiveTargetLevel}),
                 JsonSerializer.Serialize(new{Version=1,Level=nextCharacter.Level,Experience=nextCharacter.Gameplay.Progression.Experience,
                     Sp=nextCharacter.Gameplay.Progression.Sp,Tp=nextCharacter.Gameplay.Progression.Tp,Grow=nextCharacter.Gameplay.Progression.GrowType}));
             var planned=LocalAssetsRules.PlanChange(account,before,[new(source.InstanceId,1,source)],[],new(),receipt,nextCharacter);
@@ -169,7 +170,8 @@ public sealed class LocalLevel100CapsuleExecutor(ILocalAssetsStore store,Func<ui
         bool lifetime=template.ResourceExpiration is not null||template.RelativeLifetimeSeconds!=0||template.DailyDeletion||template.WeeklyDeletionDay is not null;
         bool fixedDisabled=LocalFixedExpirationPolicy.DisableFixedExpirations;
         bool jobAllowed=character.Job<16?(template.UsableJobs&(1<<character.Job))!=0:character.Job==16&&template.UsableJobs==ushort.MaxValue;
-        if(now<=0||capsule.UnsupportedReason is not null||capsule.TargetLevel<2||capsule.TargetLevel>maxLevel
+        byte effectiveTarget=Math.Min(capsule.TargetLevel,maxLevel);
+        if(now<=0||capsule.UnsupportedReason is not null||capsule.TargetLevel<2||capsule.TargetLevel>110||effectiveTarget<2
             ||capsule.MaximumLevel>=capsule.TargetLevel||capsule.MaximumLevel<template.MinimumLevel||capsule.CooldownMilliseconds>int.MaxValue
             ||capsule.NativeAction!=LocalLevel100CapsuleRules.NativeAction||!LocalItemRules.ValidTemplate(template)
             ||template.Kind!=LocalItemKind.Stackable||!template.PvfGiftItem||template.FirstBagSlot!=65||template.LastBagSlot!=120
@@ -182,6 +184,8 @@ public sealed class LocalLevel100CapsuleExecutor(ILocalAssetsStore store,Func<ui
             ||!character.Gameplay.Initialized||character.Gameplay.Progression.Hp==0
             ||template.TemplateId==LocalLevel100CapsuleRules.TemplateId&&character.Gameplay.Level100CapsuleCooldownUntilMilliseconds>now)
             throw new InvalidDataException(capsule.UnsupportedReason??"Level100 capsule source, level, job, expiry or cooldown is not qualified");
+        if(character.Level>=effectiveTarget)
+            throw new InvalidDataException($"当前服务器等级上限为 {maxLevel} 级，角色已达到当前版本等级上限。");
         if(townScene is not {IsClient110Scene:true})
         {
             bool room=towns.IsRoom(character.Town,character.Area);

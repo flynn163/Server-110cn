@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Serve100.Game;
 using Serve100.Protocol;
@@ -35,7 +36,8 @@ public static partial class Client110DungeonModule
 
         // 110CN 普通/英豪/高级/深渊地下城（如 Gate 324/326/327/329/352/353/354 白图英豪、
         // 均衡仲裁者 100003305、风暴逆鳞 100003295）可能携带英豪难度(5..9)及原生模式标记(Field7/8/15/Flag)；
-        // 艾尔文泪湖 (100003126) 的 Field5 携带选区起始层号 (1/36/61/86, 范围 0..100)。
+        // 艾尔文泪湖 (100003126) 的 Field5 携带选区起始层号 (1/36/61/86, 范围 0..100)；
+        // 哈林黎明裂缝 (530) 等 95 级特殊地下城在 C16 尾部 NativeExtension 携带 0xFFFFFFFF 哨兵值。
         // 实际准入仍由 LocalDungeon.cs 严格校验 run.Permissions。
         ushort maxField5 = request.Dungeon == Client110ElvenmereModule.DungeonId ? (ushort)100 : (ushort)10;
         if (request.Dungeon <= int.MaxValue
@@ -47,12 +49,72 @@ public static partial class Client110DungeonModule
             && request.Field11 == 0
             && request.Field15 <= 1
             && request.Flag <= 1
-            && request.NativeExtension is null or 0)
+            && request.NativeExtension is null or 0 or uint.MaxValue)
         {
             return true;
         }
 
         return false;
+    }
+
+    private sealed class AssaultModeSelectHandler : IFrameHandler
+    {
+        public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
+        {
+            uint baseDungeonId = Client110DungeonPackets.ReadAssaultModeSelect(packet.Body);
+            var account = context.Session.Snapshot.Get<LocalAccountSnapshot>();
+            if (account is not { Phase: LocalEntryPhase.TownReady, Selected: { } selected }
+                || selected.Level < 95)
+            {
+                await SendReplyAsync(context, Client110DungeonPackets.AssaultModeSelectOpcode, packet.Sequence,
+                    Client110DungeonPackets.AssaultModeSelectRejected(4), token);
+                await context.RecordResultAsync("Client110AssaultSelectRejected",
+                    JsonSerializer.Serialize(new { BaseDungeonId = baseDungeonId, Reason = "TownReady Lv95 character required" }));
+                return new("Client110AssaultSelectRejected", "TownReady Lv95 character required");
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var (_, weekday) = LocalHarlemHellRules.CurrentAssaultDayAndWeekday(now);
+            var daily = await LocalHarlemHellRules.ReadAssaultStateAsync(
+                AdvancedDungeonStore, account.Account, selected.Id, now, token);
+
+            if (baseDungeonId == LocalHarlemHellRules.AssaultNormalBaseDungeonId
+                && daily.NormalClears >= LocalHarlemHellRules.AssaultNormalDailyCap)
+            {
+                await SendReplyAsync(context, Client110DungeonPackets.AssaultModeSelectOpcode, packet.Sequence,
+                    Client110DungeonPackets.AssaultModeSelectRejected(0xEC), token);
+                await context.RecordResultAsync("Client110AssaultSelectRejected",
+                    JsonSerializer.Serialize(new { Character = selected.Id, BaseDungeonId = baseDungeonId, daily.NormalClears, Reason = "Normal daily cap reached" }));
+                return new("Client110AssaultSelectRejected", "Normal daily cap reached");
+            }
+
+            if (baseDungeonId == LocalHarlemHellRules.AssaultHiddenBaseDungeonId
+                && daily.HiddenClears >= LocalHarlemHellRules.AssaultHiddenDailyCap)
+            {
+                await SendReplyAsync(context, Client110DungeonPackets.AssaultModeSelectOpcode, packet.Sequence,
+                    Client110DungeonPackets.AssaultModeSelectRejected(0xEC), token);
+                await context.RecordResultAsync("Client110AssaultSelectRejected",
+                    JsonSerializer.Serialize(new { Character = selected.Id, BaseDungeonId = baseDungeonId, daily.HiddenClears, Reason = "Hidden daily cap reached" }));
+                return new("Client110AssaultSelectRejected", "Hidden daily cap reached");
+            }
+
+            uint rollSeed = (uint)RandomNumberGenerator.GetInt32(int.MaxValue);
+            uint? target = LocalHarlemHellRules.SelectAssaultTargetDungeon(baseDungeonId, weekday, rollSeed);
+            if (target is null)
+            {
+                await SendReplyAsync(context, Client110DungeonPackets.AssaultModeSelectOpcode, packet.Sequence,
+                    Client110DungeonPackets.AssaultModeSelectRejected(4), token);
+                await context.RecordResultAsync("Client110AssaultSelectRejected",
+                    JsonSerializer.Serialize(new { Character = selected.Id, BaseDungeonId = baseDungeonId, Reason = "Unsupported assault base dungeon" }));
+                return new("Client110AssaultSelectRejected", "Unsupported assault base dungeon");
+            }
+
+            await SendReplyAsync(context, Client110DungeonPackets.AssaultModeSelectOpcode, packet.Sequence,
+                Client110DungeonPackets.AssaultModeSelectAccepted(target.Value), token);
+            await context.RecordResultAsync("Client110AssaultSelectAccepted",
+                JsonSerializer.Serialize(new { Character = selected.Id, BaseDungeonId = baseDungeonId, TargetDungeonId = target.Value, Weekday = weekday, daily.NormalClears, daily.HiddenClears }));
+            return new("Client110AssaultSelectAccepted", $"base={baseDungeonId}->target={target.Value}");
+        }
     }
 
     private sealed class DungeonFlowHandler(ILocalQuestCatalog? quests) : IFrameHandler
@@ -195,6 +257,9 @@ public static partial class Client110DungeonModule
             {
                 case 15:
                     await SendReplyAsync(context, 15, packet.Sequence, Client110DungeonPackets.SelectRejected(4), token);
+                    if (outcome.Rejection == LocalDungeonRejection.ContentPhaseLocked && !string.IsNullOrWhiteSpace(outcome.Reason))
+                        await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
+                            LocalServerNoticePackets.Announcement(outcome.Reason), token);
                     break;
                 case 16:
                     byte[] rejectBody = outcome.Rejection switch

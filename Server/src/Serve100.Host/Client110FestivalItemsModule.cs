@@ -271,11 +271,14 @@ public static partial class Client110FestivalItemsModule
         if (combinedEventIds.Contains(Client110DuskyEvent.Id) && character.Level >= 110)
             await SendNoticeAsync(context, 2339, packet.Sequence, Client110DuskyEventModule.Notice(character.Gameplay.Dusky2666), token);
 
-        var collectBoxBodies = BuildCollectBoxProjectionPackets(account, character, catalog, collectBoxes, now);
-        for (int i = 0; i < collectBoxBodies.Count; i++)
+        if (catalog.ContentPhase >= LocalContentPhase.Cap100)
         {
-            await SendNoticeAsync(context, Client110FestivalItemsPackets.CollectBoxNoticeOpcode, packet.Sequence,
-                collectBoxBodies[i], token);
+            var collectBoxBodies = BuildCollectBoxProjectionPackets(account, character, catalog, collectBoxes, now);
+            for (int i = 0; i < collectBoxBodies.Count; i++)
+            {
+                await SendNoticeAsync(context, Client110FestivalItemsPackets.CollectBoxNoticeOpcode, packet.Sequence,
+                    collectBoxBodies[i], token);
+            }
         }
 
         if (showSeria)
@@ -284,8 +287,8 @@ public static partial class Client110FestivalItemsModule
             await daphne!.ProjectAsync(context, packet.Sequence, character, currentAssets!, now, token);
 
         var summer = LocalMidsummer2021Rules.ReadClient110State(currentAssets, account);
-        bool lotteryEnabled = activeEventIds.Contains(Client110FestivalItemsPackets.FestivalLotteryEventId)
-            || summer != LocalMidsummer2021State.Empty;
+        bool lotteryEnabled = combinedEventIds.Contains(Client110FestivalItemsPackets.FestivalLotteryEventId)
+            || (catalog.ContentPhase >= LocalContentPhase.Cap110Basic && summer != LocalMidsummer2021State.Empty);
         if (lotteryEnabled)
         {
             await SendNoticeAsync(context, Client110FestivalItemsPackets.FestivalLotteryNoticeOpcode, packet.Sequence,
@@ -293,7 +296,7 @@ public static partial class Client110FestivalItemsModule
                     -1, summer.Chance, summer.ClaimedMask, summer.CompleteClaimed, extra0: summer.ResetCount), token);
         }
 
-        if (activeEventIds.Contains(Client110FestivalItemsPackets.CardLotteryEventId))
+        if (combinedEventIds.Contains(Client110FestivalItemsPackets.CardLotteryEventId))
         {
             await Client110CardLotteryModule.ProjectAsync(packet, context, token);
         }

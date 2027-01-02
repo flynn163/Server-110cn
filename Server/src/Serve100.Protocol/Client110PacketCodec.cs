@@ -417,6 +417,7 @@ public static class Client110PacketCodec
             Client110TrainingRoomPackets.DamageLogOpcode => Client110TrainingRoomPackets.TryDamageLogLength(decryptedBody),
             1532 when decryptedBody[0] is >= 1 and <= 64 => 1 + decryptedBody[0] * 4,
             1538 => 20,
+            Client110DungeonPackets.AssaultModeSelectOpcode => Client110DungeonPackets.AssaultModeSelectRequestBytes,
             Client110SkinStoragePackets.SendEmoticonOpcode => Client110SkinStoragePackets.SendEmoticonRequestBytes,
             1561 => 34,
             1563 => TryU32RowCountLength(decryptedBody, LocalClientReportPackets.MaximumMemoryRows, 8),

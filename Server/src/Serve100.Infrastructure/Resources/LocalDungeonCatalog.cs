@@ -1613,7 +1613,9 @@ public sealed partial class LocalDungeonCatalog(PvfResourceProvider resources,IL
                 IndividualMapMovement=isClient110&&Match(selected,@"^\[individual map movement\]\s*[12]").Success,
                 HarlemHell=harlemHell,
                 NativeInferno=nativeInferno,
-                MaterialEntryCost=nativeInferno?new LocalMaterialEntryCost(3330,(uint)infernoTickets[0],"深渊派对邀请函","时空裂缝",[]):null,
+                MaterialEntryCost=nativeInferno
+                    ?new LocalMaterialEntryCost(3330,(uint)infernoTickets[0],"深渊派对邀请函","时空裂缝",[])
+                    :(isClient110?LocalHarlemHellRules.TayberrsMaterialEntryCost(id):null),
                 Client110RelaxedStory=isClient110&&(mainline||!questConnections.IsEmpty||id==400000186),
                 NativeSpecialObjectMaterials=nativeMaterials,
                 LostLandItemTables=nativeMaterials?nativeMaterialTables:lostLandTables,

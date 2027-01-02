@@ -480,6 +480,10 @@ public static partial class Client110FestivalItemsModule
                 AddQuests110(bodies, character, assets, quests, unlockSpecialChannelQuests, context.PreparedQuestTicket);
                 bodies.Add((0, 13, OrdinaryBagPacket188(assets)));
             }
+            else if (!string.IsNullOrWhiteSpace(outcome.Reason) && outcome.Reason.StartsWith("当前服务器", StringComparison.Ordinal))
+            {
+                bodies.Add((0, LocalServerNoticePackets.Opcode, LocalServerNoticePackets.Announcement(outcome.Reason)));
+            }
 
             await SendAllAsync(context, sequence, bodies, token);
             return new("Client110Level100Capsule" + outcome.Result, outcome.Reason);
@@ -820,6 +824,10 @@ public static partial class Client110FestivalItemsModule
                 bodies.Add((0, 19, LocalSkillsModule.SkillsBody(character)));
                 AddQuests110(bodies, character, assets, quests, unlockSpecialChannelQuests, context.PreparedQuestTicket);
                 bodies.Add((0, 13, OrdinaryBagPacket188(assets)));
+            }
+            else if (!string.IsNullOrWhiteSpace(outcome.Reason) && outcome.Reason.StartsWith("当前服务器", StringComparison.Ordinal))
+            {
+                bodies.Add((0, LocalServerNoticePackets.Opcode, LocalServerNoticePackets.Announcement(outcome.Reason)));
             }
 
             await SendAllAsync(context, sequence, bodies, token);

@@ -212,6 +212,12 @@
       "code": "decisions_unto_destiny_2",
       "name": "命运的抉择Ⅱ",
       "enabled": true
+    },
+    {
+      "eventId": 2532,
+      "code": "festival_nolan_exchange_shop",
+      "name": "谋略家诺兰礼包兑换商店",
+      "enabled": true
     }
   ],
   "seriaSpecialShop": [

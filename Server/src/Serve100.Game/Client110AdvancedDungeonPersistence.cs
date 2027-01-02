@@ -19,7 +19,9 @@ public sealed record Client110AdvancedDungeonWeeklyState(
     long Week,
     ImmutableDictionary<ushort, ImmutableDictionary<uint, Client110AdvancedDungeonUsageEntry>> ByCharacter,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    LocalMistHellpartyState? MistHellparty = null)
+    LocalMistHellpartyState? MistHellparty = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    ImmutableDictionary<ushort, LocalHarlemAssaultDailyState>? HarlemAssault = null)
 {
     public static Client110AdvancedDungeonWeeklyState Empty { get; } = new(
         0,

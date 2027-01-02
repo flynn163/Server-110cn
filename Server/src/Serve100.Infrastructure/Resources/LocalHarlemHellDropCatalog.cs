@@ -14,7 +14,7 @@ namespace Serve100.Infrastructure.Resources;
 /// </summary>
 public sealed class LocalHarlemHellDropCatalog
 {
-    public const string Policy = "HarlemHellDrops/v2;pvf-area54-weighted-epics;phase2-leader-once;official-95-rates";
+    public const string Policy = "HarlemHellDrops/v4;pvf-area54-weighted-epics;phase2-leader-once;daybreak-type72;tayberrs-type71;assault-95;official-95-rates";
     private const string HellDropTablePath = "etc/helldropepicitemtable.etc";
     private const int HarlemDropAreaId = 54;
     private const uint ProbabilityDenominator = 10_000;
@@ -44,6 +44,7 @@ public sealed class LocalHarlemHellDropCatalog
 
     private static readonly uint[] MaterialIds =
     [
+        LocalHarlemHellRules.AberrantCrystalItemId,
         LocalHarlemHellRules.AberrantFragmentItemId,
         LocalHarlemHellRules.SkyWishItemId,
         LocalHarlemHellRules.SkyFragmentItemId,
@@ -52,7 +53,22 @@ public sealed class LocalHarlemHellDropCatalog
         LocalHarlemHellRules.HarlemHellCrystalItemId,
         LocalHarlemHellRules.CelestialStoneBoxItemId,
         LocalHarlemHellRules.CelestialStoneItemId,
+        LocalHarlemHellRules.CelestialRiftRawStoneItemId,
+        LocalHarlemHellRules.DarkPassageProofItemId,
+        LocalHarlemHellRules.UsefulJunkItemId,
         LocalHarlemHellRules.InvitationItemId
+    ];
+
+    // PVF etc/itemdropinfo_clearreward.etc [dungeon type] 72 (530 黎明裂缝) 异形结晶(10305892) 权重表（总权重 10000）
+    private static readonly (uint Count, uint Weight)[] DaybreakCrystalTiers =
+    [
+        (50u, 500u),
+        (55u, 1000u),
+        (60u, 1500u),
+        (65u, 2000u),
+        (70u, 2500u),
+        (75u, 1500u),
+        (100u, 1000u)
     ];
 
     public static LocalHarlemHellDropCatalog? Prepare(
@@ -180,6 +196,9 @@ public sealed class LocalHarlemHellDropCatalog
             || run.Definition is not { DisableDrops: false } definition
             || definition.ActiveHarlemHellMode != LocalHarlemHellRules.ModeNone
             || LocalHarlemHellRules.IsSuperCelestialRift(definition.Id)
+            || LocalHarlemHellRules.IsDaybreakDungeon(definition.Id)
+            || LocalHarlemHellRules.IsTayberrsDungeon(definition.Id)
+            || LocalHarlemHellRules.IsAssaultDungeon(definition.Id)
             || monster.Type != 3
             || !monster.BlocksRoom
             || monster.Dummy
@@ -211,7 +230,6 @@ public sealed class LocalHarlemHellDropCatalog
     {
         if (run.RunId == Guid.Empty
             || run.Definition is not { DisableDrops: false } definition
-            || definition.ActiveHarlemHellMode == LocalHarlemHellRules.ModeNone
             || !monster.BlocksRoom
             || monster.Dummy
             || monster.AiScriptIndex is not null)
@@ -219,8 +237,27 @@ public sealed class LocalHarlemHellDropCatalog
             return [];
         }
 
+        bool isDaybreak = LocalHarlemHellRules.IsDaybreakDungeon(definition.Id);
+        bool isTayberrs = LocalHarlemHellRules.IsTayberrsDungeon(definition.Id);
+        bool isAssault = LocalHarlemHellRules.IsAssaultDungeon(definition.Id);
         byte mode = definition.ActiveHarlemHellMode;
-        if (mode is LocalHarlemHellRules.ModeOrdinaryHell or LocalHarlemHellRules.ModeCelestialRift)
+        if (isDaybreak)
+        {
+            // 黎明裂缝 (530)：仅在领主摩洛 (71030 / Type == 3) 死亡时结算异形结晶、异形碎片与 95 哈林史诗
+            if (monster.Type != 3 && monster.Code != LocalHarlemHellRules.DaybreakBossCode)
+                return [];
+        }
+        else if (isTayberrs || isAssault)
+        {
+            // 泰波尔斯 (291100320/291100322/5349) 与哈林强袭模式 (7320..7336)：仅在领主 (Type == 3) 死亡时结算专属材料与史诗
+            if (monster.Type != 3)
+                return [];
+        }
+        else if (mode == LocalHarlemHellRules.ModeNone)
+        {
+            return [];
+        }
+        else if (mode is LocalHarlemHellRules.ModeOrdinaryHell or LocalHarlemHellRules.ModeCelestialRift)
         {
             // 仅在深渊 Phase 2 主怪（Type == 2，每组恰好 1 只）死亡时结算整局深渊奖励，
             // 避免 3 只/4 只 Phase 2 怪各自重复 Roll 导致全套掉率被放大 3~4 倍。
@@ -283,6 +320,82 @@ public sealed class LocalHarlemHellDropCatalog
                 ? generation.RollQuality(0, new LocalDungeonDropCatalog.StableDraw(run.Seed, run.RunId, checked((ushort)(actor + salt)), monster, generation.Hash).Next)
                 : checked((uint)random.Next(999_999_998) + 1);
             rewards.Add(new LocalDungeonDropReward(0, chosen, qualitySeed, durability));
+        }
+
+        if (isDaybreak)
+        {
+            // 黎明裂缝 (530) 领主摩洛 (71030)：
+            // 1) 按 PVF etc/itemdropinfo_clearreward.etc [dungeon type] 72 权重必掉 50/55/60/65/70/75/100 个异形结晶 (10305892)；
+            // 2) 必掉 10~20 个异形碎片 (10305893)；
+            // 3) 10% 概率直出 1 件 95 级哈林史诗（PVF Area 54 池）。
+            ulong crystalPick = random.Next(ProbabilityDenominator);
+            uint crystalCount = DaybreakCrystalTiers[^1].Count;
+            foreach (var (tierCount, weight) in DaybreakCrystalTiers)
+            {
+                if (crystalPick < weight)
+                {
+                    crystalCount = tierCount;
+                    break;
+                }
+                crystalPick -= weight;
+            }
+            AddMaterial(LocalHarlemHellRules.AberrantCrystalItemId, crystalCount, crystalCount);
+            AddMaterial(LocalHarlemHellRules.AberrantFragmentItemId, 10, 20);
+            TryAddEpic(chancePer10000: 1000, salt: 1);
+            return rewards.ToImmutable();
+        }
+
+        if (isTayberrs)
+        {
+            // 泰波尔斯-崩坏的乐园 (PVF etc/itemdropinfo_clearreward.etc [dungeon type] 71 & [special dungeon clear reward])：
+            // 常规 291100320: 苍穹碎片 30 + 天空之愿 10 + 星空深渊灵石 2 + 10% 星空深渊原石 + 1% 苍穹卡片册 + 12% 95史诗
+            // 单人 291100322: 苍穹碎片 24 + 天空之愿 8 + 星空深渊灵石 2 + 8% 星空深渊原石 + 0.8% 苍穹卡片册 + 10% 95史诗
+            // 引导 5349:      苍穹碎片 18 + 天空之愿 6 + 星空深渊灵石 1 + 5% 星空深渊原石 + 8% 95史诗
+            if (definition.Id == LocalHarlemHellRules.TayberrsNormalDungeonId)
+            {
+                AddMaterial(LocalHarlemHellRules.SkyFragmentItemId, 30, 30);
+                AddMaterial(LocalHarlemHellRules.SkyWishItemId, 10, 10);
+                AddMaterial(LocalHarlemHellRules.CelestialStoneItemId, 2, 2);
+                AddMaterial(LocalHarlemHellRules.CelestialRiftRawStoneItemId, 1, 1, chancePer10000: 1000);
+                AddMaterial(LocalHarlemHellRules.SkyCardAlbumItemId, 1, 1, chancePer10000: 100);
+                TryAddEpic(chancePer10000: 1200, salt: 1);
+            }
+            else if (definition.Id == LocalHarlemHellRules.TayberrsSingleDungeonId)
+            {
+                AddMaterial(LocalHarlemHellRules.SkyFragmentItemId, 24, 24);
+                AddMaterial(LocalHarlemHellRules.SkyWishItemId, 8, 8);
+                AddMaterial(LocalHarlemHellRules.CelestialStoneItemId, 2, 2);
+                AddMaterial(LocalHarlemHellRules.CelestialRiftRawStoneItemId, 1, 1, chancePer10000: 800);
+                AddMaterial(LocalHarlemHellRules.SkyCardAlbumItemId, 1, 1, chancePer10000: 80);
+                TryAddEpic(chancePer10000: 1000, salt: 1);
+            }
+            else
+            {
+                AddMaterial(LocalHarlemHellRules.SkyFragmentItemId, 18, 18);
+                AddMaterial(LocalHarlemHellRules.SkyWishItemId, 6, 6);
+                AddMaterial(LocalHarlemHellRules.CelestialStoneItemId, 1, 1);
+                AddMaterial(LocalHarlemHellRules.CelestialRiftRawStoneItemId, 1, 1, chancePer10000: 500);
+                TryAddEpic(chancePer10000: 800, salt: 1);
+            }
+            return rewards.ToImmutable();
+        }
+
+        if (isAssault)
+        {
+            // 哈林强袭模式 (7328..7336 普通强袭 / 7320..7326 隐藏搏击俱乐部)：
+            // 掉落官方材料 黑夜穿行之证 (10305786) + 有用的杂物 (10305787)
+            bool isHidden = LocalHarlemHellRules.IsAssaultHiddenDungeon(definition.Id);
+            if (isHidden)
+            {
+                AddMaterial(LocalHarlemHellRules.DarkPassageProofItemId, 40, 50);
+                AddMaterial(LocalHarlemHellRules.UsefulJunkItemId, 20, 30);
+            }
+            else
+            {
+                AddMaterial(LocalHarlemHellRules.DarkPassageProofItemId, 18, 24);
+                AddMaterial(LocalHarlemHellRules.UsefulJunkItemId, 12, 18);
+            }
+            return rewards.ToImmutable();
         }
 
         if (mode == LocalHarlemHellRules.ModeOrdinaryHell)

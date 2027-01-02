@@ -56,10 +56,19 @@ public static class LocalContentPhaseRules
         100003431u, 100003432u, 100003433u, 100003434u
     ];
 
-    private static readonly ImmutableHashSet<ushort> Phase5EventIds = [640, 642, 2666, 826, 2370];
-    private static readonly ImmutableHashSet<ushort> Phase4EventIds = [776, 641, 621, 313];
-    private static readonly ImmutableHashSet<ushort> Phase3EventIds = [368, 851, 518, 2208, 2701, 2660, 2699, 4163, 10014, 2520];
-    private static readonly ImmutableHashSet<ushort> Phase2EventIds = [4171, 181, 462, 482, 2548];
+    private static readonly ImmutableHashSet<ushort> Phase5EventIds = [640, 642, 2666, 826];
+    private static readonly ImmutableHashSet<ushort> Phase4EventIds = [776, 641, 621];
+    private static readonly ImmutableHashSet<ushort> Phase3EventIds =
+    [
+        368, 851, 518, 2701, 2660, 2699, 4163, 10014, 2520,
+        // 110 仲夏抽奖(2599)、2023/2024 节日材料兑换(2687)、赛丽亚房间110周常猫(2514)
+        2599, 2687, 2514,
+        // 2023/2024 110级城镇节日 NPC、噩梦回廊(2692)与耕耘/夏日/金秋/新春活动开关
+        2535, 2691, 2692, 2677, 2682, 428, 4123, 349, 389, 2696, 2693, 426, 10006, 2505, 2506, 2631
+    ];
+    // 100 级起开放的活动：安徒恩Lv100(181)、希洛克(462)、奥兹玛(482)、国服周任务(2548)、2021新春收集箱/狂欢(2554/2284)
+    // 三大经典 UI 活动(2370每日签到/313累积在线/2208每周奔跑)、花篮NPC(2156/2532)与命运的抉择Ⅱ(4171)在 Cap95 起开放（由各阶段 PVF 提供匹配奖励）
+    private static readonly ImmutableHashSet<ushort> Phase2EventIds = [181, 462, 482, 2548, 2554, 2284];
 
     public static LocalContentPhase Parse(string? value)
     {
@@ -100,8 +109,8 @@ public static class LocalContentPhaseRules
         82 or 87 or 91 or 17 => LocalContentPhase.Cap110Full,
         // Phase 4 (110 军团版): 伊斯大陆(81)、机械崛起：开战(83)、次元回廊(84)、代号：盖波加(88)
         81 or 83 or 84 or 88 => LocalContentPhase.Cap110Legion,
-        // Phase 3 (110 初期版): 贵族机要(80)
-        80 => LocalContentPhase.Cap110Basic,
+        // Phase 3 (110 初期版): 瓦哈伊特地区(16)、贵族机要(80)
+        16 or 80 => LocalContentPhase.Cap110Basic,
         // Phase 2 (100 级版): 安徒恩Lv100(23)、洞察(63)、希洛克(67/68)、未央(69)、冥域(71)、流放(72)、黑鸦(73)、启示(74)、永恒(75)、奥兹玛(76/78)
         23 or 63 or 67 or 68 or 69 or 71 or 72 or 73 or 74 or 75 or 76 or 78 => LocalContentPhase.Cap100,
         // 其余（普通地区、交易、决斗、卢克32、超时空45、普雷50、五陵52、魔界大战54）在 Phase 1 (Cap95) 即可开放
@@ -110,6 +119,31 @@ public static class LocalContentPhaseRules
 
     public static bool IsChannelAllowed(LocalContentPhase phase, ushort channelId)
         => phase >= RequiredPhaseForChannel(channelId);
+
+    public static LocalContentPhase RequiredPhaseForTown(ushort townId) => townId switch
+    {
+        // Phase 5 (110 完整版 / 神界): 巴卡尔化天门、记忆图书馆、晴烟、晴烟飞艇/圣者之鸣号、均衡仲裁者、白云溪谷、幽暗岛、监视者村庄、未知之林
+        152 or 157 or 166 or 168 or 169 or 174 or 175 or 177 or 178 or 181 or 182 or 183 => LocalContentPhase.Cap110Full,
+        // Phase 4 (110 军团版): 伊斯大陆、临时营地、次元回廊、机械崛起开战、盖波加巴斯提恩
+        146 or 156 or 160 or 161 or 170 or 176 => LocalContentPhase.Cap110Legion,
+        // Phase 3 (110 初期版): 西陵诸岛、瓦哈伊特、纳门洛斯、贵族机要、圣域边界、地下城与生活小镇、风暴逆鳞
+        137 or 139 or 140 or 141 or 143 or 150 or 162 => LocalContentPhase.Cap110Basic,
+        // Phase 2 (100 级版): 永恒大陆、比拉谢尔、艾尔罗斯、切斯特、洞察、希洛克、黑鸦、雷米迪亚、夏特利、奥兹玛、未央幻境
+        47 or 76 or 78 or 79 or 80 or 81 or 83 or 85 or 89 or 92 or 93 or 94 or 97 or 98 or 125 or 126 => LocalContentPhase.Cap100,
+        _ => LocalContentPhase.Cap95
+    };
+
+    public static bool IsTownAllowed(LocalContentPhase phase, ushort townId, out string? reason)
+    {
+        var required = RequiredPhaseForTown(townId);
+        if (phase >= required)
+        {
+            reason = null;
+            return true;
+        }
+        reason = $"当前服务器处于【{DisplayName(phase)}】，该区域将于【{DisplayName(required)}】开放。";
+        return false;
+    }
 
     public static LocalContentPhase RequiredPhaseForDungeon(int gate, uint dungeonId, byte minimumLevel = 0)
     {
@@ -177,6 +211,29 @@ public static class LocalContentPhaseRules
 
     public static bool IsEventAllowed(LocalContentPhase phase, ushort eventId)
         => phase >= RequiredPhaseForEvent(eventId);
+
+    public static LocalContentPhase RequiredPhaseForCashOffer(uint commodity) => commodity switch
+    {
+        // 110 级神界/2023/2024 礼包与礼袋（仲裁者盟约、2024战令通行券、2024新春含弓箭手预约、2023耕耘/夏日/金秋、每周/每月仲裁者礼袋）
+        106575u or 106576u or 106595u
+            or 106596u or 106599u or 106600u
+            or 108807u or 108808u or 108809u or 108810u or 108811u or 108812u
+            or 109001u or 109002u or 109003u or 109004u
+            or 106591u or 106592u => LocalContentPhase.Cap110Basic,
+        _ => LocalContentPhase.Cap95
+    };
+
+    public static bool IsCashOfferAllowed(LocalContentPhase phase, uint commodity, out string? reason)
+    {
+        var required = RequiredPhaseForCashOffer(commodity);
+        if (phase >= required)
+        {
+            reason = null;
+            return true;
+        }
+        reason = $"当前服务器处于【{DisplayName(phase)}】，该礼包将于【{DisplayName(required)}】开放购买。";
+        return false;
+    }
 
     public static IReadOnlyList<ushort> FilterEvents(LocalContentPhase phase, IEnumerable<ushort> eventIds)
     {

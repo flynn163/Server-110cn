@@ -302,12 +302,20 @@ internal static class Client110EntrySyncPipeline
                     Client110AdvancedDungeonPackets.ArbitratorGaugeNoticeOpcode, packet.Sequence,
                     Client110AdvancedDungeonPackets.N2441ArbitratorGauge(
                         checked((uint)LocalArbitratorGaugeRules.Read(selected.Gameplay)))), token);
+                var entryNow = clock?.Invoke() ?? DateTimeOffset.UtcNow;
                 var mistState = await LocalMistHellpartyRules.ReadAccountStateAsync(
-                    elvenmereStore, account.Account, clock?.Invoke() ?? DateTimeOffset.UtcNow, token);
+                    elvenmereStore, account.Account, entryNow, token);
                 await effectiveContext.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0,
                     Client110AdvancedDungeonPackets.MistHellpartyValueNoticeOpcode, packet.Sequence,
                     Client110AdvancedDungeonPackets.N2427MistHellpartyValue(
                         checked((uint)mistState.Gauge), mistState.UsedRewards)), token);
+                var assaultState = await LocalHarlemHellRules.ReadAssaultStateAsync(
+                    elvenmereStore, account.Account, selected.Id, entryNow, token);
+                var (_, assaultWeekday) = LocalHarlemHellRules.CurrentAssaultDayAndWeekday(entryNow);
+                await effectiveContext.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0,
+                    Client110DungeonPackets.AssaultModeDailyInfoNoticeOpcode, packet.Sequence,
+                    Client110DungeonPackets.AssaultModeDailyInfoN1524(
+                        assaultState.NormalClears, assaultState.HiddenClears, assaultWeekday)), token);
                 await Client110WishModule.ProjectEntryAsync(effectiveContext, packet.Sequence, selected, token);
                 await effectiveContext.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient, 0,
                     Client110GrowthPackets.EquipmentSpecificityNoticeOpcode, packet.Sequence,

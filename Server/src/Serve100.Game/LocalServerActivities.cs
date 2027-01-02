@@ -13,7 +13,7 @@ public static class LocalServerActivities
     // This visibility does not grant raid admission, tickets or clear counts.
     public static ImmutableArray<ushort> Current { get; } = [4171,2520,2554,2156,266,2535,414];
     /// <summary>110CN 扩展活动开关集合（土罐笔记本、2023金秋瑞兔送福、节日礼包材料兑换2687、公会庆典2528 + 2023 耕耘/罪恶装备、15周年/夏日、奥特曼/金秋、冬季寻物与神界前瞻）。</summary>
-    public static ImmutableArray<ushort> Client110Extra { get; } = [2636,2699,2687,2528,2677,2682,428,4123,349,389,2696,2693,2691,2692,426,10006,826,2514];
+    public static ImmutableArray<ushort> Client110Extra { get; } = [2636,2699,2687,2528,2677,2682,428,4123,349,389,2696,2693,2691,2692,426,10006,826,2514,2532];
     public static bool IsActive(ushort eventId,bool isClient110)
         =>Current.Contains(eventId)||(isClient110&&Client110Extra.Contains(eventId));
     // Event2284 also appears on unrelated historical items. Advertise it to

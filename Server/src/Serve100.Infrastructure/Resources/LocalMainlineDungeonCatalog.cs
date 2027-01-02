@@ -155,7 +155,7 @@ internal sealed partial class LocalMainlineDungeonCatalog
         // collections instead of reparsing the same PVF, silently suppressing N29.
         // Only invalidate this 110CN prepared graph, not global PVF caches.
         byte[] identity=isClient110
-            ?JsonSerializer.SerializeToUtf8Bytes(new {Version="110v21",Quests=questRows,Legacy=exclusions,
+            ?JsonSerializer.SerializeToUtf8Bytes(new {Version="110v22",Quests=questRows,Legacy=exclusions,
                 ExistingQuestMazes=existingQuestMazes?.Order().ToArray()},SnapshotJson)
             :JsonSerializer.SerializeToUtf8Bytes(new {Version="100v1",Quests=questRows,Legacy=exclusions},SnapshotJson);
         string key=Convert.ToHexString(SHA256.HashData(identity));
@@ -217,6 +217,7 @@ internal sealed partial class LocalMainlineDungeonCatalog
         IncludeMissionCollectionSources(worldTexts,quests,mainline,mainlineQuests);
         IncludeKunlun(worldTexts,mainline);
         if(isClient110)IncludeClient110LukeNormal(worldTexts,dungeons.Entries,mainline);
+        if(isClient110)IncludeClient110TayberrsAndAssault(worldTexts,dungeons.Entries,mainline);
         mainline.ExceptWith(legacy);
         if(mainline.Count==0)return new(ImmutableDictionary<int,ImmutableArray<LocalDungeonCatalog.SelectorRow>>.Empty,[],[],[],[]);
         // Native [is clear quest] selector rows are the region's post-clear repeatable loop
@@ -247,6 +248,24 @@ internal sealed partial class LocalMainlineDungeonCatalog
         foreach(var row in LocalDungeonCatalog.ParseSkySelector(world,true))
             if(row.Dungeon is >=5054 and <=5065&&!row.InProgress&&row.Quest==-1&&dungeonIndex.ContainsKey(row.Dungeon))
                 destinations.Add(row.Dungeon);
+    }
+    // 95 版本泰波尔斯-崩坏的乐园 (Gate 45: 常规 291100320 / 单人 291100322 / 引导 5349) 与
+    // 哈林强袭模式 11 张实际副本 (Gate 49: 普通 7328..7336 / 隐藏搏击俱乐部 7320..7326)。
+    // 泰波尔斯在 WorldMap/Legend.wdm 为 [is clear quest] 6116，强袭 11 张实际图不在 Harlem.wdm，需显式收录。
+    internal static void IncludeClient110TayberrsAndAssault(IReadOnlyDictionary<int,string> worlds,IReadOnlyDictionary<long,string> dungeonIndex,ISet<uint> destinations)
+    {
+        if(worlds.TryGetValue(LocalHarlemHellRules.TayberrsGateId,out string? legendWorld))
+        {
+            foreach(var row in LocalDungeonCatalog.ParseSkySelector(legendWorld,true))
+                if(LocalHarlemHellRules.IsTayberrsDungeon(row.Dungeon)&&dungeonIndex.ContainsKey(row.Dungeon))
+                    destinations.Add(row.Dungeon);
+        }
+        if(worlds.ContainsKey(LocalHarlemHellRules.HarlemGateId))
+        {
+            foreach(uint assaultId in LocalHarlemHellRules.AllAssaultDungeonIds)
+                if(dungeonIndex.ContainsKey(assaultId))
+                    destinations.Add(assaultId);
+        }
     }
     internal static void IncludeWisdomIntroduction(ILocalQuestCatalog quests,ISet<uint> destinations,ISet<ushort> connections)
     {
@@ -385,6 +404,18 @@ internal sealed partial class LocalMainlineDungeonCatalog
         var selected=gates.Values.SelectMany(rows=>rows).Select(row=>row.Dungeon).ToHashSet();
         if(isClient110)
         {
+            // 哈林强袭模式 11 张实际副本不在 WorldMap/Harlem.wdm 选图列表中，而是由 C1539/ACK1539 路由到 Gate 49 后由客户端自动发起 C15/C16。
+            var assaultMissing=LocalHarlemHellRules.AllAssaultDungeonIds.Where(id=>wanted.Contains(id)&&!selected.Contains(id)).ToArray();
+            if(assaultMissing.Length>0&&worlds.ContainsKey(LocalHarlemHellRules.HarlemGateId))
+            {
+                var harlemRows=gates.TryGetValue(LocalHarlemHellRules.HarlemGateId,out var existingHarlem)
+                    ?existingHarlem
+                    :ImmutableArray<LocalDungeonCatalog.SelectorRow>.Empty;
+                var appended=assaultMissing.Select(id=>new LocalDungeonCatalog.SelectorRow(id,-1,InProgress:false)).ToImmutableArray();
+                gates[LocalHarlemHellRules.HarlemGateId]=harlemRows.AddRange(appended).Distinct().ToImmutableArray();
+                foreach(uint id in assaultMissing)selected.Add(id);
+            }
+
             var directRows=ImmutableArray.CreateBuilder<LocalDungeonCatalog.SelectorRow>();
             foreach(uint id in wanted.Except(selected).Order())
             {

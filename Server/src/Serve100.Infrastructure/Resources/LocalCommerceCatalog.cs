@@ -432,7 +432,8 @@ public sealed partial class LocalCommerceCatalog : ILocalCommerceCatalog
             {
                 try
                 {
-                    string role=CommerceResourceTexts.Block(npcScript,"role");
+                    var roleBlocks=CommerceResourceTexts.Blocks(npcScript,"role").ToArray();
+                    string role=roleBlocks.Length>0?string.Join("\n",roleBlocks):CommerceResourceTexts.Block(npcScript,"role");
                     npcHasMerchantRole=Regex.IsMatch(role,@"`\[(?:item shop(?: 2nd)?|limit trading system|raid shop|simple shop)\]`",RegexOptions.IgnoreCase);
                 }
                 catch(InvalidDataException){}

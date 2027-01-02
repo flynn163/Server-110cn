@@ -34,7 +34,9 @@ public sealed partial class LocalCommerceCatalog
         400001468u, // 2023夏日 15周年庆典向导(赛丽亚房) (400001468)
         400001478u, // 2023夏日 夏夜旅人 (400001470)
         400001484u, // 2023夏日 庆典女王比埃里娅 (400001476)
-        400000025u, // 2023金秋 金秋庆典花篮 (400000034)
+        400000025u, // 2020/2023金秋 金秋庆典花篮 (400000034)
+        400001107u, // 2020新春 谋略家诺兰 (400000097)
+        500000033u, // 2020五一 索尔菲德恩尔 (400000116)
         400001482u, // 2023金秋 噩梦回廊(赛丽亚房) (400001479)
         400001483u, // 2023金秋 噩梦回廊(城镇) (400001480)
         400001486u, // 2023金秋 全息赛罗奥特曼 (400001483)
@@ -94,9 +96,17 @@ public sealed partial class LocalCommerceCatalog
             }
             string npcChain=$"{refs} -> npc {npc} ({resolvedNpcPath})";
             string role;
-            try{role=CommerceResourceTexts.Block(script,"role");}
+            try
+            {
+                if(isClient110)
+                {
+                    var roleBlocks=CommerceResourceTexts.Blocks(script,"role").ToArray();
+                    role=roleBlocks.Length>0?string.Join("\n",roleBlocks):CommerceResourceTexts.Block(script,"role");
+                }
+                else role=CommerceResourceTexts.Block(script,"role");
+            }
             catch(InvalidDataException ex){_townGaps.Add(new(npc,0,resolvedNpcPath,ex.Message,Stage:"NpcRole",References:npcChain));continue;}
-            PrepareCraftNpc(npc,script);
+            PrepareCraftNpc(npc,role);
             var roles=Regex.Matches(role,@"`\[item shop(?: 2nd)?\]`\s+(\d+)(?=\s|$)",RegexOptions.IgnoreCase);
             bool disassembly=isClient110
                 ?Regex.IsMatch(role,@"`\[disjoint item\]`\s+\d+(?=\s|$)",RegexOptions.IgnoreCase)

@@ -156,7 +156,7 @@ public static class LocalTeleportRules
     }
 }
 public sealed class LocalTeleportExecutor(ILocalAssetsStore store,ILocalTeleportCatalog catalog,ILocalTownRoutes towns,
-    ICommandExecutor inner,Func<long>? clock=null) : ICommandExecutor
+    ICommandExecutor inner,Func<long>? clock=null,LocalContentPhase contentPhase=LocalContentPhase.Cap110Full) : ICommandExecutor
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
@@ -200,6 +200,9 @@ public sealed class LocalTeleportExecutor(ILocalAssetsStore store,ILocalTeleport
                 return new("LocalTeleport",new LocalTeleportOutcome(LocalTeleportStatus.Replay,account,assets));
             if(!LocalAssetsRules.CanMove(account,context.Snapshot.Get<LocalDungeonState>(),recovery))
                 throw new InvalidDataException("Teleport requires a ready ordinary town");
+            if(teleport.Town<=ushort.MaxValue
+                &&!LocalContentPhaseRules.IsTownAllowed(contentPhase,(ushort)teleport.Town,out string? townLockReason))
+                throw new InvalidDataException(townLockReason);
             LocalTeleportPlan plan;
             if(teleport.FromPrivilege)
             {

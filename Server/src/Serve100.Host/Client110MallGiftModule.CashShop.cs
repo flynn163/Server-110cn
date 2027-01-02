@@ -43,7 +43,8 @@ public static partial class Client110MallGiftModule
         Func<DateTimeOffset> clock,
         ConditionalWeakTable<GameSession, EntryProjectionState> entryStates,
         ILocalQuestCatalog? quests,
-        bool unlockSpecialChannelQuests) : IFrameHandler
+        bool unlockSpecialChannelQuests,
+        LocalContentPhase contentPhase = LocalContentPhase.Cap110Full) : IFrameHandler
     {
         public async ValueTask<RouteResult> HandleAsync(WirePacket packet, RouteContext context, CancellationToken token)
         {
@@ -63,6 +64,21 @@ public static partial class Client110MallGiftModule
                     LocalCommercePackets.CashRejected(commodity), token);
                 await effectiveContext.RecordResultAsync("Client110CashBuyRejected", ex.Message);
                 return new("Client110CashBuyRejected", ex.Message);
+            }
+
+            foreach (var row in cash)
+            {
+                if (!LocalContentPhaseRules.IsCashOfferAllowed(contentPhase, row.Commodity, out string? phaseReason))
+                {
+                    await SendAckAsync(effectiveContext, Client110MallGiftPackets.CashBuyOpcode, packet.Sequence,
+                        LocalCommercePackets.CashRejected(row.Commodity, 20), token);
+                    if (!string.IsNullOrWhiteSpace(phaseReason))
+                        await SendNoticeAsync(effectiveContext, LocalServerNoticePackets.Opcode, packet.Sequence,
+                            LocalServerNoticePackets.Announcement(phaseReason), token);
+                    await effectiveContext.RecordResultAsync("Client110CashBuyPhaseLocked",
+                        $"commodity={row.Commodity}, phase={contentPhase}");
+                    return new("Client110CashBuyPhaseLocked", phaseReason);
+                }
             }
 
             var beforeAccount = effectiveContext.Session.Snapshot.Get<LocalAccountSnapshot>();

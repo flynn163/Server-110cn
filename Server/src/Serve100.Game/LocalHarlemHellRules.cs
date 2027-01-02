@@ -1,8 +1,18 @@
+using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Serve100.Game;
+
+/// <summary>
+/// 95 版本哈林强袭模式单角色每日通关进度（北京时间 06:00 切日重置）。
+/// 对齐 DNF.exe N1524 (0x2441ac0)：NormalClears &lt; 3 开放普通强袭(7300)，&gt;= 3 且 HiddenClears &lt; 1 开放隐藏搏击俱乐部(7327)。
+/// </summary>
+public sealed record LocalHarlemAssaultDailyState(
+    long Day,
+    byte NormalClears = 0,
+    byte HiddenClears = 0);
 
 /// <summary>
 /// 95 版本哈林深渊元数据（从 PVF 地下城与深渊地图静态解析并随定义缓存）：
@@ -44,19 +54,88 @@ public static class LocalHarlemHellRules
     public const uint CasinoRoyaleDungeonId = 291100317u;
     public const uint FightClubDungeonId = 291100319u;
     public const uint SuperCelestialRiftDungeonId = 7191u;
+    public const uint DaybreakDungeonId = 530u; // 黎明裂缝 (Dungeon/Harlem/Daybreak/Daybreak.dgn)
+    public const uint DaybreakBossCode = 71030u; // 摩洛 (Monster/NewMonsters/Daybreak/Molech/Molech.mob)
 
-    // 95 版本哈林深渊入场材料（GmCatalog.json / PVF 实证）
+    // 95 版本泰波尔斯-崩坏的乐园 (Gate 45, WorldMap/Legend.wdm)
+    public const uint TayberrsNormalDungeonId = 291100320u; // 常规
+    public const uint TayberrsSingleDungeonId = 291100322u; // 单人
+    public const uint TayberrsGuideDungeonId = 5349u;       // 引导
+    public const uint RefinedTerraniumItemId = 10158964u;   // 精炼的时空石
+    public const uint TerraniumItemId = 10158700u;          // 时空石
+
+    // 95 版本哈林强袭模式 (Gate 49, etc/dungeonetc/assaultmodedungeoninfo.etc)
+    public const int HarlemGateId = 49;
+    public const int TayberrsGateId = 45;
+    public const uint AssaultNormalBaseDungeonId = 7300u; // 普通强袭入口 (BorderTown_Assault)
+    public const uint AssaultHiddenBaseDungeonId = 7327u; // 隐藏强袭入口 (FightClub_Assault)
+    public const byte AssaultNormalDailyCap = 3;
+    public const byte AssaultHiddenDailyCap = 1;
+    public const uint DarkPassageProofItemId = 10305786u; // 黑夜穿行之证
+    public const uint UsefulJunkItemId = 10305787u;       // 有用的杂物
+
+    public static readonly ImmutableArray<uint> TayberrsDungeonIds =
+    [
+        TayberrsNormalDungeonId,
+        TayberrsSingleDungeonId,
+        TayberrsGuideDungeonId
+    ];
+
+    // 普通强袭 (7300) 对应的 5 张实际副本
+    public static readonly ImmutableArray<uint> AssaultNormalDungeonIds =
+    [
+        7328u, // 边境都市强袭 (BorderTown_m4)
+        7330u, // 全蚀市场强袭 (TotalEclipse_M4)
+        7332u, // 黑暗都市强袭 (DarkCity_M4)
+        7334u, // 第九隔离区强袭 (District9_m4)
+        7336u  // 皇家娱乐强袭 (CasinoRoyale_M4)
+    ];
+
+    // 隐藏强袭 (7327 搏击俱乐部) 对应的 6 张实际副本（按星期轮换，周日/周六共用 7326）
+    public static readonly ImmutableArray<uint> AssaultHiddenDungeonIds =
+    [
+        7320u, // 周一 (FightClub_mo)
+        7321u, // 周二 (FightClub_tu)
+        7323u, // 周三 (FightClub_we)
+        7324u, // 周四 (FightClub_th)
+        7325u, // 周五 (FightClub_fr)
+        7326u  // 周六/周日 (FightClub_weekend)
+    ];
+
+    public static readonly ImmutableArray<uint> AllAssaultDungeonIds =
+        AssaultNormalDungeonIds.AddRange(AssaultHiddenDungeonIds);
+
+    private static readonly ConcurrentDictionary<(string Account, ushort CharacterId), LocalHarlemAssaultDailyState> AssaultFallbackStates = new();
+
+    // 95 版本哈林深渊入场材料与通行证（Script.pvf 实证）
     public const uint InvitationItemId = 3330u;        // 深渊派对邀请函
     public const uint CelestialStoneItemId = 10305821u; // 星空深渊灵石
+    public const uint SuperCelestialRiftPassItemId = 490013630u; // 超·星空裂缝通行证
 
-    // 95 版本哈林深渊核心掉落材料（GmCatalog.json / PVF 实证）
-    public const uint AberrantFragmentItemId = 10305616u;     // 异形碎片
+    // 所有国服 PVF 实证的超·星空裂缝通行证 ID（优先消耗，免扣邀请函与星空深渊灵石）
+    public static readonly ImmutableArray<uint> SuperCelestialRiftPassItemIds =
+    [
+        490013630u, 490013000u, 490013128u, 490013157u, 490013220u,
+        490013521u, 490013645u, 490013690u, 490013738u, 490013872u,
+        490013949u, 490013975u, 490013988u
+    ];
+
+    // 国服 PVF 实证的星空裂缝通行证 ID
+    public static readonly ImmutableArray<uint> CelestialRiftPassItemIds =
+    [
+        490013127u, 490013701u
+    ];
+
+    // 95 版本哈林深渊与黎明裂缝核心掉落材料（Script.pvf 实证：10305892=异形结晶, 10305893=异形碎片, 10305616=苍穹碎片）
+    public const uint AberrantCrystalItemId = 10305892u;      // 异形结晶
+    public const uint AberrantFragmentItemId = 10305893u;     // 异形碎片
     public const uint SkyWishItemId = 10305617u;              // 天空之愿
-    public const uint SkyFragmentItemId = 10305893u;          // 苍穹碎片
+    public const uint SkyFragmentItemId = 10305616u;          // 苍穹碎片
     public const uint EpicSoulItemId = 10158124u;             // 史诗灵魂
     public const uint SkyCardAlbumItemId = 10305618u;         // 苍穹卡片册
     public const uint HarlemHellCrystalItemId = 10305940u;    // 哈林深渊晶石
     public const uint CelestialStoneBoxItemId = 10307527u;    // 星空深渊灵石礼盒
+    public const uint CelestialRiftRawStoneItemId = 10305820u; // 星空深渊原石
 
     // 超·星空裂缝 (7191) 三张宇宙恶魔 Boss 房（boss_selection_probability 2 0 92689 45 92690 45 92697 10）
     public const uint SuperRiftBossCode1 = 65587u;       // 92689.map
@@ -104,6 +183,136 @@ public static class LocalHarlemHellRules
 
     public static bool IsSuperCelestialRift(uint dungeonId) => dungeonId == SuperCelestialRiftDungeonId;
 
+    public static bool IsDaybreakDungeon(uint dungeonId) => dungeonId == DaybreakDungeonId;
+
+    public static bool IsTayberrsDungeon(uint dungeonId) => dungeonId is
+        TayberrsNormalDungeonId or TayberrsSingleDungeonId or TayberrsGuideDungeonId;
+
+    public static bool IsAssaultNormalDungeon(uint dungeonId) => dungeonId is
+        7328u or 7330u or 7332u or 7334u or 7336u;
+
+    public static bool IsAssaultHiddenDungeon(uint dungeonId) => dungeonId is
+        7320u or 7321u or 7323u or 7324u or 7325u or 7326u;
+
+    public static bool IsAssaultDungeon(uint dungeonId)
+        => IsAssaultNormalDungeon(dungeonId) || IsAssaultHiddenDungeon(dungeonId);
+
+    /// <summary>
+    /// PVF 实证泰波尔斯入场材料消耗：
+    /// 常规 (291100320) / 单人 (291100322) 需要 1 个精炼的时空石 (10158964)；
+    /// 引导 (5349) 需要 6 个时空石 (10158700)。
+    /// </summary>
+    public static LocalMaterialEntryCost? TayberrsMaterialEntryCost(uint dungeonId) => dungeonId switch
+    {
+        TayberrsNormalDungeonId => new LocalMaterialEntryCost(
+            RefinedTerraniumItemId, 1u, "精炼的时空石", "泰波尔斯-崩坏的乐园", []),
+        TayberrsSingleDungeonId => new LocalMaterialEntryCost(
+            RefinedTerraniumItemId, 1u, "精炼的时空石", "泰波尔斯-崩坏的乐园(单人)", []),
+        TayberrsGuideDungeonId => new LocalMaterialEntryCost(
+            TerraniumItemId, 6u, "时空石", "泰波尔斯-崩坏的乐园(引导)", []),
+        _ => null
+    };
+
+    /// <summary>
+    /// 返回北京时间 06:00 切日后的逻辑日编号与对应星期 (0=周日 .. 6=周六，对齐 assaultmodedungeoninfo.etc [day])。
+    /// </summary>
+    public static (long Day, byte Weekday) CurrentAssaultDayAndWeekday(DateTimeOffset now)
+    {
+        DateTimeOffset shifted = now.ToOffset(TimeSpan.FromHours(8)) - TimeSpan.FromHours(6);
+        long day = LocalMistHellpartyRules.CurrentDay(now);
+        return (day, (byte)shifted.DayOfWeek);
+    }
+
+    public static LocalHarlemAssaultDailyState NormalizeAssaultState(LocalHarlemAssaultDailyState? state, long day)
+        => state is { } existing && existing.Day == day
+            ? existing
+            : new LocalHarlemAssaultDailyState(day, 0, 0);
+
+    /// <summary>
+    /// 根据 C1539 请求的基础强袭入口 (7300 或 7327) 与当日星期/随机种子分配实际进入的强袭副本 ID。
+    /// 7300 -&gt; 5 张普通强袭图之一 (7328/7330/7332/7334/7336)；
+    /// 7327 -&gt; 按星期轮换的隐藏搏击俱乐部 (0=7326, 1=7320, 2=7321, 3=7323, 4=7324, 5=7325, 6=7326)。
+    /// </summary>
+    public static uint? SelectAssaultTargetDungeon(uint baseDungeonId, byte weekday, uint rollSeed)
+    {
+        if (baseDungeonId == AssaultNormalBaseDungeonId)
+            return AssaultNormalDungeonIds[(int)(rollSeed % (uint)AssaultNormalDungeonIds.Length)];
+        if (baseDungeonId == AssaultHiddenBaseDungeonId)
+        {
+            return weekday switch
+            {
+                1 => 7320u,
+                2 => 7321u,
+                3 => 7323u,
+                4 => 7324u,
+                5 => 7325u,
+                _ => 7326u // 周日(0) / 周六(6)
+            };
+        }
+        return null;
+    }
+
+    public static async Task<LocalHarlemAssaultDailyState> ReadAssaultStateAsync(
+        IClient110AdvancedDungeonStore? store,
+        string account,
+        ushort characterId,
+        DateTimeOffset now,
+        CancellationToken token = default)
+    {
+        var (day, _) = CurrentAssaultDayAndWeekday(now);
+        if (string.IsNullOrWhiteSpace(account) || characterId == 0)
+            return new LocalHarlemAssaultDailyState(day, 0, 0);
+        if (store is null)
+            return NormalizeAssaultState(AssaultFallbackStates.GetValueOrDefault((account, characterId)), day);
+        var weekly = await store.ReadWeeklyAsync(account, token);
+        LocalHarlemAssaultDailyState? saved = null;
+        weekly.HarlemAssault?.TryGetValue(characterId, out saved);
+        return NormalizeAssaultState(saved, day);
+    }
+
+    public static async Task<LocalHarlemAssaultDailyState> RecordAssaultClearAsync(
+        IClient110AdvancedDungeonStore? store,
+        string account,
+        ushort characterId,
+        uint clearedDungeonId,
+        DateTimeOffset now,
+        CancellationToken token = default)
+    {
+        var (day, _) = CurrentAssaultDayAndWeekday(now);
+        LocalHarlemAssaultDailyState Advance(LocalHarlemAssaultDailyState? prev)
+        {
+            var cur = NormalizeAssaultState(prev, day);
+            if (IsAssaultNormalDungeon(clearedDungeonId))
+                return cur with { NormalClears = (byte)Math.Min(byte.MaxValue, cur.NormalClears + 1) };
+            if (IsAssaultHiddenDungeon(clearedDungeonId))
+                return cur with { HiddenClears = (byte)Math.Min(byte.MaxValue, cur.HiddenClears + 1) };
+            return cur;
+        }
+
+        if (string.IsNullOrWhiteSpace(account) || characterId == 0)
+            return Advance(null);
+        if (store is null)
+        {
+            return AssaultFallbackStates.AddOrUpdate(
+                (account, characterId),
+                _ => Advance(null),
+                (_, prev) => Advance(prev));
+        }
+
+        var updated = await store.MutateWeeklyAsync(
+            account,
+            weekly =>
+            {
+                var map = weekly.HarlemAssault ?? ImmutableDictionary<ushort, LocalHarlemAssaultDailyState>.Empty;
+                map.TryGetValue(characterId, out var prev);
+                return weekly with { HarlemAssault = map.SetItem(characterId, Advance(prev)) };
+            },
+            token);
+        LocalHarlemAssaultDailyState? after = null;
+        updated.HarlemAssault?.TryGetValue(characterId, out after);
+        return NormalizeAssaultState(after, day);
+    }
+
     public static bool IsSupportedDungeon(uint dungeonId) => IsHarlemNormalDungeon(dungeonId) || IsSuperCelestialRift(dungeonId);
 
     public static bool IsSuperRiftBoss(uint monsterCode) => monsterCode is
@@ -142,7 +351,7 @@ public static class LocalHarlemHellRules
                 invCount,
                 "深渊派对邀请函",
                 dungeonName,
-                FreePassItemIds: [],
+                FreePassItemIds: SuperCelestialRiftPassItemIds,
                 AlternateMaterialItemIds: [])
             {
                 SecondaryMaterialItemId = CelestialStoneItemId,
@@ -219,7 +428,7 @@ public static class LocalHarlemHellRules
             reqInv,
             "深渊派对邀请函",
             modeName,
-            FreePassItemIds: [],
+            FreePassItemIds: isCelestialRift ? CelestialRiftPassItemIds : [],
             AlternateMaterialItemIds: [])
         {
             SecondaryMaterialItemId = reqStone > 0 ? CelestialStoneItemId : 0u,

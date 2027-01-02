@@ -19,7 +19,7 @@ public static partial class Client110DungeonModule
 {
     private static readonly ushort[] OwnedOpcodes =
     [
-        15, 16, 37, 45, LocalDungeonPackets.OperationHopeSelectOpcode,
+        15, 16, 37, 45, LocalDungeonPackets.OperationHopeSelectOpcode, Client110DungeonPackets.AssaultModeSelectOpcode,
         39, 43,
         40, 41, 42, 132,
         117, 46, 69, 70, 71, 72, 1426,
@@ -63,6 +63,8 @@ public static partial class Client110DungeonModule
         IFrameHandler flow = LocalSessionProjectionGate.Serialize(new DungeonFlowHandler(quests));
         foreach (ushort op in new ushort[] { 15, 16, 37, 45, LocalDungeonPackets.OperationHopeSelectOpcode })
             yield return Route(op, flow);
+        yield return Route(Client110DungeonPackets.AssaultModeSelectOpcode,
+            LocalSessionProjectionGate.Serialize(new AssaultModeSelectHandler()));
 
         yield return Route(39, LocalSessionProjectionGate.Serialize(new CombatHandler(quests, monsterCollection)));
         yield return Route(43, LocalSessionProjectionGate.Serialize(new PickupHandler()));

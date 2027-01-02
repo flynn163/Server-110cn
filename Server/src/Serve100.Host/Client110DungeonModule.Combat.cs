@@ -325,6 +325,18 @@ public static partial class Client110DungeonModule
                         Client110AdvancedDungeonPackets.N2427MistHellpartyValue(
                             checked((uint)afterMist.Gauge), afterMist.UsedRewards)));
                 }
+                if (outcome.Run.Definition is { } assaultClearDef
+                    && LocalHarlemHellRules.IsAssaultDungeon(assaultClearDef.Id)
+                    && !string.IsNullOrWhiteSpace(outcome.Account.Account))
+                {
+                    var assaultNow = DateTimeOffset.UtcNow;
+                    var afterAssault = await LocalHarlemHellRules.RecordAssaultClearAsync(
+                        AdvancedDungeonStore, outcome.Account.Account, character.Id, assaultClearDef.Id, assaultNow, token);
+                    var (_, assaultWeekday) = LocalHarlemHellRules.CurrentAssaultDayAndWeekday(assaultNow);
+                    notices.Add((Client110DungeonPackets.AssaultModeDailyInfoNoticeOpcode,
+                        Client110DungeonPackets.AssaultModeDailyInfoN1524(
+                            afterAssault.NormalClears, afterAssault.HiddenClears, assaultWeekday)));
+                }
             }
         }
 

@@ -1340,7 +1340,27 @@ public sealed class LocalDungeonExecutor(ILocalEntryStore store, ILocalTownRoute
                 if(gate is null)return Result(LocalDungeonStatus.Rejected,run,reason:"Current area is not a supported dungeon gate");
                 if(gate==LocalGuildDungeonRules.Gate&&guildCatalog is {SupportsConquest:false,SupportsFreeEntry:false})
                     return Result(LocalDungeonStatus.Rejected,run,reason:LocalGuildDungeonRules.UnavailableConquest);
-                var permissions=catalog.AvailableForCharacter(gate.Value,character);
+                var rawPermissions=catalog.AvailableForCharacter(gate.Value,character);
+                var permissions=rawPermissions;
+                if(contentPhase<LocalContentPhase.Cap110Full&&!rawPermissions.IsDefaultOrEmpty)
+                {
+                    var filtered=ImmutableArray.CreateBuilder<uint>(rawPermissions.Length);
+                    string? firstPhaseLock=null;
+                    foreach(uint id in rawPermissions)
+                    {
+                        byte minLv=catalog.MinimumEntryLevel(gate.Value,id,character)??0;
+                        if(LocalContentPhaseRules.IsDungeonAllowed(contentPhase,gate.Value,id,minLv,out string? lockReason))
+                            filtered.Add(id);
+                        else
+                            firstPhaseLock??=lockReason;
+                    }
+                    permissions=filtered.ToImmutable();
+                    if(permissions.IsEmpty&&firstPhaseLock is not null)
+                        return Result(LocalDungeonStatus.Rejected,run,reason:firstPhaseLock,rejection:LocalDungeonRejection.ContentPhaseLocked);
+                }
+                if(select.Target!=0&&!LocalContentPhaseRules.IsDungeonAllowed(contentPhase,gate.Value,select.Target,
+                    catalog.MinimumEntryLevel(gate.Value,select.Target,character)??0,out string? targetLockReason))
+                    return Result(LocalDungeonStatus.Rejected,run,reason:targetLockReason,rejection:LocalDungeonRejection.ContentPhaseLocked);
                 if(gate==LocalGuildDungeonRules.Gate)
                 {
                     if(guildCatalog is null)return Result(LocalDungeonStatus.Rejected,run,reason:"Guild dungeon persistent owner is unavailable");

@@ -10,9 +10,8 @@ public sealed partial class LocalCommerceCatalog
     private readonly HashSet<uint> _equipmentSelectionNpcs=[];
     private readonly HashSet<uint> _ozmaAmalgamationNpcs=[];
     private readonly HashSet<uint> _goldenEpicExchangeNpcs=[];
-    private void PrepareCraftNpc(uint npc,string script)
+    private void PrepareCraftNpc(uint npc,string role)
     {
-        string role=CommerceResourceTexts.Block(script,"role");
         PrepareRuneSynthesisNpc(npc,role);
         if(Regex.IsMatch(role,@"`\[trans using soul\]`\s+0(?=\s|$)",RegexOptions.IgnoreCase))_cargoTransportNpcs.Add(npc);
         if(Regex.IsMatch(role,@"`\[equipment change ability\]`\s+0(?=\s|$)",RegexOptions.IgnoreCase))_equipmentSelectionNpcs.Add(npc);

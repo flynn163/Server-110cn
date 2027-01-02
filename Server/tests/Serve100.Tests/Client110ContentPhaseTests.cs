@@ -14,6 +14,7 @@ internal static class Client110ContentPhaseTests
         yield return ("ContentPhase parse, max levels and options validation", ParseAndOptionsValidation);
         yield return ("ContentPhase filters 110CN channels per phase and includes EvildomWar ch54 within 32 limit", ChannelsFilteredPerPhase);
         yield return ("ContentPhase enforces dungeon and quest gates across all 5 phases", DungeonAndQuestGates);
+        yield return ("ContentPhase hides C15 selector permissions and blocks C36/teleport high-phase towns", SelectorAndTownTeleportBlocking);
         yield return ("ContentPhase converges festival events and disables Seria 521", FestivalEventsAndSeriaDisabled);
         yield return ("ContentPhase phase_checkin_110 drives Cap95 and Cap100 auto daily mail and milestones", PhaseCheckinAutoMail);
         yield return ("ContentPhase Cap95 progression cap and EvildomWar 110CN N1661 wire/PVF compatibility", ProgressionCap95AndEvildom110);
@@ -59,6 +60,8 @@ internal static class Client110ContentPhaseTests
         var ids95 = cap95.Entries.Select(e => e.Id).ToHashSet();
         Assert(ids95.Contains(32) && ids95.Contains(45) && ids95.Contains(50) && ids95.Contains(52) && ids95.Contains(54),
             "Cap95 must publish Luke(32), Fiendwar(45), Prey(50), Wuling(52), EvildomWar(54)");
+        Assert(!ids95.Contains(16), "Cap95 must hide 110-cap Wahrheit(16) region channel");
+        Assert(cap95.Entries.Single(e => e.Id == 19).Name == "艾尔文防线", "Cap95 must rename channel 19 to 艾尔文防线");
         Assert(!ids95.Contains(23) && !ids95.Contains(63) && !ids95.Contains(67) && !ids95.Contains(69) && !ids95.Contains(72) && !ids95.Contains(73) && !ids95.Contains(76),
             "Cap95 must hide 100-cap special/raid channels");
         Assert(!ids95.Contains(80) && !ids95.Contains(81) && !ids95.Contains(82) && !ids95.Contains(83) && !ids95.Contains(84) && !ids95.Contains(87) && !ids95.Contains(88) && !ids95.Contains(91),
@@ -67,14 +70,16 @@ internal static class Client110ContentPhaseTests
 
         var cap100 = LocalChannelCatalog.Read(scriptPath, includeOculus: true, includeSpecialLobbies: true, includeRaids: true, includeClient110: true, contentPhase: LocalContentPhase.Cap100);
         var ids100 = cap100.Entries.Select(e => e.Id).ToHashSet();
+        Assert(!ids100.Contains(16) && cap100.Entries.Single(e => e.Id == 19).Name == "艾尔文防线",
+            "Cap100 must still hide Wahrheit(16) and display channel 19 as 艾尔文防线");
         Assert(ids100.Contains(54) && ids100.Contains(23) && ids100.Contains(63) && ids100.Contains(67) && ids100.Contains(69) && ids100.Contains(72) && ids100.Contains(73) && ids100.Contains(76),
             "Cap100 must publish 100-cap channels plus EvildomWar(54)");
         Assert(!ids100.Contains(80) && !ids100.Contains(81) && !ids100.Contains(82), "Cap100 must hide 110 channels");
 
         var cap110Basic = LocalChannelCatalog.Read(scriptPath, includeOculus: true, includeSpecialLobbies: true, includeRaids: true, includeClient110: true, contentPhase: LocalContentPhase.Cap110Basic);
         var idsBasic = cap110Basic.Entries.Select(e => e.Id).ToHashSet();
-        Assert(idsBasic.Contains(80) && !idsBasic.Contains(81) && !idsBasic.Contains(82) && !idsBasic.Contains(83) && !idsBasic.Contains(84) && !idsBasic.Contains(88) && !idsBasic.Contains(91),
-            "Cap110Basic must unlock Noblesse(80) only");
+        Assert(idsBasic.Contains(16) && idsBasic.Contains(80) && !idsBasic.Contains(81) && !idsBasic.Contains(82) && !idsBasic.Contains(83) && !idsBasic.Contains(84) && !idsBasic.Contains(88) && !idsBasic.Contains(91),
+            "Cap110Basic must unlock Wahrheit(16) and Noblesse(80) only");
 
         var cap110Legion = LocalChannelCatalog.Read(scriptPath, includeOculus: true, includeSpecialLobbies: true, includeRaids: true, includeClient110: true, contentPhase: LocalContentPhase.Cap110Legion);
         var idsLegion = cap110Legion.Entries.Select(e => e.Id).ToHashSet();
@@ -85,8 +90,9 @@ internal static class Client110ContentPhaseTests
 
         var cap110Full = LocalChannelCatalog.Read(scriptPath, includeOculus: true, includeSpecialLobbies: true, includeRaids: true, includeClient110: true, contentPhase: LocalContentPhase.Cap110Full);
         var idsFull = cap110Full.Entries.Select(e => e.Id).ToHashSet();
-        Assert(idsFull.Contains(54) && idsFull.Contains(82) && idsFull.Contains(87) && idsFull.Contains(91),
-            "Cap110Full must retain EvildomWar(54) and unlock Bakal/UnknownForest/Dusky");
+        Assert(idsFull.Contains(16) && idsFull.Contains(54) && idsFull.Contains(82) && idsFull.Contains(87) && idsFull.Contains(91),
+            "Cap110Full must retain EvildomWar(54) and unlock Wahrheit/Bakal/UnknownForest/Dusky");
+        Assert(cap110Full.Entries.Single(e => e.Id == 19).Name == "神界", "Cap110Full must restore channel 19 name to 神界");
         Assert(cap110Full.Entries.Count <= 32, $"Cap110Full channel count {cap110Full.Entries.Count} must stay <= 32");
 
         var srvOptions = new ServerOptions { Client110BridgeEnabled = true, GamePort = 28019 };
@@ -139,6 +145,34 @@ internal static class Client110ContentPhaseTests
         return Task.CompletedTask;
     }
 
+    private static Task SelectorAndTownTeleportBlocking()
+    {
+        // 城镇阶段裁决覆盖全部 5 档边界
+        Assert(LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap95, 38, out _), "Cap95 allows Elvengard(38)");
+        Assert(LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap95, 54, out _), "Cap95 allows Harlem(54)");
+        Assert(LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap95, 68, out _), "Cap95 allows EvildomWar(68)");
+        Assert(LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap95, 117, out _), "Cap95 allows Wuling(117)");
+        Assert(!LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap95, 76, out string? r76) && r76!.Contains("100级版本"), "Cap95 blocks Airship(76)");
+        Assert(!LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap95, 80, out _), "Cap95 blocks ChestTown(80)");
+        Assert(!LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap95, 125, out _), "Cap95 blocks Weiyang(125)");
+        Assert(!LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap95, 139, out string? r139) && r139!.Contains("110级初期版本"), "Cap95 blocks Wahrheit(139)");
+        Assert(!LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap95, 168, out string? r168) && r168!.Contains("110级完整版本"), "Cap95 blocks CheongYeon(168)");
+
+        Assert(LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap100, 76, out _), "Cap100 allows Airship(76)");
+        Assert(LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap100, 80, out _), "Cap100 allows ChestTown(80)");
+        Assert(!LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap100, 137, out _), "Cap100 blocks Herring(137)");
+        Assert(LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap110Basic, 139, out _), "Cap110Basic allows Wahrheit(139)");
+        Assert(!LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap110Basic, 146, out _), "Cap110Basic blocks Ispins(146)");
+        Assert(LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap110Legion, 146, out _), "Cap110Legion allows Ispins(146)");
+        Assert(!LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap110Legion, 168, out _), "Cap110Legion blocks CheongYeon(168)");
+        Assert(LocalContentPhaseRules.IsTownAllowed(LocalContentPhase.Cap110Full, 168, out _), "Cap110Full allows CheongYeon(168)");
+
+        // Teleport 拒绝提示原样透传中文阶段公告
+        Assert(LocalTeleportModule.Failure(LocalTeleportStatus.Rejected, r76) == r76,
+            "LocalTeleportModule.Failure must pass through phase lock announcement");
+        return Task.CompletedTask;
+    }
+
     private static Task FestivalEventsAndSeriaDisabled()
     {
         string dir = Path.Combine(ResolveServerRoot(), "Data", "110CN");
@@ -148,23 +182,59 @@ internal static class Client110ContentPhaseTests
 
         var c95 = baseCatalog.ForContentPhase(LocalContentPhase.Cap95);
         var e95 = c95.GetActiveEventIds().ToHashSet();
-        Assert(!e95.Contains(4171) && !e95.Contains(368) && !e95.Contains(851) && !e95.Contains(518)
-            && !e95.Contains(2208) && !e95.Contains(313) && !e95.Contains(2370) && !e95.Contains(2666)
-            && !e95.Contains(2699) && !e95.Contains(4163) && !c95.DaphneEnabled,
-            "Cap95 must hide 100/110/Seon events and 110 native attendance");
-        Assert(e95.Contains(2156) && e95.Contains(2554) && e95.Contains(266), "Cap95 keeps generic/2020s festival events");
+        Assert(!e95.Contains(368) && !e95.Contains(851) && !e95.Contains(518)
+            && !e95.Contains(2666)
+            && !e95.Contains(2699) && !e95.Contains(4163) && !e95.Contains(2535) && !e95.Contains(2692)
+            && !e95.Contains(2599) && !e95.Contains(2687) && !e95.Contains(2514)
+            && !e95.Contains(2554) && !e95.Contains(2284)
+            && !c95.DaphneEnabled,
+            "Cap95 must hide all 110/Seon/2023-2024 events, lottery/exchange switches and 110 growth support");
+        Assert(e95.Contains(2370) && e95.Contains(313) && e95.Contains(2208)
+            && e95.Contains(2156) && e95.Contains(2532)
+            && e95.Contains(4171) && e95.Contains(2528) && e95.Contains(266) && e95.Contains(2636),
+            "Cap95 opens native UI attendance (2370/313/2208), package exchange NPCs (2156/2532), Fate 4171, GuildFestival 2528, Mileage 266, Danjin 2636");
+        Assert(!LocalContentPhaseRules.IsEventAllowed(LocalContentPhase.Cap95, 2514)
+            && !LocalContentPhaseRules.IsEventAllowed(LocalContentPhase.Cap95, 2548)
+            && !LocalContentPhaseRules.IsEventAllowed(LocalContentPhase.Cap95, 2520),
+            "Cap95 must hide 110 weekly cat(2514), weekly mission(2548) and 2024 battle pass(2520)");
+
+        // 商城礼包阶段拦截校验：Cap95/Cap100 拦截 110 礼包，放行 95 礼包；Cap110Basic 起放行全部
+        Assert(!LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap95, 106596u, out string? r110) && r110!.Contains("110级初期版本"),
+            "Cap95 must block 2024 Spring package (106596)");
+        Assert(!LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap95, 109001u, out _)
+            && !LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap95, 106595u, out _)
+            && !LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap95, 106575u, out _)
+            && !LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap95, 106591u, out _)
+            && !LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap95, 106592u, out _),
+            "Cap95 must block all 2023/2024 packages, battle pass and Seon arbitrator boxes");
+        Assert(LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap95, 109101u, out _)
+            && LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap95, 109115u, out _)
+            && LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap95, 105789u, out _),
+            "Cap95 must allow 95 packages (109101..109115) and Black Diamond (105789)");
+        Assert(LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap110Basic, 106596u, out _)
+            && LocalContentPhaseRules.IsCashOfferAllowed(LocalContentPhase.Cap110Basic, 109001u, out _),
+            "Cap110Basic unlocks 2023/2024 packages");
+
+        Assert(LocalServerActivities.IsActive(2532, isClient110: true) && LocalServerActivities.IsActive(2156, isClient110: true),
+            "110CN must activate Nolan(2532) and AutumnBasket(2156) shop visibility events");
+
+        // 黎明裂缝(530)等 95 级特殊副本在 C16 尾部携带 NativeExtension=0xFFFFFFFF，SupportedOptions110 必须放行
+        var dawnCreviceEnter = new EnterDungeonRequest(530u, 3, 0, 0, 0, ushort.MaxValue, 0, 0, 0, 0, uint.MaxValue);
+        Assert(Client110DungeonModule.SupportedOptions110(dawnCreviceEnter),
+            "SupportedOptions110 must admit 110CN Dawn Crevice (530) with NativeExtension=0xFFFFFFFF");
 
         var e100 = baseCatalog.ForContentPhase(LocalContentPhase.Cap100).GetActiveEventIds().ToHashSet();
-        Assert(e100.Contains(4171) && !e100.Contains(2208) && !e100.Contains(368), "Cap100 unlocks Fate 4171 only");
+        Assert(e100.Contains(4171) && e100.Contains(2156) && e100.Contains(2554) && e100.Contains(2370) && e100.Contains(313) && e100.Contains(2208) && !e100.Contains(368) && !e100.Contains(2599),
+            "Cap100 unlocks 100/2021 festival events while keeping 110 events locked");
 
         var cBasic = baseCatalog.ForContentPhase(LocalContentPhase.Cap110Basic);
         var eBasic = cBasic.GetActiveEventIds().ToHashSet();
-        Assert(eBasic.Contains(2208) && eBasic.Contains(368) && cBasic.DaphneEnabled && !eBasic.Contains(313) && !eBasic.Contains(2370),
-            "Cap110Basic unlocks Weekly 2208 and Growth Support, keeps 313/2370 locked");
+        Assert(eBasic.Contains(2208) && eBasic.Contains(368) && eBasic.Contains(2599) && eBasic.Contains(2687) && cBasic.DaphneEnabled && !eBasic.Contains(2666),
+            "Cap110Basic unlocks Growth Support, 2599/2687 and Daphne, keeps Seon 2666 locked");
 
         var eLegion = baseCatalog.ForContentPhase(LocalContentPhase.Cap110Legion).GetActiveEventIds().ToHashSet();
-        Assert(eLegion.Contains(313) && !eLegion.Contains(2370) && !eLegion.Contains(2666),
-            "Cap110Legion unlocks HoneyTime 313, keeps 2370/2666 locked");
+        Assert(eLegion.Contains(313) && !eLegion.Contains(2666),
+            "Cap110Legion keeps Seon 2666 locked");
 
         var eFull = baseCatalog.ForContentPhase(LocalContentPhase.Cap110Full).GetActiveEventIds().ToHashSet();
         Assert(eFull.Contains(2370) && eFull.Contains(2666) && !eFull.Contains(521),
@@ -274,6 +344,15 @@ internal static class Client110ContentPhaseTests
             Assert(prog95.ThresholdForNext(94) < long.MaxValue, "Lv94->95 threshold must remain valid");
             Assert(prog95.ThresholdForNext(95) == long.MaxValue, "Lv95->96 threshold must be clamped to MaxValue");
             Assert(prog95.ExperiencePresentation is { MaximumLevel: 95 }, "ExperiencePresentation must cap at 95");
+
+            // 验证 110 级黄金胶囊在 Cap95 下可给低级角色使用并精准钳位到 95 级
+            var skills = new LocalSkillCatalog(pvf);
+            skills.Prepare([0]);
+            var (seedAccount, _, _) = LocalDamageFontTests.Seed();
+            var lowChar = seedAccount.Selected! with { Level = 1, Job = 0 };
+            byte clampedTarget = (byte)Math.Min((int)110, prog95.EffectiveMaxLevel);
+            var boosted = LocalLevel100CapsuleRules.Use(lowChar, clampedTarget, 1u, prog95, skills);
+            Assert(boosted.Level == 95, $"110-cap capsule under Cap95 must clamp character to Lv95, got {boosted.Level}");
 
             var ewCatalog = new LocalEvildomWarCatalog(pvf, unlimitedChallenges: false);
             int modeCount = ewCatalog.Prepare();

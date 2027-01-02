@@ -508,6 +508,7 @@ public static class Client110AttendanceEventsRules
                 }
 
                 if (request.Operation == Client110AttendanceOperation.Sync
+                    && request.Arg0 == 0
                     && request.Arg1 > 0
                     && Enum.IsDefined(typeof(LocalContentPhase), request.Arg1)
                     && catalog.PhaseCheckins is { Count: > 0 } phaseMap

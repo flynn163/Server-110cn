@@ -164,8 +164,11 @@ public sealed class LocalChannelCatalog
             foreach(var town in Client110TownChannels)
             {
                 if(town.Id==HigherSeonId||!LocalContentPhaseRules.IsChannelAllowed(contentPhase,town.Id))continue;
-                entries110List.Add(new(town.Id,town.Type,town.Name));
-                published110.Add(PublishClient110TownRow(rows[TownId].Text,town,phaseMaxLevelText));
+                var effectiveTown=town.Id==TownId && contentPhase<LocalContentPhase.Cap110Full
+                    ? town with { Name="艾尔文防线", CategoryTag="[elven_guard]" }
+                    : town;
+                entries110List.Add(new(effectiveTown.Id,effectiveTown.Type,effectiveTown.Name));
+                published110.Add(PublishClient110TownRow(rows[TownId].Text,effectiveTown,phaseMaxLevelText));
             }
             foreach(var duel in Required.Where(c=>c.Id is FreeDuelId or RankedDuelId))
             {

@@ -660,6 +660,8 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                 await Reply(LocalEntryPackets.TownChangeOpcode,context.Client110Bridge
                     ?Client110EntryPackets.TownChangeRejected(rejected.Town,rejectedArea)
                     :LocalEntryPackets.TownChangeRejected(rejected.Town,rejected.Area));
+                if(!string.IsNullOrWhiteSpace(outcome.RejectionNotice))
+                    await Notice(LocalServerNoticePackets.Opcode,LocalServerNoticePackets.Announcement(outcome.RejectionNotice));
                 return new("LocalEntryRejected",outcome.Status.ToString());
             }
             if(outcome.Status is LocalEntryStatus.LeaseLost or LocalEntryStatus.InvalidPhase or LocalEntryStatus.TownRouteUnavailable)

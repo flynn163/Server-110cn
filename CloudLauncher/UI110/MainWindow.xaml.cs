@@ -25,6 +25,7 @@ public partial class MainWindow : Window
         jarWindow.Present();
     }
     private CancellationTokenSource? operationCts;
+    private CancellationTokenSource? exitWatchCts;
     private TclsSharedMemoryLauncher.LaunchHandle? activeLaunchHandle;
 
     public MainWindow() : this(Launcher110Settings.SettingsPath, Launcher110Settings.CredentialPath) { }
@@ -52,6 +53,9 @@ public partial class MainWindow : Window
         Closing += (_, _) =>
         {
             SaveUiSettings();
+            exitWatchCts?.Cancel();
+            exitWatchCts?.Dispose();
+            exitWatchCts = null;
             activeLaunchHandle?.Dispose();
             activeLaunchHandle = null;
         };
@@ -254,10 +258,16 @@ public partial class MainWindow : Window
         bool reachable = await ProbeServerSilentlyAsync();
         if (!reachable || AutoUpdateCheck.IsChecked != true)
             return;
-        if (Directory.Exists(settings.ClientDirectory) && TclsSharedMemoryLauncher.IsClientRunning(settings.ClientDirectory))
+        if (Directory.Exists(settings.ClientDirectory))
         {
-            SetStatus("检测到 DNF.exe 正在运行，已跳过启动自动更新；关闭游戏后可点击“检查更新”。", "WarnBrush");
-            return;
+            int cleaned = TclsSharedMemoryLauncher.CleanupZombieClients(settings.ClientDirectory);
+            if (cleaned > 0)
+                SetStatus($"已自动清理 {cleaned} 个退出后残留的 DNF.exe 后台进程。", "MutedBrush");
+            if (TclsSharedMemoryLauncher.IsClientRunning(settings.ClientDirectory))
+            {
+                SetStatus("检测到 DNF.exe 正在运行，已跳过启动自动更新；关闭游戏后可点击“检查更新”。", "WarnBrush");
+                return;
+            }
         }
         await RunClientUpdateAsync();
     }
@@ -474,6 +484,10 @@ public partial class MainWindow : Window
             return;
         }
 
+        int cleanedOnStart = TclsSharedMemoryLauncher.CleanupZombieClients(settings.ClientDirectory);
+        if (cleanedOnStart > 0)
+            SetStatus($"已自动清理 {cleanedOnStart} 个退出后残留的 DNF.exe 后台进程，继续启动…", "MutedBrush");
+
         if (TclsSharedMemoryLauncher.IsClientRunning(settings.ClientDirectory))
         {
             SetStatus("当前客户端已在运行中，请先关闭后再启动", "WarnBrush");
@@ -536,6 +550,7 @@ public partial class MainWindow : Window
                 token16);
 
             uint launchedPid = activeLaunchHandle.ProcessId;
+            StartZombieExitWatcher(launchedPid);
             if (settings.ShowDps && grant.DpsTicket is { Length: 64 } ticket)
                 DpsWindow.Start(launchedPid, settings, ticket);
             if (grant.JarTicket is { Length:64 } jarTicket)
@@ -567,6 +582,25 @@ public partial class MainWindow : Window
 
         if (shouldClose)
             Close();
+    }
+
+    private void StartZombieExitWatcher(uint processId)
+    {
+        exitWatchCts?.Cancel();
+        exitWatchCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        exitWatchCts = cts;
+        var token = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            bool cleaned = await TclsSharedMemoryLauncher.WatchForZombieExitAsync(processId, token).ConfigureAwait(false);
+            if (!cleaned || token.IsCancellationRequested) return;
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (!busy)
+                    SetStatus("检测到游戏窗口已关闭但后台残留，已自动清理 DNF.exe 进程。", "MutedBrush");
+            });
+        }, CancellationToken.None);
     }
 
     private void CancelButton_Click(object sender, RoutedEventArgs e)

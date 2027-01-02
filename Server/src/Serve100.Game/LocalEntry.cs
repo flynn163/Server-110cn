@@ -93,6 +93,7 @@ public static class LocalAccountIdentity
 public sealed record LocalEntryOutcome(LocalEntryStatus Status, LocalAccountSnapshot State, bool ApplyState=false,
     string? FailurePhase=null) : IModuleOutcome
 {
+    public string? RejectionNotice { get; init; }
     public LocalChannelState? Channel { get; init; }
     public LocalInitialTownArrival? Arrival { get; init; }
     public LocalAssetsSnapshot? RefreshedFatigueAssets { get; init; }
@@ -302,7 +303,7 @@ public static class LocalEntryRules
 /// <summary>Account ownership and the character/town entry loop use the existing session command owner.</summary>
 public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTemplates templates,ILocalTownRoutes? towns=null,
     ILocalQuestCatalog? quests=null,ILocalOculusCatalog? oculus=null,ILocalRaidLobbyCatalog? raids=null,
-    ILocalProgressionCatalog? progression=null) : ICommandExecutor
+    ILocalProgressionCatalog? progression=null,LocalContentPhase contentPhase=LocalContentPhase.Cap110Full) : ICommandExecutor
 {
     private readonly FoundationExecutor _foundation=new();
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
@@ -722,6 +723,8 @@ public sealed class LocalEntryExecutor(ILocalEntryStore store,ILocalCharacterTem
                     if(towns==null)return Result(LocalEntryStatus.TownRouteUnavailable);
                     var origin=LocalTownRules.Point(before.Selected!);
                     var target=new LocalTownPoint((ushort)change.Town,change.Area,change.X,change.Y,change.Direction);
+                    if(target.Town!=origin.Town&&!LocalContentPhaseRules.IsTownAllowed(contentPhase,target.Town,out string? townLockReason))
+                        return new("LocalEntry",new LocalEntryOutcome(LocalEntryStatus.Invalid,before,FailurePhase:"ContentPhaseLocked"){RejectionNotice=townLockReason});
                     bool unsetPrevious=change.PreviousTown==uint.MaxValue||change.PreviousArea==byte.MaxValue;
                     var declared=unsetPrevious?origin:new LocalTownPoint((ushort)change.PreviousTown,change.PreviousArea,0,0,0);
                     if(LocalTownRules.Replay(before,target,declared,false,change.TransitionKind,change.TargetNpcId,change.NativeNpc))

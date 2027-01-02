@@ -33,7 +33,9 @@ public static class LocalTeleportModule
     }
 
     internal static string Failure(LocalTeleportStatus status,string? reason)=>status==LocalTeleportStatus.PersistenceFailure
-        ?"瞬间移动保存失败，请稍后再试。":reason switch
+        ?"瞬间移动保存失败，请稍后再试。"
+        :!string.IsNullOrWhiteSpace(reason)&&reason.StartsWith("当前服务器处于",StringComparison.Ordinal)?reason
+        :reason switch
     {
         "Teleport potion is cooling down"=>"瞬间移动药剂仍在冷却中，请稍后再试。",
         "Aura teleport is cooling down"=>"光环瞬间移动仍在冷却中，请稍后再试。",

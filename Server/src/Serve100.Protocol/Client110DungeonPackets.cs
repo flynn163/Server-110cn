@@ -52,6 +52,37 @@ public static class Client110DungeonPackets
     public const int SettlementTrailingEmptyGroupsBytes = 56; // Native N35 trailing 7 groups x 8 members
     public const ushort VariableFameNoticeOpcode = 2407;
     public const ushort StormWrathWeeklyNoticeOpcode = 2267;
+    public const ushort AssaultModeDailyInfoNoticeOpcode = 1524; // N1524 (DNF.exe 0x2441ac0, 5B)
+    public const ushort AssaultModeSelectOpcode = 1539;          // C1539 / ACK1539 (DNF.exe 0x2443430 / 0x24419a0)
+    public const int AssaultModeSelectRequestBytes = 4;          // C1539: U32(baseDungeonId)
+
+    /// <summary>
+    /// 110CN 强袭模式每日信息通知 N1524 (DNF.exe 0x2441ac0, 固定 5B)：
+    /// U8(normalClears) + U8(hiddenClears) + U8(weekday 0..6) + U8(0) + U8(0)。
+    /// 客户端构造时将 weekday 初始化为 0xFF，未下发 N1524 时点击强袭模式会被本地直接拦截。
+    /// </summary>
+    public static byte[] AssaultModeDailyInfoN1524(byte normalClears, byte hiddenClears, byte weekday)
+        => [normalClears, hiddenClears, weekday, 0, 0];
+
+    public static uint ReadAssaultModeSelect(ReadOnlySpan<byte> body)
+    {
+        if (body.Length != AssaultModeSelectRequestBytes)
+            throw new ProtocolException($"Invalid 110CN assault mode select payload length: {body.Length}");
+        return BinaryPrimitives.ReadUInt32LittleEndian(body);
+    }
+
+    /// <summary>
+    /// 110CN 强袭模式选图应答 ACK1539 成功包 (DNF.exe 0x24419a0, 9B)：
+    /// U8(1) + U32(actualDungeonId) + U32(0)。
+    /// </summary>
+    public static byte[] AssaultModeSelectAccepted(uint actualDungeonId)
+        => new PacketWriter(9).U8(1).U32(actualDungeonId).U32(0).Bytes();
+
+    /// <summary>
+    /// 110CN 强袭模式选图应答 ACK1539 失败包 (DNF.exe 0x24419a0, 3B)：U8(0) + U16(errorCode)。
+    /// </summary>
+    public static byte[] AssaultModeSelectRejected(ushort errorCode = 4)
+        => new PacketWriter(3).U8(0).U16(errorCode).Bytes();
 
     // N2407 (0x3FF09C0) reads a count, then 28 bytes per row. The client
     // stores the dungeon ID and the following five signed difficulty values.

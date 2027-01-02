@@ -37,13 +37,13 @@ public static partial class Program
         var guildStore=planningGuild??services.GetRequiredService<ILocalGuildDungeonStore>();
         var quests=services.GetRequiredService<ILocalQuestCatalog>();
         var progression=services.GetRequiredService<ILocalProgressionCatalog>();
-        ICommandExecutor executor=new LocalEntryExecutor(services.GetRequiredService<ILocalEntryStore>(),services.GetRequiredService<ILocalCharacterTemplates>(),services.GetRequiredService<ILocalTownRoutes>(),quests,services.GetRequiredService<ILocalOculusCatalog>(),raidLobbies?services.GetRequiredService<ILocalRaidLobbyCatalog>():null,progression);
-        var luck=delegatedCombat?services.GetRequiredService<ILocalDungeonDropCatalog>().LuckPolicy:null;
         var serverOptions=services.GetService<ServerOptions>();
         var gameplayOptions=services.GetService<LocalEntryOptions>();
         var contentPhase=serverOptions is {Client110BridgeEnabled:true} && gameplayOptions is not null
             ? gameplayOptions.ResolvedContentPhase()
             : LocalContentPhase.Cap110Full;
+        ICommandExecutor executor=new LocalEntryExecutor(services.GetRequiredService<ILocalEntryStore>(),services.GetRequiredService<ILocalCharacterTemplates>(),services.GetRequiredService<ILocalTownRoutes>(),quests,services.GetRequiredService<ILocalOculusCatalog>(),raidLobbies?services.GetRequiredService<ILocalRaidLobbyCatalog>():null,progression,contentPhase:contentPhase);
+        var luck=delegatedCombat?services.GetRequiredService<ILocalDungeonDropCatalog>().LuckPolicy:null;
         bool disableOrdinaryCheckpoints=serverOptions is {Client110BridgeEnabled:true,Client110AutoResumeOrdinaryDungeon:false};
         executor=new LocalDungeonExecutor(services.GetRequiredService<ILocalEntryStore>(),services.GetRequiredService<ILocalTownRoutes>(),services.GetRequiredService<ILocalDungeonCatalog>(),executor,assets,quests,delegatedCombat,luck,
             services.GetService<ILocalWatcherEquipmentCatalog>(),guildStore:guildStore,guildCatalog:services.GetRequiredService<ILocalGuildDungeonCatalog>(),collectBoxes:services.GetRequiredService<ILocalCollectBoxes>(),
@@ -91,7 +91,7 @@ public static partial class Program
         executor=new LocalDuelTrainingManualExecutor(assets,quests,services.GetRequiredService<ILocalItemTemplates>().Get,executor,delegatedCombat);
         executor=new LocalQuestAnswerExecutor(assets,services.GetRequiredService<ILocalQuestCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);
         executor=new LocalCommunicatorExecutor(assets,services.GetRequiredService<ILocalQuestCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);
-        executor=new LocalTeleportExecutor(assets,services.GetRequiredService<ILocalTeleportCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);
+        executor=new LocalTeleportExecutor(assets,services.GetRequiredService<ILocalTeleportCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor,contentPhase:contentPhase);
         executor=new LocalQuestTicketExecutor(assets,services.GetRequiredService<LocalCommerceCatalog>().FindQuestTicket,
             (ILocalQuestTicketCatalog)quests,services.GetRequiredService<ILocalSkillCatalog>(),progression,
             services.GetRequiredService<ILocalItemTemplates>(),services.GetRequiredService<ILocalTownRoutes>(),executor);

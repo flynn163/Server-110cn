@@ -16,6 +16,8 @@ public static class TclsSharedMemoryLauncher
 {
     public const int MappingSize = 0x80000;
     public const int NativeTokenLength = 16;
+    internal static readonly TimeSpan ZombieProcessGracePeriod = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan PostCloseGracePeriod = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// 构造 TCLS_SHAREDMEMEMORY{pid} 精确 512KB 二进制负载（供生产启动与逐字节单测复用）。
@@ -184,15 +186,73 @@ public static class TclsSharedMemoryLauncher
         }
     }
 
-    /// <summary>检查当前是否有来自目标客户端目录的 DNF.exe 正在运行。</summary>
+    internal static bool IsZombieCandidate(bool hasVisibleWindow, TimeSpan processAge, TimeSpan gracePeriod) =>
+        !hasVisibleWindow && processAge >= gracePeriod;
+
+    /// <summary>检查指定进程当前是否仍拥有任意可见顶层窗口（最小化窗口仍视为可见）。</summary>
+    public static bool HasVisibleTopLevelWindow(int processId)
+    {
+        if (processId <= 0) return false;
+        bool found = false;
+        EnumWindows((hWnd, lParam) =>
+        {
+            if (!IsWindowVisible(hWnd)) return true;
+            _ = GetWindowThreadProcessId(hWnd, out uint windowPid);
+            if (windowPid != (uint)processId) return true;
+            found = true;
+            return false;
+        }, nint.Zero);
+        return found;
+    }
+
+    /// <summary>
+    /// 清理目标客户端目录中退出后残留的僵尸 DNF.exe（运行满 15 秒且无任何可见顶层窗口）。
+    /// 正在初始化（未满 15 秒）或正常游玩/最小化（存在可见顶层窗口）的游戏进程绝不会被结束。
+    /// </summary>
+    public static int CleanupZombieClients(string clientDirectory, TimeSpan? minProcessAge = null)
+    {
+        if (string.IsNullOrWhiteSpace(clientDirectory)) return 0;
+        TimeSpan grace = minProcessAge ?? ZombieProcessGracePeriod;
+        string targetExe = Path.GetFullPath(Path.Combine(clientDirectory, "DNF.exe"));
+        int cleaned = 0;
+        foreach (var proc in Process.GetProcessesByName("DNF"))
+        {
+            try
+            {
+                if (proc.HasExited) continue;
+                string? path = proc.MainModule?.FileName;
+                if (path is null || !Path.GetFullPath(path).Equals(targetExe, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                TimeSpan age = DateTime.Now - proc.StartTime;
+                if (!IsZombieCandidate(HasVisibleTopLevelWindow(proc.Id), age, grace))
+                    continue;
+                proc.Kill(entireProcessTree: false);
+                proc.WaitForExit(3000);
+                cleaned++;
+            }
+            catch
+            {
+                // 忽略无权访问或已自行退出的进程
+            }
+            finally { proc.Dispose(); }
+        }
+        return cleaned;
+    }
+
+    /// <summary>
+    /// 检查当前是否有来自目标客户端目录的活跃 DNF.exe 正在运行。
+    /// 若仅检测到退出后无可见窗口的僵尸残留进程，会自动清理后再判定。
+    /// </summary>
     public static bool IsClientRunning(string clientDirectory)
     {
         if (string.IsNullOrWhiteSpace(clientDirectory)) return false;
+        _ = CleanupZombieClients(clientDirectory);
         string targetExe = Path.GetFullPath(Path.Combine(clientDirectory, "DNF.exe"));
         foreach (var proc in Process.GetProcessesByName("DNF"))
         {
             try
             {
+                if (proc.HasExited) continue;
                 string? path = proc.MainModule?.FileName;
                 if (path is not null && Path.GetFullPath(path).Equals(targetExe, StringComparison.OrdinalIgnoreCase))
                     return true;
@@ -202,6 +262,70 @@ public static class TclsSharedMemoryLauncher
                 // 忽略无权访问的其他进程
             }
             finally { proc.Dispose(); }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 在登录器保持打开期间监视本次拉起的 DNF.exe：
+    /// 一旦观测到游戏主窗口曾经出现、随后完全关闭且超过 5 秒进程仍滞留后台，则自动结束该残留进程。
+    /// </summary>
+    public static async Task<bool> WatchForZombieExitAsync(uint processId, CancellationToken cancellationToken)
+    {
+        if (processId == 0) return false;
+        bool sawVisibleWindow = false;
+        DateTimeOffset? windowClosedSince = null;
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+                Process? proc = null;
+                try
+                {
+                    proc = Process.GetProcessById((int)processId);
+                    if (proc.HasExited) return false;
+                    if (HasVisibleTopLevelWindow(proc.Id))
+                    {
+                        sawVisibleWindow = true;
+                        windowClosedSince = null;
+                        continue;
+                    }
+                    if (!sawVisibleWindow) continue;
+
+                    DateTimeOffset now = DateTimeOffset.UtcNow;
+                    windowClosedSince ??= now;
+                    if (now - windowClosedSince.Value < PostCloseGracePeriod)
+                        continue;
+
+                    if (!proc.HasExited && !HasVisibleTopLevelWindow(proc.Id))
+                    {
+                        proc.Kill(entireProcessTree: false);
+                        proc.WaitForExit(3000);
+                        return true;
+                    }
+                }
+                catch (ArgumentException)
+                {
+                    return false; // 进程已退出
+                }
+                catch (InvalidOperationException)
+                {
+                    return false; // 进程已退出
+                }
+                catch
+                {
+                    // 忽略瞬时句柄权限错误
+                }
+                finally
+                {
+                    proc?.Dispose();
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 登录器关闭或开启新一轮监视，安静停止
         }
         return false;
     }
@@ -277,5 +401,16 @@ public static class TclsSharedMemoryLauncher
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(nint hObject);
+
+    private delegate bool EnumWindowsProc(nint hWnd, nint lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, nint lParam);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint hWnd, out uint lpdwProcessId);
 
 }

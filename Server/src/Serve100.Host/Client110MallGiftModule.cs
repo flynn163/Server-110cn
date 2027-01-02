@@ -104,10 +104,11 @@ public static partial class Client110MallGiftModule
         Func<DateTimeOffset> clock,
         ConditionalWeakTable<GameSession, EntryProjectionState> entryStates,
         ILocalQuestCatalog? quests,
-        bool unlockSpecialChannelQuests)
+        bool unlockSpecialChannelQuests,
+        LocalContentPhase contentPhase = LocalContentPhase.Cap110Full)
         => new()
         {
-            [Client110MallGiftPackets.CashBuyOpcode] = new CashBuyHandler(commerce, battlePass, clock, entryStates, quests, unlockSpecialChannelQuests),
+            [Client110MallGiftPackets.CashBuyOpcode] = new CashBuyHandler(commerce, battlePass, clock, entryStates, quests, unlockSpecialChannelQuests, contentPhase),
             [Client110MallGiftPackets.ShopPurchaseCountOpcode] = new ShopPurchaseCountHandler(commerce),
             [Client110MallGiftPackets.GiftBoxUseOpcode] = new GiftBoxHandler(fate, fateRewards, clock),
             [Client110MallGiftPackets.CashPackageOpenOpcode] = new CashPackageHandler(clock),
@@ -141,10 +142,11 @@ public static partial class Client110MallGiftModule
             ILocalFateRewardBoxCatalog? fateRewards,
             Func<DateTimeOffset> clock,
             ILocalQuestCatalog? quests = null,
-            bool unlockSpecialChannelQuests = false)
+            bool unlockSpecialChannelQuests = false,
+            LocalContentPhase contentPhase = LocalContentPhase.Cap110Full)
     {
         var entryStates = new ConditionalWeakTable<GameSession, EntryProjectionState>();
-        var commands = BuildCommandHandlers(commerce, battlePass, fate, fateRewards, clock, entryStates, quests, unlockSpecialChannelQuests);
+        var commands = BuildCommandHandlers(commerce, battlePass, fate, fateRewards, clock, entryStates, quests, unlockSpecialChannelQuests, contentPhase);
         return (commands, (packet, context, result, token)
             => ProjectEntryAsync(packet, context, result, commerce, battlePass, clock, entryStates, token));
     }

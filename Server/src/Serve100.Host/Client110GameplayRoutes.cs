@@ -15,12 +15,16 @@ internal static class Client110GameplayRoutes
         var quests110 = services.GetService<ILocalQuestCatalog>();
         var commerce110 = services.GetService<ILocalCommerceCatalog>();
         var commerceConcrete110 = services.GetService<LocalCommerceCatalog>();
-        var battlePass110 = commerceConcrete110 is null ? (Func<LocalBattlePassDefinition?>?)null : () => commerceConcrete110.BattlePass;
         var fate110 = services.GetService<ILocalFateCatalog>();
         var fateRewards110 = services.GetService<ILocalFateRewardBoxCatalog>();
         var collectBoxes110 = services.GetService<ILocalCollectBoxes>();
         var festival110 = services.GetService<Client110FestivalCatalog>()
             ?? Client110FestivalCatalog.LoadFromDirectory(Path.Combine(AppContext.BaseDirectory, "Data", "110CN"));
+        var contentPhase110 = festival110.ContentPhase;
+        // 2024 战令通行券属于 110 级活动，Cap95 / Cap100 彻底关闭投影与入口
+        var battlePass110 = commerceConcrete110 is null || contentPhase110 < LocalContentPhase.Cap110Basic
+            ? (Func<LocalBattlePassDefinition?>?)null
+            : () => commerceConcrete110.BattlePass;
         var pvf110 = services.GetService<LocalPvfItemTemplates>();
         var itemTemplates110 = services.GetService<ILocalItemTemplates>();
         var legionBakal110 = services.GetService<Client110LegionBakalCatalog>() ?? Client110LegionBakalCatalog.Default;
@@ -77,7 +81,7 @@ internal static class Client110GameplayRoutes
 
         // 4. 110CN CERA mall, gift boxes, cargo, and Battle Pass routes
         var mallParts = Client110MallGiftModule.CreateBridgeParts(commerce110, battlePass110, fate110, fateRewards110, clock110,
-            quests110, unlockSpecialChannelQuests110);
+            quests110, unlockSpecialChannelQuests110, contentPhase110);
         builder.WrapOrAdd(RouteTableBuilder.GameKey(Client110MallGiftPackets.CeraQueryOpcode), Client110MallGiftModule.WrapCeraQuery, "Client110MallGift");
         builder.WrapOrAdd(
             RouteTableBuilder.GameKey(Client110MallGiftPackets.ItemActionOpcode),
@@ -111,10 +115,18 @@ internal static class Client110GameplayRoutes
         var skinStorageStore110 = services.GetService<IClient110SkinStorageStore>();
         var skinStorageCatalog110 = services.GetService<IClient110SkinStorageCatalog>();
         var attendanceCatalog110 = services.GetService<Client110AttendanceEventsSupport>()?.Catalog;
-        var growthSupportCatalog110 = services.GetService<Client110GrowthSupportSupport>()?.Catalog;
-        var nightmareCloisterCatalog110 = services.GetService<Client110NightmareCloisterSupport>()?.Catalog;
-        var nightmareCloisterRuns110 = services.GetService<Client110NightmareCloisterRunRegistry>();
-        var chnWeeklyMissionCatalog110 = services.GetService<Client110ChnWeeklyMissionSupport>()?.Catalog;
+        var growthSupportCatalog110 = contentPhase110 >= LocalContentPhase.Cap110Basic
+            ? services.GetService<Client110GrowthSupportSupport>()?.Catalog
+            : null;
+        var nightmareCloisterCatalog110 = contentPhase110 >= LocalContentPhase.Cap110Basic
+            ? services.GetService<Client110NightmareCloisterSupport>()?.Catalog
+            : null;
+        var nightmareCloisterRuns110 = contentPhase110 >= LocalContentPhase.Cap110Basic
+            ? services.GetService<Client110NightmareCloisterRunRegistry>()
+            : null;
+        var chnWeeklyMissionCatalog110 = contentPhase110 >= LocalContentPhase.Cap100
+            ? services.GetService<Client110ChnWeeklyMissionSupport>()?.Catalog
+            : null;
         var activeEvents = festival110.GetActiveEventIds();
         services.GetService<MySqlStateStore>()?.BindClient110PartyEvents(
             activeEvents.Contains(Client110AttendanceEventPackets.WeeklyAttendanceEventId) ? attendanceCatalog110 : null,
@@ -196,7 +208,9 @@ internal static class Client110GameplayRoutes
         }
         foreach (var kvp in Client110GrowthModule.BuildCommandHandlers(battlePass110, quests110, unlockSpecialChannelQuests110))
             builder.AddUnique(RouteTableBuilder.GameKey(kvp.Key), kvp.Value, "Client110Growth");
-        var returnCatalog = services.GetService<Client110ReturnSupport>()?.Catalog;
+        var returnCatalog = contentPhase110 >= LocalContentPhase.Cap110Basic
+            ? services.GetService<Client110ReturnSupport>()?.Catalog
+            : null;
         var achievements = services.GetService<Client110AchievementSupport>()?.Catalog;
         var achievementStore = achievements is not null ? services.GetService<IClient110AchievementStore>() : null;
         if (achievements is not null && achievementStore is not null)
@@ -445,7 +459,9 @@ internal static class Client110GameplayRoutes
                 includeBakalCombatReport: false),
             "Client110Bridge");
         builder.AddRangeUnique(new Client110TrainingRoomModule().Routes(), "Client110TrainingRoom");
-        var dnlStore110 = services.GetService<IClient110DungeonAndLifeStore>();
+        var dnlStore110 = contentPhase110 >= LocalContentPhase.Cap110Basic
+            ? services.GetService<IClient110DungeonAndLifeStore>()
+            : null;
         builder.AddRangeUnique(
             new Client110DungeonAndLifeModule(dnlStore110 ?? new InMemoryClient110DungeonAndLifeStore()).Routes(),
             "Client110DungeonAndLife");
@@ -487,7 +503,7 @@ internal static class Client110GameplayRoutes
             clock: clock110,
             growthSupportCatalog: growthSupportCatalog110,
             expertJobs: expertJobs110,
-            elvenmereStore: advStore110);
+            elvenmereStore: contentPhase110 >= LocalContentPhase.Cap100 ? advStore110 : null);
 
         builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode], friends110.WrapEntry);
         builder.WrapManyGame([LocalEntryPackets.SyncOpcode, LocalEntryPackets.BootstrapOpcode], communityStatus110.WrapEntry);
