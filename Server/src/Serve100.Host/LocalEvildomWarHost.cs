@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Serve100.Game;
 using Serve100.Protocol;
 
@@ -35,8 +36,8 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
             SessionCommand? command=packet.Opcode switch
             {
                 1644=>Start(packet.Body),1645=>MovieCompleted(packet.Body),1735=>Fail(packet.Body),15=>Select(packet.Body),16=>Enter(packet.Body,source.Client110Bridge),
-                37=>Loaded(packet.Body),39=>Death(packet.Body),45=>Move(packet),191=>Control(packet.Body),72=>Retreat(packet.Body,captured?.Run.RunId??Guid.Empty),
-                40=>PlayerDeath(packet.Body),41=>new LocalCoinRevivalCommand(LocalRevivalPackets.ReadRevive(packet.Body)),117=>Confirm(packet.Body),42 or 132=>Return(packet.Body),_=>null
+                37=>Loaded(packet.Body),39=>Death(packet.Body,source.Client110Bridge),45=>Move(packet,source.Client110Bridge),191=>Control(packet.Body),72=>Retreat(packet.Body,captured?.Run.RunId??Guid.Empty,source.Client110Bridge),
+                40=>PlayerDeath(packet.Body,source.Client110Bridge),41=>new LocalCoinRevivalCommand(LocalRevivalPackets.ReadRevive(packet.Body)),117=>Confirm(packet.Body),42 or 132=>Return(packet.Body),_=>null
             };
             LocalEvildomWarResult result;
             var current=coordinator.ForSession(source.Session.Id);
@@ -115,12 +116,19 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
             var capture=recipient with {SendAsync=(bytes,_)=>{frames.Add(bytes);return ValueTask.CompletedTask;},RecordResultAsync=(_,_)=>ValueTask.CompletedTask};
             if(sender&&request is {} generic&&RequiresAck(generic.Opcode,result.Accepted)
                 &&(member.Outcome is LocalEvildomWarOutcome||generic.Opcode is 1644 or 1735 or 72))
-            {frames.Add(Ack(generic,result.Accepted,member.Identity.Character));acknowledged=true;}
+            {frames.Add(Ack(generic,result.Accepted,member.Identity.Character,recipient.Client110Bridge));acknowledged=true;}
             if(member.Outcome is LocalDungeonOutcome dungeon)
             {
                 var packet=request??throw new InvalidDataException("Evildom scene projection has no native request");
                 packet=packet with {Sequence=sequence};
-                if(dungeon.Result==LocalDungeonStatus.EntryStarted)
+                if(capture.Client110Bridge)
+                {
+                    if(dungeon.Result==LocalDungeonStatus.EntryStarted)
+                        await Client110DungeonModule.SendEntryCoreAsync(dungeon,capture,sequence,sender,token,recipientSlot:null);
+                    else
+                        await SendDungeonFlow110Async(packet,dungeon,capture,sender,result.Roster,source,token);
+                }
+                else if(dungeon.Result==LocalDungeonStatus.EntryStarted)
                     await LocalDungeonFlow.SendSharedEntryAsync(dungeon,capture,sequence,sender,token);
                 else await LocalDungeonFlow.SendAsync(packet,dungeon,capture,token);
                 if(!sender)frames.RemoveAll(raw=>PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient).Class==1);
@@ -137,16 +145,24 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
                     frames.Add(Frame(0,1659,sequence,Progress(entered)));
             }
             else if(member.Outcome is LocalDungeonCombatOutcome combat)
-                await LocalDungeonCombatModule.ProjectDeathAsync(combat,coordinator.CombatQuests,capture,sequence,token,drainPending:false);
+            {
+                if(capture.Client110Bridge)
+                    await ProjectDeath110Async(combat,coordinator.CombatQuests,capture,sequence,token);
+                else
+                    await LocalDungeonCombatModule.ProjectDeathAsync(combat,coordinator.CombatQuests,capture,sequence,token,drainPending:false);
+            }
             else if(member.Outcome is LocalEvildomWarRewardOutcome reward)
-                ProjectReward(reward,result,sequence,frames);
+                ProjectReward(reward,result,sequence,frames,recipient.Client110Bridge,recipient.PetNames);
             else if(member.Outcome is LocalEvildomWarConfirmationOutcome confirmation)
                 frames.Add(Frame(0,115,sequence,LocalDungeonSettlementPackets.ObjectConfirmed(confirmation.Actor)));
             else if(member.Outcome is LocalEvildomWarLifeOutcome life)
             {
                 if(life.Personal.Account.OwnerGuid==recipient.Session.Id)
                 {
-                    await LocalRevivalModule.SendAsync(life.Personal,capture,sequence,sender?request?.Opcode??0:(ushort)0,token);
+                    if(capture.Client110Bridge)
+                        await SendRevival110Async(life.Personal,capture,sequence,sender?request?.Opcode??0:(ushort)0,token);
+                    else
+                        await LocalRevivalModule.SendAsync(life.Personal,capture,sequence,sender?request?.Opcode??0:(ushort)0,token);
                     if(sender&&frames.Any(raw=>PacketCodec.Decode(raw,TransportKind.Game,PacketDirection.ServerToClient).Class==1))acknowledged=true;
                 }
                 else if(life.Personal.Result is LocalRevivalStatus.Dead or LocalRevivalStatus.Revived)
@@ -154,7 +170,10 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
             }
             else if(member.Outcome is LocalEvildomWarSceneClearOutcome cleared)
             {
-                await LocalDungeonCombatModule.ProjectDeathAsync(cleared.Combat,coordinator.CombatQuests,capture,sequence,token,drainPending:false);
+                if(capture.Client110Bridge)
+                    await ProjectDeath110Async(cleared.Combat,coordinator.CombatQuests,capture,sequence,token);
+                else
+                    await LocalDungeonCombatModule.ProjectDeathAsync(cleared.Combat,coordinator.CombatQuests,capture,sequence,token,drainPending:false);
                 frames.Add(Frame(0,1659,sequence,Progress(result.Runtime??throw new InvalidDataException("Evildom scene clear lost canonical progress"))));
                 if(cleared.ReturnToLobby)Lobby(cleared.Combat.Account,recipient,sequence,frames);
             }
@@ -164,7 +183,8 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
                 {
                     var counts=LocalEvildomWarAdmissionRules.Read(assets,_time.GetUtcNow(),coordinator.UnlimitedChallenges);
                     frames.Add(Frame(0,537,sequence,LocalEvildomWarPackets.Counters(5428,counts.DailyRemaining,counts.WeeklyRemaining)));
-                    frames.Add(Frame(0,36,sequence,LocalEntryPackets.Fatigue(LocalEntryModule.View(war.Account.Selected!))));
+                    var fatigueView=LocalEntryModule.View(war.Account.Selected!);
+                    frames.Add(Frame(0,36,sequence,recipient.Client110Bridge?Client110EntryPackets.Fatigue(fatigueView):LocalEntryPackets.Fatigue(fatigueView)));
                 }
                 if(war.Status=="Retreated")Lobby(war.Account,recipient,sequence,frames);
                 if(result.Runtime is {} running)frames.Add(Frame(0,1659,sequence,Progress(running)));
@@ -185,7 +205,7 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
         if(request is {} pending&&!acknowledged)
         {
             var frames=new List<byte[]>();
-            if(RequiresAck(pending.Opcode,result.Accepted))frames.Add(Ack(pending,result.Accepted,source.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id??0));
+            if(RequiresAck(pending.Opcode,result.Accepted))frames.Add(Ack(pending,result.Accepted,source.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected?.Id??0,source.Client110Bridge));
             if(pending.Opcode==117&&!result.Accepted)frames.Add(Frame(0,115,pending.Sequence,LocalDungeonSettlementPackets.ConfirmationRejected()));
             if(!result.Accepted)frames.Add(Frame(0,488,pending.Sequence,LocalServerNoticePackets.Announcement(
                 "当前无法执行魔界大战操作，请确认队伍、等候室、入场资格和场景状态。")));
@@ -216,18 +236,152 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
         var point=recipient.Session.Snapshot.Get<LocalChannelState>()?.Position;
         if(point is not {Town:67,Area:2})throw new InvalidDataException("Evildom return lacks its actual waiting-area position");
         var actor=LocalEntryModule.View(account.Selected!) with {Town=67,Area=2,X=point.X,Y=point.Y,Direction=point.Direction,AreaState=0};
-        frames.Add(Frame(0,23,sequence,LocalEntryPackets.Area(actor)));frames.Add(Frame(0,24,sequence,LocalEntryPackets.Town(actor)));
+        frames.Add(Frame(0,23,sequence,recipient.Client110Bridge?Client110EntryPackets.Area(actor):LocalEntryPackets.Area(actor)));
+        frames.Add(Frame(0,24,sequence,recipient.Client110Bridge?Client110EntryPackets.Town(actor):LocalEntryPackets.Town(actor)));
     }
-    private static byte[] Ack(WirePacket packet,bool accepted,ushort character)=>Frame(1,packet.Opcode,packet.Sequence,packet.Opcode switch
+    private static byte[] Ack(WirePacket packet,bool accepted,ushort character,bool client110Bridge=false)=>Frame(1,packet.Opcode,packet.Sequence,packet.Opcode switch
     {
-        16=>accepted?LocalDungeonPackets.EntryAccepted(character):LocalDungeonPackets.EntryRejected(),
-        72=>accepted?LocalDungeonSettlementPackets.Exit(1,2):LocalDungeonSettlementPackets.ExitRejected(LocalDungeonSettlementPackets.ReadExit(packet.Body).Option),
+        15=>accepted?(client110Bridge?Client110DungeonPackets.SelectAccepted():LocalEntryPackets.Ack()):(client110Bridge?Client110DungeonPackets.SelectRejected(4):LocalEntryPackets.Failure(4)),
+        16=>accepted?(client110Bridge?Client110DungeonPackets.EnterAccepted():LocalDungeonPackets.EntryAccepted(character)):(client110Bridge?Client110DungeonPackets.EnterRejected(4):LocalDungeonPackets.EntryRejected()),
+        72=>accepted?LocalDungeonSettlementPackets.Exit(1,2):(client110Bridge?Client110DungeonPackets.ExitRejected110(Client110DungeonPackets.ReadExit110(packet.Body).Option):LocalDungeonSettlementPackets.ExitRejected(LocalDungeonSettlementPackets.ReadExit(packet.Body).Option)),
         1644 or 1735=>accepted?LocalOculusPackets.CommandAccepted():LocalOculusPackets.CommandRejected(4),
         45=>accepted?LocalEntryPackets.Ack():[0,4,0],
-        39=>LocalDungeonPackets.DeathRejected(LocalDungeonPackets.ReadDeathReport(packet.Body).ActorKey),
-        41=>LocalRevivalPackets.Rejected(),
+        39=>client110Bridge?BuildMonsterDeathRejected110(packet.Body):LocalDungeonPackets.DeathRejected(LocalDungeonPackets.ReadDeathReport(packet.Body).ActorKey),
+        41=>client110Bridge?Client110DungeonPackets.ReviveRejected():LocalRevivalPackets.Rejected(),
         _=>accepted?LocalEntryPackets.Ack():LocalEntryPackets.Failure(4)
     });
+    private static byte[] BuildMonsterDeathRejected110(ReadOnlySpan<byte> body)
+    {
+        uint actorKey=Client110DungeonPackets.ReadMonsterDeath(body).ActorKey;
+        ushort clamped=actorKey<=ushort.MaxValue?(ushort)actorKey:ushort.MaxValue;
+        return Client110DungeonPackets.MonsterDeathRejected(4,clamped);
+    }
+    private static async ValueTask SendDungeonFlow110Async(WirePacket packet,LocalDungeonOutcome outcome,RouteContext context,
+        bool isRequester,LocalPartyRoster? roster,RouteContext source,CancellationToken token)
+    {
+        var selected=outcome.Account.Selected??throw new ProtocolException("110CN evildom dungeon result has no character");
+        var actor=LocalDungeonFlow.ActorView(selected,outcome.Result);
+        if(outcome.Result==LocalDungeonStatus.Rejected)
+        {
+            await context.SendAsync(Ack(packet,false,actor.Id,client110Bridge:true),token);
+            return;
+        }
+        switch(outcome.Result)
+        {
+            case LocalDungeonStatus.SceneControl:
+                await context.SendAsync(Frame(0,170,packet.Sequence,LocalDungeonPackets.SceneControl(actor.Id,outcome.SceneControlState,outcome.SceneControlKind)),token);
+                break;
+            case LocalDungeonStatus.SelectorAcknowledged:
+                await context.SendAsync(Frame(1,15,packet.Sequence,Client110DungeonPackets.SelectAccepted()),token);
+                break;
+            case LocalDungeonStatus.SelectorOpened:
+                if(roster is not null)
+                {
+                    foreach(var entry in roster.Members)
+                    {
+                        var peer=Find(source,entry.Identity);
+                        var peerCharacter=peer?.Session.Snapshot.Get<LocalAccountSnapshot>()?.Selected;
+                        if(peer is null||peerCharacter is null)continue;
+                        var peerView=LocalEntryModule.View(peerCharacter);
+                        await context.SendAsync(Frame(0,2,packet.Sequence,LocalActorProjection.Client110Mode0(context,peer.Session.Snapshot,peerView)),token);
+                        if(peer.Session!=context.Session)
+                            await context.SendAsync(Frame(0,2,packet.Sequence,LocalActorProjection.Client110PeerMode1(context,peer.Session.Snapshot,peer.Session.Id,peerView)),token);
+                    }
+                }
+                await context.SendAsync(Frame(1,15,packet.Sequence,Client110DungeonPackets.SelectAccepted()),token);
+                await context.SendAsync(Frame(0,36,packet.Sequence,Client110EntryPackets.Fatigue(actor)),token);
+                await context.SendAsync(Frame(0,5,packet.Sequence,LocalDungeonPackets.Permissions(outcome.Run.Permissions)),token);
+                await context.SendAsync(Frame(0,27,packet.Sequence,Client110DungeonPackets.EmptyN27()),token);
+                break;
+            case LocalDungeonStatus.RoomStarted:
+            {
+                ReadOnlyMemory<byte> roomExtension=default;
+                if(packet.Opcode==45&&packet.Body.Length>0)
+                {
+                    var move110=Client110DungeonPackets.ReadMoveRoom(packet.Body);
+                    if(move110.RoomExtension.Length==Client110DungeonPackets.RoomExtensionBytes)
+                        roomExtension=move110.RoomExtension.AsMemory();
+                }
+                await Client110DungeonModule.SendRoomAsync(outcome,context,packet.Sequence,token,
+                    recipientSlot:roster?.Members.FirstOrDefault(m=>m.Identity.Session.Id==context.Session.Id)?.Slot,
+                    roomExtension:roomExtension,acknowledgeMove:isRequester);
+                break;
+            }
+            case LocalDungeonStatus.RoomReplay:
+                await context.SendAsync(Frame(1,45,packet.Sequence,LocalEntryPackets.Ack()),token);
+                break;
+            case LocalDungeonStatus.Loaded:
+                if(isRequester)await context.SendAsync(Frame(1,37,packet.Sequence,LocalEntryPackets.Ack()),token);
+                await context.SendAsync(Frame(0,37,packet.Sequence,LocalEntryModule.CharacterState(selected)),token);
+                await context.SendAsync(Frame(0,30,packet.Sequence,new byte[5]),token);
+                await context.SendAsync(Frame(0,120,packet.Sequence,LocalEntryPackets.TownScene()),token);
+                await context.SendAsync(Frame(0,36,packet.Sequence,Client110EntryPackets.Fatigue(actor)),token);
+                if(roster is {Members.Length:>=2})
+                {
+                    foreach(var member in roster.Members)
+                        await context.SendAsync(Frame(0,3,packet.Sequence,LocalDungeonPackets.State(member.Identity.Character)),token);
+                }
+                else await context.SendAsync(Frame(0,3,packet.Sequence,LocalDungeonPackets.State(actor.Id)),token);
+                break;
+            case LocalDungeonStatus.EntryReplay:
+                await context.SendAsync(Frame(1,16,packet.Sequence,Client110DungeonPackets.EnterAccepted()),token);
+                break;
+            case LocalDungeonStatus.LoadReplay:
+                await context.SendAsync(Frame(1,37,packet.Sequence,LocalEntryPackets.Ack()),token);
+                break;
+        }
+    }
+    private static async ValueTask ProjectDeath110Async(LocalDungeonCombatOutcome outcome,ILocalQuestCatalog quests,RouteContext context,ushort sequence,CancellationToken token)
+    {
+        if(outcome.Result is not (LocalDungeonCombatStatus.Accepted or LocalDungeonCombatStatus.Replay))return;
+        bool widePassive=outcome.Actor==0||LocalDungeonCombatRules.IsWidePassiveWire(outcome);
+        if(!widePassive)
+        {
+            var drops=outcome.Result==LocalDungeonCombatStatus.Accepted
+                ?outcome.Drops.Select(Client110DungeonModule.WireDrop110).ToArray()
+                :[];
+            await context.SendAsync(Frame(0,38,sequence,Client110DungeonPackets.DropsN38(outcome.Actor,drops,outcome.Account.Selected!.Id)),token);
+        }
+        if(outcome.Result==LocalDungeonCombatStatus.Accepted&&(outcome.ExperienceAward>0||outcome.LeveledUp))
+            await context.SendAsync(Frame(0,37,sequence,LocalEntryModule.CharacterState(outcome.Account.Selected!)),token);
+        if(outcome.QuestChanged&&outcome.Assets is {} questAssets)
+            await context.SendAsync(Frame(0,Client110QuestPackets.ActiveQuestsOpcode,sequence,
+                Client110DungeonModule.BuildActiveQuestsN561(outcome.Account.Selected!,questAssets,quests,inDungeon:true)),token);
+        if(outcome.QuestItemsChanged&&outcome.Assets is {} itemAssets)
+            await context.SendAsync(Frame(0,13,sequence,Client110DungeonModule.BuildBagN13(itemAssets)),token);
+    }
+    private static async ValueTask SendRevival110Async(LocalRevivalOutcome outcome,RouteContext context,ushort sequence,ushort opcode,CancellationToken token)
+    {
+        if(outcome.Result is LocalRevivalStatus.Rejected or LocalRevivalStatus.Replay)
+        {
+            if(opcode==41)await context.SendAsync(Frame(1,41,sequence,Client110DungeonPackets.ReviveRejected()),token);
+            return;
+        }
+        if(outcome.Result==LocalRevivalStatus.Ignored)return;
+        var character=outcome.Account.Selected??throw new ProtocolException("110CN evildom revival outcome has no character");
+        if(outcome.Result==LocalRevivalStatus.Dead)
+        {
+            await context.SendAsync(Frame(0,32,sequence,LocalRevivalModule.PlayerState(outcome)!),token);
+            if(LocalRevivalModule.FormatDeathAllowance(outcome) is {} deathAllowance)
+                await context.SendAsync(Frame(0,LocalChatPackets.PrivateOpcode,sequence,LocalChatPackets.Private(1,0,"[系统]",deathAllowance)),token);
+        }
+        else if(outcome.Result==LocalRevivalStatus.Revived)
+        {
+            if(opcode==41)await context.SendAsync(Frame(1,41,sequence,Client110DungeonPackets.ReviveAccepted(character.Id)),token);
+            await context.SendAsync(Frame(0,32,sequence,LocalRevivalModule.PlayerState(outcome)!),token);
+            await context.SendAsync(Frame(0,14,sequence,Client110DungeonPackets.ReviveCoinUpdate(checked((uint)outcome.Assets!.Coin))),token);
+        }
+        else if(outcome.Result==LocalRevivalStatus.Returned)
+        {
+            if(opcode==41)await context.SendAsync(Frame(1,41,sequence,Client110DungeonPackets.ReviveRejected()),token);
+            var point=outcome.Channel?.Position??context.Session.Snapshot.Get<LocalChannelState>()?.Position;
+            var actor=LocalEntryModule.View(character);
+            if(point is not null)
+                actor=actor with {Town=checked((byte)point.Town),Area=checked((byte)point.Area),X=point.X,Y=point.Y,Direction=point.Direction,AreaState=0};
+            await context.SendAsync(Frame(0,23,sequence,Client110EntryPackets.Area(actor)),token);
+            await context.SendAsync(Frame(0,24,sequence,Client110EntryPackets.Town(actor)),token);
+        }
+    }
     private static bool RequiresAck(ushort opcode,bool accepted)=>opcode is not (40 or 42 or 117 or 132 or 191 or 1645)&&!(opcode==39&&accepted);
     private static void Queue(RouteContext recipient,IReadOnlyList<byte[]> frames,Func<bool> guard)
     {
@@ -251,17 +405,40 @@ public sealed partial class LocalEvildomWarHost(LocalPartyWorld world,LocalEvild
             {Difficulty=dto.Difficulty,ChallengeStage=dto.Field5};
     }
     private static SessionCommand Loaded(byte[] body){LocalDungeonPackets.ReadLoaded(body);return new LocalDungeonLoadedCommand();}
-    private static SessionCommand Death(byte[] body)
-    {var dto=LocalDungeonPackets.ReadDeathReport(body);return new LocalDungeonDeathCommand(dto.ActorKey,dto.ReportedOwnerKey,dto.CompleteBody);}
-    private static SessionCommand PlayerDeath(byte[] body)
-    {var dto=LocalRevivalPackets.ReadDeath(body);return new LocalPlayerDeathCommand(dto.X,dto.Y,dto.Related);}
+    private static SessionCommand Death(byte[] body,bool client110Bridge)
+    {
+        if(client110Bridge)
+        {
+            var d=Client110DungeonPackets.ReadMonsterDeath(body);
+            ImmutableArray<byte> canonicalBody=d.OpaqueTrailer.IsEmpty
+                ?[..d.CompleteBody,0,0,0,0]
+                :d.CompleteBody;
+            return new LocalDungeonDeathCommand(d.ActorKey,d.ReportedOwnerKey,canonicalBody);
+        }
+        var dto=LocalDungeonPackets.ReadDeathReport(body);return new LocalDungeonDeathCommand(dto.ActorKey,dto.ReportedOwnerKey,dto.CompleteBody);
+    }
+    private static SessionCommand PlayerDeath(byte[] body,bool client110Bridge)
+    {
+        var dto=client110Bridge?Client110DungeonPackets.ReadPlayerDeath(body):LocalRevivalPackets.ReadDeath(body);
+        return new LocalPlayerDeathCommand(dto.X,dto.Y,dto.Related);
+    }
     private static SessionCommand Confirm(byte[] body)
     {var dto=LocalDungeonSettlementPackets.ReadBossConfirmation(body);return new LocalDungeonBossConfirmationCommand(dto.Actor,dto.ReportedOwnerKey,dto.CompleteBody);}
-    private static SessionCommand Move(WirePacket packet)
-    {var dto=LocalDungeonPackets.ReadMove(packet.Body);return new LocalDungeonMoveCommand(dto.X,dto.Y){Layer=dto.Layer,Sequence=packet.Sequence};}
+    private static SessionCommand Move(WirePacket packet,bool client110Bridge)
+    {
+        if(client110Bridge)
+        {
+            var m=Client110DungeonPackets.ReadMoveRoom(packet.Body);
+            return new LocalDungeonMoveCommand(m.X,m.Y){Layer=m.Layer,Sequence=packet.Sequence};
+        }
+        var dto=LocalDungeonPackets.ReadMove(packet.Body);return new LocalDungeonMoveCommand(dto.X,dto.Y){Layer=dto.Layer,Sequence=packet.Sequence};
+    }
     private static SessionCommand Control(byte[] body)
     {var dto=LocalDungeonPackets.ReadSceneControl(body);return new LocalDungeonSceneControlCommand(dto.State,dto.Kind);}
-    private static SessionCommand? Retreat(byte[] body,Guid sceneRunId)
-    {var dto=LocalDungeonSettlementPackets.ReadExit(body);return dto.Action==1&&dto.Option==2&&dto.CompleteBody.AsSpan().SequenceEqual(new byte[]{1,2,1})?new LocalEvildomWarRetreatCommand(sceneRunId):null;}
+    private static SessionCommand? Retreat(byte[] body,Guid sceneRunId,bool client110Bridge)
+    {
+        var dto=client110Bridge?Client110DungeonPackets.ReadExit110(body):LocalDungeonSettlementPackets.ReadExit(body);
+        return dto.Action==1&&dto.Option==2&&(client110Bridge||dto.CompleteBody.AsSpan().SequenceEqual(new byte[]{1,2,1}))?new LocalEvildomWarRetreatCommand(sceneRunId):null;
+    }
     private static SessionCommand Return(byte[] body){LocalEntryPackets.ReadEmptyRequest(body);return new LocalDungeonSelectionReturnCommand();}
 }

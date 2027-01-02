@@ -5,18 +5,27 @@ using Serve100.Game;
 
 namespace Serve100.Infrastructure.Resources;
 
-public sealed class LocalProgressionCatalog(PvfResourceProvider resources) : ILocalProgressionCatalog
+public sealed class LocalProgressionCatalog(PvfResourceProvider resources,int? maxLevelCap=null) : ILocalProgressionCatalog
 {
     private readonly object _gate=new();
     private ImmutableArray<long> _thresholds;
     private ImmutableDictionary<byte,ushort>? _sp;
     private ImmutableDictionary<byte,ushort>? _tp;
     private readonly Dictionary<byte,LocalGrowthTable> _growth=[];
-    public int EffectiveMaxLevel => Math.Max((int)LocalProgressionRules.MaximumLevel, (int)resources.BudgetPolicy.MaxLevel);
+    public int ResourceMaxLevel => Math.Max((int)LocalProgressionRules.MaximumLevel, (int)resources.BudgetPolicy.MaxLevel);
+    public int EffectiveMaxLevel => ResolveEffectiveMaxLevel(ResourceMaxLevel, maxLevelCap);
     byte ILocalProgressionCatalog.EffectiveMaxLevel => (byte)Math.Min(EffectiveMaxLevel, byte.MaxValue);
     byte ILocalProgressionCatalog.EffectiveMaxJob => resources.BudgetPolicy.MaxJobId;
     public LocalClassReplacementPolicy? ClassReplacementPolicy { get; private set; }
     public LocalExperiencePresentationPolicy? ExperiencePresentation {get;private set;}
+    private static int ResolveEffectiveMaxLevel(int resourceMaxLevel, int? configuredCap)
+    {
+        if(configuredCap is not { } cap)return resourceMaxLevel;
+        if(cap<LocalContentPhaseRules.MinimumSupportedLevelCap||cap>resourceMaxLevel)
+            throw new ArgumentOutOfRangeException(nameof(maxLevelCap),
+                $"Max level cap {cap} must be within [{LocalContentPhaseRules.MinimumSupportedLevelCap}, {resourceMaxLevel}].");
+        return cap;
+    }
     public int Prepare(IEnumerable<byte> jobs)
     {
         lock(_gate)
@@ -34,11 +43,12 @@ public sealed class LocalProgressionCatalog(PvfResourceProvider resources) : ILo
     private void Tables()
     {
         if(!_thresholds.IsDefault)return;
+        int resourceMaxLevel=ResourceMaxLevel;
         int effectiveMaxLevel=EffectiveMaxLevel;
         int scriptBudget=resources.BudgetPolicy.MaxScriptBytes;
-        var thresholds=ValidateThresholds(resources.ReadExperienceThresholds(scriptBudget),effectiveMaxLevel);
-        var points=ParsePointTables(resources.ReadText("etc/sptable.etc",scriptBudget),effectiveMaxLevel);
-        var replacement=ParseClassReplacement(resources.ReadText("character/growup.etc",scriptBudget),effectiveMaxLevel);
+        var thresholds=ValidateThresholds(resources.ReadExperienceThresholds(scriptBudget),resourceMaxLevel);
+        var points=ParsePointTables(resources.ReadText("etc/sptable.etc",scriptBudget),resourceMaxLevel);
+        var replacement=ParseClassReplacement(resources.ReadText("character/growup.etc",scriptBudget),resourceMaxLevel);
         var presentation=ParseExperiencePresentation(checked((ulong)thresholds[effectiveMaxLevel-2]),
             resources.ReadText("etc/honorlevel.etc",scriptBudget),checked((byte)effectiveMaxLevel));
         ExperiencePresentation=presentation;
@@ -72,7 +82,7 @@ public sealed class LocalProgressionCatalog(PvfResourceProvider resources) : ILo
         return new((byte)levels[0],(byte)levels[1],gold.Select(value=>(uint)value).ToImmutableArray());
     }
     public long ThresholdForNext(byte level)
-    {lock(_gate){if(_thresholds.IsDefault)throw new InvalidOperationException("Progression tables must be prepared outside the owner");return level is 0 || level>_thresholds.Length ? long.MaxValue : _thresholds[level-1];}}
+    {lock(_gate){if(_thresholds.IsDefault)throw new InvalidOperationException("Progression tables must be prepared outside the owner");return level is 0 || level>=EffectiveMaxLevel || level>_thresholds.Length ? long.MaxValue : _thresholds[level-1];}}
     public ushort SkillPointsAtLevel(byte level)
     {lock(_gate){if(_sp is null)throw new InvalidOperationException("Progression tables must be prepared outside the owner");return _sp.TryGetValue(level,out ushort points)?points:throw new InvalidDataException("PVF SP award is absent for level");}}
     public ushort TraitPointsAtLevel(byte level)

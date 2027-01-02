@@ -331,7 +331,8 @@ internal static class Client110GameplayRoutes
                 battlePass: battlePass110,
                 onContentCleared: onGrowthContentCleared110, dumplings: restaurantStore,
                 enforceWeeklyQuotas: bakalOptions110.EnforceWeeklyQuotas,
-                weeklyStore: services.GetService<IClient110AdvancedDungeonStore>()),
+                weeklyStore: services.GetService<IClient110AdvancedDungeonStore>(),
+                contentPhase: festival110?.ContentPhase ?? LocalContentPhase.Cap110Full),
             "Client110LegionPreBakal");
 
         // 8. Ruby Treasure, Weiyang, Oculus + 110CN M1 Advanced Dungeons (ch88) & M2 Noblesse Code (ch80)
@@ -358,7 +359,8 @@ internal static class Client110GameplayRoutes
                 equipmentPool: bakalOptions110.EquipmentRewards,
                 partyDungeons: services.GetService<LocalPartyDungeonCoordinator>(),
                 advancedStore: advStore110,
-                startCountdownMs: 3000),
+                startCountdownMs: 3000,
+                contentPhase: festival110?.ContentPhase ?? LocalContentPhase.Cap110Full),
             "Client110AdvancedDungeon");
         builder.ApplyAdapter(
             routes => Client110ElvenmereModule.Routes(

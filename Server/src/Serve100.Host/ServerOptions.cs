@@ -71,7 +71,7 @@ public sealed class ServerOptions
         if(Client110BridgeEnabled)
         {
             foreach(var town in LocalChannelCatalog.Client110TownChannels)
-                if(town.Id!=LocalChannelCatalog.TownId)
+                if(town.Id!=LocalChannelCatalog.TownId&&town.Id!=LocalChannelCatalog.HigherSeonId)
                     AdditionalGameChannels.TryAdd(town.Id,GamePort==0?0:town.Port);
         }
         foreach(var channel in LocalChannelCatalog.PublishedLobbies(includeSpecialLobbies,includeRaids,includeClient110:Client110BridgeEnabled))

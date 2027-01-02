@@ -14,7 +14,7 @@ public sealed class LocalExperiencePresentationPolicy
     public LocalExperiencePresentationPolicy(ulong maximumExperience,ImmutableArray<ulong> masteryCosts,byte maximumLevel=LocalProgressionRules.MaximumLevel)
     {
         if(maximumExperience==0||maximumExperience>long.MaxValue||masteryCosts.IsDefaultOrEmpty
-            ||masteryCosts.Any(n=>n==0||n>long.MaxValue)||maximumLevel<LocalProgressionRules.MaximumLevel)
+            ||masteryCosts.Any(n=>n==0||n>long.MaxValue)||maximumLevel<LocalContentPhaseRules.MinimumSupportedLevelCap)
             throw new InvalidDataException("Invalid native experience presentation resources");
         MaximumExperience=maximumExperience;MasteryCosts=masteryCosts;MaximumLevel=maximumLevel;
     }

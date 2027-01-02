@@ -42,7 +42,7 @@ internal static class LocalDungeonFlow
                     await Notice(LocalServerNoticePackets.Opcode,LocalServerNoticePackets.Announcement(
                         $"名望不足，挑战模式需要名望{LocalFarmingDungeonRules.ChallengeFameRequirement}。"));
                 if(outcome.Rejection==LocalDungeonRejection.WisdomTicketUnavailable)await MissingWisdomTickets();
-                if(outcome.Rejection is LocalDungeonRejection.WatcherTicketUnavailable or LocalDungeonRejection.WatcherGaugeUnavailable or LocalDungeonRejection.OperationHopeCountUnavailable)
+                if(outcome.Rejection is LocalDungeonRejection.WatcherTicketUnavailable or LocalDungeonRejection.WatcherGaugeUnavailable or LocalDungeonRejection.OperationHopeCountUnavailable or LocalDungeonRejection.ContentPhaseLocked)
                     await Notice(LocalServerNoticePackets.Opcode,LocalServerNoticePackets.Announcement(outcome.Reason!));
                 if(outcome.Rejection==LocalDungeonRejection.OperationHopeCountInvalid)
                     await Notice(LocalServerNoticePackets.Opcode,LocalServerNoticePackets.Announcement("代号：希望的入场记录暂时无法校验。"));

@@ -15,11 +15,18 @@ public static class LocalEvildomWarPackets
     public static byte[] Counters(uint dungeon,byte dailyRemaining,byte weeklyRemaining)
         =>new PacketWriter(6).U32(dungeon).U8(dailyRemaining).U8(weeklyRemaining).Bytes();
     public static byte[] Rewards(uint resultRaw,IReadOnlyList<LocalEvildomWarMemberRewardView> members)
+        =>WriteRewards(resultRaw,members,extra110:null);
+    // 110CN DNF.exe 0x3fd6510 实证：N1661 在 resultRaw 后多读 1 个 U32(extra110=0) 再读 memberCount。
+    public static byte[] Rewards110(uint resultRaw,IReadOnlyList<LocalEvildomWarMemberRewardView> members,uint extra110=0)
+        =>WriteRewards(resultRaw,members,extra110:extra110);
+    private static byte[] WriteRewards(uint resultRaw,IReadOnlyList<LocalEvildomWarMemberRewardView> members,uint? extra110)
     {
         if(members is null||members.Count is <1 or >4||members.Any(member=>member is null||member.Slot>3
             ||member.Items is null||member.Items.Count>64)||members.Select(member=>member.Slot).Distinct().Count()!=members.Count)
             throw new ProtocolException("Evildom rewards require actual unique member slots and bounded complete rows");
-        var writer=new PacketWriter(5+members.Sum(member=>2+13*member.Items.Count)).U32(resultRaw).U8((byte)members.Count);
+        var writer=new PacketWriter(5+(extra110.HasValue?4:0)+members.Sum(member=>2+13*member.Items.Count)).U32(resultRaw);
+        if(extra110 is {} extra)writer.U32(extra);
+        writer.U8((byte)members.Count);
         foreach(var member in members)
         {
             writer.U8(member.Slot).U8((byte)member.Items.Count);

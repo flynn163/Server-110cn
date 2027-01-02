@@ -1691,7 +1691,7 @@ public static partial class LocalQuestsRules
 }
 
 public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatalog quests,ILocalProgressionCatalog progression,
-    Func<uint,LocalItemTemplate?> items,ICommandExecutor inner,ILocalTownRoutes? towns=null,ILocalSkillCatalog? skills=null,bool delegatedCombat=false,Func<DateTimeOffset>? clock=null) : ICommandExecutor
+    Func<uint,LocalItemTemplate?> items,ICommandExecutor inner,ILocalTownRoutes? towns=null,ILocalSkillCatalog? skills=null,bool delegatedCombat=false,Func<DateTimeOffset>? clock=null,LocalContentPhase contentPhase=LocalContentPhase.Cap110Full) : ICommandExecutor
 {
     public async ValueTask<CommandEffect> ExecuteAsync(SessionCommand command,CommandContext context,CancellationToken token)
     {
@@ -1879,6 +1879,8 @@ public sealed class LocalQuestsExecutor(ILocalAssetsStore store,ILocalQuestCatal
             var replay=LocalQuestAcceptReplay.For(account,context.Snapshot.Get<LocalQuestAcceptReplay>());
             if(command is LocalQuestAcceptCommand request)
             {
+                if (!LocalContentPhaseRules.IsQuestAllowed(contentPhase, q, progression.EffectiveMaxLevel))
+                    return Result(LocalGameplayStatus.Rejected, $"当前服务器处于【{LocalContentPhaseRules.DisplayName(contentPhase)}】，该任务暂未开放。", 0);
                 if (request.OpenHidden != hidden)
                     throw new InvalidDataException("Hidden quest requires its supported native town opening");
                 if (hidden && !LocalSeonHiddenQuestRules.CanOpen(selected,q))

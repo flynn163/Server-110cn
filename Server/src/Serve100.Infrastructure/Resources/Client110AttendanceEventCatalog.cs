@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Serve100.Game;
 
@@ -10,8 +11,9 @@ public static class Client110AttendanceEventCatalog
     public const string DailyAttendance2370Path = "event/chn_event/chn_dailyattendanceanytimeevent.evt";
     public const string HoneyTime313Path = "event/honeytime.evt";
     public const string WeeklyAttendance2208Path = "event/chn_event/chn_totalattendance.evt";
+    public const string PhaseCheckinFileName = "phase_checkin_110.json";
 
-    public static Client110AttendanceEventCatalogData Load(PvfResourceProvider pvf, LocalPvfItemTemplates templates)
+    public static Client110AttendanceEventCatalogData Load(PvfResourceProvider pvf, LocalPvfItemTemplates templates, string? dataDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(pvf);
         ArgumentNullException.ThrowIfNull(templates);
@@ -25,6 +27,7 @@ public static class Client110AttendanceEventCatalog
         Client110WeeklyAttendanceConfig? weekly = TryReadText(pvf, WeeklyAttendance2208Path) is { } weeklyText
             ? ParseWeekly2208(weeklyText)
             : null;
+        var phaseCheckins = LoadPhaseCheckins(dataDirectory ?? Path.Combine(AppContext.BaseDirectory, "Data", "110CN"));
 
         var rewardIds = new HashSet<uint>();
         if (daily is not null)
@@ -42,6 +45,11 @@ public static class Client110AttendanceEventCatalog
             foreach (var r in weekly.WeeklyRewards) rewardIds.Add(r.TemplateId);
             foreach (var r in weekly.TotalWeekRewards) rewardIds.Add(r.Reward.TemplateId);
             if (weekly.SpecialReward is { } special) rewardIds.Add(special.TemplateId);
+        }
+        foreach (var cfg in phaseCheckins.Values)
+        {
+            foreach (var r in cfg.DailyRewards) rewardIds.Add(r.TemplateId);
+            foreach (var ms in cfg.Milestones) rewardIds.Add(ms.Reward.TemplateId);
         }
 
         var map = ImmutableDictionary.CreateBuilder<uint, LocalItemTemplate>();
@@ -76,8 +84,72 @@ public static class Client110AttendanceEventCatalog
         return new Client110AttendanceEventCatalogData(daily, honey, weekly, map.ToImmutable())
         {
             AccountCargoUpgradeVouchers = cargoVouchers.ToImmutable(),
-            FatigueMileageItems = fatigueMileageItems.ToImmutable()
+            FatigueMileageItems = fatigueMileageItems.ToImmutable(),
+            PhaseCheckins = phaseCheckins
         };
+    }
+
+    public static ImmutableDictionary<LocalContentPhase, Client110PhaseCheckinConfig> LoadPhaseCheckins(string? directory)
+    {
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            return ImmutableDictionary<LocalContentPhase, Client110PhaseCheckinConfig>.Empty;
+        string path = Path.Combine(directory, PhaseCheckinFileName);
+        if (!File.Exists(path))
+            return ImmutableDictionary<LocalContentPhase, Client110PhaseCheckinConfig>.Empty;
+        return ParsePhaseCheckins(File.ReadAllText(path));
+    }
+
+    public static ImmutableDictionary<LocalContentPhase, Client110PhaseCheckinConfig> ParsePhaseCheckins(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return ImmutableDictionary<LocalContentPhase, Client110PhaseCheckinConfig>.Empty;
+        using var doc = JsonDocument.Parse(json);
+        if (!doc.RootElement.TryGetProperty("phases", out var phasesEl) || phasesEl.ValueKind != JsonValueKind.Object)
+            return ImmutableDictionary<LocalContentPhase, Client110PhaseCheckinConfig>.Empty;
+
+        var builder = ImmutableDictionary.CreateBuilder<LocalContentPhase, Client110PhaseCheckinConfig>();
+        foreach (var prop in phasesEl.EnumerateObject())
+        {
+            var phase = LocalContentPhaseRules.Parse(prop.Name);
+            var obj = prop.Value;
+            string title = obj.TryGetProperty("title", out var titleEl) && titleEl.ValueKind == JsonValueKind.String
+                ? titleEl.GetString() ?? LocalContentPhaseRules.DisplayName(phase)
+                : LocalContentPhaseRules.DisplayName(phase);
+
+            var daily = ImmutableArray.CreateBuilder<Client110EventRewardGrant>();
+            if (obj.TryGetProperty("dailyRewards", out var dailyEl) && dailyEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var row in dailyEl.EnumerateArray())
+                {
+                    uint tid = row.GetProperty("templateId").GetUInt32();
+                    uint cnt = row.GetProperty("count").GetUInt32();
+                    if (tid > 0 && cnt > 0)
+                        daily.Add(new Client110EventRewardGrant(tid, cnt));
+                }
+            }
+
+            var milestones = ImmutableArray.CreateBuilder<Client110DailyAccumulateReward>();
+            if (obj.TryGetProperty("milestones", out var msEl) && msEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var row in msEl.EnumerateArray())
+                {
+                    int reqDays = row.GetProperty("requiredDays").GetInt32();
+                    uint tid = row.GetProperty("templateId").GetUInt32();
+                    uint cnt = row.GetProperty("count").GetUInt32();
+                    if (reqDays > 0 && tid > 0 && cnt > 0)
+                        milestones.Add(new Client110DailyAccumulateReward(reqDays, new(tid, cnt)));
+                }
+            }
+
+            if (daily.Count > 0)
+            {
+                builder[phase] = new Client110PhaseCheckinConfig(
+                    title,
+                    daily.ToImmutable(),
+                    milestones.OrderBy(m => m.RequiredDays).ToImmutableArray());
+            }
+        }
+        return builder.ToImmutable();
     }
 
     public static bool IsAccountCargoUpgradeScript(string stkText)

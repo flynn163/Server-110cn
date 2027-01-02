@@ -13,6 +13,7 @@ public sealed class LocalEvildomWarCatalog : ILocalEvildomWarCatalog
     private const int Budget=1024*1024;
     private const string RulesPath="etc/semiraid/evildomwar/evildomwar.etc";
     private static readonly ushort[] Supported=[0,1,2,4,6];
+    private static readonly ushort[] SupportedClient110=[0,1,2,6];
     private readonly PvfResourceProvider? _resources;
     private readonly bool _unlimitedChallenges;
     private readonly object _gate=new();
@@ -27,12 +28,16 @@ public sealed class LocalEvildomWarCatalog : ILocalEvildomWarCatalog
         {
             if(!_modes.IsDefault)return _modes.Length;
             var resources=_resources!;string rulesText=resources.ReadText(RulesPath,Budget);
+            bool skipLegacyChallenge=resources.BudgetPolicy.IsClient110;
+            ushort[] activeModes=skipLegacyChallenge?SupportedClient110:Supported;
             var sections=ParseSections(rulesText);
-            var dungeonIds=Rows(One(sections,"dungeon list").Values,3).Select(row=>Id(row[2]))
-                .Concat(Rows(One(sections,"hidden dungeon").Values,3).Select(row=>Id(row[1]))).Distinct().ToArray();
+            var dungeonIds=Rows(One(sections,"dungeon list").Values,3)
+                .Where(row=>!skipLegacyChallenge||activeModes.Contains(U16(row[0]))).Select(row=>Id(row[2]))
+                .Concat(Rows(One(sections,"hidden dungeon").Values,3)
+                    .Where(row=>!skipLegacyChallenge||activeModes.Contains(U16(row[0]))).Select(row=>Id(row[1]))).Distinct().ToArray();
             if(dungeonIds.Length>30)throw new InvalidDataException("Evildom dungeon count exceeds preparation capacity");
-            var dungeons=resources.ReadIndex("dungeon",Budget);var maps=resources.ReadIndex("map",Budget);
-            var monsters=resources.ReadIndex("monster",Budget);var aics=resources.ReadIndex("aicharacter",Budget);
+            var dungeons=resources.ReadIndex("dungeon",resources.BudgetPolicy.MaxListBytes);var maps=resources.ReadIndex("map",resources.BudgetPolicy.MaxListBytes);
+            var monsters=resources.ReadIndex("monster",resources.BudgetPolicy.MaxListBytes);var aics=resources.ReadIndex("aicharacter",resources.BudgetPolicy.MaxListBytes);
             var texts=new Dictionary<uint,string>();var mapTexts=new Dictionary<uint,string>();
             foreach(uint id in dungeonIds)
             {
@@ -46,7 +51,7 @@ public sealed class LocalEvildomWarCatalog : ILocalEvildomWarCatalog
                 if(!maps.Entries.TryGetValue(id,out string? path))throw new InvalidDataException("Evildom map is absent from the resource index: "+id.ToString(CultureInfo.InvariantCulture));
                 text=resources.ReadDungeonMapText(path,Budget);mapTexts.Add(id,text);return text;
             }
-            var built=Build(rulesText,texts,ReadMap,id=>monsters.Entries.ContainsKey(id),id=>aics.Entries.ContainsKey(id));
+            var built=Build(rulesText,texts,ReadMap,id=>monsters.Entries.ContainsKey(id),id=>aics.Entries.ContainsKey(id),skipLegacyChallenge);
             _rules=built.Rules with {UnlimitedChallenges=_unlimitedChallenges};
             _modes=built.Modes.Select(mode=>mode with {Rules=_rules}).ToImmutableArray();return _modes.Length;
         }
@@ -63,8 +68,9 @@ public sealed class LocalEvildomWarCatalog : ILocalEvildomWarCatalog
     }
 
     private static (LocalEvildomWarRules Rules,ImmutableArray<LocalEvildomWarModeDefinition> Modes) Build(
-        string text,IReadOnlyDictionary<uint,string> dungeons,Func<uint,string> readMap,Func<uint,bool> knownMonster,Func<uint,bool>? knownAic)
+        string text,IReadOnlyDictionary<uint,string> dungeons,Func<uint,string> readMap,Func<uint,bool> knownMonster,Func<uint,bool>? knownAic,bool skipLegacyChallenge=false)
     {
+        ushort[] activeModes=skipLegacyChallenge?SupportedClient110:Supported;
         var sections=ParseSections(text);
         var groups=One(sections,"reward group data info").Sections.Select(section=>
         {
@@ -91,8 +97,8 @@ public sealed class LocalEvildomWarCatalog : ILocalEvildomWarCatalog
             throw new InvalidDataException("Evildom regular dungeon list must contain five distinct dungeons per mode");
         var allIds=rows.Select(row=>Id(row[2])).Concat(hidden.Values.Select(row=>Id(row[1]))).ToArray();
         if(allIds.Distinct().Count()!=30)throw new InvalidDataException("Evildom hidden and regular dungeon identities overlap");
-        var modes=ImmutableArray.CreateBuilder<LocalEvildomWarModeDefinition>(5);
-        foreach(ushort mode in Supported)
+        var modes=ImmutableArray.CreateBuilder<LocalEvildomWarModeDefinition>(activeModes.Length);
+        foreach(ushort mode in activeModes)
         {
             var modeRows=rows.Where(row=>row[0]==mode).ToArray();
             if(modeRows.Length!=5)throw new InvalidDataException("Evildom mode does not declare five regular dungeons");

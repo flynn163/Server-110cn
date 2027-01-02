@@ -238,20 +238,23 @@ public static partial class Client110FestivalItemsModule
         bool showDaphne = inTown && currentAssets is not null && catalog.DaphneEnabled && daphne?.Available == true;
         if (showDaphne)
             activeEventIds = activeEventIds.Add(Client110DaphneStore.EventId);
-        // Include all verified 110CN open_event flags so EventManager::isOpenEvent unlocks
-        // all raid/legion/special channels 24x7 without open-day time restrictions.
+        // Include all verified 110CN open_event flags permitted by the active content phase so EventManager::isOpenEvent unlocks
+        // allowed raid/legion/special channels 24x7 without exposing higher-phase channels/events early.
         var endgameEvents = Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds;
         var combinedEventIds = new List<ushort>(activeEventIds.Length + endgameEvents.Length + 1);
         var seenEventIds = new HashSet<ushort>();
         for (int i = 0; i < activeEventIds.Length; i++)
-            if (seenEventIds.Add(activeEventIds[i])) combinedEventIds.Add(activeEventIds[i]);
+            if (LocalContentPhaseRules.IsEventAllowed(catalog.ContentPhase, activeEventIds[i]) && seenEventIds.Add(activeEventIds[i]))
+                combinedEventIds.Add(activeEventIds[i]);
         foreach (ushort endgameEventId in endgameEvents)
-            if (seenEventIds.Add(endgameEventId)) combinedEventIds.Add(endgameEventId);
-        if (battlePassEndsAt is > 0)
+            if (LocalContentPhaseRules.IsEventAllowed(catalog.ContentPhase, endgameEventId) && seenEventIds.Add(endgameEventId))
+                combinedEventIds.Add(endgameEventId);
+        if (battlePassEndsAt is > 0 && LocalContentPhaseRules.IsEventAllowed(catalog.ContentPhase, Client110FestivalItemsPackets.BattlePassEventId))
         {
             if (seenEventIds.Add(Client110FestivalItemsPackets.BattlePassEventId))
                 combinedEventIds.Add(Client110FestivalItemsPackets.BattlePassEventId);
-            if (seenEventIds.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId))
+            if (LocalContentPhaseRules.IsEventAllowed(catalog.ContentPhase, Client110AttendanceEventPackets.BattlePassCalendarEventId)
+                && seenEventIds.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId))
                 combinedEventIds.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId);
         }
         if (combinedEventIds.Count > 0)

@@ -10,7 +10,8 @@ namespace Serve100.Host;
 /// <summary>Wire adaptation only. All account/character state is published by the existing session owner.</summary>
 public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScript, Func<int> gamePort,
     LocalChannelCatalog? channels=null,Func<int,int>? channelPort=null,bool raidLobbies=false,LocalAdventureDirectory? adventureDirectory=null,
-    LocalAradConquestCatalog? aradConquest=null,bool client110AutoResumeOrdinaryDungeon=true,bool relaxedClient110Channels=false) : IConnectionLifecycle, IDisposable
+    LocalAradConquestCatalog? aradConquest=null,bool client110AutoResumeOrdinaryDungeon=true,bool relaxedClient110Channels=false,
+    LocalContentPhase contentPhase=LocalContentPhase.Cap110Full) : IConnectionLifecycle, IDisposable
 {
     internal static bool IsLateClient110PartyLeave(RouteContext context,uint raw,LocalAccountSnapshot? account)
         =>context.Client110Bridge&&raw==0&&account is {Phase:LocalEntryPhase.CharacterList,Selected:null}
@@ -54,6 +55,7 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
     private readonly LocalChannelCatalog? _channels=channels;
     private readonly Func<int,int> _channelPort=channelPort ?? (id=>id==19?gamePort():throw new InvalidOperationException("Channel endpoint is unavailable"));
     private readonly bool _client110AutoResumeOrdinaryDungeon=client110AutoResumeOrdinaryDungeon;
+    private readonly LocalContentPhase _contentPhase=contentPhase;
     public void Dispose()
     {
         // Active entries retire when their last opening/closing operation and
@@ -340,7 +342,7 @@ public sealed class LocalEntryModule(ILocalEntryStore store, byte[] channelScrip
                     await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,0,
                         Client110FestivalItemsPackets.EventVisibilityOpcode,packet.Sequence,
                         Client110FestivalItemsPackets.EventVisibility108(Client110FateTown.OpenEventIds(
-                            Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds,context.Client110Fate))),token);
+                            LocalContentPhaseRules.FilterEvents(module._contentPhase,Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds),context.Client110Fate))),token);
                 }
                 await context.SendAsync(PacketCodec.EncodeGame(PacketDirection.ServerToClient,1,1,packet.Sequence,reply.Body),token);
                 if(!reply.SettingsSent)

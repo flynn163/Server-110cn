@@ -81,6 +81,7 @@ public static class Client110AttendanceEventsModule
             && catalog.Daily2370 is { AutoSendDailyReward: true };
         Client110AttendanceEventsState state = Client110AttendanceEventsState.Empty;
         bool mailDelivered = false;
+        string? phaseCheckinNotice = null;
         LocalAccountSnapshot effectiveAccount = account;
         try
         {
@@ -88,12 +89,15 @@ public static class Client110AttendanceEventsModule
                 new Client110AttendanceEventsCommand(
                     sequence,
                     Client110AttendanceOperation.Sync,
-                    Arg0: autoAttend2370 ? 1 : 0),
+                    Arg0: autoAttend2370 ? 1 : 0,
+                    Arg1: (int)festival.ContentPhase),
                 token);
             if (effect.Outcome is Client110AttendanceEventsOutcome outcome)
             {
                 state = outcome.State;
                 mailDelivered = outcome.Accepted && outcome.MailDelivered;
+                if (outcome.Accepted && !string.IsNullOrWhiteSpace(outcome.PhaseCheckinNotice))
+                    phaseCheckinNotice = outcome.PhaseCheckinNotice;
                 if (outcome.Account is { } updatedAcc)
                     effectiveAccount = updatedAcc;
             }
@@ -103,7 +107,7 @@ public static class Client110AttendanceEventsModule
             state = Client110AttendanceEventsRules.NormalizeForTime(null, catalog, battlePass?.Invoke(), now);
         }
 
-        var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(5);
+        var frames = new List<(byte Class, ushort Opcode, byte[] Body)>(6);
 
         if (activeSet.Contains(Client110AttendanceEventPackets.DailyAttendanceEventId) && catalog.Daily2370 is { } dailyCfg)
         {
@@ -133,6 +137,11 @@ public static class Client110AttendanceEventsModule
         {
             frames.Add((0, Client110AttendanceEventPackets.FatigueMileageNoticeOpcode,
                 Client110AttendanceEventPackets.FatigueMileageNotice4(fatigueMileage)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(phaseCheckinNotice))
+        {
+            frames.Add((0, LocalServerNoticePackets.Opcode, LocalServerNoticePackets.Announcement(phaseCheckinNotice)));
         }
 
         await Client110FestivalItemsModule.SendAllAsync(context, sequence, frames, token);
@@ -877,10 +886,12 @@ public static class Client110AttendanceEventsModule
         DateTimeOffset now)
     {
         var set = new HashSet<ushort>(festival.GetActiveEventIds());
-        if (Client110FestivalItemsModule.ResolveActiveBattlePassEndsAt(battlePass, now) is > 0)
+        if (Client110FestivalItemsModule.ResolveActiveBattlePassEndsAt(battlePass, now) is > 0
+            && LocalContentPhaseRules.IsEventAllowed(festival.ContentPhase, Client110FestivalItemsPackets.BattlePassEventId))
         {
             set.Add(Client110FestivalItemsPackets.BattlePassEventId);
-            set.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId);
+            if (LocalContentPhaseRules.IsEventAllowed(festival.ContentPhase, Client110AttendanceEventPackets.BattlePassCalendarEventId))
+                set.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId);
         }
         return set;
     }

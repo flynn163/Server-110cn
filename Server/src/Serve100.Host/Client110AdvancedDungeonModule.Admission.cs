@@ -41,6 +41,19 @@ public static partial class Client110AdvancedDungeonModule
         CancellationToken token,
         ImmutableArray<uint> priorityTickets = default)
     {
+        if (scope.AdmissionDungeon != 0
+            && !LocalContentPhaseRules.IsDungeonAllowed(runtime.ContentPhase, 0, scope.AdmissionDungeon, 110, out string? phaseReason))
+        {
+            await SendReplyAsync(context, packet.Opcode, packet.Sequence,
+                BuildStartFailureAck(packet.Opcode, 4, failedPartySlot: 0), token);
+            if (!string.IsNullOrWhiteSpace(phaseReason))
+            {
+                await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
+                    LocalServerNoticePackets.Announcement(phaseReason), token);
+            }
+            return (false, []);
+        }
+
         var targets = new List<Client110EndgameEntryCostHelper.MemberTarget>(scope.OnlineMembers.Count);
         foreach (var member in scope.OnlineMembers)
         {

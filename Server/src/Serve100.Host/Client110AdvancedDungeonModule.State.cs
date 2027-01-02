@@ -263,9 +263,11 @@ public static partial class Client110AdvancedDungeonModule
         Client110LegionEquipmentRewardPool? equipmentPool,
         LocalPartyDungeonCoordinator? partyDungeons,
         IClient110AdvancedDungeonStore? advancedStore,
-        int startCountdownMs = 0)
+        int startCountdownMs = 0,
+        LocalContentPhase contentPhase = LocalContentPhase.Cap110Full)
     {
         public Client110ClearRewardCatalog? ClearRewards { get; init; }
+        public LocalContentPhase ContentPhase { get; } = contentPhase;
         public readonly ConcurrentDictionary<uint, CharacterState> Characters = new();
         public readonly ConcurrentDictionary<Guid, CharacterState> PartyStates = new();
         public Func<DateTimeOffset> Clock { get; } = clock;

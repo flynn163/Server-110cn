@@ -34,6 +34,19 @@ public sealed record Client110WeeklyAttendanceConfig(
     ImmutableArray<Client110WeeklyAccumulateReward> TotalWeekRewards,
     Client110EventRewardGrant? SpecialReward);
 
+public sealed record Client110PhaseCheckinConfig(
+    string Title,
+    ImmutableArray<Client110EventRewardGrant> DailyRewards,
+    ImmutableArray<Client110DailyAccumulateReward> Milestones);
+
+public sealed record Client110PhaseCheckinProgress(
+    long LastAttendDay = 0,
+    int AccumulatedDays = 0,
+    uint MilestoneClaimedMask = 0)
+{
+    public static Client110PhaseCheckinProgress Empty { get; } = new();
+}
+
 public sealed record Client110AttendanceEventCatalogData(
     Client110DailyAttendanceConfig? Daily2370,
     Client110HoneyTimeConfig? HoneyTime313,
@@ -51,6 +64,8 @@ public sealed record Client110AttendanceEventCatalogData(
 
     public ImmutableHashSet<uint> AccountCargoUpgradeVouchers { get; init; } = DefaultAccountCargoUpgradeVouchers;
     public ImmutableDictionary<uint, uint> FatigueMileageItems { get; init; } = DefaultFatigueMileageItems;
+    public ImmutableDictionary<LocalContentPhase, Client110PhaseCheckinConfig> PhaseCheckins { get; init; } =
+        ImmutableDictionary<LocalContentPhase, Client110PhaseCheckinConfig>.Empty;
 
     public static Client110AttendanceEventCatalogData Empty { get; } = new(
         null, null, null, ImmutableDictionary<uint, LocalItemTemplate>.Empty);
@@ -128,7 +143,8 @@ public sealed record Client110AttendanceEventsState(
     Client110BattlePassCommunityState BattlePassCommunity,
     Client110EventCenterState EventCenter,
     long OperationSequence = 0,
-    ImmutableDictionary<string, uint>? CharacterFatigueMileage = null)
+    ImmutableDictionary<string, uint>? CharacterFatigueMileage = null,
+    ImmutableDictionary<string, Client110PhaseCheckinProgress>? PhaseCheckin = null)
 {
     public static Client110AttendanceEventsState Empty { get; } = new(
         Client110DailyAttendance2370State.Empty,
@@ -137,7 +153,8 @@ public sealed record Client110AttendanceEventsState(
         Client110BattlePassCommunityState.Empty,
         Client110EventCenterState.Empty,
         0,
-        ImmutableDictionary<string, uint>.Empty);
+        ImmutableDictionary<string, uint>.Empty,
+        ImmutableDictionary<string, Client110PhaseCheckinProgress>.Empty);
 
     public Client110AttendanceEventsState Normalize() => new(
         Daily2370 ?? Client110DailyAttendance2370State.Empty,
@@ -146,7 +163,8 @@ public sealed record Client110AttendanceEventsState(
         BattlePassCommunity ?? Client110BattlePassCommunityState.Empty,
         (EventCenter ?? Client110EventCenterState.Empty).Normalize(),
         OperationSequence,
-        CharacterFatigueMileage ?? ImmutableDictionary<string, uint>.Empty);
+        CharacterFatigueMileage ?? ImmutableDictionary<string, uint>.Empty,
+        PhaseCheckin ?? ImmutableDictionary<string, Client110PhaseCheckinProgress>.Empty);
 
     public uint GetCharacterFatigueMileage(ushort characterId)
         => (CharacterFatigueMileage ?? ImmutableDictionary<string, uint>.Empty)
@@ -190,7 +208,8 @@ public sealed record Client110AttendanceEventsPlan(
     bool AssetsChanged,
     bool MailDelivered,
     bool BattlePassChanged,
-    bool AccountCargoUpgraded = false);
+    bool AccountCargoUpgraded = false,
+    string? PhaseCheckinNotice = null);
 
 // Advance the elapsed-time cursor in the same session publication as the accepted
 // command. A rejected claim or rolled-back write must leave its interval pending.
@@ -213,7 +232,8 @@ public sealed record Client110AttendanceEventsOutcome(
     bool MailDelivered = false,
     bool BattlePassChanged = false,
     bool AccountCargoUpgraded = false,
-    uint CharacterFatigueMileage = 0) : IModuleOutcome
+    uint CharacterFatigueMileage = 0,
+    string? PhaseCheckinNotice = null) : IModuleOutcome
 {
     public string Status => Accepted ? "Applied" : "Rejected";
     internal Client110AttendanceClock? Cursor { get; init; }
@@ -437,6 +457,7 @@ public static class Client110AttendanceEventsRules
         bool mailDelivered = false;
         bool battlePassChanged = false;
         bool accountCargoUpgraded = false;
+        string? phaseCheckinNotice = null;
 
         var rewards = new List<(Client110EventRewardGrant Grant, string MailTitle, string MailBody, string KeySuffix, bool ForceMail)>();
 
@@ -484,6 +505,64 @@ public static class Client110AttendanceEventsRules
                         OperationSequence = nextSeq
                     };
                     break;
+                }
+
+                if (request.Operation == Client110AttendanceOperation.Sync
+                    && request.Arg1 > 0
+                    && Enum.IsDefined(typeof(LocalContentPhase), request.Arg1)
+                    && catalog.PhaseCheckins is { Count: > 0 } phaseMap
+                    && phaseMap.TryGetValue((LocalContentPhase)request.Arg1, out var phaseCfg)
+                    && !phaseCfg.DailyRewards.IsDefaultOrEmpty)
+                {
+                    var activePhase = (LocalContentPhase)request.Arg1;
+                    string phaseKey = activePhase.ToString();
+                    var progressMap = current.PhaseCheckin ?? ImmutableDictionary<string, Client110PhaseCheckinProgress>.Empty;
+                    var progress = progressMap.GetValueOrDefault(phaseKey) ?? Client110PhaseCheckinProgress.Empty;
+                    if (progress.LastAttendDay != today)
+                    {
+                        int dayIndex = progress.AccumulatedDays % phaseCfg.DailyRewards.Length;
+                        int newAccDays = progress.AccumulatedDays + 1;
+                        uint newMilestoneMask = progress.MilestoneClaimedMask;
+                        var dailyGrant = phaseCfg.DailyRewards[dayIndex];
+                        rewards.Add((
+                            dailyGrant,
+                            $"{phaseCfg.Title}（第{newAccDays}天）",
+                            $"您已完成【{LocalContentPhaseRules.DisplayName(activePhase)}】第 {newAccDays} 天每日签到，奖励已发送至邮箱，请及时查收。",
+                            $"phase-checkin:{phaseKey}:day:{today}:acc:{newAccDays}",
+                            true));
+
+                        int milestoneCount = 0;
+                        if (!phaseCfg.Milestones.IsDefaultOrEmpty)
+                        {
+                            for (int m = 0; m < phaseCfg.Milestones.Length && m < 32; m++)
+                            {
+                                var ms = phaseCfg.Milestones[m];
+                                uint bit = 1u << m;
+                                if ((newMilestoneMask & bit) == 0 && newAccDays >= ms.RequiredDays)
+                                {
+                                    newMilestoneMask |= bit;
+                                    milestoneCount++;
+                                    rewards.Add((
+                                        ms.Reward,
+                                        $"{phaseCfg.Title}累积{ms.RequiredDays}天奖励",
+                                        $"恭喜您在【{LocalContentPhaseRules.DisplayName(activePhase)}】累计签到满 {ms.RequiredDays} 天，里程碑奖励已发送至邮箱！",
+                                        $"phase-checkin:{phaseKey}:ms:{ms.RequiredDays}",
+                                        true));
+                                }
+                            }
+                        }
+
+                        var updatedProgress = new Client110PhaseCheckinProgress(today, newAccDays, newMilestoneMask);
+                        nextState = current with
+                        {
+                            PhaseCheckin = progressMap.SetItem(phaseKey, updatedProgress),
+                            OperationSequence = nextSeq
+                        };
+                        phaseCheckinNotice = milestoneCount > 0
+                            ? $"已完成【{LocalContentPhaseRules.DisplayName(activePhase)}】第 {newAccDays} 天签到并达成累积签到里程碑，奖励已通过邮件发放，请查收邮箱！"
+                            : $"已完成【{LocalContentPhaseRules.DisplayName(activePhase)}】第 {newAccDays} 天签到，每日奖励已通过邮件发放，请查收邮箱！";
+                        break;
+                    }
                 }
 
                 if (SameState(previous, current))
@@ -962,7 +1041,8 @@ public static class Client110AttendanceEventsRules
             assetsChanged,
             mailDelivered,
             battlePassChanged,
-            accountCargoUpgraded);
+            accountCargoUpgraded,
+            phaseCheckinNotice);
     }
 
     public static bool SameState(Client110AttendanceEventsState a, Client110AttendanceEventsState b)
@@ -973,8 +1053,13 @@ public static class Client110AttendanceEventsRules
         var rightFm = right.CharacterFatigueMileage ?? ImmutableDictionary<string, uint>.Empty;
         bool sameFm = leftFm.Count == rightFm.Count
             && leftFm.All(kv => rightFm.TryGetValue(kv.Key, out uint rv) && rv == kv.Value);
+        var leftPc = left.PhaseCheckin ?? ImmutableDictionary<string, Client110PhaseCheckinProgress>.Empty;
+        var rightPc = right.PhaseCheckin ?? ImmutableDictionary<string, Client110PhaseCheckinProgress>.Empty;
+        bool samePc = leftPc.Count == rightPc.Count
+            && leftPc.All(kv => rightPc.TryGetValue(kv.Key, out var rv) && rv == kv.Value);
         return left.OperationSequence == right.OperationSequence
             && sameFm
+            && samePc
             && left.Daily2370 == right.Daily2370
             && left.HoneyTime313 == right.HoneyTime313
             && left.BattlePassCommunity == right.BattlePassCommunity
@@ -1114,7 +1199,8 @@ public sealed class Client110AttendanceEventsExecutor(
                     MailDelivered: plan.MailDelivered,
                     BattlePassChanged: plan.BattlePassChanged,
                     AccountCargoUpgraded: plan.AccountCargoUpgraded,
-                    CharacterFatigueMileage: plan.Next.GetCharacterFatigueMileage(account.Selected.Id)) { Cursor = cursor };
+                    CharacterFatigueMileage: plan.Next.GetCharacterFatigueMileage(account.Selected.Id),
+                    PhaseCheckinNotice: plan.PhaseCheckinNotice) { Cursor = cursor };
                 return new CommandEffect(
                     "Client110AttendanceEvents",
                     Prepared: new LocalDungeonPreparedEffect(

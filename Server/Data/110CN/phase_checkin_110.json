@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "description": "95/100 阶段每日自动签到奖励热配表（全部道具 ID 均经真实 110CN Script.pvf 核验有效且无过期时间）。110 三个阶段自动切换至原生签到 UI (2208/313/2370)。",
+  "phases": {
+    "Cap95": {
+      "title": "95级版本每日签到",
+      "dailyRewards": [
+        { "templateId": 10305893, "count": 120, "name": "苍穹碎片" },
+        { "templateId": 10305821, "count": 30, "name": "星空深渊灵石" },
+        { "templateId": 10306750, "count": 15, "name": "反物质粒子" },
+        { "templateId": 10099892, "count": 2, "name": "魔界抗疲劳秘药 (30点)" },
+        { "templateId": 490013630, "count": 5, "name": "超·星空裂缝通行证" },
+        { "templateId": 10158964, "count": 20, "name": "精炼的时空石" },
+        { "templateId": 490013530, "count": 5, "name": "永恒的黑瞳石礼盒 (1个)" }
+      ],
+      "milestones": [
+        { "requiredDays": 3, "templateId": 15, "count": 10, "name": "装备品级调整箱" },
+        { "requiredDays": 7, "templateId": 490013622, "count": 10, "name": "凯丽的强化器 (1~105级/+10以下)" },
+        { "requiredDays": 14, "templateId": 10310786, "count": 20, "name": "符文原石" },
+        { "requiredDays": 21, "templateId": 490011515, "count": 4, "name": "永恒的黑瞳石 (5个)" }
+      ]
+    },
+    "Cap100": {
+      "title": "100级版本每日签到",
+      "dailyRewards": [
+        { "templateId": 10312874, "count": 150, "name": "时间引导石" },
+        { "templateId": 490014509, "count": 3, "name": "暗魂水晶礼盒 (20个)" },
+        { "templateId": 10099892, "count": 2, "name": "魔界抗疲劳秘药 (30点)" },
+        { "templateId": 490018235, "count": 2, "name": "紫英花瓣 16个" },
+        { "templateId": 490016964, "count": 3, "name": "司南礼袋 (1~5阶)" },
+        { "templateId": 15, "count": 8, "name": "装备品级调整箱" },
+        { "templateId": 490020928, "count": 2, "name": "恐怖之瞳礼盒 (1个)" }
+      ],
+      "milestones": [
+        { "requiredDays": 3, "templateId": 42, "count": 15, "name": "复活币" },
+        { "requiredDays": 7, "templateId": 490014378, "count": 10, "name": "凯丽的强化器 (1级~100/+10以下)" },
+        { "requiredDays": 14, "templateId": 490014379, "count": 8, "name": "一次性增幅器 (55级~100/+7以下)" },
+        { "requiredDays": 21, "templateId": 490020928, "count": 5, "name": "恐怖之瞳礼盒 (1个)" }
+      ]
+    }
+  }
+}

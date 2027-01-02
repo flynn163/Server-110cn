@@ -148,7 +148,8 @@ public static partial class Client110LegionPreBakalModule
         IClient110DumplingHouseStore? dumplings = null,
         LocalPartyDungeonCoordinator? partyDungeons = null,
         bool enforceWeeklyQuotas = false,
-        IClient110AdvancedDungeonStore? weeklyStore = null)
+        IClient110AdvancedDungeonStore? weeklyStore = null,
+        LocalContentPhase contentPhase = LocalContentPhase.Cap110Full)
     {
         ArgumentNullException.ThrowIfNull(inner);
         ArgumentNullException.ThrowIfNull(catalog);
@@ -160,7 +161,7 @@ public static partial class Client110LegionPreBakalModule
             itemTemplates,
             clock ?? (() => DateTimeOffset.UtcNow),
             prepareItems,
-            MergeOpenEventIds(extraOpenEventIds),
+            MergeOpenEventIds(extraOpenEventIds, contentPhase),
             parties,
             Math.Max(0, preBakalStartCountdownMs),
             battlePass,
@@ -172,7 +173,7 @@ public static partial class Client110LegionPreBakalModule
         return BuildRoutes(inner, runtime);
     }
 
-    private static ImmutableArray<ushort> MergeOpenEventIds(IReadOnlyList<ushort>? extraOpenEventIds)
+    private static ImmutableArray<ushort> MergeOpenEventIds(IReadOnlyList<ushort>? extraOpenEventIds, LocalContentPhase contentPhase = LocalContentPhase.Cap110Full)
     {
         var seen = new HashSet<ushort>();
         var list = ImmutableArray.CreateBuilder<ushort>();
@@ -181,13 +182,13 @@ public static partial class Client110LegionPreBakalModule
             for (int i = 0; i < extraOpenEventIds.Count; i++)
             {
                 ushort id = extraOpenEventIds[i];
-                if (id != 0 && seen.Add(id))
+                if (id != 0 && LocalContentPhaseRules.IsEventAllowed(contentPhase, id) && seen.Add(id))
                     list.Add(id);
             }
         }
         foreach (ushort id in Client110FestivalItemsPackets.AlwaysOpenEndgameEventIds)
         {
-            if (id != 0 && seen.Add(id))
+            if (id != 0 && LocalContentPhaseRules.IsEventAllowed(contentPhase, id) && seen.Add(id))
                 list.Add(id);
         }
         return list.ToImmutable();

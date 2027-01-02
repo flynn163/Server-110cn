@@ -18,6 +18,18 @@ public sealed class LocalEntryOptions
     };
     public bool ClientDelegatedCombatEnabled { get; set; }
     public int ExperienceMultiplier { get; set; } = 1;
+    public string ContentPhase { get; set; } = "Cap110Full";
+    public int MaxLevelCap { get; set; }
+    public Serve100.Game.LocalContentPhase ResolvedContentPhase() => Serve100.Game.LocalContentPhaseRules.Parse(ContentPhase);
+    public int? ResolvedMaxLevelCap(bool client110Bridge)
+    {
+        if (MaxLevelCap > 0)
+            return MaxLevelCap;
+        if (!client110Bridge)
+            return null;
+        var phase = ResolvedContentPhase();
+        return phase == Serve100.Game.LocalContentPhase.Cap110Full ? null : Serve100.Game.LocalContentPhaseRules.MaxLevel(phase);
+    }
     public string ChannelScript { get; set; } = "";
     public string ClientDirectory { get; set; } = "";
     public string Launcher { get; set; } = "";
@@ -47,6 +59,10 @@ public sealed class LocalEntryOptions
     public void Validate(bool testModulesEnabled,ServerOptions server)
     {
         _=BattlePassSchedule();
+        _=ResolvedContentPhase();
+        int maxAllowedCap=server.Client110BridgeEnabled?110:Serve100.Game.LocalProgressionRules.MaximumLevel;
+        if(MaxLevelCap!=0&&(MaxLevelCap<Serve100.Game.LocalContentPhaseRules.MinimumSupportedLevelCap||MaxLevelCap>maxAllowedCap))
+            throw new InvalidOperationException($"Gameplay:MaxLevelCap must be 0 or an integer from {Serve100.Game.LocalContentPhaseRules.MinimumSupportedLevelCap} to {maxAllowedCap}");
         if(RaidBiddingPolicy() is not null&&!RaidLobbiesEnabled)
             throw new InvalidOperationException("Configured raid bidding requires Gameplay:RaidLobbiesEnabled");
         if(RaidLobbiesEnabled&&(!LocalAccountEnabled||(!NativeTownProfile140&&!server.Client110BridgeEnabled)))

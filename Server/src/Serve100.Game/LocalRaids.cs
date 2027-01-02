@@ -85,7 +85,7 @@ public static class LocalRaidLobbyRules
     public static bool Eligible(LocalCharacter character,LocalRaidLobbyDefinition rules,bool relaxedClient110=false)=>character.Gameplay.Initialized
         &&(relaxedClient110
             ? !LocalTutorialRules.Pending(character)&&character.Level>=1
-            : character.Level>=rules.MinimumLevel&&character.Level<=LocalProgressionRules.MaximumLevel
+            : character.Level>=rules.MinimumLevel&&character.Level<=110
               &&character.Gameplay.Quests.Cleared.GetValueOrDefault(rules.RequiredQuest)!=0);
     public static bool SameArea(LocalTownPoint? position,LocalTownPoint point)=>position is not null
         &&LocalTownRules.SameArea(position,point);

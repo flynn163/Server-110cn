@@ -134,14 +134,17 @@ public static class Client110GrowthSupportModule
         var combinedEventIds = new List<ushort>(activeIds.Length + endgameEvents.Length + 2);
         var seenEventIds = new HashSet<ushort>();
         for (int i = 0; i < activeIds.Length; i++)
-            if (seenEventIds.Add(activeIds[i])) combinedEventIds.Add(activeIds[i]);
+            if (LocalContentPhaseRules.IsEventAllowed(festival.ContentPhase, activeIds[i]) && seenEventIds.Add(activeIds[i]))
+                combinedEventIds.Add(activeIds[i]);
         foreach (ushort endgameEventId in endgameEvents)
-            if (seenEventIds.Add(endgameEventId)) combinedEventIds.Add(endgameEventId);
-        if (battlePassEndsAt is > 0)
+            if (LocalContentPhaseRules.IsEventAllowed(festival.ContentPhase, endgameEventId) && seenEventIds.Add(endgameEventId))
+                combinedEventIds.Add(endgameEventId);
+        if (battlePassEndsAt is > 0 && LocalContentPhaseRules.IsEventAllowed(festival.ContentPhase, Client110FestivalItemsPackets.BattlePassEventId))
         {
             if (seenEventIds.Add(Client110FestivalItemsPackets.BattlePassEventId))
                 combinedEventIds.Add(Client110FestivalItemsPackets.BattlePassEventId);
-            if (seenEventIds.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId))
+            if (LocalContentPhaseRules.IsEventAllowed(festival.ContentPhase, Client110AttendanceEventPackets.BattlePassCalendarEventId)
+                && seenEventIds.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId))
                 combinedEventIds.Add(Client110AttendanceEventPackets.BattlePassCalendarEventId);
         }
 

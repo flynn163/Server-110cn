@@ -16,7 +16,7 @@ public sealed record Client110TownChannel(ushort Id,byte Type,string Name,string
 /// <summary>Readonly local channel identities from the matching external script; no session state.</summary>
 public sealed class LocalChannelCatalog
 {
-    public const ushort TownId=19,FreeDuelId=251,RankedDuelId=252,OculusId=63,AntonId=23,LukeId=32,FiendwarId=45,PreyId=50,SirocoId=67,SirocoGuideId=68,BlackPurgatoryId=73,OzmaId=76,OzmaGuideId=78;
+    public const ushort TownId=19,FreeDuelId=251,RankedDuelId=252,OculusId=63,AntonId=23,LukeId=32,FiendwarId=45,PreyId=50,EvildomWarId=54,SirocoId=67,SirocoGuideId=68,BlackPurgatoryId=73,OzmaId=76,OzmaGuideId=78;
     public const ushort BelMyreId=11,PennesId=12,ZibenId=13,EvildomWorldId=14,DeLosEmpireId=15,WahrheitId=16,HigherSeonId=17,AuctionTradeId=36,WulingId=52,WeiyangId=69,ExileId=72;
     public const ushort NoblesseCodeId=80,IspinsId=81,BakalRaidId=82,PreBakalId=83,DimensionCloisterId=84,UnknownForestId=87,CodeNameGaeBolgId=88,DuskyIslandId=91;
     private static readonly LocalChannelCatalogEntry[] Required=
@@ -52,25 +52,29 @@ public sealed class LocalChannelCatalog
     public byte[] ChannelScriptFor(bool client110Bridge)=>(client110Bridge?_channelScript110:_channelScript).ToArray();
 
     // Guide menus select dedicated channel types. Only publish its listener when the raid owner is active.
-    internal static IEnumerable<LocalSpecialChannel> PublishedLobbies(bool includeSpecialLobbies,bool includeRaids,bool includeClient110=false)
+    internal static IEnumerable<LocalSpecialChannel> PublishedLobbies(bool includeSpecialLobbies,bool includeRaids,bool includeClient110=false,LocalContentPhase contentPhase=LocalContentPhase.Cap110Full)
     {
         if(includeClient110)
         {
-            // 110CN 桥接模式发布：云上长安(69)、流放者山脉(72)、黑鸦之境(73)，在开启团本大厅时补齐 100 级六大团本及引导频道（23/32/45/50/67/68/76/78），以及 110CN 专属频道；
-            // 配合 9 城镇 + 2 决斗 + 洞察之眼(63)，满编正好 32 个频道（严守频道目录上限 <= 32）。
+            // 110CN 桥接模式发布：魔界大战(54)、云上长安(69)、流放者山脉(72)、黑鸦之境(73)，在开启团本大厅时补齐 100 级六大团本及引导频道（23/32/45/50/67/68/76/78），以及 110CN 专属频道；
+            // 所有频道均受当前 contentPhase 过滤，满编省略与神界(19)重复的神界高级地区(17)，严守频道目录上限 <= 32。
             foreach(var channel in LocalSpecialChannelRules.Channels)
             {
-                if(channel.Id is WeiyangId or ExileId or BlackPurgatoryId
-                    || includeRaids && channel.Id is (AntonId or LukeId or FiendwarId or PreyId or SirocoId or OzmaId))
+                if((channel.Id is EvildomWarId or WeiyangId or ExileId or BlackPurgatoryId
+                        || includeRaids && channel.Id is (AntonId or LukeId or FiendwarId or PreyId or SirocoId or OzmaId))
+                    && LocalContentPhaseRules.IsChannelAllowed(contentPhase,channel.Id))
                     yield return channel;
             }
             if(includeRaids)
             {
-                yield return LocalSpecialChannelRules.SirocoGuideChannel;
-                yield return LocalSpecialChannelRules.OzmaGuideChannel;
+                if(LocalContentPhaseRules.IsChannelAllowed(contentPhase,LocalSpecialChannelRules.SirocoGuideChannel.Id))
+                    yield return LocalSpecialChannelRules.SirocoGuideChannel;
+                if(LocalContentPhaseRules.IsChannelAllowed(contentPhase,LocalSpecialChannelRules.OzmaGuideChannel.Id))
+                    yield return LocalSpecialChannelRules.OzmaGuideChannel;
             }
             foreach(var channel in LocalSpecialChannelRules.Client110Channels)
-                yield return channel;
+                if(LocalContentPhaseRules.IsChannelAllowed(contentPhase,channel.Id))
+                    yield return channel;
             yield break;
         }
         foreach(var channel in LocalSpecialChannelRules.Channels)
@@ -83,15 +87,15 @@ public sealed class LocalChannelCatalog
         }
     }
 
-    public static LocalChannelCatalog Read(string path,bool includeOculus=false,bool includeSpecialLobbies=false,bool includeRaids=false,bool includeClient110=false)
+    public static LocalChannelCatalog Read(string path,bool includeOculus=false,bool includeSpecialLobbies=false,bool includeRaids=false,bool includeClient110=false,LocalContentPhase contentPhase=LocalContentPhase.Cap110Full)
     {
         var file=new FileInfo(path);
         if(!file.Exists)throw new FileNotFoundException("External matching channel script is required",path);
         if(file.Length is <=0 or >65536)throw new InvalidDataException("Channel script exceeds bounded input size");
-        return Parse(File.ReadAllText(path,new UTF8Encoding(false,true)),includeOculus,includeSpecialLobbies,includeRaids,includeClient110);
+        return Parse(File.ReadAllText(path,new UTF8Encoding(false,true)),includeOculus,includeSpecialLobbies,includeRaids,includeClient110,contentPhase);
     }
 
-    public static LocalChannelCatalog Parse(string text,bool includeOculus=false,bool includeSpecialLobbies=false,bool includeRaids=false,bool includeClient110=false)
+    public static LocalChannelCatalog Parse(string text,bool includeOculus=false,bool includeSpecialLobbies=false,bool includeRaids=false,bool includeClient110=false,LocalContentPhase contentPhase=LocalContentPhase.Cap110Full)
     {
         if(Encoding.UTF8.GetByteCount(text) is <=0 or >65536)
             throw new InvalidDataException("Channel script exceeds bounded input size");
@@ -153,31 +157,35 @@ public sealed class LocalChannelCatalog
         }
         if(includeClient110)
         {
-            // 110CN 桥接模式：8 地区 + 交易-拍卖行 + 2 决斗 + 洞察(63) + 云上(69)/流放(72)/黑鸦(73) + 100 级团本(23/32/45/50/67/68/76/78) + 110CN 专属(9)，满编共 32 个频道。
+            // 110CN 桥接模式：按 contentPhase 裁剪普通地区 + 交易-拍卖行 + 2 决斗 + 洞察(63) + 魔界大战(54)/云上(69)/流放(72)/黑鸦(73) + 团本 + 110CN 专属；
+            // 为全阶段常驻保留魔界大战(54)且严守目录上限 <= 32，省略与神界(19)重复的地区频道 17。
+            int phaseMaxLevel=LocalContentPhaseRules.MaxLevel(contentPhase);
+            string phaseMaxLevelText=phaseMaxLevel.ToString(CultureInfo.InvariantCulture);
             foreach(var town in Client110TownChannels)
             {
+                if(town.Id==HigherSeonId||!LocalContentPhaseRules.IsChannelAllowed(contentPhase,town.Id))continue;
                 entries110List.Add(new(town.Id,town.Type,town.Name));
-                published110.Add(PublishClient110TownRow(rows[TownId].Text,town));
+                published110.Add(PublishClient110TownRow(rows[TownId].Text,town,phaseMaxLevelText));
             }
             foreach(var duel in Required.Where(c=>c.Id is FreeDuelId or RankedDuelId))
             {
                 entries110List.Add(duel);
-                published110.Add(PublishRow(rows[duel.Id].Text,duel,client110:true));
+                published110.Add(PublishRow(rows[duel.Id].Text,duel,client110:true,client110MaxLevel:phaseMaxLevel));
             }
-            if(includeOculus)
+            if(includeOculus&&LocalContentPhaseRules.IsChannelAllowed(contentPhase,OculusId))
             {
                 string oculusSource110=rows.TryGetValue(OculusId,out var existing110)?existing110.Text:rows[TownId].Text;
                 entries110List.Add(new(OculusId,63,"洞察之眼"));
-                published110.Add(PublishOculusRow(oculusSource110,client110:true));
+                published110.Add(PublishOculusRow(oculusSource110,client110:true,client110MaxLevel:phaseMaxLevel));
             }
-            foreach(var channel in PublishedLobbies(includeSpecialLobbies,includeRaids,includeClient110:true))
+            foreach(var channel in PublishedLobbies(includeSpecialLobbies,includeRaids,includeClient110:true,contentPhase:contentPhase))
             {
                 string displayName=channel.Id==WeiyangId?"云上长安":channel.Name;
                 entries110List.Add(new(channel.Id,channel.Type,displayName));
                 var baseRow=PublishRow(rows[TownId].Text,new(channel.Id,channel.Type,displayName));
                 baseRow=ReplaceCategoryTag(baseRow,Client110SpecialCategoryTag(channel.Id));
                 var row110=Regex.Replace(baseRow,@"^(\d+\s+`[^`]*`\s+\d+\s+`[^`]*`(?:\s+-?\d+){5}\s+)-?\d+(\s+)-?\d+(?=\s|$)",
-                    match=>match.Groups[1].Value+"1"+match.Groups[2].Value+"110");
+                    match=>match.Groups[1].Value+"1"+match.Groups[2].Value+phaseMaxLevelText);
                 published110.Add(row110);
             }
         }
@@ -194,12 +202,12 @@ public sealed class LocalChannelCatalog
             entries100,entries110List.ToArray(),includeClient110);
     }
 
-    private static string PublishClient110TownRow(string source,Client110TownChannel channel)
+    private static string PublishClient110TownRow(string source,Client110TownChannel channel,string maxLevelText="110")
     {
         var row=PublishRow(source,new(channel.Id,channel.Type,channel.Name));
         row=ReplaceCategoryTag(row,channel.CategoryTag);
         return Regex.Replace(row,@"^(\d+\s+`[^`]*`\s+\d+\s+`[^`]*`(?:\s+-?\d+){5}\s+)-?\d+(\s+)-?\d+(?=\s|$)",
-            match=>match.Groups[1].Value+"1"+match.Groups[2].Value+"110");
+            match=>match.Groups[1].Value+"1"+match.Groups[2].Value+maxLevelText);
     }
 
     // 110CN DNF.exe 0x3a95c37 -> 0x3aa4b10 classifies special-section channels by exact CategoryTag whitelist
@@ -226,21 +234,21 @@ public sealed class LocalChannelCatalog
         return Encoding.GetEncoding(54936,EncoderFallback.ExceptionFallback,DecoderFallback.ExceptionFallback).GetBytes(text);
     }
 
-    private static string PublishOculusRow(string source,bool client110=false)
+    private static string PublishOculusRow(string source,bool client110=false,int client110MaxLevel=110)
     {
         var row=Regex.Match(source,@"^\d+\s+`[^`]*`\s+\d+\s+`[^`]*`(?<tail>[^\r\n]*)$");
         if(!row.Success)throw new InvalidDataException("Oculus source row is malformed");
         var limits=Regex.Match(row.Groups["tail"].Value,@"^(?<prefix>(?:\s+-?\d+){5}\s+)-?\d+(?<separator>\s+)-?\d+(?=\s|$)(?<tail>.*)$");
         if(!limits.Success)throw new InvalidDataException("Oculus source level limits are missing or malformed");
         int minLevel=client110?1:LocalOculusLobbyRules.MinimumLevel;
-        int maxLevel=client110?110:LocalOculusLobbyRules.MinimumLevel;
+        int maxLevel=client110?client110MaxLevel:LocalOculusLobbyRules.MinimumLevel;
         string categoryTag=client110?Client110SpecialCategoryTag(OculusId):"[the_oculus]";
         return $"63 `洞察之眼` 63 `{categoryTag}`"+limits.Groups["prefix"].Value
             +minLevel.ToString(CultureInfo.InvariantCulture)+limits.Groups["separator"].Value
             +maxLevel.ToString(CultureInfo.InvariantCulture)+limits.Groups["tail"].Value;
     }
 
-    private static string PublishRow(string row,LocalChannelCatalogEntry channel,bool client110=false)
+    private static string PublishRow(string row,LocalChannelCatalogEntry channel,bool client110=false,int client110MaxLevel=110)
     {
         // The native caption reads this script label. Channel18 independently
         // retains #ch.ID: its consumer extracts the numeric ID before lookup.
@@ -253,7 +261,7 @@ public sealed class LocalChannelCatalog
         // Publish this server's supported range without modifying the resource.
         var limits=Regex.Match(row,@"^(\d+\s+`[^`]*`\s+\d+\s+`[^`]*`(?:\s+-?\d+){5}\s+)-?\d+(\s+)-?\d+(?=\s|$)(.*)$");
         if(!limits.Success)throw new InvalidDataException("Ranked channel level limits are missing or malformed");
-        int maxLevel=client110?110:LocalProgressionRules.MaximumLevel;
+        int maxLevel=client110?client110MaxLevel:LocalProgressionRules.MaximumLevel;
         return limits.Groups[1].Value+LocalDuelEntryRules.MinimumLevel.ToString(CultureInfo.InvariantCulture)
             +limits.Groups[2].Value+maxLevel.ToString(CultureInfo.InvariantCulture)+limits.Groups[3].Value;
     }

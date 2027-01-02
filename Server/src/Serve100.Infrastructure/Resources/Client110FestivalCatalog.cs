@@ -61,6 +61,7 @@ public sealed class Client110FestivalCatalog
     public ImmutableArray<Client110SpringPackageEntry> SpringPackages { get; }
     public ImmutableArray<byte> CollectBoxIds { get; }
     public bool LocalTestCommandsEnabled { get; }
+    public Serve100.Game.LocalContentPhase ContentPhase { get; }
 
     public bool IsEmpty => EnabledEvents.IsDefaultOrEmpty
         && SpringPackages.IsDefaultOrEmpty
@@ -75,7 +76,8 @@ public sealed class Client110FestivalCatalog
         ImmutableArray<Client110SpringPackageEntry> springPackages,
         ImmutableArray<byte> collectBoxIds,
         bool localTestCommandsEnabled,
-        ImmutableArray<Client110SeriaProduct> seriaProducts = default)
+        ImmutableArray<Client110SeriaProduct> seriaProducts = default,
+        Serve100.Game.LocalContentPhase contentPhase = Serve100.Game.LocalContentPhase.Cap110Full)
     {
         SchemaVersion = schemaVersion;
         Profile = profile;
@@ -84,6 +86,7 @@ public sealed class Client110FestivalCatalog
         SpringPackages = springPackages;
         CollectBoxIds = collectBoxIds;
         LocalTestCommandsEnabled = localTestCommandsEnabled;
+        ContentPhase = contentPhase;
 
         SeriaProducts = !seriaProducts.IsDefault && enabledEvents.Any(e => e.Enabled && e.EventId == Client110SeriaStore.EventId)
             ? seriaProducts : [];
@@ -121,6 +124,30 @@ public sealed class Client110FestivalCatalog
     public ImmutableArray<ushort> GetActiveEventIds() => _activeEventIds;
     public ImmutableArray<Client110SeriaProduct> SeriaProducts { get; }
     public bool DaphneEnabled => EnabledEvents.Any(ev => ev.Enabled && ev.EventId == Client110DaphneStore.EventId);
+
+    /// <summary>按当前开放阶段裁剪活动开关（未到开放阶段的活动强制关闭，其余配置完整保留）。</summary>
+    public Client110FestivalCatalog ForContentPhase(Serve100.Game.LocalContentPhase phase)
+    {
+        if (phase == ContentPhase && (phase == Serve100.Game.LocalContentPhase.Cap110Full || EnabledEvents.IsDefaultOrEmpty))
+            return this;
+        var filtered = EnabledEvents.IsDefaultOrEmpty
+            ? EnabledEvents
+            : EnabledEvents
+                .Select(ev => ev.Enabled && !Serve100.Game.LocalContentPhaseRules.IsEventAllowed(phase, ev.EventId)
+                    ? ev with { Enabled = false }
+                    : ev)
+                .ToImmutableArray();
+        return new Client110FestivalCatalog(
+            SchemaVersion,
+            Profile,
+            Description,
+            filtered,
+            SpringPackages,
+            CollectBoxIds,
+            LocalTestCommandsEnabled,
+            SeriaProducts,
+            phase);
+    }
 
     public bool IsSpringPackageAllowed(uint templateId) => _packagesById.ContainsKey(templateId);
 

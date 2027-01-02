@@ -17,7 +17,8 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
     ILocalGuildPartyDungeonStore? guildPartyStore=null,ILocalGuildDungeonStore? guildStore=null,ILocalGuildDungeonCatalog? guildCatalog=null,
     Func<uint>? seedSource=null,LocalWeiyangPartyResources? weiyang=null,
     Func<LocalAccountSnapshot,LocalCharacter,LocalAssetsSnapshot?,uint>? client110Fame=null,
-    Func<uint,LocalItemTemplate?>? specialMaterialItems=null)
+    Func<uint,LocalItemTemplate?>? specialMaterialItems=null,
+    LocalContentPhase contentPhase=LocalContentPhase.Cap110Full)
 {
     private readonly TimeProvider _clock=timeProvider??TimeProvider.System;
     public static TimeSpan LoadingTimeout {get;}=TimeSpan.FromSeconds(45);
@@ -313,7 +314,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                     // Empty rooms must not run the solo automatic reward path.
                     clientDelegatedCombat:previous?.Run.Gate==LocalOperationHopeAdmission.Gate&&guildEventPlannerFactory is not null,
                     luck:preparedLuck,planningIdentity:fixedIdentity,
-                    guildStore:guildStore is null?null:capture,guildCatalog:guildCatalog,client110Fame:client110Fame)
+                    guildStore:guildStore is null?null:capture,guildCatalog:guildCatalog,client110Fame:client110Fame,contentPhase:contentPhase)
                     {FollowTrainingLeader=practice&&participant!=leader};
                 CommandEffect effect;
                 var participantCommand=gaeBolgFloorMove&&command is LocalDungeonEnterCommand direct
@@ -352,7 +353,7 @@ public sealed partial class LocalPartyDungeonCoordinator(LocalPartyWorld world,I
                         var executor=new LocalDungeonExecutor(entryStore,towns,catalog,new FoundationExecutor(),capture,quests,
                             clientDelegatedCombat:previous?.Run.Gate==LocalOperationHopeAdmission.Gate&&guildEventPlannerFactory is not null,
                             luck:preparedLuck,planningIdentity:alignedIdentity,
-                            guildStore:guildStore is null?null:capture,guildCatalog:guildCatalog,client110Fame:client110Fame);
+                            guildStore:guildStore is null?null:capture,guildCatalog:guildCatalog,client110Fame:client110Fame,contentPhase:contentPhase);
                         CommandEffect effect;
                         try {effect=await executor.ExecuteAsync(alignedEnter,new(participant.Member.Identity.Session.Id,participant.Snapshot),token);}
                         catch(LocalEntryLeaseException)

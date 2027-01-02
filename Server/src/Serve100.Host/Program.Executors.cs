@@ -40,11 +40,16 @@ public static partial class Program
         ICommandExecutor executor=new LocalEntryExecutor(services.GetRequiredService<ILocalEntryStore>(),services.GetRequiredService<ILocalCharacterTemplates>(),services.GetRequiredService<ILocalTownRoutes>(),quests,services.GetRequiredService<ILocalOculusCatalog>(),raidLobbies?services.GetRequiredService<ILocalRaidLobbyCatalog>():null,progression);
         var luck=delegatedCombat?services.GetRequiredService<ILocalDungeonDropCatalog>().LuckPolicy:null;
         var serverOptions=services.GetService<ServerOptions>();
+        var gameplayOptions=services.GetService<LocalEntryOptions>();
+        var contentPhase=serverOptions is {Client110BridgeEnabled:true} && gameplayOptions is not null
+            ? gameplayOptions.ResolvedContentPhase()
+            : LocalContentPhase.Cap110Full;
         bool disableOrdinaryCheckpoints=serverOptions is {Client110BridgeEnabled:true,Client110AutoResumeOrdinaryDungeon:false};
         executor=new LocalDungeonExecutor(services.GetRequiredService<ILocalEntryStore>(),services.GetRequiredService<ILocalTownRoutes>(),services.GetRequiredService<ILocalDungeonCatalog>(),executor,assets,quests,delegatedCombat,luck,
             services.GetService<ILocalWatcherEquipmentCatalog>(),guildStore:guildStore,guildCatalog:services.GetRequiredService<ILocalGuildDungeonCatalog>(),collectBoxes:services.GetRequiredService<ILocalCollectBoxes>(),
             client110Fame:LocalActorProjection.ResolveClient110Fame,disableOrdinaryCheckpoints:disableOrdinaryCheckpoints,
-            itemTemplates:services.GetRequiredService<ILocalItemTemplates>().Get);
+            itemTemplates:services.GetRequiredService<ILocalItemTemplates>().Get,
+            contentPhase:contentPhase);
         if(luck is not null)executor=new LocalDungeonLuckExecutor(assets,luck,executor);
         var growthCatalog=services.GetRequiredService<ILocalClient110GrowthCatalog>();
         LocalAssetsModule.ConfigureClient110GrowthCatalog(growthCatalog);
@@ -82,7 +87,7 @@ public static partial class Program
         executor=new LocalClassChangeExecutor(assets,services.GetRequiredService<ILocalSkillCatalog>(),progression,executor);
         executor=new LocalClassTicketExecutor(assets,services.GetRequiredService<LocalCommerceCatalog>().FindClassTicket,
             services.GetRequiredService<ILocalSkillCatalog>(),progression,quests,services.GetRequiredService<ILocalTownRoutes>(),executor);
-        executor=new LocalQuestsExecutor(assets,services.GetRequiredService<ILocalQuestCatalog>(),services.GetRequiredService<ILocalProgressionCatalog>(),services.GetRequiredService<ILocalItemTemplates>().Get,executor,services.GetRequiredService<ILocalTownRoutes>(),services.GetRequiredService<ILocalSkillCatalog>(),delegatedCombat);
+        executor=new LocalQuestsExecutor(assets,services.GetRequiredService<ILocalQuestCatalog>(),services.GetRequiredService<ILocalProgressionCatalog>(),services.GetRequiredService<ILocalItemTemplates>().Get,executor,services.GetRequiredService<ILocalTownRoutes>(),services.GetRequiredService<ILocalSkillCatalog>(),delegatedCombat,contentPhase:contentPhase);
         executor=new LocalDuelTrainingManualExecutor(assets,quests,services.GetRequiredService<ILocalItemTemplates>().Get,executor,delegatedCombat);
         executor=new LocalQuestAnswerExecutor(assets,services.GetRequiredService<ILocalQuestCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);
         executor=new LocalCommunicatorExecutor(assets,services.GetRequiredService<ILocalQuestCatalog>(),services.GetRequiredService<ILocalTownRoutes>(),executor);

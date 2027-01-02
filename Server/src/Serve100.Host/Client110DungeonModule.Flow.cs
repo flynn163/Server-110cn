@@ -209,7 +209,8 @@ public static partial class Client110DungeonModule
                         await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
                             LocalServerNoticePackets.Announcement($"名望不足，挑战模式需要名望{LocalFarmingDungeonRules.ChallengeFameRequirement}。"), token);
                     }
-                    if (outcome.Rejection == LocalDungeonRejection.Client110DifficultyLocked && !string.IsNullOrWhiteSpace(outcome.Reason))
+                    if (outcome.Rejection is LocalDungeonRejection.Client110DifficultyLocked or LocalDungeonRejection.ContentPhaseLocked
+                        && !string.IsNullOrWhiteSpace(outcome.Reason))
                         await SendNoticeAsync(context, LocalServerNoticePackets.Opcode, packet.Sequence,
                             LocalServerNoticePackets.Announcement(outcome.Reason), token);
                     if (outcome.Rejection == LocalDungeonRejection.Client110FameUnavailable)
